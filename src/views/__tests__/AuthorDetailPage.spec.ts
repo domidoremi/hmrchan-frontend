@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getPublicSnapshot } from '@/utils/cache'
+import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
 const mocks = vi.hoisted(() => ({ author: vi.fn(), posts: vi.fn() }))
@@ -48,6 +50,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   route.name = 'author-detail'
   route.params.id = 'author-one'
+  route.path = '/author/author-one'
   mocks.author.mockResolvedValue({
     id: 'author-one',
     username: 'reader',
@@ -60,6 +63,60 @@ beforeEach(() => {
     next_cursor: 'cursor-two',
     has_more: true,
   })
+})
+
+it('keeps the current author when an earlier public snapshot finishes reading', async () => {
+  const older = {
+    author: { id: 'author-one', username: 'first', display_name: 'First author', bio: 'Old bio' },
+    posts: [{ id: 'post-one', title: 'Old post' }],
+  }
+  const pendingSnapshot = Promise.withResolvers<typeof older>()
+  vi.mocked(getPublicSnapshot).mockReturnValueOnce(pendingSnapshot.promise)
+  mocks.author.mockRejectedValueOnce(new Error('Service Unavailable')).mockResolvedValueOnce({
+    id: 'author-two',
+    username: 'second',
+    display_name: 'Second author',
+    bio: 'New bio',
+  })
+  mocks.posts.mockResolvedValueOnce({
+    items: [{ id: 'post-two', title: 'New post' }],
+    next_cursor: null,
+    has_more: false,
+  })
+
+  const wrapper = setup()
+  const readPage = () => ({
+    heading: wrapper.get('h1').text(),
+    posts: wrapper.findAll('.test-post').map((post) => post.text()),
+    metadata: vi.mocked(applyPageMeta).mock.lastCall?.[0],
+  })
+  const currentPage = {
+    heading: 'Second author',
+    posts: ['New post'],
+    metadata: {
+      title: 'Second author',
+      description: 'New bio',
+      canonicalPath: '/author/author-two',
+      ogType: 'article',
+      ogImage: null,
+    },
+  }
+
+  try {
+    await flushPromises()
+    expect(getPublicSnapshot).toHaveBeenCalledWith('author/detail', { id: 'author-one' })
+
+    route.params.id = 'author-two'
+    route.path = '/author/author-two'
+    await flushPromises()
+    expect(readPage()).toEqual(currentPage)
+
+    pendingSnapshot.resolve(older)
+    await flushPromises()
+    expect(readPage()).toEqual(currentPage)
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 describe('author detail pagination', () => {

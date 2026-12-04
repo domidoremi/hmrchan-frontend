@@ -13,6 +13,9 @@ html:has(body.site-body) {
 .site-body .journal-shell #main-content {
   min-block-size: 65svh;
 }
+.site-body .journal-shell.edition-editorial #main-content[data-route='explore'] {
+  min-block-size: 100svh;
+}
 .site-body .journal-shell .edition-workspace {
   min-inline-size: 0;
 }

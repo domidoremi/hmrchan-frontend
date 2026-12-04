@@ -10,6 +10,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores'
 import { scheduleService } from '@/api/scheduleService'
+import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
@@ -20,7 +21,8 @@ export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>>
 export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const auth = useAuthStore(),
-    events = new Map<string, JournalEvent>()
+    recentEvents = new Map<string, JournalEvent>()
+  let pageEvents: Map<string, JournalEvent> | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
   let version = 0
@@ -45,24 +47,40 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       return new Set()
     }
   }
-  function remember(items: JournalEvent[]) {
-    for (const item of items) events.set(item.id, item)
-    while (events.size > 300) events.delete(events.keys().next().value!)
+  function cacheEvents(items: JournalEvent[]) {
+    for (const item of items) recentEvents.set(item.id, item)
+    while (recentEvents.size > 300) recentEvents.delete(recentEvents.keys().next().value!)
+  }
+  function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
+    const snapshot = new Map(items.map((item) => [item.id, item]))
+    pageEvents = snapshot
+    cacheEvents(items)
+    onCleanup?.(() => {
+      if (pageEvents === snapshot) pageEvents = undefined
+    })
+  }
+  function findEvent(id: string) {
+    return pageEvents?.get(id) ?? recentEvents.get(id)
+  }
+  function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
+    return item.allDay
+      ? ''
+      : ` · <span class="${place}-timezone">${ui().escape(t('journal.calendar.taipeiTime'))}</span>`
   }
   function openEvent(id: string) {
-    const item = events.get(id)
+    const item = findEvent(id)
     if (!item) return
     const esc = ui().escape,
       saved = reminders().has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     ui().openDialog(
-      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span> · <span class="event-timezone">${esc(t('journal.calendar.taipeiTime'))}</span><br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button>${url ? `<a class="text-button" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
+      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button>${url ? `<a class="text-button" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
       'event-dialog',
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
   }
   function toggle(id: string) {
-    if (!events.has(id)) return
+    if (!findEvent(id)) return
     const selected = reminders()
     if (selected.has(id)) selected.delete(id)
     else selected.add(id)
@@ -85,13 +103,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const ids = [...reminders()]
     const owner = key.value
     const render = (loading = false, failed = false) => {
+      const selected = reminders()
       const list = ids
-        .filter((id) => reminders().has(id))
-        .flatMap((id) => (events.has(id) ? [events.get(id)!] : []))
+        .filter((id) => selected.has(id))
+        .map(findEvent)
+        .filter((item) => item !== undefined)
       const esc = ui().escape
       notificationState = { loading, failed, count: list.length }
       ui().openDialog(
-        `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span> · <span class="notification-timezone">${esc(t('journal.calendar.taipeiTime'))}</span></small></span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+        `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small></span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
         'notifications-dialog',
         {
           key: 'notifications',
@@ -102,7 +122,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
       )
     }
-    const missing = ids.filter((id) => !events.has(id))
+    const missing = ids.filter((id) => !findEvent(id))
     render(Boolean(missing.length))
     const request = version
     let failed = false
@@ -116,8 +136,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       )
       if (owner !== key.value || request !== version || lifetime.signal.aborted) return
       for (const value of loaded) {
-        if (value.status === 'fulfilled') remember([eventModel(value.value)])
-        else failed = true
+        if (value.status === 'fulfilled') {
+          const event = value.value
+          const source = resolveScheduleSourceDays(event)
+          cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
+        } else failed = true
       }
     }
     if (missing.length && request === version) render(false, failed)
@@ -140,7 +163,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         const label = button.querySelector('.event-remind-label')
         if (label)
           label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
-        const item = events.get(button.dataset['remind']!)
+        const item = findEvent(button.dataset['remind']!)
         if (item) {
           const time = root.querySelector('.event-time')
           if (time) time.textContent = journalEventTimeLabel(item, t)
@@ -167,7 +190,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       for (const node of root.querySelectorAll<HTMLElement>('.notification-date'))
         node.textContent = journalDateLabel(node.dataset['date']!, locale.value, true)
       for (const node of root.querySelectorAll<HTMLElement>('.notification-time')) {
-        const item = events.get(node.dataset['eventTime']!)
+        const item = findEvent(node.dataset['eventTime']!)
         if (item) node.textContent = journalEventTimeLabel(item, t)
       }
     }

@@ -36,7 +36,7 @@ export function useSearchPageState() {
   const toastStore = useToastStore()
   const { isAuthenticated } = storeToRefs(authStore)
 
-  const query = computed(() => (route.query['q'] as string) || '')
+  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
   const activeTab = ref<SearchTabId>('posts')
 
   const results = ref<PostListItem[]>([])

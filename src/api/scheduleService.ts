@@ -10,6 +10,7 @@ export interface ScheduleResponse {
   description?: string | null
   category: ScheduleCategory
   start_date: string
+  display_day?: string
   end_date?: string | null
   is_all_day: boolean
   venue?: string | null
@@ -26,6 +27,7 @@ export interface ScheduleResponse {
   source_platform?: string | null
   color?: string | null
   is_published: boolean
+  metadata?: Record<string, unknown> | null
   created_at: string
   updated_at?: string | null
 
@@ -46,40 +48,36 @@ export interface ScheduleCalendarItem {
   description?: string | null
 }
 
-export interface ListSchedulesParams {
+export type ListSchedulesParams = {
   limit?: number
   cursor?: string | null
   category?: ScheduleCategory
-  start?: string
-  end?: string
   published_only?: boolean
+} & (
+  { month: string; start?: never; end?: never } | { month?: never; start?: string; end?: string }
+)
+
+export type ScheduleListResponse = CursorCollectionResponse<ScheduleResponse> & {
+  calendar_month?: string
 }
 
 export const scheduleService = {
   async list(
     params: ListSchedulesParams = {},
     config?: RequestConfig
-  ): Promise<CursorCollectionResponse<ScheduleResponse>> {
+  ): Promise<ScheduleListResponse> {
     const query = new URLSearchParams()
     if (params.limit) query.set('limit', String(params.limit))
     if (params.cursor) query.set('cursor', params.cursor)
     if (params.category) query.set('category', params.category)
+    if (params.month !== undefined) query.set('month', params.month)
     if (params.start) query.set('start', params.start)
     if (params.end) query.set('end', params.end)
     if (params.published_only !== undefined)
       query.set('published_only', String(params.published_only))
 
     const qs = query.toString()
-    const response = await apiClient.get<CursorCollectionResponse<ScheduleResponse>>(
-      `/schedules${qs ? `?${qs}` : ''}`,
-      config
-    )
-    return {
-      ...response,
-      items: response.items ?? [],
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    }
+    return apiClient.get<ScheduleListResponse>(`/schedules${qs ? `?${qs}` : ''}`, config)
   },
 
   async calendar(

@@ -1,5 +1,5 @@
 <template>
-  <div class="editorial-page editorial-community">
+  <div class="editorial-page editorial-community" data-community-results>
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
@@ -68,7 +68,9 @@
             ><time>{{ journalDateLabel(item.time, locale) }}</time>
           </div>
           <h3>
-            <button :data-discussion="item.id">{{ item.title }}</button>
+            <button :data-discussion="item.id" :data-community-row="item.id">
+              {{ item.title }}
+            </button>
           </h3>
           <p>{{ item.text }}</p>
           <small
@@ -93,11 +95,12 @@
         {{ t('community.newDiscussion') }} <JournalIcon name="plus" />
       </button>
     </div>
-    <div v-if="hasMore" class="load-more">
-      <button class="button button-outline" :disabled="loading" @click="$emit('more')">
-        {{ t('journal.community.more') }} <JournalIcon name="plus" />
-      </button>
-    </div>
+    <JournalCommunityPagination
+      :has-more="hasMore"
+      :loading="loading"
+      :error="error"
+      :load-more="loadMore"
+    />
   </div>
 </template>
 <script setup lang="ts">
@@ -106,6 +109,7 @@ import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
 import JournalIcon from '../JournalIcon.vue'
+import JournalCommunityPagination from '../JournalCommunityPagination.vue'
 import type { JournalDiscussion } from '../models'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
@@ -114,8 +118,9 @@ const props = defineProps<{
   loading: boolean
   error: string
   hasMore: boolean
+  loadMore: () => Promise<ReadonlySet<string> | undefined>
 }>()
-defineEmits<{ category: [value: string]; compose: []; more: [] }>()
+defineEmits<{ category: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈']
 const featured = computed(
   () => props.discussions.find((item) => item.pinned) || props.discussions[0]

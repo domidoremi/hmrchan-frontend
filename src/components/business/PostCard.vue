@@ -578,7 +578,7 @@ async function upgradeToOriginalImage(): Promise<void> {
   const streamUrl = await resolveOriginalImageStream(mediaSource.value)
   if (expectedThumbnail !== thumbnailSrc.value) return
   qualityUpgradePending.value = false
-  if (streamUrl) {
+  if (streamUrl && streamUrl !== expectedThumbnail) {
     isImageLoaded.value = false
     highQualitySrc.value = streamUrl
     return

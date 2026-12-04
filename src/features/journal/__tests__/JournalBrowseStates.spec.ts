@@ -50,6 +50,7 @@ function mountBrowse(
     state?: JournalResourceState
     posts?: JournalPost[]
     allPosts?: JournalPost[]
+    favorites?: boolean
     slots?: Record<string, () => VNode>
   } = {}
 ) {
@@ -58,7 +59,7 @@ function mountBrowse(
     posts: options.posts ?? ([] as JournalPost[]),
     allPosts: options.allPosts ?? options.posts ?? ([] as JournalPost[]),
     savedPosts: new Set<string>(),
-    favorites: false,
+    favorites: options.favorites ?? false,
     query: '',
     platform: 'all',
     sort: 'latest',
@@ -90,6 +91,35 @@ afterEach(() => {
   localStorage.removeItem('momichan-journal:archive-density')
   document.body.innerHTML = ''
   vi.clearAllMocks()
+})
+
+describe('editorial result motion', () => {
+  it('shows the first exploration result without a reveal while keeping later reveals', async () => {
+    const { wrapper, data } = mountBrowse(EditorialBrowse, { state: 'loading' })
+    data.posts = [post('first'), post('second')]
+    data.allPosts = data.posts
+    data.state = 'ready'
+    data.loading = false
+    await nextTick()
+
+    const first = wrapper.get('.editorial-gallery [data-post="first"]').element
+    expect(first.hasAttribute('data-reveal')).toBe(false)
+    expect(wrapper.get('[data-post="second"]').element.hasAttribute('data-reveal')).toBe(true)
+
+    data.posts = [...data.posts, post('next-page')]
+    await nextTick()
+    expect(wrapper.get('[data-post="first"]').element).toBe(first)
+    expect(wrapper.get('[data-post="next-page"]').element.hasAttribute('data-reveal')).toBe(true)
+  })
+
+  it('keeps the reveal for the first favorite', () => {
+    const { wrapper } = mountBrowse(EditorialBrowse, {
+      state: 'ready',
+      favorites: true,
+      posts: [post('favorite')],
+    })
+    expect(wrapper.get('[data-post="favorite"]').element.hasAttribute('data-reveal')).toBe(true)
+  })
 })
 
 describe.each([

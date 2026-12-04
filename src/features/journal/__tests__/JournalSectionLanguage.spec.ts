@@ -157,6 +157,7 @@ describe.each([
         loading: false,
         error: '',
         hasMore: true,
+        loadMore: async () => undefined,
       },
       global: { plugins: [i18n], stubs: { JournalIcon: true } },
     })

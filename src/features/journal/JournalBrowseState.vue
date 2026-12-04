@@ -26,7 +26,7 @@
         <span class="browse-state-kicker">{{ t(`journal.browse.${phase}Kicker`) }}</span>
         <h2 :id="titleId">{{ title }}</h2>
         <p :id="descriptionId">{{ description }}</p>
-        <div class="browse-state-actions">
+        <div v-if="!continuation || phase !== 'error'" class="browse-state-actions">
           <button
             v-if="!busy || pending"
             ref="action"
@@ -73,6 +73,7 @@ const props = defineProps<{
   hasFilters: boolean
   favorites: boolean
   hasAnyPosts: boolean
+  continuation?: boolean
   retry?: () => Promise<void>
 }>()
 const emit = defineEmits<{

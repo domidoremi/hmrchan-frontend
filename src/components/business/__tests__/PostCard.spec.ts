@@ -36,7 +36,10 @@ function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
-function mountPostCard(post: PostListItem, props: { preferOriginalImage?: boolean } = {}) {
+function mountPostCard(
+  post: PostListItem,
+  props: { preferOriginalImage?: boolean; onHeightChange?: () => void } = {}
+) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -148,6 +151,45 @@ describe('PostCard', () => {
       credentials: 'same-origin',
       signal: expect.any(AbortSignal),
     })
+  })
+
+  it('shows an undersized image when its thumbnail and original have the same URL', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('Unexpected request'))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('devicePixelRatio', 1)
+
+    const source = '/journal/himeri-garden.webp'
+    const onHeightChange = vi.fn()
+    const { host } = mountPostCard(
+      createPost({
+        platform: 'instagram',
+        thumbnail_url: source,
+        stream_url: source,
+        media_type: 'image',
+        media_count: 1,
+        author_avatar_url: null,
+      }),
+      { onHeightChange }
+    )
+    const image = host.querySelector<HTMLImageElement>('.post-image')!
+    expect(image.getAttribute('src')).toBe(source)
+    for (const [property, value] of Object.entries({
+      naturalWidth: 300,
+      naturalHeight: 400,
+      clientWidth: 420,
+      clientHeight: 525,
+    })) {
+      Object.defineProperty(image, property, { configurable: true, value })
+    }
+
+    image.dispatchEvent(new Event('load'))
+    await vi.waitFor(() => expect(image.classList.contains('is-loaded')).toBe(true))
+
+    expect(host.querySelector('.post-image')).toBe(image)
+    expect(image.getAttribute('src')).toBe(source)
+    expect(host.querySelector('.post-image-placeholder')).toBeNull()
+    expect(onHeightChange).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it.each([1, 2])(

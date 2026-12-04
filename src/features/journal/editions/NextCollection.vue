@@ -268,6 +268,7 @@
       :has-any-posts="allPosts.length > 0"
       :has-filters="hasFilters"
       :favorites="favorites"
+      :continuation="Boolean(loadMore && hasMore)"
       v-bind="retry ? { retry } : {}"
       @retry="$emit('retry')"
       @adjust="$emit('adjust')"
@@ -275,7 +276,16 @@
       @reset="$emit('reset')"
       @settled="focusResults"
     />
-    <div v-if="hasMore" class="load-more">
+    <JournalBrowsePagination
+      v-if="loadMore"
+      :has-more="hasMore"
+      :state="readState"
+      :posts="posts"
+      :label="t('common.loadMore')"
+      :load-more="loadMore"
+      :focus-post="focusPaginationPost"
+    />
+    <div v-else-if="hasMore" class="load-more">
       <button class="button" :disabled="loading" @click="$emit('more')">
         {{ t(loading ? 'common.loading' : 'common.loadMore') }}<JournalIcon name="plus" />
       </button>
@@ -305,6 +315,7 @@ import { readDisplayPreference } from '../displayPreferences'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
+import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import ArchivePreview from './ArchivePreview.vue'
 import ArchiveNavigationHint from './ArchiveNavigationHint.vue'
 import ArchiveSelectionDock from './ArchiveSelectionDock.vue'
@@ -327,6 +338,7 @@ const props = withDefaults(
     hasMore?: boolean
     state?: JournalResourceState | undefined
     retry?: (() => Promise<void>) | undefined
+    loadMore?: () => Promise<boolean>
   }>(),
   {
     layout: 'grid',
@@ -505,6 +517,14 @@ async function focusResults(trigger: HTMLButtonElement) {
       view.value === 'list' ? '[data-select-post][aria-pressed="true"]' : '[data-select-post]'
     )
     ?.focus({ preventScroll: true })
+}
+function focusPaginationPost(id: string) {
+  const buttons = collection.value?.querySelectorAll<HTMLButtonElement>('button[data-select-post]')
+  const target = Array.from(buttons ?? []).find((button) => button.dataset['selectPost'] === id)
+  if (!target) return false
+  choosePost(id)
+  target.focus()
+  return target.ownerDocument.activeElement === target
 }
 onMounted(() => document.addEventListener('journaldisplaychange', syncDensity))
 onBeforeUnmount(() => document.removeEventListener('journaldisplaychange', syncDensity))

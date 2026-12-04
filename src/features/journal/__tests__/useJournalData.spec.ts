@@ -51,7 +51,7 @@ afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
   it('never replaces backend data with a legacy static collection', async () => {
-    mocks.route.query.collection = 'letters'
+    mocks.route.query['collection'] = 'letters'
     const data = start('explore')
     await flushPromises()
     expect(mocks.posts).toHaveBeenCalledTimes(1)
@@ -65,7 +65,7 @@ describe('journal live data', () => {
       })
     )
     const data = start('explore')
-    mocks.route.query.q = 'new'
+    mocks.route.query['q'] = 'new'
     await nextTick()
     await flushPromises()
     expect(mocks.posts.mock.calls[0]![1].signal.aborted).toBe(true)
@@ -78,7 +78,7 @@ describe('journal live data', () => {
     const data = start('explore')
     await flushPromises()
     const cards = data.posts.value
-    mocks.route.query.view = 'wall'
+    mocks.route.query['view'] = 'wall'
     mocks.auth.user = { id: 'account' }
     mocks.auth.isAuthenticated = true
     await nextTick()
@@ -87,17 +87,113 @@ describe('journal live data', () => {
     expect(data.posts.value).toBe(cards)
   })
 
-  it('loads the full leap-year month in Taipei time', async () => {
-    mocks.route.query.month = '2028-02'
-    start('schedule')
+  it('discards an old-service probe and loads the complete bounded leap-year month', async () => {
+    mocks.route.query['month'] = '2028-02'
+    mocks.schedules
+      .mockResolvedValueOnce({ ...response('untargeted'), has_more: true, next_cursor: 'ignored' })
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'bounded' })
+      .mockResolvedValueOnce(response('last'))
+    const data = start('schedule')
     await flushPromises()
-    expect(mocks.schedules).toHaveBeenCalledWith(
-      expect.objectContaining({
-        start: '2028-02-01T00:00:00+08:00',
-        end: '2028-02-29T23:59:59+08:00',
-      }),
-      expect.anything()
-    )
+    const defaults = { limit: 100, published_only: true }
+    const range = {
+      start: '2028-02-01T00:00:00+08:00',
+      end: '2028-02-29T23:59:59.999999+08:00',
+    }
+    const config = mocks.schedules.mock.calls[0]![1]
+    expect(mocks.schedules.mock.calls).toEqual([
+      [{ ...defaults, month: '2028-02', cursor: null }, config],
+      [{ ...defaults, ...range, cursor: null }, config],
+      [{ ...defaults, ...range, cursor: 'bounded' }, config],
+    ])
+    expect(data.events.value.map((item) => item.id)).toEqual(['first', 'last'])
+  })
+
+  it.each(['home', 'schedule'])(
+    'loads projected pages without extra requests on %s',
+    async (view) => {
+      mocks.route.query['month'] = '2026-07'
+      mocks.schedules
+        .mockResolvedValueOnce(projectedPage('2026-07', 'tokyo', '2026-07-01', 'second'))
+        .mockResolvedValueOnce(projectedPage('2026-07', 'late', '2026-07-31'))
+      const data = start(view)
+      await flushPromises()
+
+      expect(mocks.schedules.mock.calls.map(([params]) => params)).toEqual([
+        { month: '2026-07', limit: 100, cursor: null, published_only: true },
+        { month: '2026-07', limit: 100, cursor: 'second', published_only: true },
+      ])
+      expect(data.events.value.map((event) => event.id)).toEqual(['tokyo', 'late'])
+      expect(data.resourceStates.value.events).toBe('ready')
+    }
+  )
+
+  it('accepts a projected empty month without a legacy request', async () => {
+    mocks.route.query['month'] = '2026-07'
+    mocks.schedules.mockResolvedValueOnce({ calendar_month: '2026-07', items: [], has_more: false })
+    const data = start('schedule')
+    await flushPromises()
+
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(data.events.value).toEqual([])
+    expect(data.resourceStates.value.events).toBe('ready')
+  })
+
+  it.each([
+    ['wrong month', projectedPage('2026-06', 'old', '2026-06-01')],
+    ['null marker', { ...response('old'), calendar_month: null }],
+    [
+      'missing marker with a projected row',
+      { ...response('old'), items: [{ display_day: '2026-07-01' }] },
+    ],
+    ['wrong month day', projectedPage('2026-07', 'old', '2026-06-30')],
+    ['impossible day', projectedPage('2026-07', 'old', '2026-07-32')],
+    ['missing day', { ...response('old'), calendar_month: '2026-07' }],
+    ['missing items', { calendar_month: '2026-07', has_more: false }],
+    ['missing cursor', { ...projectedPage('2026-07', 'old', '2026-07-01'), has_more: true }],
+  ])('fails without fallback for a projection with %s', async (_failure, invalidPage) => {
+    mocks.route.query['month'] = '2026-07'
+    mocks.schedules.mockResolvedValueOnce(invalidPage)
+    const data = start('schedule')
+    await flushPromises()
+
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(data.events.value).toEqual([])
+    expect(data.resourceStates.value.events).toBe('error')
+  })
+
+  it.each([
+    ['missing marker', response('old')],
+    ['repeated cursor', projectedPage('2026-07', 'old', '2026-07-02', 'second')],
+  ])('does not publish partial data when a later page has a %s', async (_failure, invalidPage) => {
+    mocks.route.query['month'] = '2026-07'
+    mocks.schedules
+      .mockResolvedValueOnce(projectedPage('2026-07', 'first', '2026-07-01', 'second'))
+      .mockResolvedValueOnce(invalidPage)
+    const data = start('schedule')
+    await flushPromises()
+
+    expect(mocks.schedules).toHaveBeenCalledTimes(2)
+    expect(data.events.value).toEqual([])
+    expect(data.resourceStates.value.events).toBe('error')
+  })
+
+  it('keeps the current month and avoids a legacy request after a stale probe returns', async () => {
+    const stale = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.route.query['month'] = '2026-06'
+    mocks.schedules
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(projectedPage('2026-07', 'current', '2026-07-01'))
+    const data = start('schedule')
+    mocks.route.query['month'] = '2026-07'
+    await nextTick()
+    await flushPromises()
+    expect(mocks.schedules.mock.calls[0]![1].signal.aborted).toBe(true)
+    stale.resolve(response('old'))
+    await flushPromises()
+
+    expect(mocks.schedules).toHaveBeenCalledTimes(2)
+    expect(data.events.value.map((item) => item.id)).toEqual(['current'])
   })
 
   it('keeps available home sections when one API fails', async () => {
@@ -156,6 +252,7 @@ describe('journal live data', () => {
       events: 'error',
       discussions: 'ready',
     })
+    expect(mocks.schedules).toHaveBeenCalledOnce()
     const retry = data.load()
     expect(data.resourceStates.value.events).toBe('loading')
     await retry
@@ -181,7 +278,7 @@ describe('journal live data', () => {
       })
     )
     const data = start('explore')
-    mocks.route.query.q = 'current'
+    mocks.route.query['q'] = 'current'
     await nextTick()
     resolveOld(response('old'))
     await flushPromises()
@@ -242,6 +339,85 @@ describe('journal live data', () => {
     expect(data.posts.value.map((post) => post.id)).toEqual(['first', 'second'])
   })
 
+  it.each([
+    { label: 'explore', page: 'explore', resource: 'posts', service: mocks.posts },
+    { label: 'search', page: 'explore', resource: 'posts', service: mocks.search },
+    { label: 'community', page: 'community', resource: 'discussions', service: mocks.discussions },
+  ] as const)(
+    'advances through overlapping $label pages and retries the last valid cursor after a cycle',
+    async ({ label, page, resource, service }) => {
+      if (label === 'search') mocks.route.query['q'] = 'current'
+      const cursor = 'cursor-2+/='
+      service
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }, { id: 'first' }],
+          has_more: true,
+          next_cursor: cursor,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }, { id: 'second' }, { id: 'second' }],
+          has_more: true,
+          next_cursor: 'cursor-3',
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }, { id: 'second' }],
+          has_more: true,
+          next_cursor: 'cursor-4',
+        })
+        .mockResolvedValueOnce({ ...response('invalid'), has_more: true, next_cursor: cursor })
+        .mockResolvedValueOnce(response('third'))
+
+      const data = start(page)
+      await flushPromises()
+      expect(data[resource].value.map(({ id }) => id)).toEqual(['first'])
+      await data.load(true)
+      const rows = data[resource].value
+      expect(rows.map(({ id }) => id)).toEqual(['first', 'second'])
+      await data.load(true)
+      expect(data[resource].value).toBe(rows)
+      expect(data.resourceStates.value[resource]).toBe('ready')
+      expect(data.hasMore.value).toBe(true)
+      await data.load(true)
+      expect(data[resource].value).toBe(rows)
+      expect(data.resourceStates.value[resource]).toBe('error')
+      expect(data.error.value).not.toBe('')
+      expect(data.hasMore.value).toBe(true)
+      const retry = data.load(true)
+      expect(data[resource].value).toBe(rows)
+      expect(data.resourceStates.value[resource]).toBe('loading')
+      await retry
+
+      expect(service.mock.calls.slice(1).map(([params]) => params.cursor)).toEqual([
+        cursor,
+        'cursor-3',
+        'cursor-4',
+        'cursor-4',
+      ])
+      expect(data[resource].value.map(({ id }) => id)).toEqual(['first', 'second', 'third'])
+      expect(data.resourceStates.value[resource]).toBe('ready')
+      expect(data.error.value).toBe('')
+      expect(data.hasMore.value).toBe(false)
+    }
+  )
+
+  it.each([null, ' '])('rejects an unusable next-page cursor (%j)', async (next_cursor) => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'cursor-2' })
+      .mockResolvedValueOnce({ ...response('invalid'), has_more: true, next_cursor })
+      .mockResolvedValueOnce(response('second'))
+
+    const data = start('explore')
+    await flushPromises()
+    await data.load(true)
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
+    expect(mocks.posts.mock.calls[2]![0].cursor).toBe('cursor-2')
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+  })
+
   it('aborts pending requests when the page leaves', () => {
     mocks.posts.mockReturnValueOnce(new Promise(() => {}))
     start('explore')
@@ -250,3 +426,12 @@ describe('journal live data', () => {
     expect(signal.aborted).toBe(true)
   })
 })
+
+function projectedPage(month: string, id: string, day: string, next: string | null = null) {
+  return {
+    calendar_month: month,
+    items: [{ id, display_day: day }],
+    has_more: next !== null,
+    next_cursor: next,
+  }
+}
