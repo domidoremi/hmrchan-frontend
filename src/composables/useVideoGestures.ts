@@ -164,6 +164,7 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function handleEnd() {
+    if (!touchState.value.isPointerDown) return
     const wasDragging = touchState.value.isDragging
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false

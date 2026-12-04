@@ -140,6 +140,7 @@
                 step="0.25"
                 :value="scale"
                 :aria-label="$t('common.zoomSlider')"
+                @keydown.left.right.stop
                 @input="onZoomInput"
               />
             </div>

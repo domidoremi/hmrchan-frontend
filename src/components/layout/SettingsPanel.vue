@@ -29,7 +29,7 @@
       </div>
 
       <div
-        v-if="visibleSettingsCategories.length > 1"
+        v-if="hasCategoryTabs"
         class="settings-category-switcher"
         role="tablist"
         :aria-label="$t('nav.settings')"
@@ -56,9 +56,11 @@
 
     <div
       class="settings-panel__body"
-      :id="`settings-category-panel-${activeSettingsCategory}`"
-      role="tabpanel"
-      :aria-labelledby="`settings-category-tab-${activeSettingsCategory}`"
+      :id="hasCategoryTabs ? `settings-category-panel-${activeSettingsCategory}` : undefined"
+      :role="hasCategoryTabs ? 'tabpanel' : undefined"
+      :aria-labelledby="
+        hasCategoryTabs ? `settings-category-tab-${activeSettingsCategory}` : undefined
+      "
     >
       <!-- Theme -->
       <div v-show="isSettingsCategoryVisible('appearance')" class="settings-group">
@@ -283,14 +285,26 @@
         </div>
 
         <div class="toggle-list">
-          <button type="button" class="toggle-btn" @click="toggleCookieConsent">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.cookieConsent === true"
+            :aria-labelledby="`${privacyId}-cookies-title`"
+            :aria-describedby="`${privacyId}-cookies-description`"
+            @click="toggleCookieConsent"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="ShieldCheck" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.cookieConsent') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.cookieConsentDesc') }}</span>
+                <span :id="`${privacyId}-cookies-title`" class="toggle-btn-title">{{
+                  $t('settings.cookieConsent')
+                }}</span>
+                <span :id="`${privacyId}-cookies-description`" class="toggle-btn-desc">{{
+                  $t('settings.cookieConsentDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.cookieConsent === true }">
@@ -298,14 +312,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleAnalyticsEnabled">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.analyticsEnabled"
+            :aria-labelledby="`${privacyId}-analytics-title`"
+            :aria-describedby="`${privacyId}-analytics-description`"
+            @click="toggleAnalyticsEnabled"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="BarChart3" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.analyticsEnabled') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.analyticsEnabledDesc') }}</span>
+                <span :id="`${privacyId}-analytics-title`" class="toggle-btn-title">{{
+                  $t('settings.analyticsEnabled')
+                }}</span>
+                <span :id="`${privacyId}-analytics-description`" class="toggle-btn-desc">{{
+                  $t('settings.analyticsEnabledDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.analyticsEnabled }">
@@ -313,14 +339,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="togglePerformanceCookies">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.performanceCookiesEnabled"
+            :aria-labelledby="`${privacyId}-performance-title`"
+            :aria-describedby="`${privacyId}-performance-description`"
+            @click="togglePerformanceCookies"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Gauge" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.performanceCookies') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.performanceCookiesDesc') }}</span>
+                <span :id="`${privacyId}-performance-title`" class="toggle-btn-title">{{
+                  $t('settings.performanceCookies')
+                }}</span>
+                <span :id="`${privacyId}-performance-description`" class="toggle-btn-desc">{{
+                  $t('settings.performanceCookiesDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.performanceCookiesEnabled }">
@@ -407,7 +445,7 @@ import {
   BarChart3,
   Gauge,
 } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -454,6 +492,7 @@ const { isSavingPreferences, resetPreferences, replacePreferences } = usePrefere
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)
 const { settings } = storeToRefs(settingsStore)
+const privacyId = useId()
 const visibleSettingsCategories = computed<{ id: SettingsCategory; label: string }[]>(() => {
   const allCategories = [
     { id: 'appearance' as SettingsCategory, label: t('settings.categoryAppearance') },
@@ -464,6 +503,9 @@ const visibleSettingsCategories = computed<{ id: SettingsCategory; label: string
   if (!props.allowedCategories.length) return allCategories
   return allCategories.filter((category) => props.allowedCategories.includes(category.id))
 })
+const hasCategoryTabs = computed(
+  () => props.showHeader && visibleSettingsCategories.value.length > 1
+)
 const activeSettingsCategory = ref<SettingsCategory>(
   props.allowedCategories[0] ?? ('appearance' as SettingsCategory)
 )

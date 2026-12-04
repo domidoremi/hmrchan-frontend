@@ -106,9 +106,16 @@
   pointer-events: auto;
 }
 
-.vp:hover .vp__controls {
+.vp:hover .vp__controls,
+.vp:focus-visible .vp__controls,
+.vp__controls:focus-within {
   opacity: 1;
   pointer-events: auto;
+}
+
+.vp:focus-visible .vp__gradient,
+.vp__controls:focus-within .vp__gradient {
+  opacity: 1;
 }
 
 .vp:has(.vp__progress.is-active) .vp__controls {
@@ -441,6 +448,54 @@
   z-index: 3;
   color: #fff;
   filter: drop-shadow(0 0.125rem 0.5rem rgba(0, 0, 0, 0.4));
+}
+
+.vp__recovery {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  color: #fff;
+  text-align: center;
+  pointer-events: none;
+}
+
+.vp__recovery.is-active {
+  background: rgb(0 0 0 / 85%);
+}
+
+.vp__recovery-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.vp__retry {
+  min-block-size: 2.75rem;
+  max-inline-size: 100%;
+  padding-inline: 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: #fff;
+  color: #151515;
+  font: inherit;
+  font-weight: var(--font-semibold, 600);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.vp__retry:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.vp__retry[aria-disabled='true'] {
+  cursor: progress;
 }
 
 /* --- Keyboard hint --- */

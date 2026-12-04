@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
+import { sanitizeHtml } from '../sanitizeHtml'
 import {
   escapeHtml,
-  sanitizeHtml,
   validateComment,
   sanitizeComment,
   isValidUrl,

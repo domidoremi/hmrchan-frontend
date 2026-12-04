@@ -1,6 +1,6 @@
 <script lang="ts">
 import { computed, defineComponent, h } from 'vue'
-import { sanitizeHtml } from '@/utils/security'
+import { sanitizeHtml } from '@/utils/sanitizeHtml'
 
 export default defineComponent({
   name: 'SafeHtml',

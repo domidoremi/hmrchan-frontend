@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import VideoPlayer from '../VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
@@ -9,6 +9,8 @@ const i18n = createI18n({
   locale: 'en',
   messages: {
     en: {
+      common: { loading: 'Loading...', retry: 'Retry' },
+      error: { mediaLoadFailed: 'Media failed to load' },
       video: {
         playbackSpeed: 'Playback Speed',
         quality: 'Quality',
@@ -44,9 +46,10 @@ interface VideoPlayerProps {
   loop?: boolean
 }
 
-const createWrapper = (props: VideoPlayerProps) => {
+const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
   return mount(VideoPlayer, {
     props,
+    attachTo,
     global: {
       plugins: [i18n],
       directives: {
@@ -54,6 +57,14 @@ const createWrapper = (props: VideoPlayerProps) => {
       },
     },
   })
+}
+
+function pendingPlayback() {
+  let reject!: (error: DOMException) => void
+  const promise = new Promise<void>((_, fail) => {
+    reject = fail
+  })
+  return { promise, reject }
 }
 
 describe('VideoPlayer', () => {
@@ -232,6 +243,269 @@ describe('VideoPlayer', () => {
     })
   })
 
+  describe('Playback recovery', () => {
+    const src = '/api/v1/media/fixture-video/stream'
+
+    it('resumes the same video at the last settled position after repeated failures', async () => {
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      const element = video.element
+      let seeking = false
+      Object.defineProperty(element, 'duration', { value: 120 })
+      Object.defineProperty(element, 'seeking', { get: () => seeking })
+      vi.mocked(element.load).mockImplementation(() => {
+        seeking = false
+        element.currentTime = 0
+      })
+
+      try {
+        await video.trigger('loadedmetadata')
+        await video.trigger('playing')
+        element.currentTime = 31
+        await video.trigger('timeupdate')
+        seeking = true
+        element.currentTime = 85
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+
+        const retry = wrapper.get('.vp__retry')
+        await retry.trigger('click')
+        expect(element.currentTime).toBe(0)
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+        await retry.trigger('click')
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(element.currentTime).toBe(0)
+        await video.trigger('loadedmetadata')
+        expect(element.currentTime).toBe(31)
+
+        await video.trigger('playing')
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(wrapper.get('[role="slider"]').attributes('aria-valuenow')).toBe('31')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not carry the saved position into a retry for another source', async () => {
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+      vi.mocked(video.element.load).mockImplementation(() => {
+        video.element.currentTime = 0
+      })
+
+      try {
+        await video.trigger('loadedmetadata')
+        video.element.currentTime = 31
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await wrapper.setProps({ src: `${src}?next=1` })
+
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(0)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each([20, Number.POSITIVE_INFINITY])(
+      'starts normally when the new duration (%s) cannot use the saved position',
+      async (newDuration) => {
+        const wrapper = createWrapper({ src })
+        const video = wrapper.get('video')
+        let duration = 120
+        Object.defineProperty(video.element, 'duration', { get: () => duration })
+        vi.mocked(video.element.load).mockImplementation(() => {
+          video.element.currentTime = 0
+        })
+
+        try {
+          await video.trigger('loadedmetadata')
+          video.element.currentTime = 31
+          await video.trigger('timeupdate')
+          await video.trigger('error')
+          await wrapper.get('.vp__retry').trigger('click')
+          duration = newDuration
+          await video.trigger('loadedmetadata')
+          expect(video.element.currentTime).toBe(0)
+          await video.trigger('playing')
+          expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it('replaces buffering with a localized retry, waits for an explicit attempt, and recovers', async () => {
+      const outside = document.createElement('button')
+      document.body.append(outside)
+      const wrapper = createWrapper({ src }, document.body)
+      const video = wrapper.get('video')
+      const load = vi.mocked(HTMLMediaElement.prototype.load)
+      const attempt = pendingPlayback()
+      mockPlay.mockReturnValueOnce(attempt.promise)
+
+      try {
+        await video.trigger('waiting')
+        expect(wrapper.find('.vp__loader').exists()).toBe(true)
+        outside.focus()
+        await video.trigger('error')
+        expect(document.activeElement).toBe(outside)
+        expect(wrapper.find('.vp__loader').exists()).toBe(false)
+        expect(wrapper.get('[role="alert"]').text()).toContain('Media failed to load')
+        expect(load).not.toHaveBeenCalled()
+        expect(mockPlay).not.toHaveBeenCalled()
+
+        const retryButtons = () =>
+          wrapper.findAll('button').filter((button) => button.text() === 'Retry')
+        expect(retryButtons()).toHaveLength(1)
+        const retry = retryButtons()[0]!
+        retry.element.focus()
+        const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+        retry.element.dispatchEvent(space)
+        expect(space.defaultPrevented).toBe(false)
+        expect(mockPlay).not.toHaveBeenCalled()
+
+        retry.element.click()
+        retry.element.click()
+        await flushPromises()
+        expect(retry.text()).toBe('Loading...')
+        expect(retry.attributes('aria-disabled')).toBe('true')
+        retry.element.click()
+        await flushPromises()
+        expect(load).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+        expect(video.attributes('src')).toBe(src)
+
+        attempt.reject(new DOMException('Cannot start playback', 'NotSupportedError'))
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toContain('Media failed to load')
+        expect(retryButtons()).toHaveLength(1)
+        await retryButtons()[0]!.trigger('click')
+        outside.focus()
+        await video.trigger('canplay')
+        await video.trigger('play')
+        await video.trigger('playing')
+        await flushPromises()
+        expect(load).toHaveBeenCalledTimes(2)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(wrapper.get('[role="alert"]').text()).toBe('')
+        expect(retryButtons()).toHaveLength(0)
+        expect(document.activeElement).toBe(outside)
+      } finally {
+        wrapper.unmount()
+        outside.remove()
+      }
+    })
+
+    it('returns keyboard focus to the player after recovery when retry held focus', async () => {
+      const wrapper = createWrapper({ src }, document.body)
+
+      try {
+        const video = wrapper.get('video')
+        wrapper.get<HTMLButtonElement>('.vp__center-play').element.focus()
+        await video.trigger('error')
+        await flushPromises()
+        const retry = wrapper.findAll('button').find((button) => button.text() === 'Retry')!
+        expect(document.activeElement).toBe(retry.element)
+
+        await retry.trigger('click')
+        expect(document.activeElement).toBe(retry.element)
+        await video.trigger('playing')
+        await flushPromises()
+        expect(document.activeElement).toBe(wrapper.get('.vp').element)
+        expect(wrapper.get('[role="alert"]').text()).toBe('')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not toggle playback after a pointer retry following a surface tap', async () => {
+      vi.useFakeTimers({ now: 1_000 })
+      const wrapper = createWrapper({ src }, document.body)
+      const video = wrapper.get('video')
+      const tap = (target: Element) => {
+        target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }))
+        target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+      }
+
+      try {
+        tap(video.element)
+        await vi.advanceTimersByTimeAsync(350)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+        await video.trigger('error')
+
+        const retry = wrapper.get<HTMLButtonElement>('.vp__retry')
+        tap(retry.element)
+        retry.element.click()
+        await video.trigger('play')
+        await video.trigger('playing')
+        expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(mockPause).not.toHaveBeenCalled()
+
+        await vi.advanceTimersByTimeAsync(350)
+        expect(mockPause).not.toHaveBeenCalled()
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows a retry when the user requests playback and play rejects', async () => {
+      const wrapper = createWrapper({ src })
+      mockPlay.mockRejectedValueOnce(new DOMException('Cannot start playback', 'NotSupportedError'))
+
+      try {
+        await wrapper.get('.vp__center-play').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toContain('Media failed to load')
+        expect(
+          wrapper.findAll('button').filter((button) => button.text() === 'Retry')
+        ).toHaveLength(1)
+        expect(HTMLMediaElement.prototype.load).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['source changed', 'play interrupted'] as const)(
+      'ignores a stale play rejection when %s',
+      async (scenario) => {
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        const wrapper = createWrapper({ src }, document.body)
+        const attempt = pendingPlayback()
+        mockPlay.mockReturnValueOnce(attempt.promise)
+
+        try {
+          await wrapper.get('.vp__center-play').trigger('click')
+          expect(mockPlay).toHaveBeenCalledTimes(1)
+          outside.focus()
+          if (scenario === 'source changed') await wrapper.setProps({ src: `${src}?next=1` })
+          attempt.reject(
+            new DOMException(
+              'Playback did not finish',
+              scenario === 'source changed' ? 'NotSupportedError' : 'AbortError'
+            )
+          )
+          await flushPromises()
+          expect(wrapper.get('[role="alert"]').text()).toBe('')
+          expect(document.activeElement).toBe(outside)
+        } finally {
+          wrapper.unmount()
+          outside.remove()
+        }
+      }
+    )
+  })
+
   describe('User Interactions', () => {
     it('toggles play/pause via gesture system (single tap)', async () => {
       vi.useFakeTimers()
@@ -289,6 +563,40 @@ describe('VideoPlayer', () => {
       await progressBar.trigger('click', { clientX: 50 })
       await wrapper.vm.$nextTick()
       expect(videoElement.currentTime).toBe(50)
+    })
+
+    it.each(['touchend', 'touchcancel'])('stops seeking after %s', async (endEvent) => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      const progress = wrapper.get('.vp__progress')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      vi.spyOn(progress.element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 100, 12)
+      )
+
+      function touch(target: EventTarget, type: string, clientX?: number) {
+        const touches = clientX === undefined ? [] : [{ clientX }]
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'touches', { value: touches })
+        return target.dispatchEvent(event)
+      }
+
+      try {
+        await video.trigger('loadedmetadata')
+        touch(progress.element, 'touchstart', 20)
+        touch(document.body, 'touchmove', 40)
+        expect(video.element.currentTime).toBe(40)
+
+        touch(progress.element, endEvent)
+        expect(touch(document.body, 'touchmove', 80)).toBe(true)
+        expect(video.element.currentTime).toBe(40)
+
+        touch(progress.element, 'touchstart', 60)
+        touch(document.body, 'touchmove', 70)
+        expect(video.element.currentTime).toBe(70)
+      } finally {
+        wrapper.unmount()
+      }
     })
   })
 })

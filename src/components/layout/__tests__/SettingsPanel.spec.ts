@@ -273,18 +273,51 @@ describe('SettingsPanel', () => {
 
     expect(wrapper.classes()).toContain('settings-panel--external-scroll')
     expect(wrapper.findAll('.settings-category-switcher__item')).toHaveLength(2)
-    expect(wrapper.get('.settings-panel__body').attributes('id')).toBe(
+    expect(wrapper.get('[role="tabpanel"]').attributes('id')).toBe(
       'settings-category-panel-appearance'
     )
 
     await findButtonByText(wrapper, 'settings.categorySystem').trigger('click')
 
-    expect(wrapper.get('.settings-panel__body').attributes('id')).toBe(
-      'settings-category-panel-system'
-    )
+    expect(wrapper.get('[role="tabpanel"]').attributes('id')).toBe('settings-category-panel-system')
     expect(findButtonByText(wrapper, 'settings.categorySystem').classes()).toContain(
       'settings-category-switcher__item--active'
     )
+  })
+
+  it('exposes embedded privacy settings as named switches without an orphan tab panel', async () => {
+    const wrapper = createWrapper({
+      embedded: true,
+      showHeader: false,
+      allowedCategories: ['privacy'],
+    })
+    const panel = wrapper.get('.settings-panel__body')
+    const keys = ['cookieConsent', 'analyticsEnabled', 'performanceCookies']
+    expect(wrapper.find('[role="tablist"], [role="tabpanel"]').exists()).toBe(false)
+    expect(panel.attributes('aria-labelledby')).toBeUndefined()
+
+    const switches = panel.findAll('[role="switch"]')
+    expect(switches).toHaveLength(keys.length)
+    for (const [index, control] of switches.entries()) {
+      const key = keys[index]
+      const labelId = control.attributes('aria-labelledby')
+      const descriptionId = control.attributes('aria-describedby')
+      expect(control.get(`[id="${labelId}"]`).text()).toBe(`settings.${key}`)
+      expect(control.get(`[id="${descriptionId}"]`).text()).toBe(`settings.${key}Desc`)
+      expect(control.attributes('aria-checked')).toBe('false')
+    }
+
+    Object.assign(settingsStoreState.settings, {
+      cookieConsent: true,
+      analyticsEnabled: true,
+      performanceCookiesEnabled: true,
+    })
+    await flushPromises()
+    expect(switches.map((control) => control.attributes('aria-checked'))).toEqual([
+      'true',
+      'true',
+      'true',
+    ])
   })
 
   it('emits close and wires user actions to stores and sync helpers', async () => {
