@@ -1,4 +1,5 @@
 import {
+  API_CACHE_CONFIG,
   CACHE_NAMES,
   ESSENTIAL_STATIC_ASSETS,
   MEDIA_CACHE_CONFIG,
@@ -29,16 +30,44 @@ import type { FetchEventLike } from './types'
 
 const mediaAccessWriteBuffer = new Map<string, number>()
 const untrustedContentCaches = new Set<string>()
+let apiCacheMutationQueue: Promise<void> = Promise.resolve()
 
 function distrustContentCache(name: string): void {
   if (name === CACHE_NAMES.posts || name === CACHE_NAMES.api) {
-    // Invalidation failures must not expose old content again during this worker's lifetime.
+    // Invalidation or maintenance failures disable content reuse for this worker's lifetime.
     untrustedContentCaches.add(name)
   }
 }
 
 function isRuntimeCacheTrusted(name: string): boolean {
   return !untrustedContentCaches.has(name)
+}
+
+function enqueueApiCacheMutation(mutate: () => Promise<void>): Promise<void> {
+  const mutation = apiCacheMutationQueue.then(mutate)
+  // A failed mutation must not block later invalidation or recoverable writes.
+  apiCacheMutationQueue = mutation.catch(() => undefined)
+  return mutation
+}
+
+function enqueueApiCacheWrite(cache: Cache, request: Request, response: Response): Promise<void> {
+  return enqueueApiCacheMutation(async () => {
+    if (!isRuntimeCacheTrusted(CACHE_NAMES.api)) return
+
+    // Keep the complete write and FIFO trim together while network requests run concurrently.
+    await cache.put(request, withCacheTimestamp(response))
+
+    try {
+      const keys = await cache.keys()
+      const excess = Math.max(0, keys.length - API_CACHE_CONFIG.maxItems)
+      for (const key of keys.slice(0, excess)) {
+        await cache.delete(key)
+      }
+    } catch (error) {
+      distrustContentCache(CACHE_NAMES.api)
+      throw error
+    }
+  })
 }
 
 async function openRuntimeCache(name: string): Promise<Cache | null> {
@@ -379,9 +408,9 @@ export async function networkFirstApi(request: Request): Promise<Response> {
 
     try {
       if (cache && isRuntimeCacheTrusted(CACHE_NAMES.api) && isCacheableResponse(response)) {
-        await cache.put(request, withCacheTimestamp(response.clone()))
+        await enqueueApiCacheWrite(cache, request, response.clone())
       } else if (invalidatesCachedResponse(response)) {
-        await deleteRuntimeCache(cache, request, CACHE_NAMES.api)
+        await enqueueApiCacheMutation(() => deleteRuntimeCache(cache, request, CACHE_NAMES.api))
       }
     } catch (error) {
       swWarn('[SW] API cache update failed:', request.url, error)
@@ -389,12 +418,20 @@ export async function networkFirstApi(request: Request): Promise<Response> {
 
     return response
   } catch {
-    const cached = await matchRuntimeCache(cache, request, CACHE_NAMES.api)
+    let pending: Promise<void>
+    let cached: Response | undefined
+    // Reads wait for preceding mutations without blocking a later invalidation.
+    do {
+      pending = apiCacheMutationQueue
+      await pending
+      cached = await matchRuntimeCache(cache, request, CACHE_NAMES.api)
+    } while (pending !== apiCacheMutationQueue)
+
     if (
       cached &&
       isRuntimeCacheTrusted(CACHE_NAMES.api) &&
       isCacheableResponse(cached) &&
-      cacheAge(cached) < POST_CACHE_CONFIG.maxAge
+      cacheAge(cached) < API_CACHE_CONFIG.maxAge
     ) {
       const headers = new Headers(cached.headers)
       headers.set('X-From-Cache', 'true')
@@ -405,7 +442,9 @@ export async function networkFirstApi(request: Request): Promise<Response> {
       })
     }
 
-    if (cached) await deleteRuntimeCache(cache, request, CACHE_NAMES.api)
+    if (cached) {
+      await enqueueApiCacheMutation(() => deleteRuntimeCache(cache, request, CACHE_NAMES.api))
+    }
 
     return new Response(JSON.stringify({ error: 'Offline' }), {
       status: 503,

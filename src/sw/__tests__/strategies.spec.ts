@@ -47,6 +47,56 @@ function cachedContent(): Response {
   })
 }
 
+function apiPageRequest(page: number, headers?: HeadersInit): Request {
+  return new Request(
+    `https://momichan.com/api/v1/posts?page=${page}&limit=20`,
+    headers ? { headers } : undefined
+  )
+}
+
+function createMemoryCache() {
+  const entries = new Map<Request, Response>()
+  const toRequest = (input: RequestInfo): Request =>
+    typeof input === 'string' ? new Request(input) : input
+  const matchingKeys = (input: RequestInfo): Request[] => {
+    const request = toRequest(input)
+    return [...entries].flatMap(([key, response]) => {
+      const vary = response.headers.get('Vary')?.split(',') ?? []
+      const matches =
+        key.url === request.url &&
+        key.method === request.method &&
+        vary.every(
+          (header) => key.headers.get(header.trim()) === request.headers.get(header.trim())
+        )
+      return matches ? [key] : []
+    })
+  }
+  const cache = {
+    delete: vi.fn(async (input: RequestInfo) => {
+      const keys = matchingKeys(input)
+      for (const key of keys) entries.delete(key)
+      return keys.length > 0
+    }),
+    keys: vi.fn(async () => [...entries.keys()].map((request) => request.clone())),
+    match: vi.fn(async (input: RequestInfo) => {
+      const key = matchingKeys(input)[0]
+      return key ? entries.get(key)?.clone() : undefined
+    }),
+    put: vi.fn(async (input: RequestInfo, response: Response) => {
+      for (const key of matchingKeys(input)) entries.delete(key)
+      entries.set(toRequest(input).clone(), response.clone())
+    }),
+  }
+
+  return {
+    cache,
+    entries,
+    seed(request: Request, response = cachedContent()) {
+      entries.set(request.clone(), response.clone())
+    },
+  }
+}
+
 async function runRuntimeStrategy(name: RuntimeStrategyName): Promise<Response> {
   const strategies = await loadStrategies()
   if (name === 'static') {
@@ -188,6 +238,579 @@ describe('service worker cache strategies', () => {
 
     expect((await runRuntimeStrategy('api')).status).toBe(503)
     expect(cache.delete).toHaveBeenCalledOnce()
+  })
+
+  describe('API cache capacity', () => {
+    it.each(['serial', 'concurrent'] as const)(
+      'retains the newest 100 query variants after 150 %s requests',
+      async (mode) => {
+        const memory = createMemoryCache()
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        const requests = Array.from({ length: 150 }, (_, index) => apiPageRequest(index + 1))
+        const sources = new Map(requests.map((request) => [request.url, new Response(request.url)]))
+        const fetchResource = vi.fn(async (request: Request) => sources.get(request.url)!)
+        vi.stubGlobal('fetch', fetchResource)
+        const { networkFirstApi } = await loadStrategies()
+
+        const responses: Response[] = []
+        if (mode === 'serial') {
+          for (const request of requests) {
+            responses.push(await networkFirstApi(request))
+          }
+        } else {
+          responses.push(
+            ...(await Promise.all(requests.map((request) => networkFirstApi(request))))
+          )
+        }
+        responses.forEach((response, index) => {
+          expect(response).toBe(sources.get(requests[index]!.url))
+        })
+
+        expect([...memory.entries.keys()].map((request) => request.url)).toEqual(
+          requests.slice(50).map((request) => request.url)
+        )
+        fetchResource.mockRejectedValue(new Error('offline'))
+        expect((await networkFirstApi(requests[0]!)).status).toBe(503)
+        const retained = await networkFirstApi(requests[50]!)
+        expect(await retained.text()).toBe(requests[50]!.url)
+        expect(retained.headers.get('X-From-Cache')).toBe('true')
+      }
+    )
+
+    it('fetches concurrently while serializing the complete put, keys and trim sequence', async () => {
+      const memory = createMemoryCache()
+      for (let page = 1; page <= 100; page += 1) memory.seed(apiPageRequest(page))
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const keysStarted = Promise.withResolvers<void>()
+      const releaseKeys = Promise.withResolvers<void>()
+      const deleteStarted = Promise.withResolvers<void>()
+      const releaseDelete = Promise.withResolvers<void>()
+      const secondCloned = Promise.withResolvers<void>()
+      const readKeys = memory.cache.keys.getMockImplementation()!
+      const deleteEntry = memory.cache.delete.getMockImplementation()!
+      memory.cache.keys.mockImplementationOnce(async () => {
+        keysStarted.resolve()
+        await releaseKeys.promise
+        return readKeys()
+      })
+      memory.cache.delete.mockImplementationOnce(async (request) => {
+        deleteStarted.resolve()
+        await releaseDelete.promise
+        return deleteEntry(request)
+      })
+      const firstSource = new Response('first-network')
+      const secondSource = new Response('second-network')
+      const cloneSecond = secondSource.clone.bind(secondSource)
+      vi.spyOn(secondSource, 'clone').mockImplementation(() => {
+        secondCloned.resolve()
+        return cloneSecond()
+      })
+      const fetchResource = vi
+        .fn()
+        .mockResolvedValueOnce(firstSource)
+        .mockResolvedValueOnce(secondSource)
+      vi.stubGlobal('fetch', fetchResource)
+      const { networkFirstApi } = await loadStrategies()
+
+      const first = networkFirstApi(apiPageRequest(101))
+      await keysStarted.promise
+      const second = networkFirstApi(apiPageRequest(102))
+      await secondCloned.promise
+      expect(fetchResource).toHaveBeenCalledTimes(2)
+      expect(memory.cache.put).toHaveBeenCalledOnce()
+      releaseKeys.resolve()
+      await deleteStarted.promise
+      expect(memory.cache.put).toHaveBeenCalledOnce()
+      releaseDelete.resolve()
+
+      const responses = await Promise.all([first, second])
+      expect(responses[0]).toBe(firstSource)
+      expect(responses[1]).toBe(secondSource)
+      expect(memory.cache.put).toHaveBeenCalledTimes(2)
+      expect(memory.entries.size).toBe(100)
+    })
+
+    it.each(['keys', 'delete'] as const)(
+      'isolates API reads and queued writes after %s rejects without disabling other namespaces',
+      async (operation) => {
+        const memory = createMemoryCache()
+        for (let page = 1; page <= 100; page += 1) memory.seed(apiPageRequest(page))
+        const other = createMemoryCache()
+        other.seed(contentRequest('post'))
+        other.seed(new Request('https://momichan.com/assets/app.js'))
+        other.seed(new Request('https://momichan.com/image.webp'))
+        vi.mocked(caches.open).mockImplementation(async (name) => {
+          return (name.startsWith('hmrchan-api-') ? memory.cache : other.cache) as unknown as Cache
+        })
+        const maintenanceStarted = Promise.withResolvers<void>()
+        const maintenance = Promise.withResolvers<void>()
+        const secondCloned = Promise.withResolvers<void>()
+        if (operation === 'keys') {
+          memory.cache.keys.mockImplementationOnce(async () => {
+            maintenanceStarted.resolve()
+            await maintenance.promise
+            return []
+          })
+        } else {
+          memory.cache.delete.mockImplementationOnce(async () => {
+            maintenanceStarted.resolve()
+            await maintenance.promise
+            return true
+          })
+        }
+        const sources = ['first', 'second', 'later'].map(
+          (name) =>
+            new Response(`${name}-network`, {
+              status: 201,
+              statusText: 'Created',
+              headers: { 'X-Network-Response': name },
+            })
+        )
+        const secondSource = sources[1]!
+        const cloneSecond = secondSource.clone.bind(secondSource)
+        vi.spyOn(secondSource, 'clone').mockImplementation(() => {
+          secondCloned.resolve()
+          return cloneSecond()
+        })
+        const fetchResource = vi
+          .fn()
+          .mockResolvedValueOnce(sources[0])
+          .mockResolvedValueOnce(sources[1])
+          .mockRejectedValue(new Error('offline'))
+        vi.stubGlobal('fetch', fetchResource)
+        const strategies = await loadStrategies()
+
+        const first = strategies.networkFirstApi(apiPageRequest(101))
+        await maintenanceStarted.promise
+        const second = strategies.networkFirstApi(apiPageRequest(102))
+        await secondCloned.promise
+        maintenance.reject(new Error('cache maintenance failed'))
+        const responses = await Promise.all([first, second])
+        for (const [index, response] of responses.entries()) {
+          expect(response).toBe(sources[index])
+          expect(response.status).toBe(201)
+          expect(response.statusText).toBe('Created')
+          expect(response.headers.get('X-Network-Response')).toBe(index === 0 ? 'first' : 'second')
+          expect(await response.text()).toBe(index === 0 ? 'first-network' : 'second-network')
+        }
+        expect(memory.cache.put).toHaveBeenCalledOnce()
+        fetchResource.mockResolvedValueOnce(sources[2])
+        expect(await strategies.networkFirstApi(apiPageRequest(103))).toBe(sources[2])
+        expect(memory.cache.put).toHaveBeenCalledOnce()
+        expect((await strategies.networkFirstApi(apiPageRequest(1))).status).toBe(503)
+        expect(memory.cache.match).not.toHaveBeenCalled()
+
+        expect(
+          await (await strategies.staleWhileRevalidatePost(contentRequest('post'))).text()
+        ).toBe('previously-public-content')
+        expect(
+          await (
+            await strategies.cacheFirst(new Request('https://momichan.com/assets/app.js'), 'static')
+          ).text()
+        ).toBe('previously-public-content')
+        expect(
+          await (
+            await strategies.cacheFirstMedia(new Request('https://momichan.com/image.webp'))
+          ).text()
+        ).toBe('previously-public-content')
+      }
+    )
+
+    it('recovers the write queue and keeps offline reuse after a put rejection', async () => {
+      const memory = createMemoryCache()
+      for (let page = 1; page <= 100; page += 1) memory.seed(apiPageRequest(page))
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const putStarted = Promise.withResolvers<void>()
+      const put = Promise.withResolvers<void>()
+      const secondCloned = Promise.withResolvers<void>()
+      memory.cache.put.mockImplementationOnce(async () => {
+        putStarted.resolve()
+        await put.promise
+      })
+      const firstSource = new Response('first-network')
+      const secondSource = new Response('second-network')
+      const cloneSecond = secondSource.clone.bind(secondSource)
+      vi.spyOn(secondSource, 'clone').mockImplementation(() => {
+        secondCloned.resolve()
+        return cloneSecond()
+      })
+      const fetchResource = vi
+        .fn()
+        .mockResolvedValueOnce(firstSource)
+        .mockResolvedValueOnce(secondSource)
+        .mockRejectedValue(new Error('offline'))
+      vi.stubGlobal('fetch', fetchResource)
+      const { networkFirstApi } = await loadStrategies()
+
+      const first = networkFirstApi(apiPageRequest(101))
+      await putStarted.promise
+      const second = networkFirstApi(apiPageRequest(102))
+      await secondCloned.promise
+      put.reject(new DOMException('quota exhausted', 'QuotaExceededError'))
+      const responses = await Promise.all([first, second])
+      expect(responses[0]).toBe(firstSource)
+      expect(responses[1]).toBe(secondSource)
+      expect(memory.cache.put).toHaveBeenCalledTimes(2)
+      expect(memory.entries.size).toBe(100)
+      expect(await (await networkFirstApi(apiPageRequest(102))).text()).toBe('second-network')
+    })
+
+    it.each(
+      (['put', 'keys'] as const).flatMap((operation) =>
+        (['403', 'private', 'no-store'] as const).map((restriction) => ({ operation, restriction }))
+      )
+    )(
+      'keeps a $restriction invalidation after earlier writes blocked in $operation',
+      async ({ operation, restriction }) => {
+        const memory = createMemoryCache()
+        const request = apiPageRequest(2)
+        memory.seed(request)
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        const blocked = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const publicCloned = Promise.withResolvers<void>()
+        const restrictedClassified = Promise.withResolvers<void>()
+        if (operation === 'put') {
+          const putEntry = memory.cache.put.getMockImplementation()!
+          memory.cache.put.mockImplementationOnce(async (key, response) => {
+            blocked.resolve()
+            await release.promise
+            await putEntry(key, response)
+          })
+        } else {
+          const readKeys = memory.cache.keys.getMockImplementation()!
+          memory.cache.keys.mockImplementationOnce(async () => {
+            blocked.resolve()
+            await release.promise
+            return readKeys()
+          })
+        }
+        const blockerSource = new Response('blocker-network')
+        const publicSource = new Response('previously-public-network')
+        const clonePublic = publicSource.clone.bind(publicSource)
+        vi.spyOn(publicSource, 'clone').mockImplementation(() => {
+          publicCloned.resolve()
+          return clonePublic()
+        })
+        const restrictedSource = new Response('restricted-network-content', {
+          status: restriction === '403' ? 403 : 200,
+          headers: {
+            'Cache-Control': restriction === '403' ? 'public, max-age=0' : restriction,
+            'X-Network-Response': 'preserved',
+          },
+        })
+        const getHeader = restrictedSource.headers.get.bind(restrictedSource.headers)
+        vi.spyOn(restrictedSource.headers, 'get').mockImplementation((name) => {
+          if (name.toLowerCase() === 'cache-control') restrictedClassified.resolve()
+          return getHeader(name)
+        })
+        const fetchResource = vi
+          .fn()
+          .mockResolvedValueOnce(blockerSource)
+          .mockResolvedValueOnce(publicSource)
+          .mockResolvedValueOnce(restrictedSource)
+          .mockRejectedValue(new Error('offline'))
+        vi.stubGlobal('fetch', fetchResource)
+        const { networkFirstApi } = await loadStrategies()
+
+        const blocker = networkFirstApi(apiPageRequest(1))
+        await blocked.promise
+        const publicWrite = networkFirstApi(request)
+        await publicCloned.promise
+        const invalidation = networkFirstApi(request)
+        await restrictedClassified.promise
+        release.resolve()
+        const responses = await Promise.all([blocker, publicWrite, invalidation])
+
+        expect(responses).toEqual([blockerSource, publicSource, restrictedSource])
+        expect(responses[2]).toBe(restrictedSource)
+        expect(restrictedSource.headers.get('X-Network-Response')).toBe('preserved')
+        expect(await restrictedSource.text()).toBe('restricted-network-content')
+        expect([...memory.entries.keys()].some((key) => key.url === request.url)).toBe(false)
+        expect((await networkFirstApi(request)).status).toBe(503)
+      }
+    )
+
+    it('waits for a queued invalidation before reusing an API entry offline', async () => {
+      const memory = createMemoryCache()
+      const request = apiPageRequest(2)
+      memory.seed(request)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const blocked = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const classified = Promise.withResolvers<void>()
+      const offlineStarted = Promise.withResolvers<void>()
+      const offlineFetch = Promise.withResolvers<Response>()
+      const readKeys = memory.cache.keys.getMockImplementation()!
+      memory.cache.keys.mockImplementationOnce(async () => {
+        blocked.resolve()
+        await release.promise
+        return readKeys()
+      })
+      const restrictedSource = new Response('restricted-network-content', { status: 403 })
+      const getHeader = restrictedSource.headers.get.bind(restrictedSource.headers)
+      vi.spyOn(restrictedSource.headers, 'get').mockImplementation((name) => {
+        if (name.toLowerCase() === 'cache-control') classified.resolve()
+        return getHeader(name)
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('blocker-network'))
+          .mockResolvedValueOnce(restrictedSource)
+          .mockImplementationOnce(() => {
+            offlineStarted.resolve()
+            return offlineFetch.promise
+          })
+      )
+      const { networkFirstApi } = await loadStrategies()
+
+      const blocker = networkFirstApi(apiPageRequest(1))
+      await blocked.promise
+      const invalidation = networkFirstApi(request)
+      await classified.promise
+      const offline = networkFirstApi(request)
+      await offlineStarted.promise
+      offlineFetch.reject(new Error('offline'))
+      await Promise.resolve()
+      const matchesBeforeRelease = memory.cache.match.mock.calls.length
+      release.resolve()
+      const [, restricted, unavailable] = await Promise.all([blocker, invalidation, offline])
+
+      expect(matchesBeforeRelease).toBe(0)
+      expect(restricted).toBe(restrictedSource)
+      expect(unavailable.status).toBe(503)
+      expect([...memory.entries.keys()].some((key) => key.url === request.url)).toBe(false)
+    })
+
+    it('reads a preceding queued refresh before deciding whether an API entry expired', async () => {
+      const memory = createMemoryCache()
+      const request = apiPageRequest(2)
+      memory.seed(
+        request,
+        new Response('expired-public-content', {
+          headers: { 'X-Cached-At': new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString() },
+        })
+      )
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const blocked = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const freshCloned = Promise.withResolvers<void>()
+      const offlineStarted = Promise.withResolvers<void>()
+      const offlineFetch = Promise.withResolvers<Response>()
+      const readKeys = memory.cache.keys.getMockImplementation()!
+      memory.cache.keys.mockImplementationOnce(async () => {
+        blocked.resolve()
+        await release.promise
+        return readKeys()
+      })
+      const freshSource = new Response('fresh-network-content')
+      const cloneFresh = freshSource.clone.bind(freshSource)
+      vi.spyOn(freshSource, 'clone').mockImplementation(() => {
+        freshCloned.resolve()
+        return cloneFresh()
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('blocker-network'))
+          .mockResolvedValueOnce(freshSource)
+          .mockImplementationOnce(() => {
+            offlineStarted.resolve()
+            return offlineFetch.promise
+          })
+      )
+      const { networkFirstApi } = await loadStrategies()
+
+      const blocker = networkFirstApi(apiPageRequest(1))
+      await blocked.promise
+      const refresh = networkFirstApi(request)
+      await freshCloned.promise
+      const offline = networkFirstApi(request)
+      await offlineStarted.promise
+      offlineFetch.reject(new Error('offline'))
+      await Promise.resolve()
+      const matchesBeforeRelease = memory.cache.match.mock.calls.length
+      release.resolve()
+      const [, network, cached] = await Promise.all([blocker, refresh, offline])
+
+      expect(matchesBeforeRelease).toBe(0)
+      expect(network).toBe(freshSource)
+      expect(cached.headers.get('X-From-Cache')).toBe('true')
+      expect(await cached.text()).toBe('fresh-network-content')
+      expect(memory.cache.delete).not.toHaveBeenCalled()
+      expect([...memory.entries.keys()].some((key) => key.url === request.url)).toBe(true)
+    })
+
+    it.each([
+      {
+        name: 'invalidation',
+        status: 403,
+        expectedStatus: 503,
+        expectedBody: '{"error":"Offline"}',
+        fromCache: null,
+      },
+      {
+        name: 'refresh',
+        status: 200,
+        expectedStatus: 200,
+        expectedBody: 'new-network-content',
+        fromCache: 'true',
+      },
+    ])(
+      'rechecks an in-flight API lookup after a successful $name',
+      async ({ status, expectedStatus, expectedBody, fromCache }) => {
+        const memory = createMemoryCache()
+        const request = apiPageRequest(1)
+        memory.seed(request)
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        const lookupStarted = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const readEntry = memory.cache.match.getMockImplementation()!
+        memory.cache.match.mockImplementationOnce(async (key) => {
+          const snapshot = await readEntry(key)
+          lookupStarted.resolve()
+          await release.promise
+          return snapshot
+        })
+        const source = new Response('new-network-content', { status })
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(source)
+        )
+        const { networkFirstApi } = await loadStrategies()
+
+        const pending = networkFirstApi(request)
+        await lookupStarted.promise
+        const network = await networkFirstApi(request)
+        release.resolve()
+        const response = await pending
+
+        expect(network).toBe(source)
+        expect(response.status).toBe(expectedStatus)
+        expect(response.headers.get('X-From-Cache')).toBe(fromCache)
+        expect(await response.text()).toBe(expectedBody)
+        expect(memory.cache.match).toHaveBeenCalledTimes(2)
+      }
+    )
+
+    it('trims an oversized existing cache, tolerates absent evictions and rewrites one key', async () => {
+      const memory = createMemoryCache()
+      for (let page = 1; page <= 125; page += 1) memory.seed(apiPageRequest(page))
+      const deleteEntry = memory.cache.delete.getMockImplementation()!
+      memory.cache.delete.mockImplementationOnce(async (request) => {
+        await deleteEntry(request)
+        return false
+      })
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('network-content'))
+      )
+      const { networkFirstApi } = await loadStrategies()
+
+      await networkFirstApi(apiPageRequest(126))
+      expect(memory.entries.size).toBe(100)
+      expect(memory.cache.delete).toHaveBeenCalledTimes(26)
+      await networkFirstApi(apiPageRequest(126))
+      expect(memory.entries.size).toBe(100)
+      expect(memory.cache.put).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses the complete FIFO request key when evicting a response with Vary', async () => {
+      const memory = createMemoryCache()
+      const japanese = apiPageRequest(1, { 'Accept-Language': 'ja' })
+      const english = apiPageRequest(1, { 'Accept-Language': 'en' })
+      for (const [request, body] of [
+        [japanese, 'japanese-list'],
+        [english, 'english-list'],
+      ] as const) {
+        memory.seed(
+          request,
+          new Response(body, {
+            headers: { Vary: 'Accept-Language', 'X-Cached-At': new Date().toISOString() },
+          })
+        )
+      }
+      for (let page = 2; page <= 99; page += 1) memory.seed(apiPageRequest(page))
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('new-list'))
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { networkFirstApi } = await loadStrategies()
+
+      await networkFirstApi(apiPageRequest(100))
+      const evicted = memory.cache.delete.mock.calls[0]![0] as Request
+      expect(evicted).toBeInstanceOf(NativeRequest)
+      expect(evicted.url).toBe(japanese.url)
+      expect(evicted.headers.get('Accept-Language')).toBe('ja')
+      expect(memory.entries.size).toBe(100)
+      expect((await networkFirstApi(japanese)).status).toBe(503)
+      expect(await (await networkFirstApi(english)).text()).toBe('english-list')
+    })
+
+    it.each([
+      {
+        name: 'private response',
+        path: '/api/v1/posts',
+        method: 'GET',
+        headers: { 'Cache-Control': 'private' },
+      },
+      {
+        name: 'no-store response',
+        path: '/api/v1/posts',
+        method: 'GET',
+        headers: { 'Cache-Control': 'no-store' },
+      },
+      {
+        name: 'Set-Cookie response',
+        path: '/api/v1/posts',
+        method: 'GET',
+        headers: { 'Set-Cookie': 'session=value' },
+      },
+      { name: 'disallowed path', path: '/api/v1/account', method: 'GET', headers: {} },
+      { name: 'non-GET method', path: '/api/v1/posts', method: 'POST', headers: {} },
+    ])('does not insert a $name', async ({ path, method, headers }) => {
+      const memory = createMemoryCache()
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const source = new Response('network-content', { headers })
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(source))
+      const { networkFirstApi } = await loadStrategies()
+
+      expect(await networkFirstApi(new Request(`https://momichan.com${path}`, { method }))).toBe(
+        source
+      )
+      expect(memory.cache.put).not.toHaveBeenCalled()
+      expect(memory.cache.keys).not.toHaveBeenCalled()
+      expect(memory.entries.size).toBe(0)
+    })
+
+    it.each([23, 25])(
+      'enforces the 24-hour offline lifetime for a %i-hour entry',
+      async (hours) => {
+        const memory = createMemoryCache()
+        const request = apiPageRequest(1)
+        memory.seed(
+          request,
+          new Response('cached-list', {
+            headers: { 'X-Cached-At': new Date(Date.now() - hours * 3600000).toISOString() },
+          })
+        )
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+        const { networkFirstApi } = await loadStrategies()
+
+        const response = await networkFirstApi(request)
+        expect(response.status).toBe(hours === 23 ? 200 : 503)
+        expect(memory.entries.size).toBe(hours === 23 ? 1 : 0)
+      }
+    )
   })
 
   describe.each(contentStrategyNames)('%s cache invalidation failures', (name) => {

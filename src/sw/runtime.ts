@@ -62,6 +62,11 @@ export const MEDIA_CACHE_CONFIG = {
   maxSize: 200 * 1024 * 1024,
 }
 
+export const API_CACHE_CONFIG = {
+  maxAge: 24 * 60 * 60 * 1000,
+  maxItems: 100,
+}
+
 export const POST_CACHE_CONFIG = {
   maxAge: 24 * 60 * 60 * 1000,
   staleWhileRevalidate: 5 * 60 * 1000,
