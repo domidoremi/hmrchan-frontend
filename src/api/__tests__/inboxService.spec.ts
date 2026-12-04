@@ -146,6 +146,65 @@ describe('inboxService', () => {
     ])
   })
 
+  it('parses the server envelopes for inbox snapshots and read updates', async () => {
+    const remainingUnread = { count: 1, is_capped: false }
+    const noUnread = { count: 0, is_capped: false }
+    const snapshot = {
+      total: remainingUnread,
+      unread_count: 1,
+      unread_is_capped: false,
+      categories: { interaction: remainingUnread, security: noUnread, system: noUnread },
+    }
+    const summary = {
+      total: noUnread,
+      unread_count: 0,
+      unread_is_capped: false,
+      categories: { interaction: noUnread, security: noUnread, system: noUnread },
+    }
+    const message = {
+      id: '018f0000-0000-7000-8000-000000000001',
+      category: 'interaction',
+      event_type: 'comment.like',
+      priority: 'normal',
+      title: 'Test',
+      aggregate_count: 2,
+      is_read: true,
+      read_at: '2026-03-31T02:00:00Z',
+      first_event_at: '2026-03-31T00:00:00Z',
+      last_event_at: '2026-03-31T01:00:00Z',
+      created_at: '2026-03-31T00:00:00Z',
+      updated_at: '2026-03-31T02:00:00Z',
+    }
+    const envelopes = [
+      { type: 'snapshot', summary: snapshot },
+      { type: 'message.updated', message },
+      { type: 'summary.updated', summary },
+    ]
+    const encoder = new TextEncoder()
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const envelope of envelopes) {
+            controller.enqueue(
+              encoder.encode(`event: ${envelope.type}\ndata: ${JSON.stringify(envelope)}\n\n`)
+            )
+          }
+          controller.close()
+        },
+      }),
+      { headers: { 'Content-Type': 'text/event-stream' } }
+    )
+    const events: Array<{ event: string; data: unknown }> = []
+
+    await consumeInboxStream(response, { onEvent: (event) => events.push(event) })
+
+    expect(events).toEqual([
+      { event: 'snapshot', data: expect.objectContaining({ total: remainingUnread }) },
+      { event: 'message.updated', data: expect.objectContaining(message) },
+      { event: 'summary.updated', data: expect.objectContaining({ total: noUnread }) },
+    ])
+  })
+
   it('accepts a large chunk containing individually bounded frames', async () => {
     const commentFrame = `: ${'x'.repeat(1024)}\n\n`
     const payload = commentFrame.repeat(

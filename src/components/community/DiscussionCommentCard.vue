@@ -103,25 +103,13 @@
       <template
         v-if="
           canShowNestedReplies &&
-          (replyCount > 0 || (comment.replies && comment.replies.length > 0))
+          (replyCount > 0 || loadedRepliesCount > 0 || canReadReplies || isLoadingReplies)
         "
         #replies
       >
         <div class="replies-section">
-          <button
-            v-if="!showReplies"
-            type="button"
-            class="show-replies-btn"
-            :disabled="isLoadingReplies"
-            @click="handleShowReplies"
-          >
-            <AnimatedIcon name="explore" :fallback-icon="ChevronDown" size="sm" />
-            <span v-if="isLoadingReplies">{{ $t('common.loading') }}</span>
-            <span v-else>{{ $t('comment.showReplies', { count: replyCount }) }}</span>
-          </button>
-
           <Transition name="slide-down">
-            <div v-if="showReplies" class="replies-list">
+            <div v-if="showReplies && loadedRepliesCount > 0" class="replies-list">
               <DiscussionCommentCard
                 v-for="reply in comment.replies"
                 :key="reply.id"
@@ -132,17 +120,27 @@
                 :depth="currentDepth + 1"
                 :root-id="rootId || String(comment.id)"
               />
-
-              <button
-                v-if="hasMoreReplies && !isLoadingReplies"
-                type="button"
-                class="load-more-replies"
-                @click="loadMoreReplies"
-              >
-                {{ $t('comment.loadMoreReplies') }}
-              </button>
             </div>
           </Transition>
+          <button
+            v-if="!showReplies || canReadReplies || isLoadingReplies"
+            type="button"
+            :class="showReplies ? 'load-more-replies' : 'show-replies-btn'"
+            :aria-disabled="isLoadingReplies || undefined"
+            :aria-describedby="repliesFailed ? repliesStatusId : undefined"
+            @click="handleRepliesAction"
+          >
+            <AnimatedIcon
+              v-if="!showReplies"
+              name="explore"
+              :fallback-icon="ChevronDown"
+              size="sm"
+            />
+            <span>{{ repliesActionLabel }}</span>
+          </button>
+          <div :id="repliesStatusId" :class="{ 'sr-only': !repliesFailed }" role="status">
+            {{ repliesFailed ? $t('comment.error.fetchRepliesFailed') : '' }}
+          </div>
         </div>
       </template>
     </CommentItemShell>
@@ -183,7 +181,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -241,7 +239,9 @@ const showReplies = ref(false)
 const isLoadingReplies = ref(false)
 const repliesNextCursor = ref<string | null>(null)
 const repliesCursorReady = ref(false)
-const hasMoreRepliesState = ref(false)
+const repliesFailed = ref(false)
+const repliesStatusId = `discussion-reply-status-${useId()}`
+const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
 const showReportDialog = ref(false)
 const isSubmittingReport = ref(false)
@@ -258,11 +258,19 @@ const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEP
 
 const likeCount = computed(() => props.comment.like_count ?? props.comment.likes_count ?? 0)
 const replyCount = computed(() => props.comment.reply_count ?? props.comment.replies_count ?? 0)
-const hasMoreReplies = computed(() => {
-  if (repliesCursorReady.value) {
-    return hasMoreRepliesState.value
-  }
-  return (props.comment.replies?.length || 0) < replyCount.value
+const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
+const needsFirstReplyPage = computed(
+  () => !repliesCursorReady.value && loadedRepliesCount.value < replyCount.value
+)
+const canReadReplies = computed(
+  () => repliesFailed.value || needsFirstReplyPage.value || repliesNextCursor.value !== null
+)
+const repliesActionLabel = computed(() => {
+  if (isLoadingReplies.value) return t('common.loading')
+  if (repliesFailed.value) return t('common.retry')
+  return showReplies.value
+    ? t('comment.loadMoreReplies')
+    : t('comment.showReplies', { count: replyCount.value })
 })
 
 const replyParentId = computed(() => props.rootId || String(props.comment.id))
@@ -363,27 +371,28 @@ function handleReplySubmitted(newComment: DiscussionComment) {
   })
 }
 
-async function handleShowReplies() {
-  const loadedReplies = props.comment.replies?.length || 0
-  if (loadedReplies === 0 || (loadedReplies < replyCount.value && !repliesCursorReady.value)) {
+async function handleRepliesAction() {
+  if (isLoadingReplies.value) return
+  if (canReadReplies.value) {
     await loadReplies()
+  } else {
+    showReplies.value = true
   }
-  showReplies.value = true
 }
 
-async function loadReplies(options: { cursor?: string | null; append?: boolean } = {}) {
-  abortFetchReplies()
+async function loadReplies() {
+  const cursor = repliesNextCursor.value
   const controller = new AbortController()
   fetchRepliesController = controller
   const requestToken = ++fetchRepliesToken
+  repliesFailed.value = false
   isLoadingReplies.value = true
   try {
-    const append = Boolean(options.append)
     const res = await discussionService.getCommentReplies(
       String(props.comment.id),
       {
         limit: repliesPageSize,
-        cursor: options.cursor ?? null,
+        cursor,
       },
       {
         signal: controller.signal,
@@ -391,21 +400,23 @@ async function loadReplies(options: { cursor?: string | null; append?: boolean }
       }
     )
     if (controller.signal.aborted || requestToken !== fetchRepliesToken) return
-    repliesNextCursor.value = res.next_cursor ?? null
-    repliesCursorReady.value = true
-    hasMoreRepliesState.value = Boolean(res.has_more && res.next_cursor)
+
+    const next = res.has_more ? res.next_cursor : null
+    if (res.has_more && (typeof next !== 'string' || !next.trim() || seenReplyCursors.has(next))) {
+      throw new Error('Invalid discussion replies continuation cursor')
+    }
     discussionCommentTreeContext?.onRepliesLoaded({
       commentId: String(props.comment.id),
       replies: res.items,
-      append,
+      append: cursor !== null,
     })
+    repliesNextCursor.value = next ?? null
+    if (next) seenReplyCursors.add(next)
+    repliesCursorReady.value = true
+    showReplies.value = true
   } catch (err) {
     if (controller.signal.aborted || isAbortError(err) || requestToken !== fetchRepliesToken) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('comment.error.fetchRepliesFailed'))
-    }
+    repliesFailed.value = true
   } finally {
     if (requestToken === fetchRepliesToken) {
       isLoadingReplies.value = false
@@ -414,14 +425,6 @@ async function loadReplies(options: { cursor?: string | null; append?: boolean }
       }
     }
   }
-}
-
-async function loadMoreReplies() {
-  if (!hasMoreReplies.value || !repliesNextCursor.value) return
-  await loadReplies({
-    cursor: repliesNextCursor.value,
-    append: true,
-  })
 }
 
 function handleDelete() {

@@ -135,36 +135,61 @@
       <template
         v-if="
           canShowNestedReplies &&
-          (replyCount > 0 || (comment.replies && comment.replies.length > 0))
+          (actualRepliesCount > 0 || canReadReplyPage || isLoadingReplies || replyFeedback)
         "
         #replies
       >
         <div class="replies-section">
-          <button
-            v-if="!showReplies"
-            type="button"
-            class="show-replies-btn"
-            :disabled="isLoadingReplies"
-            @click="handleShowReplies"
-          >
-            <AnimatedIcon name="explore" :fallback-icon="ChevronDown" size="sm" />
-            <span v-if="isLoadingReplies">{{ t('common.loading') }}</span>
-            <span v-else>{{ t('comment.showReplies', { count: actualRepliesCount }) }}</span>
-          </button>
-
           <Transition name="slide-down">
-            <div v-if="showReplies" class="replies-list">
-              <CommentCard
-                v-for="reply in comment.replies"
-                :key="reply.id"
-                :comment="reply"
-                :post-id="postId"
-                :is-reply="true"
-                :depth="currentDepth + 1"
-                :root-id="depth === 0 ? String(comment.id) : rootId || ''"
-              />
+            <div v-show="showReplies" :id="replyListId" ref="replyList" class="replies-list">
+              <template v-if="showReplies">
+                <CommentCard
+                  v-for="reply in comment.replies"
+                  :key="reply.id"
+                  :comment="reply"
+                  :post-id="postId"
+                  :is-reply="true"
+                  :depth="currentDepth + 1"
+                  :root-id="depth === 0 ? String(comment.id) : rootId || ''"
+                  :class="{ 'reply-focus-anchor': reply.id === replyFocusId }"
+                  :tabindex="reply.id === replyFocusId ? -1 : undefined"
+                />
+              </template>
             </div>
           </Transition>
+
+          <button
+            v-if="!showReplies || canReadReplyPage || isLoadingReplies"
+            ref="repliesAction"
+            type="button"
+            class="show-replies-btn"
+            :aria-controls="replyListId"
+            :aria-expanded="!showReplies ? false : undefined"
+            :aria-disabled="isLoadingReplies || undefined"
+            :aria-describedby="replyFeedback === 'failed' ? replyStatusId : undefined"
+            @click="handleShowReplies"
+          >
+            <RefreshCw v-if="replyFeedback === 'failed'" aria-hidden="true" />
+            <AnimatedIcon
+              v-else
+              name="explore"
+              :fallback-icon="ChevronDown"
+              size="sm"
+              aria-hidden="true"
+            />
+            <span>{{ replyActionLabel }}</span>
+          </button>
+          <p
+            :id="replyStatusId"
+            ref="replyStatus"
+            class="reply-status"
+            :class="{ 'sr-only': !showReplyStatus }"
+            role="status"
+            aria-atomic="true"
+            :tabindex="replyFeedback === 'finished' ? -1 : undefined"
+          >
+            {{ replyStatusMessage }}
+          </p>
         </div>
       </template>
     </CommentItemShell>
@@ -205,7 +230,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -217,6 +242,7 @@ import {
   Share2,
   Flag,
   ChevronDown,
+  RefreshCw,
 } from '@lucide/vue'
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { Comment } from '@/types'
@@ -271,6 +297,15 @@ const showMenu = ref(false)
 const showReplyForm = ref(false)
 const showReplies = ref(false)
 const isLoadingReplies = ref(false)
+const replyFeedback = ref<'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
+const nextReplyCursor = ref<string | null>()
+const seenReplyCursors = new Set<string>()
+const replyFocusId = ref<string | null>(null)
+const replyListId = `post-replies-${useId()}`
+const replyStatusId = `${replyListId}-status`
+const replyList = useTemplateRef<HTMLDivElement>('replyList')
+const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
+const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
 const showReportDialog = ref(false)
 const isSubmittingReport = ref(false)
@@ -278,39 +313,62 @@ const reportReason = ref('spam')
 const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
-let fetchRepliesToken = 0
+let openedFromReplyForm = false
 
-function abortFetchReplies() {
-  fetchRepliesController?.abort()
-  fetchRepliesController = null
+async function moveReplyFocus(id: string | null) {
+  const button = repliesAction.value
+  const doc = button?.ownerDocument
+  const list = replyList.value
+  if (!button || doc?.activeElement !== button || (!id && replyFeedback.value !== 'finished')) {
+    return
+  }
+
+  replyFocusId.value = id
+  await nextTick()
+  if (!list?.isConnected || !doc) return
+  if (doc.activeElement !== button && (button.isConnected || doc.activeElement !== doc.body)) return
+  const anchor = id ? list.querySelector<HTMLElement>('.reply-focus-anchor') : null
+  const target = anchor ?? replyStatus.value
+  target?.focus()
 }
 
 async function handleShowReplies() {
-  if (!props.comment.replies || props.comment.replies.length === 0) {
-    abortFetchReplies()
-    const controller = new AbortController()
-    fetchRepliesController = controller
-    const requestToken = ++fetchRepliesToken
-    isLoadingReplies.value = true
-    try {
-      const result = await commentsStore.fetchReplies(props.comment.id, props.postId, {
-        signal: controller.signal,
-      })
-      if (controller.signal.aborted || requestToken !== fetchRepliesToken) return
-      if (!result.success && result.error !== 'aborted') {
-        toastStore.error(t('comment.error.fetchRepliesFailed'))
-        return
-      }
-    } finally {
-      if (requestToken === fetchRepliesToken) {
-        isLoadingReplies.value = false
-        if (fetchRepliesController === controller) {
-          fetchRepliesController = null
-        }
-      }
-    }
+  if (isLoadingReplies.value) return
+  if (!canReadReplyPage.value) {
+    if (showReplies.value) return
+    showReplies.value = true
+    await moveReplyFocus(props.comment.replies?.[0]?.id ?? null)
+    return
   }
-  showReplies.value = true
+
+  const controller = new AbortController()
+  const isFirstExpansion = nextReplyCursor.value === undefined && !openedFromReplyForm
+  fetchRepliesController = controller
+  isLoadingReplies.value = true
+  if (loadedRepliesCount.value) showReplies.value = true
+  let firstAddedId: string | null
+  try {
+    const result = await commentsStore.fetchReplies(props.comment.id, props.postId, {
+      signal: controller.signal,
+      cursor: nextReplyCursor.value ?? null,
+      seenCursors: seenReplyCursors,
+    })
+    if (controller.signal.aborted) return
+    if (!result.success) {
+      if (result.error !== 'aborted') replyFeedback.value = 'failed'
+      return
+    }
+    firstAddedId = result.firstAddedId
+    nextReplyCursor.value = result.nextCursor
+    if (result.nextCursor) seenReplyCursors.add(result.nextCursor)
+    replyFeedback.value = !result.nextCursor ? 'finished' : firstAddedId ? 'loaded' : 'unchanged'
+    showReplies.value = true
+  } finally {
+    fetchRepliesController = null
+    isLoadingReplies.value = false
+  }
+  const focusId = isFirstExpansion ? (props.comment.replies?.[0]?.id ?? firstAddedId) : firstAddedId
+  await moveReplyFocus(focusId)
 }
 
 const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user.avatar_url))
@@ -355,10 +413,33 @@ const canDelete = computed(() => {
   return isAdmin.value || user.value.id === props.comment.user.id
 })
 
-const actualRepliesCount = computed(() => {
-  const localCount = props.comment.replies?.length || 0
-  const serverCount = replyCount.value
-  return Math.max(localCount, serverCount)
+const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
+const actualRepliesCount = computed(() => Math.max(loadedRepliesCount.value, replyCount.value))
+const canReadReplyPage = computed(
+  () =>
+    replyFeedback.value === 'failed' ||
+    (nextReplyCursor.value === undefined
+      ? loadedRepliesCount.value < replyCount.value
+      : nextReplyCursor.value !== null)
+)
+const replyActionLabel = computed(() => {
+  if (isLoadingReplies.value) return t('common.loading')
+  if (replyFeedback.value === 'failed') return t('common.retry')
+  return showReplies.value
+    ? t('comment.loadMoreReplies')
+    : t('comment.showReplies', { count: actualRepliesCount.value })
+})
+const showReplyStatus = computed(
+  () => !isLoadingReplies.value && replyFeedback.value !== null && replyFeedback.value !== 'loaded'
+)
+const replyStatusMessage = computed(() => {
+  if (isLoadingReplies.value) return t('common.loading')
+  if (!replyFeedback.value) return ''
+  if (replyFeedback.value === 'failed') return t('comment.error.fetchRepliesFailed')
+  if (replyFeedback.value === 'finished' && !loadedRepliesCount.value) {
+    return t('comment.repliesPagination.empty')
+  }
+  return t(`comment.repliesPagination.${replyFeedback.value}`)
 })
 
 function formatTime(dateStr: string): string {
@@ -419,6 +500,7 @@ function handleReply() {
 
 function handleReplySubmitted() {
   showReplyForm.value = false
+  if (!showReplies.value) openedFromReplyForm = true
   showReplies.value = true
   commentTreeContext?.onReplySubmitted(props.rootId || String(props.comment.id))
 }
@@ -481,7 +563,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
-  abortFetchReplies()
+  fetchRepliesController?.abort()
 })
 </script>
 
@@ -650,6 +732,7 @@ onUnmounted(() => {
 
 .show-replies-btn {
   display: flex;
+  justify-self: start;
   align-items: center;
   gap: var(--spacing-1);
   padding: var(--spacing-2);
@@ -661,6 +744,28 @@ onUnmounted(() => {
 
 .show-replies-btn:hover {
   background: color-mix(in srgb, var(--ui-compat-surface-interactive) 88%, transparent);
+}
+
+.show-replies-btn > svg {
+  inline-size: 1em;
+  block-size: 1em;
+}
+
+.show-replies-btn[aria-disabled='true'] {
+  cursor: wait;
+}
+
+.show-replies-btn:focus-visible,
+.reply-focus-anchor:focus,
+.reply-status:focus {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 0.125rem;
+}
+
+.reply-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
 }
 
 .replies-list {

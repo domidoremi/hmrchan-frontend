@@ -1,5 +1,6 @@
 <template>
   <section
+    ref="commentSection"
     class="discussion-comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
@@ -35,17 +36,49 @@
         :comment="comment"
         :discussion-id="discussionId"
         :discussion-author-id="discussionAuthorId"
+        :class="{ 'pagination-anchor': comment.id === pageAnchorId }"
+        :tabindex="comment.id === pageAnchorId ? -1 : undefined"
       />
     </TransitionGroup>
 
-    <ControlButton v-if="hasMore && !isLoadingMore" class="load-more-btn" @click="loadMore">
-      {{ $t('common.viewMore') }}
-    </ControlButton>
+    <div v-if="hasMore || paginationFeedback" class="comment-pagination">
+      <ControlButton
+        v-if="hasMore"
+        ref="loadMoreControl"
+        class="load-more-btn"
+        :aria-disabled="isLoadingMore || undefined"
+        :aria-describedby="paginationFeedback === 'failed' ? paginationStatusId : undefined"
+        @click="fetchComments(false)"
+      >
+        {{ $t(loadMoreLabel) }}
+      </ControlButton>
+      <div
+        :id="paginationStatusId"
+        ref="paginationStatus"
+        class="comment-pagination__status"
+        :class="{ 'sr-only': !paginationFeedback }"
+        role="status"
+        aria-atomic="true"
+        :tabindex="paginationFeedback === 'finished' ? -1 : undefined"
+      >
+        {{ paginationFeedback ? $t(`comment.pagination.${paginationFeedback}`) : '' }}
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, onUnmounted, onWatcherCleanup } from 'vue'
+import {
+  ref,
+  computed,
+  provide,
+  watch,
+  nextTick,
+  onUnmounted,
+  onWatcherCleanup,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { MessageSquare } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -72,11 +105,20 @@ const { t } = useI18n()
 
 const comments = ref<DiscussionComment[]>([])
 const nextCursor = ref<string | null>(null)
-const hasMoreState = ref(false)
+const hasMore = computed(() => nextCursor.value !== null)
 const pageSize = 20
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
+const paginationFeedback = ref<'failed' | 'unchanged' | 'finished' | null>(null)
+const pageAnchorId = ref<string | null>(null)
+const paginationStatusId = `comment-pagination-${useId()}`
+const commentSection = useTemplateRef<HTMLElement>('commentSection')
+const paginationStatus = useTemplateRef<HTMLElement>('paginationStatus')
+const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
+const seenCursors = new Set<string>()
+const unconfirmedReplyIds = new Set<string>()
+const deletedReplyIds = new Set<string>()
 let latestFetchId = 0
 let fetchCommentsController: AbortController | null = null
 
@@ -85,7 +127,10 @@ function countComments(items: DiscussionComment[]): number {
 }
 
 const commentsCount = computed(() => countComments(comments.value))
-const hasMore = computed(() => hasMoreState.value)
+const loadMoreLabel = computed(() => {
+  if (isLoadingMore.value) return 'common.loading'
+  return paginationFeedback.value === 'failed' ? 'common.retry' : 'common.viewMore'
+})
 
 function sortPinnedFirst(items: DiscussionComment[]) {
   const pinned = items.filter((item) => item.is_pinned)
@@ -162,28 +207,35 @@ function abortFetchCommentsRequest() {
   fetchCommentsController = null
 }
 
-async function fetchComments(reset = true, signal?: AbortSignal): Promise<boolean> {
-  const externalSignal = signal
-  if (!externalSignal) {
-    abortFetchCommentsRequest()
-  }
-  const controller = externalSignal ? null : new AbortController()
+async function fetchComments(reset = true, signal?: AbortSignal) {
+  if (!reset && (!hasMore.value || isLoading.value || isLoadingMore.value)) return
+
+  abortFetchCommentsRequest()
+  const controller = signal ? null : new AbortController()
   if (controller) {
     fetchCommentsController = controller
   }
-  const requestSignal = externalSignal ?? controller?.signal
+  const requestSignal = signal ?? controller?.signal
   const fetchId = ++latestFetchId
+  // Keep the IDs that were visible before the request so a late page cannot restore a deletion.
+  const seenRootIds = new Set(reset ? [] : comments.value.map((item) => item.id))
 
   if (reset) {
     isLoading.value = true
+    isLoadingMore.value = false
+    comments.value = []
     nextCursor.value = null
-    hasMoreState.value = false
+    seenCursors.clear()
+    unconfirmedReplyIds.clear()
+    deletedReplyIds.clear()
+    pageAnchorId.value = null
   } else {
-    if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
 
   error.value = null
+  paginationFeedback.value = null
+  let focusedButton: HTMLButtonElement | undefined
 
   try {
     const res = await discussionService.getComments(
@@ -198,28 +250,48 @@ async function fetchComments(reset = true, signal?: AbortSignal): Promise<boolea
       }
     )
 
-    if (requestSignal?.aborted || fetchId !== latestFetchId) return false
+    if (requestSignal?.aborted || fetchId !== latestFetchId) return
 
-    const items = sortPinnedFirst(res.items || [])
+    const cursor = res.has_more ? res.next_cursor : null
+    if (res.has_more && (typeof cursor !== 'string' || !cursor.trim() || seenCursors.has(cursor))) {
+      throw new Error('Invalid discussion comments continuation cursor')
+    }
+
+    const currentItems = reset ? [] : comments.value
+    for (const item of currentItems) seenRootIds.add(item.id)
+    const additions: DiscussionComment[] = []
+    for (const item of res.items) {
+      if (seenRootIds.has(item.id)) continue
+      seenRootIds.add(item.id)
+      additions.push(item)
+    }
+
+    const items = sortPinnedFirst(additions)
     if (reset) {
       comments.value = items
-    } else {
-      comments.value = sortPinnedFirst([...comments.value, ...items])
+    } else if (items.length > 0) {
+      comments.value = sortPinnedFirst([...currentItems, ...items])
     }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
-    return true
-  } catch (err) {
-    if (requestSignal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return false
-
-    if (comments.value.length === 0) {
-      if (err instanceof ApiError) {
-        error.value = err.message
+    nextCursor.value = cursor ?? null
+    if (cursor) seenCursors.add(cursor)
+    if (!reset) {
+      if (cursor && items.length === 0) {
+        paginationFeedback.value = 'unchanged'
       } else {
-        error.value = t('comment.error.fetchFailed')
+        const button = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+        if (button && button.ownerDocument.activeElement === button) focusedButton = button
+        pageAnchorId.value = items[0]?.id ?? null
+        if (!cursor) paginationFeedback.value = 'finished'
       }
     }
-    return false
+  } catch (err) {
+    if (requestSignal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
+
+    if (reset) {
+      error.value = err instanceof ApiError ? err.message : t('comment.error.fetchFailed')
+    } else {
+      paginationFeedback.value = 'failed'
+    }
   } finally {
     if (!requestSignal?.aborted && fetchId === latestFetchId) {
       isLoading.value = false
@@ -229,26 +301,37 @@ async function fetchComments(reset = true, signal?: AbortSignal): Promise<boolea
       fetchCommentsController = null
     }
   }
-}
 
-async function loadMore() {
-  if (!hasMore.value || isLoading.value || isLoadingMore.value) return
-  const ok = await fetchComments(false)
-  if (!ok) return
+  if (!focusedButton) return
+  await nextTick()
+  if (requestSignal?.aborted || fetchId !== latestFetchId) return
+
+  // The final page removes the button; otherwise it should still own focus.
+  const doc = focusedButton.ownerDocument
+  const finished = !hasMore.value
+  if (doc.activeElement !== (finished ? doc.body : focusedButton)) return
+  const anchor = commentSection.value?.querySelector<HTMLElement>('.pagination-anchor')
+  const target = anchor ?? (finished ? paginationStatus.value : null)
+  target?.focus()
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
   comments.value = sortPinnedFirst([newComment, ...comments.value])
 }
 
-function handleReplySubmitted(payload: { parentId: string; comment: DiscussionComment }) {
-  const { parentId, comment } = payload
-  const patched = patchCommentById(comments.value, String(parentId), (item) => {
+function handleReplySubmitted({
+  parentId,
+  comment,
+}: {
+  parentId: string
+  comment: DiscussionComment
+}) {
+  if (deletedReplyIds.has(comment.id)) return
+  const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
-    const dedupedReplies = existingReplies.filter(
-      (reply) => String(reply.id) !== String(comment.id)
-    )
-    const updatedReplies = [...dedupedReplies, comment]
+    if (existingReplies.some((reply) => reply.id === comment.id)) return item
+    unconfirmedReplyIds.add(comment.id)
+    const updatedReplies = [...existingReplies, comment]
     const existingCount = item.reply_count ?? item.replies_count ?? existingReplies.length
     const updatedCount = Math.max(existingCount + 1, updatedReplies.length)
     return {
@@ -264,8 +347,10 @@ function handleReplySubmitted(payload: { parentId: string; comment: DiscussionCo
 }
 
 function handleDeleted(commentId: string) {
-  const updated = removeNestedComment(comments.value, String(commentId))
+  const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
+  unconfirmedReplyIds.delete(commentId)
+  deletedReplyIds.add(commentId)
   comments.value = sortPinnedFirst(updated.items)
 }
 
@@ -288,18 +373,30 @@ function handleRepliesLoaded(payload: {
 }) {
   const patched = patchCommentById(comments.value, payload.commentId, (item) => {
     const currentReplies = item.replies || []
-    const mergedReplies = payload.append
-      ? [...currentReplies, ...payload.replies]
-      : [...payload.replies]
-    const dedupedReplies = Array.from(
-      new Map(mergedReplies.map((reply) => [String(reply.id), reply])).values()
-    )
+    const currentById = new Map(currentReplies.map((reply) => [reply.id, reply]))
+    const merged = new Map<string, DiscussionComment>()
+
+    // Keep server order across pages; locally submitted rows stay at the end until echoed.
+    if (payload.append) {
+      for (const reply of currentReplies) {
+        if (!unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+      }
+    }
+    for (const reply of payload.replies) {
+      if (deletedReplyIds.has(reply.id)) continue
+      if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
+      unconfirmedReplyIds.delete(reply.id)
+    }
+    for (const reply of currentReplies) {
+      if (unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+    }
+    const replies = [...merged.values()]
     const existingCount = item.reply_count ?? item.replies_count ?? currentReplies.length
-    const updatedCount = Math.max(existingCount, dedupedReplies.length)
+    const updatedCount = Math.max(existingCount, replies.length)
 
     return {
       ...item,
-      replies: dedupedReplies,
+      replies,
       reply_count: updatedCount,
       replies_count: updatedCount,
     }
@@ -420,9 +517,30 @@ onUnmounted(() => {
   transform: translateY(0.35rem) scale(0.98);
 }
 
+.comment-pagination {
+  display: grid;
+  gap: var(--spacing-2);
+  margin-block-start: var(--spacing-4);
+}
+
+.comment-pagination__status {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
 .load-more-btn {
-  margin-top: var(--spacing-4);
   inline-size: 100%;
   justify-content: center;
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
+}
+
+.load-more-btn:focus-visible,
+.pagination-anchor:focus,
+.comment-pagination__status:focus {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 0.125rem;
 }
 </style>

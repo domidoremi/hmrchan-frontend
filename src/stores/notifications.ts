@@ -1,11 +1,14 @@
 import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
+import type { RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import {
   consumeInboxStream,
   inboxService,
+  type InboxBulkActionResponse,
   type InboxCategory,
   type InboxMessage,
+  type InboxMessageActionResponse,
   type InboxPreference,
   type InboxStatus,
   type InboxStreamEvent,
@@ -14,11 +17,16 @@ import {
 
 type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
+type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
+type InboxWrite = (
+  config: RequestConfig
+) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
 
 const PAGE_LIMIT = 20
 const MAX_STREAM_RECONNECT_ATTEMPTS = 5
 const STREAM_RECONNECT_BASE_DELAY = 1_000
 const STREAM_RECONNECT_MAX_DELAY = 30_000
+const STREAM_IDLE_TIMEOUT = 75_000 // The server sends a heartbeat every 25 seconds.
 
 function createSummaryCounter(count = 0, isCapped = false) {
   return { count, is_capped: isCapped }
@@ -51,6 +59,23 @@ function compareInboxMessages(a: InboxMessage, b: InboxMessage): number {
 
 function sortInboxMessages(items: InboxMessage[]): InboxMessage[] {
   return [...items].sort(compareInboxMessages)
+}
+
+function preferInboxMessage(
+  current: InboxMessage | undefined,
+  incoming: InboxMessage
+): InboxMessage {
+  if (!current) return incoming
+  if (Boolean(current.archived_at) !== Boolean(incoming.archived_at)) {
+    return current.archived_at ? current : incoming
+  }
+
+  // Aggregation can reopen a row; reading it does not advance its generation.
+  if (current.aggregate_count !== incoming.aggregate_count) {
+    return current.aggregate_count > incoming.aggregate_count ? current : incoming
+  }
+  if (current.is_read !== incoming.is_read) return current.is_read ? current : incoming
+  return Date.parse(current.updated_at) > Date.parse(incoming.updated_at) ? current : incoming
 }
 
 function normalizeSummary(summary: InboxSummary | null | undefined): InboxSummary {
@@ -108,6 +133,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   let fetchNotificationsController: AbortController | null = null
   let fetchNotificationsToken = 0
+  let streamRowsDuringFirstPage: Map<string, InboxMessage> | null = null
   let fetchSummaryController: AbortController | null = null
   let fetchSummaryToken = 0
   let fetchPreferencesController: AbortController | null = null
@@ -115,8 +141,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamController: AbortController | null = null
   let streamConnectionToken = 0
   let streamReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
+  let writeSession = new AbortController()
+  let summaryRevision = 0
+  let liveSummaryRevision = 0
+  // Keep confirmed updates available even when the active filter removes their row.
+  const confirmedMessages = new Map<string, InboxMessage>()
 
   const unreadCount = computed(() => summary.value.total.count)
   const unreadDisplayCount = computed(() =>
@@ -160,6 +192,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function abortFetchNotifications() {
+    streamRowsDuringFirstPage = null
     fetchNotificationsController?.abort()
     fetchNotificationsController = null
   }
@@ -175,84 +208,62 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function abortStream() {
+    clearTimeout(streamIdleTimer)
     streamController?.abort()
     streamController = null
   }
 
-  function setItems(nextItems: InboxMessage[]) {
-    items.value = sortInboxMessages(nextItems.filter(matchesCurrentFilters))
-  }
-
-  function mergeItems(nextItems: InboxMessage[]) {
-    const merged = new Map(items.value.map((item) => [item.id, item]))
+  function applyInboxRows(nextItems: InboxMessage[], source: InboxRowSource) {
+    const visible = new Map(items.value.map((item) => [item.id, item]))
+    const previousIds = source === 'continuation' ? new Set(visible.keys()) : undefined
+    const merged = source === 'first-page' ? new Map<string, InboxMessage>() : visible
     for (const item of nextItems) {
-      merged.set(item.id, item)
+      const previous = merged.get(item.id) ?? visible.get(item.id)
+      const confirmed = confirmedMessages.get(item.id)
+      const current = confirmed ? preferInboxMessage(previous, confirmed) : previous
+      const row = preferInboxMessage(current, item)
+      if (source === 'stream') {
+        if (row !== item) continue
+        if (streamRowsDuringFirstPage) {
+          const previousEvent = streamRowsDuringFirstPage.get(row.id)
+          streamRowsDuringFirstPage.set(row.id, preferInboxMessage(previousEvent, row))
+        }
+      }
+      if (
+        confirmed ||
+        source === 'action' ||
+        (source === 'stream' && (row.is_read || row.archived_at))
+      ) {
+        confirmedMessages.set(row.id, row)
+      }
+      if (source !== 'action' || visible.has(row.id)) merged.set(row.id, row)
     }
 
-    items.value = sortInboxMessages([...merged.values()].filter(matchesCurrentFilters))
-  }
-
-  function removeItem(messageId: string) {
-    items.value = items.value.filter((item) => item.id !== messageId)
-  }
-
-  function patchVisibleItem(
-    messageId: string,
-    updater: (item: InboxMessage) => InboxMessage
-  ): InboxMessage | null {
-    const current = items.value.find((item) => item.id === messageId)
-    if (!current) return null
-
-    const next = updater(current)
-    if (!matchesCurrentFilters(next)) {
-      removeItem(messageId)
-      return next
-    }
-
-    items.value = sortInboxMessages(
-      items.value.map((item) => (item.id === messageId ? next : item))
+    const nextVisible = sortInboxMessages([...merged.values()].filter(matchesCurrentFilters))
+    items.value = nextVisible
+    return (
+      previousIds && new Set(nextVisible.map(({ id }) => id).filter((id) => !previousIds.has(id)))
     )
-    return next
   }
 
   function setSummary(nextSummary: InboxSummary) {
+    summaryRevision += 1
     summary.value = normalizeSummary(nextSummary)
     summaryError.value = null
   }
 
-  function decrementSummaryForItem(item: InboxMessage) {
-    if (item.archived_at || item.is_read) return
-
-    const nextSummary = normalizeSummary(summary.value)
-    if (!nextSummary.total.is_capped) {
-      nextSummary.total.count = Math.max(0, nextSummary.total.count - 1)
-    }
-    const categorySummary = nextSummary.categories[item.category]
-    if (categorySummary && !categorySummary.is_capped) {
-      categorySummary.count = Math.max(0, categorySummary.count - 1)
-    }
-    summary.value = nextSummary
-  }
-
-  function zeroSummary() {
-    const nextSummary = normalizeSummary(summary.value)
-    nextSummary.total = createSummaryCounter()
-    nextSummary.categories.interaction = createSummaryCounter()
-    nextSummary.categories.security = createSummaryCounter()
-    nextSummary.categories.system = createSummaryCounter()
-    summary.value = nextSummary
-  }
-
-  async function fetchNotifications(reset = false): Promise<boolean> {
+  async function fetchNotificationPage(reset: boolean): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
     } else if (isLoading.value || !hasMore.value || !nextCursor.value) {
-      return false
+      return null
     }
 
     const controller = new AbortController()
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
+    const streamedRows = reset ? new Map<string, InboxMessage>() : null
+    streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
     error.value = null
 
@@ -275,35 +286,39 @@ export const useNotificationsStore = defineStore('notifications', () => {
         }
       )
 
-      if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return false
+      if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
 
-      if (reset) {
-        setItems(response.items)
-      } else {
-        mergeItems(response.items)
-      }
-
+      // The response replaces older pages, but it may omit updates delivered during the request.
+      const nextItems = streamedRows?.size
+        ? [...response.items, ...streamedRows.values()]
+        : response.items
+      const addedIds = applyInboxRows(nextItems, reset ? 'first-page' : 'continuation')
       nextCursor.value = response.next_cursor ?? null
       hasMore.value = Boolean(response.has_more && response.next_cursor)
       hasInitialized.value = true
-      return true
+      return addedIds ?? new Set<string>()
     } catch {
-      if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return false
+      if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
       if (reset) {
         items.value = []
         nextCursor.value = null
         hasMore.value = false
       }
       error.value = 'notification.error.fetchFailed'
-      return false
+      return null
     } finally {
       if (requestToken === fetchNotificationsToken) {
-        isLoading.value = false
         if (fetchNotificationsController === controller) {
           fetchNotificationsController = null
+          streamRowsDuringFirstPage = null
         }
+        isLoading.value = false
       }
     }
+  }
+
+  async function fetchNotifications(reset = false): Promise<boolean> {
+    return (await fetchNotificationPage(reset)) !== null
   }
 
   async function fetchSummary(force = false): Promise<boolean> {
@@ -317,6 +332,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchSummaryController = controller
     const requestToken = ++fetchSummaryToken
+    const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
+    const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true
     summaryError.value = null
 
@@ -327,7 +344,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      setSummary(response)
+      // Neither transport supplies a revision. Keep updates received during a read on the same live stream.
+      const hasInterveningLiveUpdate =
+        liveConnectionAtStart === streamConnectionToken &&
+        streamState.value === 'live' &&
+        liveSummaryRevision !== liveSummaryAtStart
+      if (!hasInterveningLiveUpdate) setSummary(response)
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
@@ -449,94 +471,59 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return fetchNotifications(false)
   }
 
-  async function markAsRead(messageId: string): Promise<boolean> {
-    const current = items.value.find((item) => item.id === messageId)
-
-    try {
-      await inboxService.markInboxRead(messageId, { skipErrorToast: true })
-
-      if (current && !current.is_read) {
-        decrementSummaryForItem(current)
-        patchVisibleItem(messageId, (item) => ({
-          ...item,
-          is_read: true,
-          read_at: item.read_at ?? new Date().toISOString(),
-        }))
-      }
-
-      await fetchSummary(true)
-      return true
-    } catch {
-      return false
-    }
+  function loadMoreWithAddedIds(): Promise<ReadonlySet<string> | null> {
+    return fetchNotificationPage(false)
   }
 
-  async function markAllAsRead(): Promise<boolean> {
-    try {
-      await inboxService.markAllInboxRead({ skipErrorToast: true })
+  function markAsRead(messageId: string): Promise<boolean> {
+    return applyInboxAction((config) => inboxService.markInboxRead(messageId, config), false)
+  }
 
-      if (status.value === 'unread') {
-        items.value = []
+  function markAllAsRead(): Promise<boolean> {
+    return applyInboxAction(inboxService.markAllInboxRead)
+  }
+
+  function archiveMessage(messageId: string): Promise<boolean> {
+    return applyInboxAction((config) => inboxService.archiveInboxMessage(messageId, config))
+  }
+
+  function archiveRead(): Promise<boolean> {
+    return applyInboxAction(inboxService.archiveReadInboxMessages)
+  }
+
+  async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
+    const { signal } = writeSession
+    const summaryAtStart = summaryRevision
+    try {
+      const response = await action({ signal, skipErrorToast: true })
+      if (signal.aborted) return false
+
+      if ('message' in response) applyInboxRows([response.message], 'action')
+      // The acknowledgement has no summary revision; keep any intervening snapshot until revalidation.
+      if (summaryRevision === summaryAtStart) setSummary(response.summary)
+
+      if (refreshList) {
+        // Bulk acknowledgements do not identify which rows the server changed.
+        await Promise.all([fetchNotifications(true), fetchSummary(true)])
       } else {
-        items.value = sortInboxMessages(
-          items.value.map((item) => ({
-            ...item,
-            is_read: true,
-            read_at: item.read_at ?? new Date().toISOString(),
-          }))
-        )
+        await fetchSummary(true)
       }
-      zeroSummary()
-
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      return true
+      return !signal.aborted
     } catch {
       return false
     }
   }
 
-  async function archiveMessage(messageId: string): Promise<boolean> {
-    const current = items.value.find((item) => item.id === messageId)
-
-    try {
-      await inboxService.archiveInboxMessage(messageId, { skipErrorToast: true })
-
-      if (current) {
-        decrementSummaryForItem(current)
-        removeItem(messageId)
-      }
-
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  async function archiveRead(): Promise<boolean> {
-    try {
-      await inboxService.archiveReadInboxMessages({ skipErrorToast: true })
-
-      if (status.value !== 'archived') {
-        items.value = items.value.filter((item) => !item.is_read)
-      }
-
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  async function handleStreamEvent(event: InboxStreamEvent) {
+  function handleStreamEvent(event: InboxStreamEvent) {
     switch (event.event) {
       case 'snapshot':
       case 'summary.updated':
+        if (event.event === 'summary.updated') liveSummaryRevision += 1
         setSummary(event.data)
         break
       case 'message.created':
       case 'message.updated':
-        mergeItems([event.data])
+        applyInboxRows([event.data], 'stream')
         break
       case 'heartbeat':
         break
@@ -582,8 +569,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     streamController = controller
     const requestToken = ++streamConnectionToken
+    const isCurrentConnection = () =>
+      !controller.signal.aborted && requestToken === streamConnectionToken && shouldKeepStreamAlive
+    const waitForStreamEvent = () => {
+      clearTimeout(streamIdleTimer)
+      streamIdleTimer = setTimeout(() => {
+        if (!isCurrentConnection()) return
+        abortStream()
+        scheduleReconnect('notification.error.streamDisconnected')
+      }, STREAM_IDLE_TIMEOUT)
+    }
     streamState.value = reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
     streamError.value = null
+    waitForStreamEvent()
 
     try {
       const response = await inboxService.openInboxStreamResponse({
@@ -591,43 +589,29 @@ export const useNotificationsStore = defineStore('notifications', () => {
         skipErrorToast: true,
       })
 
-      if (
-        controller.signal.aborted ||
-        requestToken !== streamConnectionToken ||
-        !shouldKeepStreamAlive
-      ) {
-        return
-      }
+      if (!isCurrentConnection()) return
 
-      reconnectAttempts = 0
       streamState.value = 'live'
       streamError.value = null
 
       await consumeInboxStream(response, {
         signal: controller.signal,
-        onEvent: handleStreamEvent,
+        onEvent(event) {
+          if (isCurrentConnection()) {
+            waitForStreamEvent()
+            // The initial snapshot can arrive even when the stream cannot stay open.
+            if (event.event === 'heartbeat') reconnectAttempts = 0
+            handleStreamEvent(event)
+          }
+        },
       })
 
-      if (
-        controller.signal.aborted ||
-        requestToken !== streamConnectionToken ||
-        !shouldKeepStreamAlive
-      ) {
-        return
-      }
-
-      scheduleReconnect('notification.error.streamDisconnected')
+      if (isCurrentConnection()) scheduleReconnect('notification.error.streamDisconnected')
     } catch {
-      if (
-        controller.signal.aborted ||
-        requestToken !== streamConnectionToken ||
-        !shouldKeepStreamAlive
-      ) {
-        return
-      }
-      scheduleReconnect('notification.error.streamFailed')
+      if (isCurrentConnection()) scheduleReconnect('notification.error.streamFailed')
     } finally {
       if (streamController === controller) {
+        clearTimeout(streamIdleTimer)
         streamController = null
       }
     }
@@ -682,6 +666,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function $reset() {
+    writeSession.abort()
+    writeSession = new AbortController()
+    confirmedMessages.clear()
     abortFetchNotifications()
     abortFetchSummary()
     abortFetchPreferences()
@@ -742,6 +729,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     setStatus,
     setCategory,
     loadMore,
+    loadMoreWithAddedIds,
     markAsRead,
     markAllAsRead,
     archiveMessage,

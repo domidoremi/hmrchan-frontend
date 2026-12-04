@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
 const state = vi.hoisted(() => {
@@ -9,6 +9,7 @@ const state = vi.hoisted(() => {
   return {
     ApiError: MockApiError,
     discussionService: {
+      getComments: vi.fn(),
       likeComment: vi.fn().mockResolvedValue(undefined),
       unlikeComment: vi.fn().mockResolvedValue(undefined),
       deleteComment: vi.fn().mockResolvedValue(undefined),
@@ -77,6 +78,7 @@ vi.mock('@/utils/modernAPIs', () => ({
 }))
 
 vi.mock('@/components/comment/shared', () => ({
+  CommentThreadHeader: { template: '<header />' },
   CommentItemShell: {
     template: `
       <div class="comment-item-shell-stub">
@@ -190,6 +192,7 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 }))
 
 import DiscussionCommentCard from '../DiscussionCommentCard.vue'
+import DiscussionCommentList from '../DiscussionCommentList.vue'
 
 function createComment(overrides: Record<string, unknown> = {}) {
   return {
@@ -468,5 +471,216 @@ describe('DiscussionCommentCard', () => {
     resolveFetch?.({ items: [], has_more: false, next_cursor: null })
 
     expect(requestOptions.signal.aborted).toBe(true)
+  })
+})
+
+describe('DiscussionCommentCard reply pagination with its list', () => {
+  let unmountList: (() => void) | undefined
+
+  function replyPage(items: ReturnType<typeof createComment>[], nextCursor?: string) {
+    return {
+      items,
+      has_more: nextCursor !== undefined,
+      ...(nextCursor && { next_cursor: nextCursor }),
+    }
+  }
+
+  function reply(id: string, overrides: Record<string, unknown> = {}) {
+    return createComment({ id, content: id, ...overrides })
+  }
+
+  async function mountList(replyCount: number) {
+    state.discussionService.getComments.mockResolvedValueOnce(
+      replyPage([createComment({ reply_count: replyCount })])
+    )
+    const wrapper = mount(DiscussionCommentList, {
+      attachTo: document.body,
+      props: { discussionId: 'discussion-1' },
+      global: { directives: { clickOutside: {} }, mocks: { $t: (key: string) => key } },
+    })
+    unmountList = () => wrapper.unmount()
+    await flushPromises()
+
+    const root = wrapper.getComponent(DiscussionCommentCard)
+    const replyIds = () =>
+      root.findAll('.replies-list .discussion-comment-card').map((card) => card.attributes('id'))
+    return { root, replyIds }
+  }
+
+  beforeEach(() => {
+    state.authStore.isAuthenticated = true
+    state.authStore.user = { id: 'viewer-1', is_admin: false, roles: [] }
+    state.discussionService.getComments.mockReset()
+    state.discussionService.getCommentReplies.mockReset()
+    state.discussionService.likeComment.mockReset().mockResolvedValue(undefined)
+    state.discussionService.unlikeComment.mockReset().mockResolvedValue(undefined)
+    state.discussionService.deleteComment.mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    unmountList?.()
+    unmountList = undefined
+  })
+
+  it('keeps a submitted reply through the first page, then places its server echo in page order', async () => {
+    const first = Promise.withResolvers<ReturnType<typeof replyPage>>()
+    const nextCursor = 'opaque+/= 2?%'
+    state.discussionService.getCommentReplies
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(
+        replyPage([
+          reply('reply-c', { created_at: '2026-04-13T23:59:59Z' }),
+          reply('discussion-reply-1', {
+            content: 'reply',
+            user: { id: 'viewer-1', username: 'moderator', avatar_url: null },
+          }),
+        ])
+      )
+    const { root, replyIds } = await mountList(1)
+
+    await root.get('.show-replies-btn').trigger('click')
+    await root.get('.action-btn:not([aria-pressed])').trigger('click')
+    await root.get('.submit-reply-btn').trigger('click')
+    expect(root.props('comment').reply_count).toBe(2)
+
+    first.resolve(replyPage([reply('reply-a', { created_at: '2026-04-13T23:59:58Z' })], nextCursor))
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-reply-a', 'comment-discussion-reply-1'])
+    expect(root.props('comment').reply_count).toBe(2)
+
+    await root.get('.load-more-replies').trigger('click')
+    await flushPromises()
+    expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
+      2,
+      'discussion-comment-1',
+      { limit: 20, cursor: nextCursor },
+      expect.any(Object)
+    )
+    expect(replyIds()).toEqual(['comment-reply-a', 'comment-reply-c', 'comment-discussion-reply-1'])
+    expect(root.props('comment').reply_count).toBe(3)
+    expect(root.find('.load-more-replies').exists()).toBe(false)
+  })
+
+  it('does not restore deleted replies or roll back like state when a continuation arrives', async () => {
+    const second = Promise.withResolvers<ReturnType<typeof replyPage>>()
+    const nextCursor = 'opaque+/= second'
+    const lastCursor = 'opaque+/= third'
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('reply-a'), reply('reply-b')], nextCursor))
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce(replyPage([reply('reply-d')]))
+    const { root, replyIds } = await mountList(4)
+
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    const removed = root.get('#comment-reply-a')
+    state.authStore.user = { id: 'viewer-1', is_admin: true, roles: [] }
+    await removed.get('.menu-btn').trigger('click')
+    await root.get('.load-more-replies').trigger('click')
+    await removed.get('.menu-item.danger').trigger('click')
+    await removed.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.discussionService.deleteComment).toHaveBeenCalledWith('reply-a')
+
+    const like = root.get('#comment-reply-b button[aria-pressed]')
+    await like.trigger('click')
+    await flushPromises()
+    expect(like.attributes('aria-pressed')).toBe('true')
+    await like.trigger('click')
+    await flushPromises()
+    expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b')
+    expect(like.attributes('aria-pressed')).toBe('false')
+    expect(root.props('comment').reply_count).toBe(3)
+
+    second.resolve(
+      replyPage(
+        [reply('reply-a'), reply('reply-b', { is_liked: true, like_count: 2 }), reply('reply-c')],
+        lastCursor
+      )
+    )
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-reply-b', 'comment-reply-c'])
+    expect(root.get('#comment-reply-b button[aria-pressed]').attributes('aria-pressed')).toBe(
+      'false'
+    )
+    expect(root.get('#comment-reply-b .action-count').text()).toBe('1')
+    expect(root.props('comment').reply_count).toBe(3)
+
+    await root.get('.load-more-replies').trigger('click')
+    await flushPromises()
+    expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
+      3,
+      'discussion-comment-1',
+      { limit: 20, cursor: lastCursor },
+      expect.any(Object)
+    )
+    expect(replyIds()).toEqual(['comment-reply-b', 'comment-reply-c', 'comment-reply-d'])
+  })
+
+  it('offers a visible retry for a failed first read and uses the first-page cursor again', async () => {
+    state.discussionService.getCommentReplies
+      .mockRejectedValueOnce(new state.ApiError('Replies are unavailable'))
+      .mockResolvedValueOnce(replyPage([reply('reply-a')]))
+    const { root } = await mountList(1)
+    const button = root.get<HTMLButtonElement>('.show-replies-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    const retry = root.get<HTMLButtonElement>('.show-replies-btn')
+    const status = root.get('[role="status"]')
+    expect(retry.text()).toBe('common.retry')
+    expect(retry.isVisible()).toBe(true)
+    expect(retry.element).toBe(button.element)
+    expect(document.activeElement).toBe(retry.element)
+    expect(retry.attributes('aria-describedby')).toBe(status.attributes('id'))
+    expect(status.text()).toBe('comment.error.fetchRepliesFailed')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(retry.attributes('aria-disabled')).not.toBe('true')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
+      2,
+      'discussion-comment-1',
+      { limit: 20, cursor: null },
+      expect.any(Object)
+    )
+    expect(root.get('#comment-reply-a').text()).toContain('reply-a')
+  })
+
+  it('discards a looping continuation and retries with the last valid cursor', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof replyPage>>()
+    const cursor = 'opaque+/= next'
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('reply-a')], cursor))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(replyPage([reply('reply-b')]))
+    const { root, replyIds } = await mountList(2)
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+
+    const button = root.get<HTMLButtonElement>('.load-more-replies')
+    button.element.focus()
+    await button.trigger('click')
+    expect(button.attributes('aria-disabled')).toBe('true')
+    await button.trigger('click')
+    expect(state.discussionService.getCommentReplies).toHaveBeenCalledTimes(2)
+
+    pending.resolve(replyPage([reply('discarded')], cursor))
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.text()).toBe('common.retry')
+    expect(replyIds()).toEqual(['comment-reply-a'])
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
+      3,
+      'discussion-comment-1',
+      { limit: 20, cursor },
+      expect.any(Object)
+    )
+    expect(replyIds()).toEqual(['comment-reply-a', 'comment-reply-b'])
+    expect(root.find('.load-more-replies').exists()).toBe(false)
   })
 })
