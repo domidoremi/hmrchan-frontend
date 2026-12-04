@@ -1,11 +1,12 @@
 <template>
   <section
+    ref="commentSection"
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount">
+    <CommentThreadHeader :title="t('comment.title')" :count="isReady ? commentsCount : null">
       <template #actions>
-        <ControlGroup v-if="comments.length > 0" class="comment-sort">
+        <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
             v-for="option in sortOptions"
             :key="option.value"
@@ -21,40 +22,97 @@
     </CommentThreadHeader>
 
     <!-- Comment Form -->
-    <div :class="{ 'comment-form-centered': !isLoading && comments.length === 0 }">
+    <div :class="{ 'comment-form-centered': isEmpty }">
       <CommentForm :post-id="postId" @submitted="handleCommentAdded" />
     </div>
 
     <!-- Comments List -->
-    <div v-if="isLoading" class="loading-state">
-      <div class="spinner" />
-      <span>{{ t('common.loading') }}</span>
+    <div
+      class="comment-read-feedback"
+      :class="{
+        'empty-state': isEmpty,
+        'sr-only': isReady && !isEmpty,
+      }"
+    >
+      <div v-if="isLoading" class="spinner" aria-hidden="true" />
+      <AnimatedIcon
+        v-else-if="isEmpty"
+        name="explore"
+        :fallback-icon="MessageSquare"
+        size="xl"
+        class="empty-icon"
+        aria-hidden="true"
+      />
+      <p
+        :id="readStatusId"
+        ref="readStatus"
+        class="comment-read-status"
+        role="status"
+        aria-atomic="true"
+        :tabindex="isEmpty ? -1 : undefined"
+      >
+        {{ t(readStatusKey) }}
+      </p>
+      <ControlButton
+        v-if="readState === 'failed' || readState === 'retrying'"
+        ref="retryControl"
+        class="comment-read-retry"
+        :aria-describedby="readStatusId"
+        :aria-disabled="isLoading || undefined"
+        @click="retryComments"
+      >
+        <template #start><RefreshCw aria-hidden="true" /></template>
+        {{ t('common.retry') }}
+      </ControlButton>
     </div>
 
-    <div v-else-if="comments.length === 0 && isAuthenticated" class="empty-state">
-      <AnimatedIcon name="explore" :fallback-icon="MessageSquare" size="xl" class="empty-icon" />
-      <h4 class="empty-title">{{ t('comment.empty') }}</h4>
-    </div>
-
-    <TransitionGroup v-else name="list" tag="div" class="comments-list">
+    <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
       <CommentCard
-        v-for="comment in comments"
+        v-for="(comment, index) in comments"
         :key="comment.id"
         :comment="comment"
         :post-id="props.postId"
+        :class="{
+          'comment-read-anchor': index === 0,
+          'comment-page-anchor': comment.id === pageAnchorId,
+        }"
+        :tabindex="index === 0 || comment.id === pageAnchorId ? -1 : undefined"
       />
     </TransitionGroup>
 
-    <!-- Load More -->
-    <ControlButton v-if="hasMore && !isLoading" class="load-more-btn" @click="loadMore">
-      {{ t('common.viewMore') }}
-    </ControlButton>
+    <div v-if="hasMore || pageState" class="comment-page-footer">
+      <ControlButton
+        v-if="hasMore || isLoadingMore"
+        ref="loadMoreControl"
+        class="load-more-btn"
+        :aria-disabled="isLoadingMore || undefined"
+        :aria-describedby="pageState === 'failed' ? pageStatusId : undefined"
+        @click="loadMore"
+      >
+        <template #start>
+          <RefreshCw v-if="pageState === 'failed'" aria-hidden="true" />
+          <ChevronDown v-else aria-hidden="true" />
+        </template>
+        {{ t(loadMoreLabel) }}
+      </ControlButton>
+      <p
+        :id="pageStatusId"
+        ref="pageStatus"
+        class="comment-page-status"
+        :class="{ 'sr-only': !showPageStatus }"
+        role="status"
+        aria-atomic="true"
+        :tabindex="pageState === 'finished' ? -1 : undefined"
+      >
+        {{ pageStatusKey ? t(pageStatusKey) : '' }}
+      </p>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, onWatcherCleanup } from 'vue'
-import { MessageSquare } from '@lucide/vue'
+import { ref, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
+import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useCommentsStore } from '@/stores'
@@ -79,7 +137,19 @@ const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
 
 const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
-const hasMore = ref(false)
+const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
+const pageState = ref<'loading' | 'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
+const pageAnchorId = ref<string | null>(null)
+const retryVersion = ref(0)
+const keepSortControls = ref(false)
+const readStatusId = `post-comments-${useId()}`
+const pageStatusId = `${readStatusId}-page`
+const commentSection = useTemplateRef<HTMLElement>('commentSection')
+const readStatus = useTemplateRef<HTMLParagraphElement>('readStatus')
+const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
+const pageStatus = useTemplateRef<HTMLParagraphElement>('pageStatus')
+const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
+let readSignal: AbortSignal | undefined
 
 const sortOptions = computed(() => [
   { value: 'newest' as const, label: t('comment.sort.newest') },
@@ -95,14 +165,51 @@ const commentsCount = computed(() => {
   return commentsStore.getCommentsCount(props.postId)
 })
 
-const isLoading = computed(() => commentsStore.isLoading)
+const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
+const isReady = computed(() => readState.value === 'ready')
+const isEmpty = computed(() => isReady.value && comments.value.length === 0)
+const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
+const hasMore = computed(
+  () =>
+    isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
+)
+const isLoadingMore = computed(() => pageState.value === 'loading')
+const showPageStatus = computed(
+  () =>
+    pageState.value === 'failed' ||
+    pageState.value === 'unchanged' ||
+    pageState.value === 'finished'
+)
+const loadMoreLabel = computed(() => {
+  if (isLoadingMore.value) return 'common.loadingMore'
+  return pageState.value === 'failed' ? 'common.retry' : 'common.viewMore'
+})
+const pageStatusKey = computed(() => {
+  switch (pageState.value) {
+    case 'loading':
+      return 'common.loadingMore'
+    case 'failed':
+      return 'comment.pagination.failed'
+    case 'loaded':
+      return 'comment.loaded'
+    case 'unchanged':
+      return 'comment.pagination.unchanged'
+    case 'finished':
+      return 'comment.pagination.finished'
+    default:
+      return null
+  }
+})
+const readStatusKey = computed(() => {
+  if (isLoading.value) return 'common.loading'
+  if (readState.value === 'failed') return 'comment.error.fetchFailed'
+  return isEmpty.value ? 'comment.empty' : 'comment.loaded'
+})
 
-async function fetchComments(signal?: AbortSignal) {
-  await commentsStore.fetchComments(
-    props.postId,
-    currentSort.value,
-    signal ? { signal } : undefined
-  )
+function retryComments() {
+  if (readState.value !== 'failed') return
+  readState.value = 'retrying'
+  retryVersion.value += 1
 }
 
 function changeSort(sort: 'newest' | 'oldest' | 'popular') {
@@ -120,14 +227,67 @@ provide(commentTreeContextKey, {
   onReplySubmitted: handleReplySubmitted,
 })
 
-async function loadMore() {}
+async function loadMore() {
+  const signal = readSignal
+  if (!signal || signal.aborted || !hasMore.value || isLoadingMore.value) return
+
+  pageState.value = 'loading'
+  const result = await commentsStore.loadMoreComments(props.postId, currentSort.value, { signal })
+  if (signal.aborted) return
+  if (!result.success) {
+    pageState.value = result.error === 'aborted' ? null : 'failed'
+    return
+  }
+  const hasNextPage = hasMore.value
+  const firstAddedId = result.firstAddedId ?? null
+  const button = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+  const doc = button?.ownerDocument
+  pageState.value = hasNextPage ? (firstAddedId ? 'loaded' : 'unchanged') : 'finished'
+  if (!doc || doc.activeElement !== button || (hasNextPage && !firstAddedId)) return
+
+  pageAnchorId.value = firstAddedId
+  await nextTick()
+  // The final page removes the button; earlier pages leave it in place.
+  if (signal.aborted || doc.activeElement !== (hasNextPage ? button : doc.body)) return
+  const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-page-anchor')
+  const target = anchor ?? (hasNextPage ? null : pageStatus.value)
+  target?.focus()
+}
 
 watch(
-  [() => props.postId, currentSort],
-  () => {
+  [() => props.postId, currentSort, () => commentsStore.commentReadVersion, retryVersion],
+  async ([postId, sort, version, retry], previous, onCleanup) => {
+    const sameScope = postId === previous[0] && version === previous[2]
+    const isRetry = sameScope && sort === previous[1] && retry !== previous[3]
+    keepSortControls.value = sameScope && showSort.value
+    readState.value = isRetry ? 'retrying' : 'loading'
+    pageState.value = null
+    pageAnchorId.value = null
+
     const controller = new AbortController()
-    void fetchComments(controller.signal)
-    onWatcherCleanup(() => controller.abort())
+    const { signal } = controller
+    readSignal = signal
+    onCleanup(() => controller.abort())
+    const result = await commentsStore.fetchComments(postId, sort, { signal })
+    if (signal.aborted) return
+
+    if (!result.success) {
+      readState.value = 'failed'
+      return
+    }
+
+    const button = isRetry ? (retryControl.value?.$el as HTMLButtonElement | undefined) : undefined
+    const doc = button?.ownerDocument
+    const hadRetryFocus = doc && doc.activeElement === button
+    readState.value = 'ready'
+    if (!hadRetryFocus) return
+
+    // The retry button disappears on success; only replace focus lost to that removal.
+    await nextTick()
+    if (signal.aborted || doc.activeElement !== doc.body) return
+    const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-read-anchor')
+    const target = anchor ?? readStatus.value
+    target?.focus()
   },
   { immediate: true }
 )
@@ -191,13 +351,13 @@ watch(
   border-color: transparent;
 }
 
-.loading-state {
+.comment-read-feedback {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--spacing-3);
   padding: var(--spacing-8);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
 }
 
 .empty-state {
@@ -225,8 +385,11 @@ watch(
   }
 }
 
-.empty-title {
+.comment-read-status {
   margin: 0;
+}
+
+.empty-state .comment-read-status {
   font-size: var(--text-base);
   font-weight: var(--font-semibold);
   color: var(--color-text-primary);
@@ -235,6 +398,22 @@ watch(
 .empty-icon {
   color: var(--color-text-tertiary);
   opacity: 0.5;
+}
+
+.comment-read-retry[aria-disabled='true'],
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
+}
+
+.comment-read-retry:focus-visible,
+.sort-btn.page-control:focus-visible,
+.load-more-btn:focus-visible,
+.comment-read-status:focus,
+.comment-read-anchor:focus,
+.comment-page-status:focus,
+.comment-page-anchor:focus {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 0.125rem;
 }
 
 .empty-hint {
@@ -248,9 +427,21 @@ watch(
   gap: var(--spacing-4);
 }
 
+.comment-page-footer {
+  display: grid;
+  gap: var(--spacing-2);
+  margin-block-start: var(--spacing-4);
+  text-align: center;
+}
+
+.comment-page-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
 .load-more-btn {
   inline-size: 100%;
-  margin-top: var(--spacing-4);
   justify-content: center;
 }
 </style>

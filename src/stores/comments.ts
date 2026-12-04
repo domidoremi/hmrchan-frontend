@@ -1,27 +1,59 @@
-import { ref, shallowRef, triggerRef, onScopeDispose } from 'vue'
+import { ref, shallowReactive, shallowRef, triggerRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import type { Comment, CommentAttachment, CommentFormData } from '@/types'
 import { sanitizeComment, validateComment, commentRateLimiter } from '@/utils/security'
-import {
-  apiClient,
-  ApiError,
-  commentService,
-  type CommentListResponse,
-  type RequestConfig,
-} from '@/api'
+import { apiClient, commentService, type CommentListResponse, type RequestConfig } from '@/api'
 
 const MAX_CACHED_POSTS = 20
+type CommentSort = 'newest' | 'oldest' | 'popular'
+
+interface CommentPagination {
+  sort: CommentSort
+  nextCursor: string
+  seenCursors: Set<string>
+}
+
+interface FirstPageRead {
+  postId: string
+  signal: AbortSignal | undefined
+  confirmedRootIds: Set<string>
+  deletedIds: Set<string>
+}
+
+interface ReplyReadOptions extends RequestConfig {
+  cursor?: string | null
+  seenCursors?: ReadonlySet<string>
+}
+
+interface ReplyRead {
+  postId: string
+  controller: AbortController
+  deletedIds: Set<string>
+}
+
+type ReplyReadResult =
+  | { success: true; nextCursor: string | null; firstAddedId: string | null }
+  | { success: false; error: 'aborted' | 'comment.notFound' | 'comment.error.fetchRepliesFailed' }
 
 export const useCommentsStore = defineStore('comments', () => {
   const comments = shallowRef<Map<string, Comment[]>>(new Map())
   const isLoading = ref(false)
   const error = ref<string | null>(null)
-  let latestFetchRequestId = 0
+  const commentReadVersion = ref(0)
+  const currentFetchingPostId = ref<string | null>(null)
+  const paginationByPost = shallowReactive(new Map<string, CommentPagination>())
+  let firstPageRead: FirstPageRead | null = null
   let fetchCommentsController: AbortController | null = null
-  const fetchRepliesControllers = new Map<string, AbortController>()
-  const fetchRepliesTokens = new Map<string, number>()
-  let currentFetchingPostId: string | null = null
+  let pendingLoadMore: {
+    postId: string
+    signal: AbortSignal | undefined
+    controller: AbortController | null
+    deletedIds: Set<string>
+  } | null = null
+  const replyReads = new Map<string, ReplyRead>()
+  const repliesAwaitingPosition = new WeakSet<Comment>()
+  const pendingCommentCreates = new Set<{ postId: string; deletedIds: Set<string> }>()
 
   function touchComments() {
     triggerRef(comments)
@@ -34,63 +66,42 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   function abortFetchCommentsRequest() {
+    firstPageRead = null
     fetchCommentsController?.abort()
     fetchCommentsController = null
   }
 
-  function buildRepliesRequestKey(postId: string, commentId: string): string {
-    return `${postId}:${commentId}`
+  function activeFirstPageRead(postId: string) {
+    return firstPageRead?.postId === postId && !firstPageRead.signal?.aborted ? firstPageRead : null
+  }
+
+  function invalidateLoadMoreRequest(postId?: string) {
+    const pending = pendingLoadMore
+    if (!pending || (postId !== undefined && pending.postId !== postId)) return
+    pendingLoadMore = null
+    pending.controller?.abort()
   }
 
   function abortFetchRepliesRequest(requestKey: string) {
-    const controller = fetchRepliesControllers.get(requestKey)
-    controller?.abort()
-    fetchRepliesControllers.delete(requestKey)
+    const read = replyReads.get(requestKey)
+    replyReads.delete(requestKey)
+    read?.controller.abort()
   }
 
   function abortFetchRepliesRequestsByPost(postId: string) {
-    for (const requestKey of fetchRepliesControllers.keys()) {
-      if (!requestKey.startsWith(`${postId}:`)) continue
-      abortFetchRepliesRequest(requestKey)
-      fetchRepliesTokens.delete(requestKey)
+    for (const [requestKey, read] of replyReads) {
+      if (read.postId === postId) abortFetchRepliesRequest(requestKey)
     }
-  }
-
-  function abortAllFetchRepliesRequests() {
-    for (const requestKey of fetchRepliesControllers.keys()) {
-      abortFetchRepliesRequest(requestKey)
-    }
-    fetchRepliesTokens.clear()
   }
 
   function getCommentsByPostId(postId: string): Comment[] {
     return comments.value.get(postId) || []
   }
 
-  function sortComments(list: Comment[], sort: 'newest' | 'oldest' | 'popular'): Comment[] {
-    const items = [...list]
-    const toTime = (value?: string) => {
-      if (!value) return 0
-      const ts = Date.parse(value)
-      return Number.isNaN(ts) ? 0 : ts
-    }
-
-    if (sort === 'popular') {
-      items.sort((a, b) => {
-        const likeDiff = getCommentLikeCount(b) - getCommentLikeCount(a)
-        if (likeDiff !== 0) return likeDiff
-        return toTime(b.created_at) - toTime(a.created_at)
-      })
-      return items
-    }
-
-    if (sort === 'oldest') {
-      items.sort((a, b) => toTime(a.created_at) - toTime(b.created_at))
-      return items
-    }
-
-    items.sort((a, b) => toTime(b.created_at) - toTime(a.created_at))
-    return items
+  function getNextCommentsCursor(postId: string, sort: CommentSort): string | null {
+    if (currentFetchingPostId.value !== null) return null
+    const pagination = paginationByPost.get(postId)
+    return pagination?.sort === sort ? pagination.nextCursor : null
   }
 
   function getCommentLikeCount(comment: Comment): number {
@@ -116,8 +127,37 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  function normalizeCommentList(list: Comment[]): Comment[] {
-    return list.map(normalizeCommentTree)
+  function reconcileFirstPage(data: Comment[], read: FirstPageRead): Comment[] {
+    const seen = new Set(read.deletedIds)
+    const serverItems: Comment[] = []
+    for (const item of data) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      serverItems.push(normalizeCommentTree(item))
+    }
+
+    // Carry only creates acknowledged while this page was in flight, not the old page's other rows.
+    const confirmed = getCommentsByPostId(read.postId).filter(
+      ({ id }) => read.confirmedRootIds.has(id) && !seen.has(id)
+    )
+    return [...confirmed, ...serverItems]
+  }
+
+  function readNextCommentsCursor(data: CommentListResponse, seenCursors?: ReadonlySet<string>) {
+    if (
+      !Array.isArray(data?.items) ||
+      !data.items.every((item) => typeof item?.id === 'string' && item.id.length > 0) ||
+      typeof data.has_more !== 'boolean'
+    ) {
+      throw new Error('Invalid post comments response')
+    }
+    if (!data.has_more) return null
+
+    const cursor = data.next_cursor
+    if (typeof cursor !== 'string' || !cursor.trim() || seenCursors?.has(cursor)) {
+      throw new Error('Invalid post comments continuation cursor')
+    }
+    return cursor
   }
 
   async function hydrateCommentImages(
@@ -158,75 +198,73 @@ export const useCommentsStore = defineStore('comments', () => {
 
   async function fetchComments(
     postId: string,
-    sort: 'newest' | 'oldest' | 'popular' = 'newest',
+    sort: CommentSort = 'newest',
     config?: RequestConfig
   ) {
     if (!postId || postId === 'undefined') return { success: false, error: 'Invalid postId' }
     const externalSignal = config?.signal
+    invalidateLoadMoreRequest()
+    abortFetchRepliesRequestsByPost(postId)
     abortFetchCommentsRequest()
     const controller = externalSignal ? null : new AbortController()
     if (controller) {
       fetchCommentsController = controller
     }
     const signal = externalSignal ?? controller?.signal
-    const requestId = ++latestFetchRequestId
-    currentFetchingPostId = postId
+    const read: FirstPageRead = {
+      postId,
+      signal,
+      confirmedRootIds: new Set(),
+      deletedIds: new Set(),
+    }
+    firstPageRead = read
+    currentFetchingPostId.value = postId
 
     isLoading.value = true
     error.value = null
 
     try {
-      const baseUrl = `/posts/${postId}/comments`
-      let data: CommentListResponse
+      const data = await commentService.getPostComments(
+        postId,
+        { sort },
+        { ...config, ...(signal ? { signal } : {}), skipErrorToast: true }
+      )
 
-      try {
-        data = await apiClient.get<CommentListResponse>(baseUrl, {
-          ...config,
-          ...(signal ? { signal } : {}),
-          skipErrorToast: true,
-        })
-      } catch (err) {
-        if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
-          data = await apiClient.get<CommentListResponse>(`${baseUrl}?sort=${sort}`, {
-            ...config,
-            ...(signal ? { signal } : {}),
-            skipErrorToast: true,
-          })
-        } else if (err instanceof ApiError && err.status === 404) {
-          data = {
-            items: [],
-            next_cursor: null,
-            has_more: false,
-          }
-        } else {
-          throw err
-        }
-      }
-
-      if (requestId !== latestFetchRequestId || signal?.aborted) {
+      if (firstPageRead !== read || signal?.aborted) {
         return { success: false, error: 'aborted' as const }
       }
 
-      const items = sortComments(normalizeCommentList(data.items || []), sort)
+      const nextCursor = readNextCommentsCursor(data)
+      const items = reconcileFirstPage(data.items, read)
       comments.value.set(postId, items)
+      if (nextCursor) {
+        paginationByPost.set(postId, { sort, nextCursor, seenCursors: new Set([nextCursor]) })
+      } else {
+        paginationByPost.delete(postId)
+      }
 
       while (comments.value.size > MAX_CACHED_POSTS) {
         const oldestKey = comments.value.keys().next().value
-        if (oldestKey !== undefined) comments.value.delete(oldestKey)
+        if (oldestKey !== undefined) {
+          comments.value.delete(oldestKey)
+          paginationByPost.delete(oldestKey)
+          abortFetchRepliesRequestsByPost(oldestKey)
+        }
       }
       touchComments()
 
       return { success: true, data: items }
     } catch (err) {
-      if (isAbortError(err) || signal?.aborted || requestId !== latestFetchRequestId) {
+      if (isAbortError(err) || signal?.aborted || firstPageRead !== read) {
         return { success: false, error: 'aborted' as const }
       }
       error.value = 'comment.error.fetchFailed'
       return { success: false, error: err }
     } finally {
-      if (requestId === latestFetchRequestId) {
+      if (firstPageRead === read) {
+        firstPageRead = null
         isLoading.value = false
-        currentFetchingPostId = null
+        currentFetchingPostId.value = null
         if (controller && fetchCommentsController === controller) {
           fetchCommentsController = null
         }
@@ -234,110 +272,160 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function fetchReplies(commentId: string, postId?: string, config?: RequestConfig) {
-    if (postId) {
-      const postComments = comments.value.get(postId)
-      if (postComments && findComment(postComments, commentId)) {
-        return fetchRepliesForPost(postId, commentId, config)
-      }
+  async function loadMoreComments(postId: string, sort: CommentSort, config?: RequestConfig) {
+    const pagination = paginationByPost.get(postId)
+    if (
+      !pagination ||
+      pagination.sort !== sort ||
+      currentFetchingPostId.value !== null ||
+      config?.signal?.aborted ||
+      (pendingLoadMore && !pendingLoadMore.signal?.aborted)
+    ) {
+      return { success: false, error: 'aborted' as const }
     }
 
-    for (const [pId, pComments] of comments.value.entries()) {
-      const found = findComment(pComments, commentId)
-      if (found) {
-        return fetchRepliesForPost(pId, commentId, config)
-      }
-    }
-
-    return { success: false, error: 'comment.notFound' }
-  }
-
-  async function fetchRepliesForPost(postId: string, commentId: string, config?: RequestConfig) {
-    const requestKey = buildRepliesRequestKey(postId, String(commentId))
-    const externalSignal = config?.signal
-
-    if (!externalSignal) {
-      abortFetchRepliesRequest(requestKey)
-    }
-
-    const controller = externalSignal ? null : new AbortController()
-    if (controller) {
-      fetchRepliesControllers.set(requestKey, controller)
-    }
-    const signal = externalSignal ?? controller?.signal
-    const requestToken = (fetchRepliesTokens.get(requestKey) ?? 0) + 1
-    fetchRepliesTokens.set(requestKey, requestToken)
+    const controller = config?.signal ? null : new AbortController()
+    const signal = config?.signal ?? controller?.signal
+    const request = { postId, signal, controller, deletedIds: new Set<string>() }
+    pendingLoadMore = request
+    const isStale = () =>
+      pendingLoadMore !== request || signal?.aborted || paginationByPost.get(postId) !== pagination
+    // Keep IDs present at request start so an overlapping page cannot restore a deleted comment.
+    const existingIds = new Set(getCommentsByPostId(postId).map((item) => item.id))
 
     try {
-      const { commentService } = await import('@/api/commentService')
-      const data = await commentService.getCommentReplies(
-        commentId,
-        { limit: 20 },
-        {
-          ...config,
-          ...(signal ? { signal } : {}),
-        }
+      const data = await commentService.getPostComments(
+        postId,
+        { sort, cursor: pagination.nextCursor },
+        { ...config, ...(signal ? { signal } : {}), skipErrorToast: true }
       )
+      if (isStale()) return { success: false, error: 'aborted' as const }
 
-      if (signal?.aborted || requestToken !== fetchRepliesTokens.get(requestKey)) {
-        return { success: false, error: 'aborted' as const }
+      const nextCursor = readNextCommentsCursor(data, pagination.seenCursors)
+      const currentItems = getCommentsByPostId(postId)
+      for (const item of currentItems) existingIds.add(item.id)
+      const newItems: Comment[] = []
+      for (const item of data.items) {
+        if (existingIds.has(item.id) || request.deletedIds.has(item.id)) continue
+        newItems.push(normalizeCommentTree(item))
+        existingIds.add(item.id)
       }
 
-      if (data.items && data.items.length > 0) {
-        const postComments = comments.value.get(postId) || []
+      if (newItems.length) comments.value.set(postId, [...currentItems, ...newItems])
+      if (nextCursor) {
+        pagination.seenCursors.add(nextCursor)
+        paginationByPost.set(postId, { ...pagination, nextCursor })
+      } else {
+        paginationByPost.delete(postId)
+      }
+      if (newItems.length) touchComments()
 
-        const fetchedReplies = normalizeCommentList((data.items ?? []) as unknown as Comment[])
+      return { success: true, firstAddedId: newItems[0]?.id ?? null }
+    } catch (err) {
+      if (isStale() || isAbortError(err)) return { success: false, error: 'aborted' as const }
+      return { success: false, error: err }
+    } finally {
+      if (pendingLoadMore === request) pendingLoadMore = null
+    }
+  }
 
-        const updateCommentReplies = (list: Comment[]): Comment[] => {
-          return list.map((c) => {
-            if (String(c.id) === String(commentId)) {
-              const existingReplies: Comment[] = normalizeCommentList(c.replies || [])
-              const existingIds = new Set(existingReplies.map((r) => String(r.id)))
-              const newReplies = fetchedReplies.filter((r) => !existingIds.has(String(r.id)))
-              const mergedReplies = [...existingReplies, ...newReplies]
-              const updatedReplyCount = Math.max(getCommentReplyCount(c), mergedReplies.length)
+  function reconcileReplyPage(
+    existing: Comment[],
+    items: Comment[],
+    deletedIds: ReadonlySet<string>
+  ) {
+    const replies: Comment[] = []
+    const pending = new Map<string, Comment>()
+    const seen = new Set(deletedIds)
+    for (const reply of existing) {
+      if (seen.has(reply.id)) continue
+      if (repliesAwaitingPosition.has(reply)) {
+        pending.set(reply.id, reply)
+      } else {
+        replies.push(reply)
+        seen.add(reply.id)
+      }
+    }
 
-              const updated: Comment = {
-                ...c,
-                replies: mergedReplies,
-                reply_count: updatedReplyCount,
-                replies_count: updatedReplyCount,
-              }
-              return updated
-            }
-            if (c.replies && c.replies.length > 0) {
-              const updatedReplies = updateCommentReplies(c.replies)
-              const updated: Comment = {
-                ...c,
-                replies: updatedReplies,
-              }
-              return updated
-            }
-            return c
-          })
-        }
+    let firstAddedId: string | null = null
+    for (const item of items) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      const local = pending.get(item.id)
+      if (local) {
+        pending.delete(item.id)
+        repliesAwaitingPosition.delete(local)
+        replies.push(local)
+      } else {
+        replies.push(normalizeCommentTree(item))
+        firstAddedId ??= item.id
+      }
+    }
+    // The preview and pages share one order. Keep local posts after that prefix until a page places them.
+    for (const reply of pending.values()) replies.push(reply)
+    return { replies, firstAddedId }
+  }
 
-        comments.value.set(postId, updateCommentReplies(postComments))
+  async function fetchReplies(
+    commentId: string,
+    postId: string,
+    options: ReplyReadOptions = {}
+  ): Promise<ReplyReadResult> {
+    const { cursor, seenCursors, signal: callerSignal, ...config } = options
+    if (callerSignal?.aborted) return { success: false, error: 'aborted' }
+    if (!getCommentsByPostId(postId).some(({ id }) => id === commentId)) {
+      return { success: false, error: 'comment.notFound' }
+    }
+
+    const requestKey = `${postId}:${commentId}`
+    abortFetchRepliesRequest(requestKey)
+    const controller = new AbortController()
+    const read: ReplyRead = { postId, controller, deletedIds: new Set() }
+    replyReads.set(requestKey, read)
+    const abortFromCaller = () => controller.abort()
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
+    const isStale = () => controller.signal.aborted || replyReads.get(requestKey) !== read
+
+    try {
+      const data = await commentService.getCommentReplies(
+        commentId,
+        { limit: 20, cursor: cursor ?? null },
+        { ...config, signal: controller.signal, skipErrorToast: true }
+      )
+      if (isStale()) return { success: false, error: 'aborted' }
+
+      const nextCursor = readNextCommentsCursor(data, seenCursors)
+      if (nextCursor && nextCursor === cursor)
+        throw new Error('Invalid replies continuation cursor')
+
+      const postComments = getCommentsByPostId(postId)
+      const parent = postComments.find(({ id }) => id === commentId)
+      if (!parent) return { success: false, error: 'aborted' }
+
+      const existing = parent.replies ?? []
+      const { replies, firstAddedId } = reconcileReplyPage(existing, data.items, read.deletedIds)
+      if (
+        existing.length !== replies.length ||
+        existing.some((reply, index) => reply !== replies[index])
+      ) {
+        const count = Math.max(getCommentReplyCount(parent), replies.length)
+        const updated = { ...parent, replies, reply_count: count, replies_count: count }
+        comments.value.set(
+          postId,
+          postComments.map((item) => (item === parent ? updated : item))
+        )
         touchComments()
       }
 
-      return { success: true, data: data.items }
+      return { success: true, nextCursor, firstAddedId }
     } catch (err) {
-      if (
-        isAbortError(err) ||
-        signal?.aborted ||
-        requestToken !== fetchRepliesTokens.get(requestKey)
-      ) {
-        return { success: false, error: 'aborted' as const }
+      if (isStale() || isAbortError(err)) {
+        return { success: false, error: 'aborted' }
       }
       return { success: false, error: 'comment.error.fetchRepliesFailed' }
     } finally {
-      if (requestToken === fetchRepliesTokens.get(requestKey)) {
-        fetchRepliesTokens.delete(requestKey)
-        if (controller && fetchRepliesControllers.get(requestKey) === controller) {
-          fetchRepliesControllers.delete(requestKey)
-        }
-      }
+      callerSignal?.removeEventListener('abort', abortFromCaller)
+      if (replyReads.get(requestKey) === read) replyReads.delete(requestKey)
     }
   }
 
@@ -357,6 +445,9 @@ export const useCommentsStore = defineStore('comments', () => {
     }
 
     const sanitizedContent = sanitizeComment(formData.content)
+    const sessionVersion = commentReadVersion.value
+    const pendingCreate = { postId, deletedIds: new Set<string>() }
+    pendingCommentCreates.add(pendingCreate)
 
     isLoading.value = true
     error.value = null
@@ -374,7 +465,9 @@ export const useCommentsStore = defineStore('comments', () => {
       const hydratedImages =
         newComment.images && newComment.images.length > 0
           ? newComment.images
-          : await hydrateCommentImages(formData.image_ids)
+          : sessionVersion === commentReadVersion.value
+            ? await hydrateCommentImages(formData.image_ids)
+            : []
       const normalizedNewComment = normalizeCommentTree({
         ...newComment,
         ...((newComment.image_ids ?? formData.image_ids)
@@ -382,8 +475,14 @@ export const useCommentsStore = defineStore('comments', () => {
           : {}),
         images: hydratedImages,
       })
+      if (sessionVersion !== commentReadVersion.value) {
+        return { success: true, data: normalizedNewComment }
+      }
 
       commentRateLimiter.record()
+      if (pendingCreate.deletedIds.has(normalizedNewComment.id)) {
+        return { success: true, data: normalizedNewComment }
+      }
 
       const postComments = comments.value.get(postId) || []
       if (formData.parent_id) {
@@ -391,6 +490,8 @@ export const useCommentsStore = defineStore('comments', () => {
         const updateReplies = (commentList: Comment[]): Comment[] => {
           return commentList.map((comment) => {
             if (String(comment.id) === parentIdStr) {
+              if (comment.replies?.some(({ id }) => id === normalizedNewComment.id)) return comment
+              repliesAwaitingPosition.add(normalizedNewComment)
               return {
                 ...comment,
                 replies: [...(comment.replies || []), normalizedNewComment],
@@ -409,16 +510,24 @@ export const useCommentsStore = defineStore('comments', () => {
         }
         comments.value.set(postId, updateReplies(postComments))
       } else {
-        comments.value.set(postId, [normalizedNewComment, ...postComments])
+        const id = normalizedNewComment.id
+        const read = activeFirstPageRead(postId)
+        if (!read?.deletedIds.has(id)) {
+          read?.confirmedRootIds.add(id)
+          if (!postComments.some((item) => item.id === id)) {
+            comments.value.set(postId, [normalizedNewComment, ...postComments])
+          }
+        }
       }
       touchComments()
 
       return { success: true, data: normalizedNewComment }
     } catch {
-      error.value = 'comment.error.addFailed'
+      if (sessionVersion === commentReadVersion.value) error.value = 'comment.error.addFailed'
       return { success: false, error: 'comment.error.addFailed' }
     } finally {
-      isLoading.value = false
+      pendingCommentCreates.delete(pendingCreate)
+      if (sessionVersion === commentReadVersion.value && !firstPageRead) isLoading.value = false
     }
   }
 
@@ -426,10 +535,24 @@ export const useCommentsStore = defineStore('comments', () => {
     try {
       await apiClient.delete(`/comments/${commentId}`, { skipErrorToast: true })
 
-      const postComments = comments.value.get(postId) || []
-      removeComment(postComments, commentId)
-      comments.value.set(postId, [...postComments])
-      touchComments()
+      // A confirmed deletion applies to this ID regardless of the current viewer.
+      activeFirstPageRead(postId)?.deletedIds.add(commentId)
+      const continuation = pendingLoadMore
+      if (continuation?.postId === postId && !continuation.signal?.aborted) {
+        continuation.deletedIds.add(commentId)
+      }
+      // The list can expose a new comment before its create response arrives.
+      for (const create of pendingCommentCreates) {
+        if (create.postId === postId) create.deletedIds.add(commentId)
+      }
+      for (const read of replyReads.values()) {
+        if (read.postId === postId) read.deletedIds.add(commentId)
+      }
+      const postComments = comments.value.get(postId)
+      if (postComments && removeComment(postComments, commentId)) {
+        comments.value.set(postId, [...postComments])
+        touchComments()
+      }
 
       return { success: true }
     } catch {
@@ -555,11 +678,12 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   function clearPostComments(postId: string) {
-    if (currentFetchingPostId === postId) {
+    invalidateLoadMoreRequest(postId)
+    paginationByPost.delete(postId)
+    if (currentFetchingPostId.value === postId) {
       abortFetchCommentsRequest()
-      currentFetchingPostId = null
+      currentFetchingPostId.value = null
       isLoading.value = false
-      latestFetchRequestId += 1
     }
     abortFetchRepliesRequestsByPost(postId)
     if (comments.value.delete(postId)) {
@@ -568,14 +692,17 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   function clearAllComments() {
+    invalidateLoadMoreRequest()
     abortFetchCommentsRequest()
-    abortAllFetchRepliesRequests()
+    for (const requestKey of replyReads.keys()) abortFetchRepliesRequest(requestKey)
+    pendingCommentCreates.clear()
+    paginationByPost.clear()
     comments.value.clear()
     touchComments()
     isLoading.value = false
     error.value = null
-    currentFetchingPostId = null
-    latestFetchRequestId += 1
+    currentFetchingPostId.value = null
+    commentReadVersion.value += 1
   }
 
   onScopeDispose(registerPrivateSessionReset(clearAllComments))
@@ -584,9 +711,12 @@ export const useCommentsStore = defineStore('comments', () => {
     comments,
     isLoading,
     error,
+    commentReadVersion,
     getCommentsByPostId,
     getCommentsCount,
+    getNextCommentsCursor,
     fetchComments,
+    loadMoreComments,
     addComment,
     deleteComment,
     likeComment,

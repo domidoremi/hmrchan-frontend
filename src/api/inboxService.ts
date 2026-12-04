@@ -48,6 +48,16 @@ export interface InboxSummary {
   categories: Record<InboxCategory, InboxSummaryCount>
 }
 
+export interface InboxMessageActionResponse {
+  message: InboxMessage
+  summary: InboxSummary
+}
+
+export interface InboxBulkActionResponse {
+  count: number
+  summary: InboxSummary
+}
+
 export interface InboxPreference {
   category: InboxCategory
   inbox_enabled: boolean
@@ -133,13 +143,8 @@ function isInboxMessage(value: unknown): value is InboxMessage {
 }
 
 function decodeInboxStreamEvent(frame: RawSseFrame): InboxStreamEvent | null {
-  if (frame.event === 'heartbeat') {
-    return {
-      event: 'heartbeat',
-      data: null,
-    }
-  }
-
+  const { event } = frame
+  if (event === 'heartbeat') return { event, data: null }
   if (!frame.data.trim()) return null
 
   let parsed: unknown
@@ -149,21 +154,17 @@ function decodeInboxStreamEvent(frame: RawSseFrame): InboxStreamEvent | null {
     return null
   }
 
-  if ((frame.event === 'snapshot' || frame.event === 'summary.updated') && isInboxSummary(parsed)) {
-    return {
-      event: frame.event,
-      data: parsed,
-    }
+  const envelope = parsed && typeof parsed === 'object' && 'type' in parsed ? parsed : null
+  if (envelope && envelope.type !== event) return null
+
+  if (event === 'snapshot' || event === 'summary.updated') {
+    const data = envelope ? ('summary' in envelope ? envelope.summary : undefined) : parsed
+    return isInboxSummary(data) ? { event, data } : null
   }
 
-  if (
-    (frame.event === 'message.created' || frame.event === 'message.updated') &&
-    isInboxMessage(parsed)
-  ) {
-    return {
-      event: frame.event,
-      data: parsed,
-    }
+  if (event === 'message.created' || event === 'message.updated') {
+    const data = envelope ? ('message' in envelope ? envelope.message : undefined) : parsed
+    return isInboxMessage(data) ? { event, data } : null
   }
 
   return null
@@ -334,24 +335,34 @@ export const inboxService = {
     return apiClient.patch<InboxPreferencesResponse>('/inbox/preferences', payload, config)
   },
 
-  async markInboxRead(messageId: string, config?: RequestConfig): Promise<InboxMessage> {
-    return apiClient.patch<InboxMessage>(`/inbox/${messageId}/read`, undefined, config)
-  },
-
-  async markAllInboxRead(
+  async markInboxRead(
+    messageId: string,
     config?: RequestConfig
-  ): Promise<{ success?: boolean; message?: string; count?: number }> {
-    return apiClient.post('/inbox/read-all', undefined, config)
+  ): Promise<InboxMessageActionResponse> {
+    return apiClient.patch<InboxMessageActionResponse>(
+      `/inbox/${messageId}/read`,
+      undefined,
+      config
+    )
   },
 
-  async archiveInboxMessage(messageId: string, config?: RequestConfig): Promise<InboxMessage> {
-    return apiClient.patch<InboxMessage>(`/inbox/${messageId}/archive`, undefined, config)
+  async markAllInboxRead(config?: RequestConfig): Promise<InboxBulkActionResponse> {
+    return apiClient.post<InboxBulkActionResponse>('/inbox/read-all', undefined, config)
   },
 
-  async archiveReadInboxMessages(
+  async archiveInboxMessage(
+    messageId: string,
     config?: RequestConfig
-  ): Promise<{ success?: boolean; message?: string; count?: number }> {
-    return apiClient.post('/inbox/archive-read', undefined, config)
+  ): Promise<InboxMessageActionResponse> {
+    return apiClient.patch<InboxMessageActionResponse>(
+      `/inbox/${messageId}/archive`,
+      undefined,
+      config
+    )
+  },
+
+  async archiveReadInboxMessages(config?: RequestConfig): Promise<InboxBulkActionResponse> {
+    return apiClient.post<InboxBulkActionResponse>('/inbox/archive-read', undefined, config)
   },
 
   async openInboxStreamResponse(config?: RequestConfig): Promise<Response> {

@@ -3,7 +3,7 @@
     <div class="comment-thread-header__main">
       <h3 class="comment-thread-header__title">
         {{ title }}
-        <span class="comment-thread-header__count">{{ count }}</span>
+        <span v-if="count !== null" class="comment-thread-header__count">{{ count }}</span>
       </h3>
       <p v-if="subtitle" class="comment-thread-header__subtitle">{{ subtitle }}</p>
     </div>
@@ -16,7 +16,7 @@
 <script setup lang="ts">
 defineProps<{
   title: string
-  count: number
+  count: number | null
   subtitle?: string
 }>()
 </script>

@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 const state = vi.hoisted(() => ({
@@ -208,8 +208,10 @@ function mountCommentCard({
   props = {},
   onDeleted = vi.fn(),
   onReplySubmitted = vi.fn(),
+  attachToBody = false,
 } = {}) {
   const wrapper = mount(CommentCard, {
+    attachTo: attachToBody ? document.body : undefined,
     props: {
       comment,
       postId: 'post-1',
@@ -230,8 +232,15 @@ function mountCommentCard({
       },
     },
   })
+  if (attachToBody) onTestFinished(() => wrapper.unmount())
 
   return { wrapper, onDeleted, onReplySubmitted }
+}
+
+function createReplies(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    createComment({ id: `reply-${index + 1}`, content: `Reply ${index + 1}` })
+  )
 }
 
 describe('CommentCard', () => {
@@ -248,7 +257,11 @@ describe('CommentCard', () => {
     state.unfavoriteComment.mockReset().mockResolvedValue(undefined)
     state.deleteComment.mockReset().mockResolvedValue({ success: true })
     state.reportComment.mockReset().mockResolvedValue({ success: true })
-    state.fetchReplies.mockReset().mockResolvedValue({ success: true })
+    state.fetchReplies.mockReset().mockResolvedValue({
+      success: true,
+      nextCursor: null,
+      firstAddedId: null,
+    })
     state.copyToClipboard.mockReset().mockResolvedValue(true)
     state.replyFormFocus.mockReset()
     state.replyFormSetContent.mockReset()
@@ -434,32 +447,174 @@ describe('CommentCard', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.reportFailed')
   })
 
-  it('loads replies, handles fetch failures, and tolerates aborted reply requests', async () => {
-    const { wrapper } = mountCommentCard({
-      comment: createComment({ reply_count: 2 }),
-    })
+  it('completes a partial preview, retries the same cursor in place, and focuses newly loaded replies', async () => {
+    const replies = createReplies(5)
+    const first = Promise.withResolvers<{
+      success: true
+      nextCursor: string
+      firstAddedId: string
+    }>()
+    const retry = Promise.withResolvers<{
+      success: true
+      nextCursor: null
+      firstAddedId: string
+    }>()
+    const cursor = 'replies+/=opaque'
+    state.fetchReplies
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ success: false, error: 'failed' })
+      .mockReturnValueOnce(retry.promise)
 
-    await wrapper.find('.show-replies-btn').trigger('click')
-    await flushPromises()
-    expect(state.fetchReplies).toHaveBeenCalledWith('comment-1', 'post-1', expect.any(Object))
-    expect(wrapper.find('.replies-list').exists()).toBe(true)
+    const comment = createComment({ reply_count: 5, replies: replies.slice(0, 3) })
+    const { wrapper } = mountCommentCard({ comment, attachToBody: true })
+    const action = () => wrapper.get<HTMLButtonElement>('.show-replies-btn')
+    const button = action().element
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    await action().trigger('click')
+    expect(state.fetchReplies).toHaveBeenCalledOnce()
+    expect(state.fetchReplies.mock.calls[0]?.[2]?.cursor ?? null).toBeNull()
+    expect(action().element).toBe(button)
+    expect(document.activeElement).toBe(button)
+    await action().trigger('click')
+    expect(state.fetchReplies).toHaveBeenCalledOnce()
 
-    state.fetchReplies.mockReset().mockResolvedValue({ success: false, error: 'failed' })
-    const { wrapper: failureWrapper } = mountCommentCard({
-      comment: createComment({ id: 'comment-2', reply_count: 1 }),
-    })
-    await failureWrapper.find('.show-replies-btn').trigger('click')
+    await wrapper.setProps({ comment: { ...comment, replies: replies.slice(0, 4) } })
+    first.resolve({ success: true, nextCursor: cursor, firstAddedId: 'reply-4' })
     await flushPromises()
-    expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.fetchRepliesFailed')
-    expect(failureWrapper.find('.replies-list').exists()).toBe(false)
+    expect(wrapper.find('#comment-reply-4').exists()).toBe(true)
+    expect(document.activeElement?.closest('#comment-reply-1')).not.toBeNull()
+    expect(action().element).toBe(button)
+    expect(action().text()).toContain('comment.loadMoreReplies')
 
-    state.fetchReplies.mockReset().mockResolvedValue({ success: false, error: 'aborted' })
-    const { wrapper: abortedWrapper } = mountCommentCard({
-      comment: createComment({ id: 'comment-3', reply_count: 1 }),
-    })
-    await abortedWrapper.find('.show-replies-btn').trigger('click')
+    button.focus()
+    await action().trigger('click')
     await flushPromises()
-    expect(abortedWrapper.find('.replies-list').exists()).toBe(true)
+    expect(action().element).toBe(button)
+    expect(action().text()).toContain('common.retry')
+    expect(wrapper.get('.replies-section [role="status"]').text()).toContain(
+      'comment.error.fetchRepliesFailed'
+    )
+    expect(wrapper.find('#comment-reply-4').exists()).toBe(true)
+    expect(document.activeElement).toBe(button)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+
+    await action().trigger('click')
+    expect(action().element).toBe(button)
+    expect(state.fetchReplies).toHaveBeenCalledTimes(3)
+    for (const index of [2, 3]) {
+      expect(state.fetchReplies).toHaveBeenNthCalledWith(
+        index,
+        'comment-1',
+        'post-1',
+        expect.objectContaining({ cursor })
+      )
+    }
+
+    await wrapper.setProps({ comment: { ...comment, replies } })
+    retry.resolve({ success: true, nextCursor: null, firstAddedId: 'reply-5' })
+    await flushPromises()
+    expect(wrapper.find('.show-replies-btn').exists()).toBe(false)
+    expect(document.activeElement?.closest('#comment-reply-5')).not.toBeNull()
+  })
+
+  it('keeps the preview and focuses its first reply after retrying an initial failure', async () => {
+    const replies = createReplies(4)
+    const comment = createComment({ reply_count: 4, replies: replies.slice(0, 3) })
+    const retry = Promise.withResolvers<{
+      success: true
+      nextCursor: null
+      firstAddedId: string
+    }>()
+    state.fetchReplies
+      .mockResolvedValueOnce({ success: false, error: 'comment.error.fetchRepliesFailed' })
+      .mockReturnValueOnce(retry.promise)
+
+    const { wrapper } = mountCommentCard({ comment, attachToBody: true })
+    const action = () => wrapper.get<HTMLButtonElement>('.show-replies-btn')
+    const button = action().element
+    button.focus()
+    await action().trigger('click')
+    await flushPromises()
+
+    const firstReply = wrapper.get('#comment-reply-1').element
+    expect(wrapper.findAll('.replies-list .comment-card')).toHaveLength(3)
+    expect(action().element).toBe(button)
+    expect(action().text()).toContain('common.retry')
+    expect(document.activeElement).toBe(button)
+    expect(wrapper.get('.replies-section [role="status"]').text()).toContain(
+      'comment.error.fetchRepliesFailed'
+    )
+
+    await action().trigger('click')
+    expect(state.fetchReplies).toHaveBeenCalledTimes(2)
+    expect(state.fetchReplies.mock.calls[1]?.[2]?.cursor ?? null).toBeNull()
+    expect(action().element).toBe(button)
+    await wrapper.setProps({ comment: { ...comment, replies } })
+    retry.resolve({ success: true, nextCursor: null, firstAddedId: 'reply-4' })
+    await flushPromises()
+
+    expect(wrapper.get('#comment-reply-1').element).toBe(firstReply)
+    expect(wrapper.findAll('.replies-list .comment-card')).toHaveLength(4)
+    expect(document.activeElement?.closest('.comment-card')?.id).toBe('comment-reply-1')
+  })
+
+  it.each([true, false])(
+    'keeps replies reachable after submitting and only focuses terminal status when focus stayed on the action (%s)',
+    async (keepActionFocus) => {
+      const replies = createReplies(4)
+      const terminal = Promise.withResolvers<{
+        success: true
+        nextCursor: null
+        firstAddedId: null
+      }>()
+      state.fetchReplies
+        .mockResolvedValueOnce({ success: true, nextCursor: 'terminal', firstAddedId: null })
+        .mockReturnValueOnce(terminal.promise)
+      const comment = createComment({ reply_count: 5, replies: replies.slice(0, 3) })
+      const { wrapper } = mountCommentCard({ comment, attachToBody: true })
+
+      await wrapper.findAll('.action-btn')[1]!.trigger('click')
+      await wrapper.setProps({ comment: { ...comment, replies } })
+      await wrapper.get('.submit-reply-btn').trigger('click')
+      expect(wrapper.find('#comment-reply-4').exists()).toBe(true)
+      expect(state.fetchReplies).not.toHaveBeenCalled()
+
+      const action = () => wrapper.get<HTMLButtonElement>('.show-replies-btn')
+      expect(action().text()).toContain('comment.loadMoreReplies')
+      await action().trigger('click')
+      await flushPromises()
+      expect(action().text()).toContain('comment.loadMoreReplies')
+      const button = action().element
+      button.focus()
+      await action().trigger('click')
+      expect(state.fetchReplies).toHaveBeenLastCalledWith(
+        'comment-1',
+        'post-1',
+        expect.objectContaining({ cursor: 'terminal' })
+      )
+      expect(document.activeElement).toBe(button)
+      const other = wrapper.get<HTMLButtonElement>('.menu-btn').element
+      if (!keepActionFocus) other.focus()
+
+      terminal.resolve({ success: true, nextCursor: null, firstAddedId: null })
+      await flushPromises()
+      const status = wrapper.get('.replies-section [role="status"]')
+      expect(wrapper.find('.show-replies-btn').exists()).toBe(false)
+      expect(document.activeElement).toBe(keepActionFocus ? status.element : other)
+    }
+  )
+
+  it('keeps an actionable entry and does not show an error when a reply request is aborted', async () => {
+    state.fetchReplies.mockResolvedValueOnce({ success: false, error: 'aborted' })
+    const { wrapper } = mountCommentCard({ comment: createComment({ reply_count: 1 }) })
+    const button = wrapper.get('.show-replies-btn').element
+    await wrapper.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.show-replies-btn').element).toBe(button)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    await wrapper.get('.show-replies-btn').trigger('click')
+    expect(state.fetchReplies).toHaveBeenCalledTimes(2)
   })
 
   it('reuses preloaded replies without fetching again and ignores empty report reasons', async () => {
@@ -489,7 +644,7 @@ describe('CommentCard', () => {
     const { wrapper } = mountCommentCard({
       comment: createComment({
         id: 'comment-with-replies',
-        reply_count: 1,
+        reply_count: 2,
         replies,
       }),
     })
