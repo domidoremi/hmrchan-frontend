@@ -25,6 +25,7 @@ describe('Cloudflare HTML middleware', () => {
   it('preserves non-html responses without injecting html headers', async () => {
     const response = await onRequest({
       request: new Request('https://momichan.com/api/health'),
+      env: {},
       next: () =>
         Promise.resolve(
           new Response('{"ok":true}', {
@@ -32,7 +33,7 @@ describe('Cloudflare HTML middleware', () => {
             status: 200,
           })
         ),
-    } as never)
+    })
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toBeNull()
@@ -42,6 +43,7 @@ describe('Cloudflare HTML middleware', () => {
   it('returns real 404 status and security headers for unknown html routes', async () => {
     const response = await onRequest({
       request: new Request('https://momichan.com/this-route-does-not-exist'),
+      env: {},
       next: () =>
         Promise.resolve(
           new Response('<!doctype html><html><head><title>App</title></head><body></body></html>', {
@@ -49,13 +51,32 @@ describe('Cloudflare HTML middleware', () => {
             status: 200,
           })
         ),
-    } as never)
+    })
 
     expect(response.status).toBe(404)
     expect(response.statusText).toBe('Not Found')
     expect(response.headers.get('content-security-policy')).toContain("script-src 'self'")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
     expect(response.headers.get('strict-transport-security')).toContain('max-age=')
+  })
+
+  it('serves a direct session recovery navigation without caching its target', async () => {
+    const response = await onRequest({
+      request: new Request(
+        'https://momichan.com/session-unavailable?redirect=%2Fprofile%2Ffavorites%3Ffrom%3Doffline'
+      ),
+      env: {},
+      next: async () =>
+        new Response('<!doctype html><div id="app-root"></div>', {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'public, max-age=60',
+          },
+        }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toContain('no-store')
   })
 
   it('returns 404 for missing upstream post detail pages', async () => {
@@ -78,7 +99,7 @@ describe('Cloudflare HTML middleware', () => {
             status: 200,
           })
         ),
-    } as never)
+    })
 
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(response.status).toBe(404)

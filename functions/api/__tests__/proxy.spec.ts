@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { onRequest } from '../[[path]]'
+import { handleInternalApiGatewayRequest } from '../../../src/edge/internalApiGatewayWorker'
 
 const BACKEND_ORIGIN = 'https://backend.test'
 const INTERNAL_ORIGIN = 'https://internal.test'
@@ -948,6 +949,267 @@ describe('functions/api proxy', () => {
     expect(cookies.some((value) => value.includes('__Host-momi_bff_rt='))).toBe(true)
   })
 
+  it.each([
+    [
+      'upstream 503',
+      () => jsonResponse({ error: 'internal_replay_store_unavailable' }, { status: 503 }),
+    ],
+    ['internal 401', () => jsonResponse({ error: 'invalid_internal_signature' }, { status: 401 })],
+    [
+      'concurrent rotation reported as 401',
+      () =>
+        jsonResponse(
+          { detail: { code: '', message: 'Session has been rotated. Please login again.' } },
+          { status: 401 }
+        ),
+    ],
+    [
+      'old token blacklisted after another rotation',
+      () => jsonResponse({ detail: 'Refresh token has been revoked' }, { status: 401 }),
+    ],
+    [
+      'network failure',
+      () => {
+        throw new TypeError('Failed to fetch')
+      },
+    ],
+    ['non-JSON 200', () => new Response('<!doctype html>')],
+    ['missing refresh token in a 200', () => apiEnvelope({ access_token: 'new-access' })],
+    [
+      'blank access token in a 200',
+      () => apiEnvelope({ access_token: ' ', refresh_token: 'new-refresh' }),
+    ],
+  ] as const)('preserves a refresh-only session after %s', async (_description, reply) => {
+    mockFetch.mockImplementation(async () => reply())
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+        method: 'POST',
+        headers: { Cookie: '__Host-momi_bff_rt=fixture-refresh' },
+        path: ['v1', 'auth', 'session:resolve'],
+      })
+    )
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const body = await response.text()
+    expect(JSON.parse(body)).not.toHaveProperty('authenticated')
+    expect(body).not.toMatch(
+      /fixture-refresh|invalid_internal_signature|internal_replay_store|Session has been rotated|Refresh token has been revoked/
+    )
+    expect(getSetCookies(response)).toEqual([])
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(
+      `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`,
+      expect.anything()
+    )
+  })
+
+  it('clears a refresh-only session when Identity explicitly rejects its token', async () => {
+    mockFetch.mockResolvedValue(jsonResponse({ detail: 'Invalid refresh token' }, { status: 401 }))
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+        method: 'POST',
+        headers: { Cookie: '__Host-momi_bff_rt=fixture-refresh' },
+        path: ['v1', 'auth', 'session:resolve'],
+      })
+    )
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ authenticated: false })
+    expect(getSetCookies(response)).toEqual([
+      expect.stringContaining('__Host-momi_bff_at=; Max-Age=0'),
+      expect.stringContaining('__Host-momi_bff_rt=; Max-Age=0'),
+    ])
+  })
+
+  it.each([true, false])(
+    'checks the existing access token once despite a temporary refresh failure (accepted: %s)',
+    async (accepted) => {
+      const user = createUser()
+      const calls: string[] = []
+      mockFetch.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname
+        calls.push(path)
+        if (path.endsWith('/refresh')) return jsonResponse({}, { status: 503 })
+        if (path.endsWith('/session:resolve')) {
+          return accepted
+            ? apiEnvelope({ user })
+            : jsonResponse({ detail: 'Invalid access token' }, { status: 401 })
+        }
+        if (path.endsWith('/auth/me')) return apiEnvelope(user)
+        throw new Error(`Unexpected fixture path: ${path}`)
+      })
+
+      const response = await onRequest(
+        makeContext({
+          url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+          method: 'POST',
+          headers: {
+            Cookie: `__Host-momi_bff_at=${createJwt({}, accepted ? 1 : -30)}; __Host-momi_bff_rt=fixture-refresh`,
+          },
+          path: ['v1', 'auth', 'session:resolve'],
+        })
+      )
+
+      expect(response.status).toBe(accepted ? 200 : 503)
+      expect(calls).toEqual([
+        '/internal/v1/auth/bff/refresh',
+        '/internal/v1/auth/bff/session:resolve',
+        ...(accepted ? ['/api/v1/auth/me'] : []),
+      ])
+      expect(getSetCookies(response)).toEqual([])
+      const body = await response.json()
+      if (accepted) expect(body).toMatchObject({ authenticated: true, user })
+      else expect(body).not.toHaveProperty('authenticated')
+    }
+  )
+
+  it('does not refresh or clear cookies when the internal gateway rejects access resolution', async () => {
+    mockFetch.mockResolvedValue(
+      jsonResponse({ error: 'INTERNAL_GATEWAY_UNAUTHORIZED' }, { status: 401 })
+    )
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-momi_bff_at=${createJwt()}; __Host-momi_bff_rt=fixture-refresh`,
+        },
+        path: ['v1', 'auth', 'session:resolve'],
+      })
+    )
+
+    expect(response.status).toBe(503)
+    expect(getSetCookies(response)).toEqual([])
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(
+      `${INTERNAL_ORIGIN}/internal/v1/auth/bff/session:resolve`,
+      expect.anything()
+    )
+  })
+
+  it('preserves cookies when access revocation is unverified and refresh is rejected', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { detail: { code: 'token_revoked', message: 'Token has been revoked' } },
+          { status: 401 }
+        )
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Invalid refresh token' }, { status: 401 }))
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-momi_bff_at=${createJwt()}; __Host-momi_bff_rt=fixture-refresh`,
+        },
+        path: ['v1', 'auth', 'session:resolve'],
+      })
+    )
+
+    expect(mockFetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+      '/internal/v1/auth/bff/session:resolve',
+      '/internal/v1/auth/bff/refresh',
+    ])
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    await expect(response.json()).resolves.toEqual({
+      error: 'BFF_SESSION_UNAVAILABLE',
+      message: 'Could not verify your session. Please try again shortly.',
+    })
+    expect(getSetCookies(response)).toEqual([])
+  })
+
+  it.each([
+    { detail: 'Invalid access token', status: 200 },
+    {
+      detail: { code: 'session_expired', message: 'Session expired, please login again' },
+      status: 503,
+    },
+    { detail: { code: 'token_revoked', message: 'Token has been revoked' }, status: 503 },
+  ])('access-only session returns $status for $detail', async ({ detail, status }) => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ detail }, { status: 401 }))
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+        method: 'POST',
+        headers: { Cookie: `__Host-momi_bff_at=${createJwt()}` },
+        path: ['v1', 'auth', 'session:resolve'],
+      })
+    )
+
+    expect(response.status).toBe(status)
+    const body = await response.json()
+    if (status === 200) {
+      expect(body).toEqual({ authenticated: false })
+      expect(getSetCookies(response)).toEqual([
+        expect.stringContaining('__Host-momi_bff_at=; Max-Age=0'),
+        expect.stringContaining('__Host-momi_bff_rt=; Max-Age=0'),
+      ])
+    } else {
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(body).not.toHaveProperty('authenticated')
+      expect(body).not.toHaveProperty('detail')
+      expect(getSetCookies(response)).toEqual([])
+    }
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(
+      `${INTERNAL_ORIGIN}/internal/v1/auth/bff/session:resolve`,
+      expect.anything()
+    )
+  })
+
+  it.each(['upstream 503', 'network failure', 'invalid access token'])(
+    'keeps newly rotated cookies after access resolution fails: %s',
+    async (failure) => {
+      const material = createSessionMaterial()
+      mockFetch.mockResolvedValueOnce(apiEnvelope(material))
+      if (failure === 'upstream 503') {
+        mockFetch.mockResolvedValueOnce(
+          jsonResponse({ error: 'identity_unavailable' }, { status: 503 })
+        )
+      } else if (failure === 'network failure') {
+        mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      } else {
+        mockFetch.mockResolvedValueOnce(
+          jsonResponse({ detail: 'Invalid access token' }, { status: 401 })
+        )
+      }
+
+      const response = await onRequest(
+        makeContext({
+          url: `${ORIGIN}${SESSION_RESOLVE_ROUTE}`,
+          method: 'POST',
+          headers: { Cookie: '__Host-momi_bff_rt=fixture-refresh' },
+          path: ['v1', 'auth', 'session:resolve'],
+        })
+      )
+
+      expect(response.status).toBe(503)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      const cookies = getSetCookies(response)
+      expect(cookies).toEqual([
+        expect.stringContaining(`__Host-momi_bff_at=${material.access_token}; Max-Age=`),
+        expect.stringContaining(`__Host-momi_bff_rt=${material.refresh_token}; Max-Age=`),
+      ])
+      expect(cookies.every((cookie) => !cookie.includes('Max-Age=0'))).toBe(true)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        2,
+        `${INTERNAL_ORIGIN}/internal/v1/auth/bff/session:resolve`,
+        expect.objectContaining({ body: JSON.stringify({ access_token: material.access_token }) })
+      )
+      const body = await response.text()
+      expect(body).not.toContain(material.access_token)
+      expect(body).not.toContain(material.refresh_token)
+    }
+  )
+
   it('injects Authorization from the BFF access cookie for authenticated upstream requests', async () => {
     const accessToken = createJwt()
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
@@ -1037,6 +1299,31 @@ describe('functions/api proxy', () => {
     await expect(response.text()).resolves.toContain('<svg')
   })
 
+  it('keeps rotated cookies on a non-cacheable thumbnail fallback', async () => {
+    const material = createSessionMaterial()
+    mockFetch
+      .mockResolvedValueOnce(apiEnvelope(material))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'missing media' }, { status: 404 }))
+
+    const path = ['v1', 'media', 'media-404', 'thumbnail']
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/${path.join('/')}`,
+        headers: { Cookie: '__Host-momi_bff_rt=fixture-refresh' },
+        path,
+      })
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('X-MomiChan-Media-Fallback')).toBe('thumbnail-placeholder')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(getSetCookies(response)).toEqual([
+      expect.stringContaining(`__Host-momi_bff_at=${material.access_token}; Max-Age=`),
+      expect.stringContaining(`__Host-momi_bff_rt=${material.refresh_token}; Max-Age=`),
+    ])
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
   it('serves an empty placeholder response body for HEAD thumbnail misses', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ detail: 'missing media' }, { status: 404 }))
 
@@ -1090,6 +1377,165 @@ describe('functions/api proxy', () => {
     expect(response.headers.get('X-Proxy-Upstream-Source')).toBe('vpc')
     expect(response.headers.get('X-Proxy-Upstream-Domain')).toBe('content')
     expect(response.headers.get('X-Service-Name')).toBe('content-api')
+  })
+
+  it.each(['GET', 'HEAD'])('keeps public fallback for failed gateway %s reads', async (method) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const gatewayFetch = vi.fn().mockRejectedValue(new Error('gateway unavailable'))
+    mockFetch.mockResolvedValueOnce(new Response('read result'))
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/v1/discussions`,
+        method,
+        path: ['v1', 'discussions'],
+        env: {
+          ENABLE_INTERNAL_API_GATEWAY: 'true',
+          INTERNAL_API_GATEWAY: { fetch: gatewayFetch },
+        },
+      })
+    )
+
+    expect(gatewayFetch).toHaveBeenCalledTimes(1)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(response.headers.get('X-Proxy-Upstream-Source')).toBe('public-fallback')
+    await expect(response.text()).resolves.toBe(method === 'HEAD' ? '' : 'read result')
+  })
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+    'does not replay %s writes when a gateway response fails',
+    async (method) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const gatewayFetch = vi.fn().mockRejectedValue(new Error('response lost after commit'))
+
+      const response = await onRequest(
+        makeContext({
+          url: `${ORIGIN}/api/v1/discussions`,
+          method,
+          body: JSON.stringify({ title: 'one write' }),
+          path: ['v1', 'discussions'],
+          env: {
+            ENABLE_INTERNAL_API_GATEWAY: 'true',
+            INTERNAL_API_GATEWAY: { fetch: gatewayFetch },
+          },
+        })
+      )
+
+      expect(gatewayFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(response.status).toBe(502)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      await expect(response.json()).resolves.toMatchObject({ error: 'SERVICE_UNAVAILABLE' })
+    }
+  )
+
+  it.each([
+    {
+      path: ['v1', 'inbox', 'stream'],
+      contentType: 'text/event-stream',
+      firstChunk: 'event: snapshot\ndata: {}\n\n',
+      secondChunk: ': heartbeat\n\n',
+    },
+    {
+      path: ['v1', 'media', 'stream-fixture'],
+      contentType: 'video/mp4',
+      firstChunk: 'media chunk 1',
+      secondChunk: 'media chunk 2',
+    },
+  ])(
+    'streams $contentType through Pages and the gateway before upstream EOF',
+    async ({ path, contentType, firstChunk, secondChunk }) => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const cancel = vi.fn()
+      const vpcFetch = vi.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              controller = streamController
+              controller.enqueue(textEncoder.encode(firstChunk))
+            },
+            cancel,
+          }),
+          { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } }
+        )
+      )
+      const gatewayFetch = vi.fn((request: Request) =>
+        handleInternalApiGatewayRequest(request, {
+          API_BASE_URL: BACKEND_ORIGIN,
+          INTERNAL_API_GATEWAY_SHARED_SECRET: INTERNAL_SECRET,
+          ENABLE_VPC_PROXY: 'true',
+          VPC_SERVICE: { fetch: vpcFetch },
+        })
+      )
+
+      const response = await onRequest(
+        makeContext({
+          url: `${ORIGIN}/api/${path.join('/')}`,
+          headers: { Accept: contentType },
+          path,
+          env: {
+            ENABLE_INTERNAL_API_GATEWAY: 'true',
+            INTERNAL_API_GATEWAY: { fetch: gatewayFetch },
+          },
+        })
+      )
+      const reader = response.body!.getReader()
+
+      expect(response.headers.get('Content-Type')).toBe(contentType)
+      expect(response.headers.get('X-Proxy-Upstream-Source')).toBe('vpc')
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(firstChunk)
+      controller.enqueue(textEncoder.encode(secondChunk))
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(secondChunk)
+      await reader.cancel('browser disconnected')
+      expect(cancel).toHaveBeenCalledWith('browser disconnected')
+      expect(gatewayFetch).toHaveBeenCalledTimes(1)
+      expect(vpcFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not replay a committed write when its response stream fails through both proxies', async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const vpcFetch = vi.fn().mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(streamController) {
+            controller = streamController
+            controller.enqueue(textEncoder.encode('{"success":'))
+          },
+        })
+      )
+    )
+    const gatewayFetch = vi.fn((request: Request) =>
+      handleInternalApiGatewayRequest(request, {
+        API_BASE_URL: BACKEND_ORIGIN,
+        INTERNAL_API_GATEWAY_SHARED_SECRET: INTERNAL_SECRET,
+        ENABLE_VPC_PROXY: 'true',
+        VPC_SERVICE: { fetch: vpcFetch },
+      })
+    )
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/v1/discussions`,
+        method: 'POST',
+        body: JSON.stringify({ title: 'one write' }),
+        path: ['v1', 'discussions'],
+        env: {
+          ENABLE_INTERNAL_API_GATEWAY: 'true',
+          INTERNAL_API_GATEWAY: { fetch: gatewayFetch },
+        },
+      })
+    )
+    const reader = response.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('{"success":')
+
+    const failure = new Error('response lost after commit')
+    controller.error(failure)
+    await expect(reader.read()).rejects.toBe(failure)
+    expect(gatewayFetch).toHaveBeenCalledTimes(1)
+    expect(vpcFetch).toHaveBeenCalledTimes(1)
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
   it('refreshes once and replays once when the upstream responds with 401', async () => {
@@ -1190,6 +1636,280 @@ describe('functions/api proxy', () => {
     const cookies = getSetCookies(response)
     expect(cookies.some((value) => value.includes('__Host-momi_bff_at='))).toBe(true)
     expect(cookies.some((value) => value.includes('__Host-momi_bff_rt='))).toBe(true)
+  })
+
+  it.each([
+    {
+      name: 'rotation conflict',
+      detail: { code: '', message: 'Session has been rotated. Please login again.' },
+    },
+    { name: 'revoked refresh token', detail: 'Refresh token has been revoked' },
+  ])('preserves the winning session after a concurrent signed POST: $name', async ({ detail }) => {
+    const accessToken = createJwt()
+    const refreshToken = 'concurrent-old-refresh'
+    const material = createSessionMaterial({ access_token: createJwt({ permission_version: 2 }) })
+    const write = JSON.stringify({ post_id: 'fixture-post' })
+    const upstreamNonces: (string | null)[] = []
+    let refreshAttempts = 0
+    let allowWinningRefresh!: () => void
+    let allowLosingRefresh!: () => void
+    const bothRefreshing = new Promise<void>((resolve) => {
+      allowWinningRefresh = resolve
+    })
+    const winnerHandled = new Promise<void>((resolve) => {
+      allowLosingRefresh = resolve
+    })
+
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url === `${BACKEND_ORIGIN}/api/v1/favorites`) {
+        const headers = new Headers(init?.headers)
+        expect(init?.method).toBe('POST')
+        expect(headers.get('Authorization')).toBe(`Bearer ${accessToken}`)
+        expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(write)
+        upstreamNonces.push(headers.get('X-Nonce'))
+        return jsonResponse({ detail: 'Invalid access token' }, { status: 401 })
+      }
+      if (url === `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`) {
+        expect(init?.method).toBe('POST')
+        expect(init?.body).toBe(JSON.stringify({ refresh_token: refreshToken }))
+        refreshAttempts += 1
+        if (refreshAttempts === 1) {
+          await bothRefreshing
+          return apiEnvelope(material)
+        }
+        allowWinningRefresh()
+        await winnerHandled
+        return jsonResponse({ detail }, { status: 401 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const sendSignedPost = (id: string) =>
+      onRequest(
+        makeContext({
+          url: `${ORIGIN}/api/v1/favorites`,
+          method: 'POST',
+          body: write,
+          headers: {
+            Cookie: `__Host-momi_bff_at=${accessToken}; __Host-momi_bff_rt=${refreshToken}`,
+            'X-Nonce': `nonce-${id}`,
+            'X-Signature': `signature-${id}`,
+          },
+          path: ['v1', 'favorites'],
+        })
+      )
+    const requests = [sendSignedPost('first'), sendSignedPost('second')] as const
+
+    try {
+      await vi.waitFor(() => expect(refreshAttempts).toBe(2), { timeout: 1000 })
+      const winner = await Promise.race(requests)
+      expect(winner.status).toBe(401)
+      expect(winner.headers.get('X-Bff-Auth-Retry-Required')).toBe('true')
+      expect(winner.headers.get('X-Bff-Auth-Retry-Reason')).toBe('signed-request-refresh')
+      const cookies = getSetCookies(winner)
+      expect(cookies).toHaveLength(2)
+      expect(cookies).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(`__Host-momi_bff_at=${material.access_token}; Max-Age=`),
+          expect.stringContaining(`__Host-momi_bff_rt=${material.refresh_token}; Max-Age=`),
+        ])
+      )
+
+      allowLosingRefresh()
+      const [first, second] = await Promise.all(requests)
+      const loser = first === winner ? second : first
+      expect(loser.status).toBe(503)
+      expect(loser.headers.get('Cache-Control')).toBe('no-store')
+      expect(loser.headers.has('X-Bff-Auth-Retry-Required')).toBe(false)
+      expect(loser.headers.has('X-Bff-Auth-Retry-Reason')).toBe(false)
+      expect(getSetCookies(loser)).toEqual([])
+      expect(await loser.json()).toEqual({
+        error: 'BFF_SESSION_UNAVAILABLE',
+        message: 'Could not verify your session. Please try again shortly.',
+      })
+      expect(upstreamNonces.sort()).toEqual(['nonce-first', 'nonce-second'])
+      expect(refreshAttempts).toBe(2)
+      expect(mockFetch).toHaveBeenCalledTimes(4)
+    } finally {
+      allowWinningRefresh()
+      allowLosingRefresh()
+      await Promise.allSettled(requests)
+    }
+  })
+
+  it.each([
+    { signed: false, status: 503, body: { error: 'internal_replay_store_unavailable' } },
+    { signed: true, status: 503, body: { error: 'internal_replay_store_unavailable' } },
+    { signed: true, status: 401, body: { error: 'invalid_internal_signature' } },
+  ])('unknown refresh $status (signed=$signed)', async ({ signed, status, body }) => {
+    const accessToken = createJwt()
+    const write = JSON.stringify({ post_id: 'fixture-post' })
+    const calls: string[] = []
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === `${BACKEND_ORIGIN}/api/v1/favorites`) {
+        expect(init?.method).toBe('POST')
+        expect((init?.headers as Headers).get('Authorization')).toBe(`Bearer ${accessToken}`)
+        expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(write)
+        return jsonResponse({ detail: 'Invalid access token' }, { status: 401 })
+      }
+      if (url === `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`) {
+        return jsonResponse(body, { status })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/v1/favorites`,
+        method: 'POST',
+        body: write,
+        headers: {
+          Cookie: `__Host-momi_bff_at=${accessToken}; __Host-momi_bff_rt=refresh-cookie`,
+          ...(signed ? { 'X-Signature': 'fixture-signature', 'X-Nonce': 'fixture-nonce' } : {}),
+        },
+        path: ['v1', 'favorites'],
+      })
+    )
+
+    expect(calls).toEqual([
+      `${BACKEND_ORIGIN}/api/v1/favorites`,
+      `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`,
+    ])
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Cache-Control')).toContain('no-store')
+    expect(response.headers.has('X-Bff-Auth-Retry-Required')).toBe(false)
+    expect(getSetCookies(response)).toEqual([])
+    const responseBody = await response.text()
+    expect(responseBody).not.toContain(body.error)
+    expect(responseBody).not.toContain('Invalid access token')
+  })
+
+  it.each([
+    { path: ['v1', 'posts'], withAccess: false },
+    { path: ['v1', 'favorites'], withAccess: true },
+  ])('forwards reads if refresh fails ($path)', async ({ path, withAccess }) => {
+    const accessToken = withAccess ? createJwt({}, 30) : undefined
+    const upstreamUrl = `${BACKEND_ORIGIN}/api/${path.join('/')}`
+    const calls: string[] = []
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`) {
+        return jsonResponse({ error: 'internal_replay_store_unavailable' }, { status: 503 })
+      }
+      if (url === upstreamUrl) {
+        expect((init?.headers as Headers).get('Authorization')).toBe(
+          accessToken ? `Bearer ${accessToken}` : null
+        )
+        return jsonResponse({ items: [] })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/${path.join('/')}`,
+        headers: {
+          Cookie: `${accessToken ? `__Host-momi_bff_at=${accessToken}; ` : ''}__Host-momi_bff_rt=refresh-cookie`,
+        },
+        path,
+      })
+    )
+
+    expect(calls).toEqual([`${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`, upstreamUrl])
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ items: [] })
+    expect(response.headers.has('X-Bff-Auth-Retry-Required')).toBe(false)
+    expect(getSetCookies(response)).toEqual([])
+  })
+
+  it('preserves the upstream 401 and clears the session after explicit refresh rejection', async () => {
+    const accessToken = createJwt()
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Invalid access token' }, { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Invalid refresh token' }, { status: 401 }))
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/v1/favorites`,
+        headers: {
+          Cookie: `__Host-momi_bff_at=${accessToken}; __Host-momi_bff_rt=refresh-cookie`,
+          'X-Signature': 'fixture-signature',
+          'X-Nonce': 'fixture-nonce',
+        },
+        path: ['v1', 'favorites'],
+      })
+    )
+
+    expect(mockFetch.mock.calls.map(([input]) => String(input))).toEqual([
+      `${BACKEND_ORIGIN}/api/v1/favorites`,
+      `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`,
+    ])
+    expect(response.status).toBe(401)
+    await expect(response.json()).resolves.toEqual({ detail: 'Invalid access token' })
+    expect(response.headers.has('X-Bff-Auth-Retry-Required')).toBe(false)
+    expect(getSetCookies(response)).toEqual([
+      expect.stringMatching(/^__Host-momi_bff_at=; Max-Age=0;/),
+      expect.stringMatching(/^__Host-momi_bff_rt=; Max-Age=0;/),
+    ])
+  })
+
+  it.each([
+    { scenario: 'refresh refused after access denial', rotated: false },
+    { scenario: 'refresh succeeded before access denial', rotated: true },
+  ])('preserves cookies on ambiguous access denial: $scenario', async ({ rotated }) => {
+    const accessToken = createJwt({}, rotated ? 30 : 3600)
+    const material = createSessionMaterial({ access_token: createJwt({ jti: 'rotated' }) })
+    const upstream = `${BACKEND_ORIGIN}/api/v1/favorites`
+    const refresh = `${INTERNAL_ORIGIN}/internal/v1/auth/bff/refresh`
+    const calls: string[] = []
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === upstream) {
+        expect((init?.headers as Headers).get('Authorization')).toBe(
+          `Bearer ${rotated ? material.access_token : accessToken}`
+        )
+        return jsonResponse(
+          { detail: { code: 'token_revoked', message: 'Token has been revoked' } },
+          { status: 401 }
+        )
+      }
+      if (url === refresh) {
+        return rotated
+          ? apiEnvelope(material)
+          : jsonResponse({ detail: 'Invalid refresh token' }, { status: 401 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const response = await onRequest(
+      makeContext({
+        url: `${ORIGIN}/api/v1/favorites`,
+        headers: {
+          Cookie: `__Host-momi_bff_at=${accessToken}; __Host-momi_bff_rt=refresh-cookie`,
+          'X-Signature': 'fixture-signature',
+          'X-Nonce': 'fixture-nonce',
+        },
+        path: ['v1', 'favorites'],
+      })
+    )
+
+    expect(calls).toEqual(rotated ? [refresh, upstream] : [upstream, refresh])
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(response.headers.has('X-Bff-Auth-Retry-Required')).toBe(false)
+    expect(getSetCookies(response)).toEqual(
+      rotated
+        ? [
+            expect.stringContaining(`__Host-momi_bff_at=${material.access_token};`),
+            expect.stringContaining(`__Host-momi_bff_rt=${material.refresh_token};`),
+          ]
+        : []
+    )
   })
 
   it.each([404, 426, 429])('does not auto-retry upstream status %s', async (status) => {
