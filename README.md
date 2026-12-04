@@ -56,6 +56,7 @@ node node_modules/vitest/vitest.mjs run --maxWorkers=1 src/edge/__tests__/proxyR
 - [前端架构](docs/zh-CN/architecture.md)
 - [主题与显示偏好](docs/zh-CN/appearance-presets.md)
 - [验证与部署](docs/zh-CN/validation.md)
+- [持续优化路线图](docs/zh-CN/optimization-roadmap.md)
 
 ## 说明
 
