@@ -99,6 +99,26 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
   })
 
+  it('keeps horizontal arrow keys on the zoom slider from changing images', async () => {
+    const wrapper = createWrapper()
+    const slider = wrapper.get<HTMLInputElement>('input[type="range"]')
+    slider.element.focus()
+
+    for (const key of ['ArrowRight', 'ArrowLeft']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      slider.element.dispatchEvent(event)
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      expect(document.activeElement).toBe(slider.element)
+      expect(event.defaultPrevented).toBe(false)
+    }
+
+    await slider.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
     const wrapper = createWrapper()
 

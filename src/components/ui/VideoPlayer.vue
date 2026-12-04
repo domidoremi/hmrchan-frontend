@@ -21,15 +21,8 @@
       :playsinline="playsinline"
       :loop="loopEnabled"
       :preload="preload"
-      @loadedmetadata="onLoadedMetadata"
-      @timeupdate="onTimeUpdate"
-      @play="onPlay"
-      @pause="onPause"
-      @ended="onEnded"
+      v-on="mediaEvents"
       @volumechange="onVolumeChange"
-      @waiting="onWaiting"
-      @canplay="onCanPlay"
-      @progress="onProgress"
       @seeking="onSeeking"
       @seeked="onSeeked"
     >
@@ -66,7 +59,11 @@
     </Transition>
 
     <!-- Controls overlay -->
-    <div class="vp__controls" :class="{ 'is-visible': showControls || !isPlaying }">
+    <div
+      v-if="!recovery"
+      class="vp__controls"
+      :class="{ 'is-visible': showControls || !isPlaying }"
+    >
       <div class="vp__gradient vp__gradient--top" />
       <div class="vp__gradient vp__gradient--bottom" />
 
@@ -198,7 +195,7 @@
     <!-- Keyboard hint -->
     <div
       class="vp__hint"
-      :class="{ 'is-visible': showControls && !isPlaying && showControlHints }"
+      :class="{ 'is-visible': !recovery && showControls && !isPlaying && showControlHints }"
       aria-hidden="true"
     >
       {{ $t('video.keyboardHint') }}
@@ -207,7 +204,7 @@
     <!-- Center play button -->
     <Transition name="vp-scale">
       <button
-        v-if="!isPlaying && !isBuffering"
+        v-if="!recovery && !isPlaying && !isBuffering"
         type="button"
         class="vp__center-play"
         :aria-label="$t('video.play')"
@@ -216,6 +213,22 @@
         <Play :size="32" />
       </button>
     </Transition>
+
+    <div class="vp__recovery" :class="{ 'is-active': recovery }">
+      <p class="vp__recovery-message" role="alert" aria-atomic="true">
+        {{ recovery === 'failed' ? $t('error.mediaLoadFailed') : '' }}
+      </p>
+      <button
+        v-if="recovery"
+        ref="retryButton"
+        type="button"
+        class="vp__retry"
+        :aria-disabled="recovery === 'retrying' || undefined"
+        @click="retryPlayback"
+      >
+        {{ $t(recovery === 'retrying' ? 'common.loading' : 'common.retry') }}
+      </button>
+    </div>
 
     <!-- Custom subtitle overlay (cross-browser) -->
     <Transition name="vp-fade">
@@ -232,7 +245,7 @@
 
     <!-- Loading spinner -->
     <Transition name="vp-fade">
-      <div v-if="isBuffering" class="vp__loader">
+      <div v-if="isBuffering && !recovery" class="vp__loader">
         <span class="spinner spinner-lg" />
       </div>
     </Transition>
@@ -644,6 +657,7 @@ import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
 import { apiClient } from '@/api/client'
+import { useVideoPlayback } from './video-player/useVideoPlayback'
 import {
   buildSubtitleOverlayStyle,
   buildSubtitlePreviewStyle,
@@ -697,10 +711,41 @@ const videoRef = useTemplateRef<HTMLVideoElement>('videoRef')
 const playerElement = useTemplateRef<HTMLElement>('playerElement')
 const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
-const isPlaying = ref(false)
-const isBuffering = ref(false)
-const currentTime = ref(0)
-const duration = ref(0)
+const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
+const {
+  isPlaying,
+  isBuffering,
+  recovery,
+  currentTime,
+  duration,
+  bufferedPercent,
+  mediaEvents,
+  togglePlay,
+  retryPlayback,
+} = useVideoPlayback({
+  source: () => props.src,
+  video: videoRef,
+  player: playerElement,
+  retryButton,
+  resetView: resetPlaybackView,
+  playbackEvents: {
+    play: () => {
+      emit('play')
+      startControlsTimer()
+    },
+    pause: () => {
+      emit('pause')
+      stopControlsTimer()
+    },
+    ended: () => emit('ended'),
+    ready: () => {
+      emit('ready')
+      applySubtitleMode()
+    },
+    timeupdate: (time) => emit('timeupdate', time),
+    canplay: clearSeekPending,
+  },
+})
 const playbackRate = ref(1)
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
@@ -708,7 +753,6 @@ const showControls = ref(true)
 const showControlHints = ref(true)
 const showSettings = ref(false)
 const showSubtitlePicker = ref(false)
-const bufferedPercent = ref(0)
 const isSeeking = ref(false)
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
@@ -898,77 +942,19 @@ const subtitlePreviewStyle = computed(() =>
   })
 )
 
-// --- Core playback ---
-
-function updateBufferedPercent() {
-  if (!videoRef.value) return
-  const dur = duration.value
-  if (!isFinite(dur) || dur <= 0) {
-    bufferedPercent.value = 0
-    return
-  }
-  if (videoRef.value.buffered.length > 0) {
-    const buffered = videoRef.value.buffered.end(videoRef.value.buffered.length - 1)
-    bufferedPercent.value = Math.min(100, Math.max(0, (buffered / dur) * 100))
-  } else {
-    bufferedPercent.value = 0
-  }
-}
-
-function togglePlay() {
-  if (!videoRef.value) return
-  if (isPlaying.value) videoRef.value.pause()
-  else videoRef.value.play()
-}
-
-function onPlay() {
-  isPlaying.value = true
-  emit('play')
-  startControlsTimer()
-}
-
-function onPause() {
-  isPlaying.value = false
-  emit('pause')
+function resetPlaybackView() {
+  showControls.value = true
+  activeCueHtml.value = ''
+  closeAllPanels()
   stopControlsTimer()
-}
-
-function onEnded() {
-  isPlaying.value = false
-  emit('ended')
-}
-
-function onLoadedMetadata() {
-  if (!videoRef.value) return
-  const raw = videoRef.value.duration
-  duration.value = isFinite(raw) && raw > 0 ? raw : 0
-  updateBufferedPercent()
-  emit('ready')
-  applySubtitleMode()
-}
-
-function onTimeUpdate() {
-  if (!videoRef.value) return
-  currentTime.value = videoRef.value.currentTime
-  emit('timeupdate', currentTime.value)
-  updateBufferedPercent()
+  stopSeekDrag()
+  clearSeekPending()
 }
 
 function onVolumeChange() {
   if (!videoRef.value) return
   updateVolume(videoRef.value.volume)
   updateMuted(videoRef.value.muted)
-}
-
-function onWaiting() {
-  isBuffering.value = true
-}
-function onCanPlay() {
-  isBuffering.value = false
-  clearSeekPending()
-}
-function onProgress() {
-  updateBufferedPercent()
 }
 
 function onSeeking() {
@@ -1057,6 +1043,7 @@ function startSeekDrag(event: MouseEvent | TouchEvent) {
   document.addEventListener('mouseup', stopSeekDrag)
   document.addEventListener('touchmove', updateSeek, { passive: false })
   document.addEventListener('touchend', stopSeekDrag)
+  document.addEventListener('touchcancel', stopSeekDrag)
 }
 
 function updateSeek(event: MouseEvent | TouchEvent) {
@@ -1089,6 +1076,7 @@ function stopSeekDrag() {
   document.removeEventListener('mouseup', stopSeekDrag)
   document.removeEventListener('touchmove', updateSeek)
   document.removeEventListener('touchend', stopSeekDrag)
+  document.removeEventListener('touchcancel', stopSeekDrag)
 }
 
 // --- Controls ---
@@ -1252,9 +1240,14 @@ function startHintTimer() {
 // --- Keyboard ---
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!videoRef.value) return
+  if (!videoRef.value || recovery.value || event.defaultPrevented) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
+  if (
+    event.key === ' ' &&
+    document.activeElement?.matches('button, input, select, textarea, a[href], [role="button"]')
+  )
+    return
 
   switch (event.key) {
     case 'Escape':
