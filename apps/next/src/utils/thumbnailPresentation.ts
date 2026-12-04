@@ -3,6 +3,7 @@ import {
   normalizeToThumbnailUrl,
   type MediaThumbnailSize,
 } from '@/utils/mediaOptimizer'
+import { optionalSessionStorage } from '@/utils/optionalStorage'
 
 export function resolveThumbnailSrc(
   thumbnailUrl: string | null | undefined,
@@ -21,10 +22,9 @@ export function cachePostThumbnailPreview(
   postId: string,
   thumbnailUrl: string | null | undefined
 ): void {
-  if (typeof sessionStorage === 'undefined') return
   if (!postId || !thumbnailUrl) return
 
-  sessionStorage.setItem(
+  optionalSessionStorage.setItem(
     `post-thumbnail-${postId}`,
     resolveThumbnailSrc(thumbnailUrl) || thumbnailUrl
   )

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cachePostThumbnailPreview,
   resolveThumbnailSrc,
@@ -6,6 +6,11 @@ import {
 } from '../thumbnailPresentation'
 
 describe('thumbnailPresentation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    sessionStorage.clear()
+  })
+
   it('normalizes media thumbnail urls to the requested presentation size', () => {
     expect(
       resolveThumbnailSrc(
@@ -39,5 +44,22 @@ describe('thumbnailPresentation', () => {
     )
 
     expect(sessionStorage.getItem('post-thumbnail-post-1')).toContain('/thumbnail?size=medium')
+  })
+
+  it('allows navigation to continue when preview storage is denied', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+
+    expect(() => cachePostThumbnailPreview('post-1', '/image.webp')).not.toThrow()
+  })
+
+  it('allows navigation to continue when preview storage exceeds quota', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exhausted', 'QuotaExceededError')
+    })
+
+    expect(() => cachePostThumbnailPreview('post-1', '/image.webp')).not.toThrow()
+    expect(setItem).toHaveBeenCalledWith('post-thumbnail-post-1', '/image.webp')
   })
 })

@@ -1,4 +1,5 @@
 import { normalizePostExternalLinks, type PostListItem } from '@/api/postService'
+import { optionalSessionStorage } from '@/utils/optionalStorage'
 
 export interface PostNavigationContext {
   ids: string[]
@@ -112,15 +113,15 @@ function normalizePostSummary(item: PostIdSource): PostListItem | null {
 }
 
 function clearExpiredNavigationState(): void {
-  sessionStorage.removeItem(STORAGE_KEY)
-  sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+  optionalSessionStorage.removeItem(STORAGE_KEY)
+  optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
 }
 
 function readStoredPostNavigationSummaries(): {
   timestamp: number
   items: Record<string, PostListItem>
 } | null {
-  const raw = sessionStorage.getItem(SUMMARY_STORAGE_KEY)
+  const raw = optionalSessionStorage.getItem(SUMMARY_STORAGE_KEY)
   if (!raw) return null
 
   const parsed = JSON.parse(raw) as {
@@ -153,7 +154,7 @@ function storePostNavigationSummaries(items: PostIdSource[], timestamp: number):
 
   const existing = readStoredPostNavigationSummaries()
 
-  sessionStorage.setItem(
+  optionalSessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
     JSON.stringify({
       timestamp,
@@ -170,8 +171,6 @@ export function storePostNavigationContext(
   currentId: string,
   source?: string
 ): void {
-  if (typeof sessionStorage === 'undefined') return
-
   try {
     const ids = normalizeIds(items)
     if (ids.length === 0) return
@@ -200,7 +199,7 @@ export function storePostNavigationContext(
       timestamp,
     }
 
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(context))
+    optionalSessionStorage.setItem(STORAGE_KEY, JSON.stringify(context))
     storePostNavigationSummaries(trimmedItems, timestamp)
   } catch (error) {
     console.warn('[postNavigation] Failed to store context:', error)
@@ -208,10 +207,8 @@ export function storePostNavigationContext(
 }
 
 export function getPostNavigationContext(): PostNavigationContext | null {
-  if (typeof sessionStorage === 'undefined') return null
-
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY)
+    const raw = optionalSessionStorage.getItem(STORAGE_KEY)
     if (!raw) return null
 
     const parsed = JSON.parse(raw) as Partial<PostNavigationContext>
@@ -240,7 +237,7 @@ export function getPostNavigationContext(): PostNavigationContext | null {
 }
 
 export function getPostNavigationSummary(postId: string): PostListItem | null {
-  if (typeof sessionStorage === 'undefined' || !postId) return null
+  if (!postId) return null
 
   try {
     const stored = readStoredPostNavigationSummaries()
@@ -265,15 +262,13 @@ export function updatePostNavigationIndex(nextIndex: number): void {
       index: nextIndex,
       timestamp: Date.now(),
     }
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
+    optionalSessionStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
   } catch (error) {
     console.warn('[postNavigation] Failed to update context:', error)
   }
 }
 
 export function clearPostNavigationContext(): void {
-  if (typeof sessionStorage === 'undefined') return
-
   try {
     clearExpiredNavigationState()
   } catch (error) {
