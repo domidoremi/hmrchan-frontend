@@ -289,7 +289,7 @@ describe('auth bootstrap helpers', () => {
     })
 
     expect(buildAuthBootstrapProbeSummary(fatalProbe!)).toBe(
-      'POST /api/v1/auth/login -> HTTP 500 BFF_NOT_CONFIGURED Internal BFF origin or shared secret is not configured.'
+      'POST /api/v1/auth/login -> HTTP 500 BFF_NOT_CONFIGURED'
     )
     expect(formatFatalAuthBootstrapProbe(fatalProbe!)).toContain(
       'Pages BFF environment is not configured'
@@ -509,6 +509,80 @@ describe('auth bootstrap helpers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['structured error', 'client-init-5xx', 'SERVICE_UNAVAILABLE'],
+    ['HTML tunnel error', 'upstream-tunnel-unavailable', 'UPSTREAM_TUNNEL_UNAVAILABLE'],
+    ['transport error', 'upstream-unreachable', 'UPSTREAM_UNREACHABLE'],
+  ])('keeps opaque values out of diagnostics for a %s', async (scenario, kind, code) => {
+    const canary = 'opaque-fixture-value-not-for-output'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () => {
+        if (scenario === 'transport error') throw new Error(canary)
+        return new Response(
+          scenario === 'structured error'
+            ? JSON.stringify({ code: 'SERVICE_UNAVAILABLE', message: canary })
+            : `<title>${canary}</title><p>Cloudflare Tunnel error</p>`,
+          { status: 503 }
+        )
+      })
+    )
+
+    const result = await probeAuthBootstrapEndpoint(
+      'https://probe-fixture.invalid',
+      getAuthBootstrapProbeDefinitions()[0]!
+    )
+    const fatal = findFatalAuthBootstrapProbe([result])
+    expect(fatal?.kind).toBe(kind)
+    const diagnostics = [
+      buildAuthBootstrapProbeSummary(result),
+      formatFatalAuthBootstrapProbe(fatal!),
+    ]
+    expect(diagnostics.every((text) => !text.includes(canary))).toBe(true)
+    expect(diagnostics.every((text) => text.includes(code))).toBe(true)
+  })
+
+  it('reports malformed signing credentials without exposing their value or making a request', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchMock)
+    const canary = 'opaque-invalid-header-fixture'
+    const result = await probeAuthBootstrapEndpoint(
+      'https://probe-fixture.invalid',
+      getAuthBootstrapProbeDefinitions()[1]!,
+      { clientCredentials: { clientToken: `${canary}\ninvalid`, clientSecret: 'fixture-key' } }
+    )
+
+    expect(result).toMatchObject({
+      status: 0,
+      ok: false,
+      code: 'AUTH_BOOTSTRAP_REQUEST_PREPARATION_FAILED',
+      message: null,
+      body: null,
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    const fatal = findFatalAuthBootstrapProbe([result])
+    expect(fatal?.kind).toBe('request-preparation-failed')
+    const diagnostic = formatFatalAuthBootstrapProbe(fatal!)
+    expect(diagnostic).toContain('no HTTP status')
+    expect(diagnostic.includes(canary)).toBe(false)
+  })
+
+  it('does not classify a remote 200 as a local preparation failure', async () => {
+    const code = 'AUTH_BOOTSTRAP_REQUEST_PREPARATION_FAILED'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () => Response.json({ code }))
+    )
+
+    const result = await probeAuthBootstrapEndpoint(
+      'https://probe-fixture.invalid',
+      getAuthBootstrapProbeDefinitions()[1]!
+    )
+
+    expect(result).toMatchObject({ status: 200, ok: true, code })
+    expect(findFatalAuthBootstrapProbe([result])).toBeNull()
+  })
+
   it('does not copy successful credential payloads into probe summaries', async () => {
     const fetchMock = vi.fn(async () => {
       return new Response(
@@ -531,10 +605,7 @@ describe('auth bootstrap helpers', () => {
 
     const result = await probeAuthBootstrapEndpoint(
       'https://momichan.com',
-      getAuthBootstrapProbeDefinitions()[0]!,
-      {
-        probeIntervalMs: 0,
-      }
+      getAuthBootstrapProbeDefinitions()[0]!
     )
 
     expect(result.ok).toBe(true)

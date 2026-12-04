@@ -1,4 +1,4 @@
-import type { AppearancePreset, SceneRole } from '@/types'
+import type { AppearancePreset, SceneRole } from '../types'
 import { designEdition } from './designEdition'
 
 export interface AppearancePresetSpec {
@@ -70,14 +70,18 @@ export function isAppearancePreset(value: string | null | undefined): value is A
   return typeof value === 'string' && APPEARANCE_PRESETS.includes(value as AppearancePreset)
 }
 
+export function resolveAppearancePreset(
+  value: string | null | undefined
+): AppearancePreset | undefined {
+  if (isAppearancePreset(value)) return value
+  return value && Object.hasOwn(LEGACY_PRESETS, value) ? LEGACY_PRESETS[value] : undefined
+}
+
 export function normalizeAppearancePreset(
   value: string | null | undefined,
   fallback = DEFAULT_APPEARANCE_PRESET
 ): AppearancePreset {
-  if (isAppearancePreset(value)) return value
-  return (
-    (value && Object.hasOwn(LEGACY_PRESETS, value) ? LEGACY_PRESETS[value] : undefined) ?? fallback
-  )
+  return resolveAppearancePreset(value) ?? fallback
 }
 
 export function getAppearancePresets(): readonly AppearancePreset[] {

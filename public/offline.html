@@ -297,91 +297,60 @@
     </style>
   </head>
   <body>
-    <div class="container">
+    <main class="container">
       <div class="icon-wrapper">
         <div class="pulse-ring"></div>
         <div class="icon" role="img" aria-label="离线图标">📡</div>
       </div>
 
-      <h1>网络连接已断开</h1>
-      <p class="subtitle">看起来您当前处于离线状态，请检查网络连接后重试</p>
+      <h1>暂时无法打开页面</h1>
+      <p class="subtitle">请检查网络连接，再重试。</p>
 
       <div class="actions">
-        <button id="reloadBtn" onclick="handleReload()" aria-label="重新加载页面">
-          🔄 重新加载
-        </button>
-        <button onclick="handleGoBack()" aria-label="返回上一页">← 返回上一页</button>
+        <button id="reloadBtn" type="button" aria-label="重新加载页面" disabled>🔄 重新加载</button>
+        <button id="backBtn" type="button" aria-label="返回上一页" disabled>← 返回上一页</button>
       </div>
+      <noscript>请使用浏览器重新加载或返回。</noscript>
 
       <div class="tip">
         <div class="tip-title">
           <span>💡</span>
           <strong>离线提示</strong>
         </div>
-        <div class="tip-content">
-          某些内容可能已缓存在本地，您可以继续浏览已访问过的页面。当网络恢复后，页面将自动重新加载。
-        </div>
+        <div class="tip-content">已访问过的部分页面仍可离线浏览。</div>
       </div>
 
       <div class="status-card" role="status" aria-live="polite">
-        <div id="statusIndicator" class="status-indicator status-offline"></div>
-        <span class="status-text">网络状态: <span id="statusText">离线</span></span>
+        <div id="statusIndicator" class="status-indicator" aria-hidden="true"></div>
+        <span class="status-text">浏览器网络：<span id="statusText">未知</span></span>
       </div>
-    </div>
+    </main>
 
     <script>
-      let reloadAttempts = 0
-      const MAX_RELOAD_ATTEMPTS = 3
+      const statusText = document.getElementById('statusText')
+      const statusIndicator = document.getElementById('statusIndicator')
+      const reloadBtn = document.getElementById('reloadBtn')
+      const backBtn = document.getElementById('backBtn')
 
       function updateOnlineStatus() {
-        const statusText = document.getElementById('statusText')
-        const statusIndicator = document.getElementById('statusIndicator')
-        const reloadBtn = document.getElementById('reloadBtn')
-
-        if (navigator.onLine) {
-          statusText.textContent = '在线'
-          statusIndicator.className = 'status-indicator status-online'
-
-          // Keep automatic reloads bounded when connectivity returns.
-          if (reloadAttempts < MAX_RELOAD_ATTEMPTS) {
-            reloadAttempts++
-            reloadBtn.disabled = true
-            reloadBtn.textContent = `⏳ 正在重新加载... (${reloadAttempts}/${MAX_RELOAD_ATTEMPTS})`
-
-            setTimeout(() => {
-              window.location.reload()
-            }, 1000)
-          }
-        } else {
-          statusText.textContent = '离线'
-          statusIndicator.className = 'status-indicator status-offline'
-          reloadBtn.disabled = false
-          reloadBtn.textContent = '🔄 重新加载'
-        }
+        const online = navigator.onLine
+        const label = online ? '在线' : '离线'
+        if (statusText.textContent === label) return
+        statusText.textContent = label
+        statusIndicator.classList.toggle('status-online', online)
+        statusIndicator.classList.toggle('status-offline', !online)
       }
 
-      function handleReload() {
-        if (navigator.onLine) {
-          window.location.reload()
-        } else {
-          // A HEAD probe distinguishes stale online state from real reachability.
-          fetch('/', { method: 'HEAD', cache: 'no-cache' })
-            .then(() => {
-              window.location.reload()
-            })
-            .catch(() => {
-              alert('网络仍然不可用，请稍后再试')
-            })
-        }
-      }
-
-      function handleGoBack() {
+      reloadBtn.addEventListener('click', () => window.location.reload())
+      backBtn.addEventListener('click', () => {
         if (window.history.length > 1) {
           window.history.back()
         } else {
           window.location.href = '/'
         }
-      }
+      })
+      reloadBtn.disabled = false
+      backBtn.disabled = false
 
       window.addEventListener('online', updateOnlineStatus)
       window.addEventListener('offline', updateOnlineStatus)
@@ -393,16 +362,6 @@
       })
 
       updateOnlineStatus()
-
-      document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'r') {
-          e.preventDefault()
-          handleReload()
-        }
-        if (e.key === 'Escape') {
-          handleGoBack()
-        }
-      })
     </script>
   </body>
 </html>

@@ -71,7 +71,7 @@ export function injectSriIntoHtml(
 
 export function sriPlugin(options: SRIPluginOptions = {}): Plugin {
   const { algorithm = 'sha384', verbose = true } = options
-  let outDir = 'dist'
+  let outputDir: string | undefined
 
   return {
     name: 'vite-plugin-sri',
@@ -79,11 +79,12 @@ export function sriPlugin(options: SRIPluginOptions = {}): Plugin {
     enforce: 'post',
 
     configResolved(config) {
-      outDir = config.build.outDir || 'dist'
+      outputDir = config.build.write ? resolve(config.root, config.build.outDir) : undefined
     },
 
     closeBundle() {
-      const outputDir = resolve(process.cwd(), outDir)
+      if (outputDir === undefined) return
+
       const htmlPaths = collectHtmlFiles(outputDir)
       if (htmlPaths.length === 0) {
         console.warn('[SRI] No HTML files found, skipping')

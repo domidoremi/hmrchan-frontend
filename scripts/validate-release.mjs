@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 
 import { createLocalAuditEnv } from './lib/audit-env.js'
 import {
-  buildAuthBootstrapProbeSummary,
+  buildAuthBootstrapProbeReport,
   findFatalAuthBootstrapProbe,
   formatFatalAuthBootstrapProbe,
   getAuthBootstrapProbeDefinitions,
@@ -446,16 +446,8 @@ async function runControlledSiteGateStage(stageRecord, controlledBaseUrl) {
   const healthArtifactDir = path.join(stageRecord.artifactDir, 'frontend-health')
   const details = {
     contractVersion: contractVersion || null,
-    probes: probes.map((probe) => ({
-      ...probe,
-      summary: buildAuthBootstrapProbeSummary(probe),
-    })),
-    fatalProbe: fatalProbe
-      ? {
-          ...fatalProbe,
-          summary: buildAuthBootstrapProbeSummary(fatalProbe),
-        }
-      : null,
+    probes: probes.map(buildAuthBootstrapProbeReport),
+    fatalProbe: fatalProbe ? buildAuthBootstrapProbeReport(fatalProbe) : null,
     e2eArtifactDir,
     frontendHealthArtifactDir: healthArtifactDir,
   }
@@ -521,9 +513,10 @@ async function runProductionPreflightStage(stageRecord, baseUrl) {
 }
 
 async function runProductionRegressionStage(stageRecord, baseUrl) {
+  const skipLighthouse = process.env.PROD_REGRESSION_SKIP_LIGHTHOUSE?.toLowerCase() === 'true'
   const env = {
     ...process.env,
-    BASE_URL: baseUrl,
+    BASE_URL: skipLighthouse ? baseUrl : (process.env.BASE_URL ?? baseUrl),
     ARTIFACT_DIR: stageRecord.artifactDir,
     SECONDARY_EMAIL_MODE: process.env.SECONDARY_EMAIL_MODE?.trim() || 'user-assisted',
   }

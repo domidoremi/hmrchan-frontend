@@ -74,7 +74,7 @@ describe('release route contract', () => {
     const manualRunnerRoutes = getManualRunnerProtectedRoutes()
 
     expect(favoritesRedirects).toHaveLength(1)
-    expect(favoritesRedirects[0].expectedPath).toBe('/profile/favorites')
+    expect(favoritesRedirects[0]?.expectedPath).toBe('/profile/favorites')
     expect(manualRunnerRoutes.some((route) => route.name === 'authenticated sample post')).toBe(
       false
     )

@@ -1,36 +1,98 @@
-import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+// @vitest-environment node
+
 import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
 
-describe('clean script', () => {
-  it('dry-run includes ignored local instruction drift and preserves tracked AGENTS.md', () => {
-    const projectRoot = mkdtempSync(path.join(tmpdir(), 'hmrchan-clean-'))
-    mkdirSync(path.join(projectRoot, 'dist'), { recursive: true })
-    mkdirSync(path.join(projectRoot, '.wrangler'), { recursive: true })
-    mkdirSync(path.join(projectRoot, 'docs'), { recursive: true })
-    writeFileSync(path.join(projectRoot, 'CLAUDE.md'), '# local drift\n', 'utf8')
-    writeFileSync(path.join(projectRoot, 'AGENTS.md'), '# tracked policy\n', 'utf8')
-    writeFileSync(
-      path.join(projectRoot, 'docs', 'refactor-modernization-plan.md'),
-      '# superseded local plan\n',
-      'utf8'
-    )
+const cleanScript = fileURLToPath(new URL('../../../scripts/clean.mjs', import.meta.url))
+const roots: string[] = []
 
-    const result = spawnSync(process.execPath, [path.resolve('scripts/clean.mjs'), '--dry-run'], {
-      cwd: projectRoot,
-      encoding: 'utf8',
-    })
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'hmrchan-clean-'))
+  roots.push(root)
+  return root
+}
 
-    expect(result.status).toBe(0)
-    expect(result.stdout).toContain('would remove CLAUDE.md')
-    expect(result.stdout).toContain('would remove .wrangler')
-    expect(result.stdout).toContain(
-      `would remove ${path.join('docs', 'refactor-modernization-plan.md')}`
-    )
-    expect(result.stdout).toContain('would remove dist')
-    expect(result.stdout).not.toContain('AGENTS.md')
-    expect(result.stderr).toBe('')
+function file(root: string, name: string) {
+  const target = join(root, name)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, 'retained fixture')
+  return target
+}
+
+function runClean(root: string, args: string[] = []) {
+  return spawnSync(process.execPath, [cleanScript, ...args], { cwd: root, encoding: 'utf8' })
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+describe('clean command boundaries', () => {
+  it('removes reproducible output and caches while retaining evidence, state and source', () => {
+    const root = fixture()
+    const generated = [
+      'dist/index.html',
+      '.wrangler/tmp/generated.js',
+      'node_modules/.vite/deps.js',
+    ]
+    const retained = [
+      'CLAUDE.md',
+      'docs/refactor-modernization-plan.md',
+      'docs/refactor-parity-checks.md',
+      '.wrangler/state/v3/workflows/data',
+      'output/validation/run/summary.json',
+      '.lighthouse/fixtures/home.json',
+      '.lighthouse-prod-retained/report.json',
+      'vitest-results-retained.json',
+      'coverage/lcov.info',
+      'tmp/diagnose.mjs',
+      'build/vite/plugins/sri.ts',
+      'src/__tests__/behavior.spec.ts',
+    ]
+    for (const name of [...generated, ...retained]) file(root, name)
+
+    const result = runClean(root)
+    expect(result.status, result.stderr).toBe(0)
+    for (const name of generated) expect(existsSync(join(root, name)), name).toBe(false)
+    for (const name of retained)
+      expect(readFileSync(join(root, name), 'utf8'), name).toBe('retained fixture')
+  })
+
+  it('dry-run reports only eligible targets and leaves them intact', () => {
+    const root = fixture()
+    file(root, 'dist/index.html')
+    file(root, '.wrangler/state/retained')
+    file(root, 'output/validation/summary.json')
+
+    const result = runClean(root, ['--dry-run'])
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout.trim()).toBe('would remove dist')
+    expect(existsSync(join(root, 'dist/index.html'))).toBe(true)
+  })
+
+  it('rejects an external cache junction before deleting any other targets', () => {
+    const root = fixture()
+    const outside = fixture()
+    file(root, 'dist/index.html')
+    file(outside, 'keep.txt')
+    symlinkSync(outside, join(root, '.vite'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    const result = runClean(root)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('outside the project')
+    expect(existsSync(join(root, 'dist/index.html'))).toBe(true)
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('retained fixture')
   })
 })

@@ -10,6 +10,7 @@ const nativeFetch = globalThis.fetch.bind(globalThis)
 const indexHtml = '<!doctype html><title>Index fixture</title><main>Index fixture</main>'
 const offlineHtml = '<!doctype html><title>Offline fixture</title><main>Offline fixture</main>'
 const authHtml = '<!doctype html><title>Auth fixture</title><main>Auth fixture missing</main>'
+const authPaths = ['/login', '/auth/passkeys/recovery/', '/auth/passkeys/recovery/unit-fixture']
 
 let server: Server | undefined
 let origin: string
@@ -173,26 +174,84 @@ describe('navigation response redirect compatibility', () => {
     expect(await response.text()).toBe(indexHtml)
   })
 
-  it('uses the followed offline response when the public index is absent', async () => {
-    const source = offlineResponse.clone()
-    cache.match.mockImplementation(async (key: string) =>
-      key === '/offline.html' ? source : undefined
-    )
-    const { handleNavigationRequest } = await import('../strategies')
+  it.each(['network failure', 'preload rejection'] as const)(
+    'uses the followed offline response after a %s when the index is absent',
+    async (kind) => {
+      const source = offlineResponse.clone()
+      cache.match.mockImplementation(async (key: string) =>
+        key === '/offline.html' ? source : undefined
+      )
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent('manual')
+      if (kind === 'preload rejection') event.preloadResponse = Promise.reject(new Error('offline'))
 
-    const response = await handleNavigationRequest(navigationEvent('manual'))
+      const response = await handleNavigationRequest(event)
 
-    expectReconstructed(response, source)
-    expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html', '/offline.html'])
-    expect(await response.text()).toBe(offlineHtml)
-  })
+      expect(response.status).toBe(200)
+      expectReconstructed(response, source)
+      expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html', '/offline.html'])
+      expect(await response.text()).toBe(offlineHtml)
+    }
+  )
 
-  it('skips the public index for an offline authentication navigation', async () => {
+  it.each(['preload', 'network'] as const)(
+    'uses the cached public index after a %s HTTP 503 without a second network request',
+    async (kind) => {
+      const source = indexResponse.clone()
+      cache.match.mockResolvedValue(source)
+      const unavailable = new Response('Service unavailable', { status: 503 })
+      if (kind === 'network') fetchMock.mockResolvedValue(unavailable)
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent(
+        'manual',
+        '/thread/unit-fixture',
+        kind === 'preload' ? unavailable : undefined
+      )
+
+      const response = await handleNavigationRequest(event)
+
+      expect(response.status).toBe(200)
+      expectReconstructed(response, source)
+      expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html'])
+      expect(fetchMock.mock.calls).toEqual(kind === 'network' ? [[event.request]] : [])
+      expect(await response.text()).toBe(indexHtml)
+    }
+  )
+
+  it.each(['preload', 'network'] as const)(
+    'keeps the original public %s server error when only the offline page is cached',
+    async (kind) => {
+      cache.match.mockImplementation(async (key: string) =>
+        key === '/offline.html' ? offlineResponse.clone() : undefined
+      )
+      const unavailable = new Response('Service unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '120' },
+      })
+      if (kind === 'network') fetchMock.mockResolvedValue(unavailable)
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent(
+        'manual',
+        '/thread/unit-fixture',
+        kind === 'preload' ? unavailable : undefined
+      )
+
+      const response = await handleNavigationRequest(event)
+
+      expect(response).toBe(unavailable)
+      expect(response.headers.get('Retry-After')).toBe('120')
+      expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html'])
+      expect(fetchMock.mock.calls).toEqual(kind === 'network' ? [[event.request]] : [])
+      expect(await response.text()).toBe('Service unavailable')
+    }
+  )
+
+  it.each(authPaths)('skips the public index for an offline navigation to %s', async (path) => {
     const source = offlineResponse.clone()
     cache.match.mockResolvedValue(source)
     const { handleNavigationRequest } = await import('../strategies')
 
-    const response = await handleNavigationRequest(navigationEvent('error', '/login'))
+    const response = await handleNavigationRequest(navigationEvent('error', path))
 
     expectReconstructed(response, source)
     expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/offline.html'])
@@ -238,11 +297,31 @@ describe('navigation response redirect compatibility', () => {
     expect(await response.text()).toBe(authHtml)
   })
 
+  it.each(authPaths)(
+    'returns a preload HTTP 503 for %s without opening the public cache',
+    async (path) => {
+      cache.match.mockResolvedValue(indexResponse.clone())
+      const unavailable = new Response('Sign-in unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '60' },
+      })
+      const { handleNavigationRequest } = await import('../strategies')
+
+      const response = await handleNavigationRequest(navigationEvent('manual', path, unavailable))
+
+      expect(response).toBe(unavailable)
+      expect(response.headers.get('Retry-After')).toBe('60')
+      expect(openCache).not.toHaveBeenCalled()
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([
     ['direct HTTP response', () => directResponse.clone()],
     ['native error response', () => Response.error()],
     ['native HTTP redirect response', () => Response.redirect(new URL('/', origin).href, 302)],
     ['native null-body 204 response', () => emptyResponse.clone()],
+    ['public HTTP 404 response', () => new Response(null, { status: 404 })],
   ] as const)(
     'retains the nonredirected %s without reconstruction',
     async (_label, makeResponse) => {

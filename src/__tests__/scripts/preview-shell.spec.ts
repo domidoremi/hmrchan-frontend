@@ -57,7 +57,7 @@ describe('preview shell local bridge fallback', () => {
         return child
       },
     })
-    manager.probe = async () => ({ ok: true, status: 200 })
+    manager.probe = async () => ({ ok: true, status: 200, error: null })
 
     await manager.start()
 
@@ -107,7 +107,7 @@ describe('preview shell local bridge fallback', () => {
         return child
       },
     })
-    manager.probe = async () => ({ ok: true, status: 200 })
+    manager.probe = async () => ({ ok: true, status: 200, error: null })
 
     await manager.start()
 
@@ -141,6 +141,7 @@ describe('preview shell local bridge fallback', () => {
           throw new Error('docker info timed out after 20000ms')
         },
         async stop() {},
+        formatDiagnosticsLines: () => [],
       }),
       serverSpawner: () => {
         const child = new EventEmitter() as EventEmitter & {
@@ -158,7 +159,7 @@ describe('preview shell local bridge fallback', () => {
         return child
       },
     })
-    manager.probe = async () => ({ ok: true, status: 200 })
+    manager.probe = async () => ({ ok: true, status: 200, error: null })
 
     await manager.start()
 

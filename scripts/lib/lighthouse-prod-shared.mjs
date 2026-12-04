@@ -59,6 +59,26 @@ export function normalizeBase(base) {
   return String(base || DEFAULT_BASE).replace(/\/+$/, '')
 }
 
+export function readLighthouseOptionValue(option, value) {
+  if (!value?.trim() || value.startsWith('--') || value === '-h') {
+    throw new Error(`Missing value for ${option}.`)
+  }
+  return value
+}
+
+export function requireLighthouseOrigin(value, option = '--base') {
+  // Check the raw syntax before URL can discard empty components or dot segments.
+  if (
+    typeof value === 'string' &&
+    /^https?:\/\/[^/?#@\\\s\p{Cc}]+\/?$/iu.test(value) &&
+    !/:\/?$/.test(value)
+  ) {
+    const url = URL.parse(value)
+    if (url) return url.origin
+  }
+  throw new Error(`Invalid ${option}: expected an HTTP(S) site origin, e.g. https://example.com.`)
+}
+
 export function normalizePathname(pathname) {
   if (!pathname || pathname === '/') return '/'
   const normalized = pathname.replace(/\/+$/, '')

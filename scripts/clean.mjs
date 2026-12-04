@@ -8,70 +8,52 @@ const args = new Set(process.argv.slice(2))
 const dryRun = args.has('--dry-run')
 
 const STATIC_TARGETS = [
-  'coverage',
   'dist',
-  'output',
-  'tmp',
-  '.lighthouse',
-  '.lighthouse-a11y',
-  '.tmp-lighthouse-prod',
-  'playwright-report',
-  'test-results',
-  'blob-report',
-  '.playwright',
-  '.tmp-playwright',
-  '.tmp-codex',
-  '.wrangler',
-  'CLAUDE.md',
-  path.join('docs', 'refactor-modernization-plan.md'),
-  path.join('docs', 'refactor-parity-checks.md'),
-  '%SystemDrive%',
-  '.codex-dev.log',
+  'dist-ssr',
+  '.vite',
+  '.eslintcache',
+  '.stylelintcache',
+  '.prettiercache',
+  path.join('.wrangler', 'tmp'),
   path.join('node_modules', '.vite'),
   '.tsbuildinfo',
 ]
 
-function shouldRemoveDynamicTarget(name) {
-  return (
-    /^\.lighthouse-prod(?:$|-)/.test(name) ||
-    /^\.tmp-lighthouse-.*\.json$/.test(name) ||
-    /^vitest-results.*\.json$/i.test(name)
-  )
-}
-
-async function pathExists(targetPath) {
+async function resolveTarget(rootPath, relativePath) {
+  const absolutePath = path.resolve(rootPath, relativePath)
   try {
-    await fs.access(targetPath)
-    return true
-  } catch {
-    return false
+    const resolvedPath = await fs.realpath(absolutePath)
+    const relativeResolvedPath = path.relative(rootPath, resolvedPath)
+    if (
+      !relativeResolvedPath ||
+      relativeResolvedPath === '..' ||
+      relativeResolvedPath.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relativeResolvedPath)
+    ) {
+      throw new Error(`Refusing to clean a target outside the project: ${relativePath}`)
+    }
+    return { relativePath, absolutePath }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
   }
 }
 
 async function collectTargets() {
-  const entries = await fs.readdir(ROOT_DIR, { withFileTypes: true })
-  const names = new Set(STATIC_TARGETS)
-
-  for (const entry of entries) {
-    if (shouldRemoveDynamicTarget(entry.name)) {
-      names.add(entry.name)
-    }
-  }
-
+  const rootPath = await fs.realpath(ROOT_DIR)
   const targets = []
-  for (const relativePath of names) {
-    const absolutePath = path.join(ROOT_DIR, relativePath)
-    if (await pathExists(absolutePath)) {
-      targets.push(relativePath)
-    }
+  // Validate every target before removing any. Reports, local state and source
+  // documents are deliberately excluded from this reproducible-cache whitelist.
+  for (const relativePath of STATIC_TARGETS) {
+    const target = await resolveTarget(rootPath, relativePath)
+    if (target) targets.push(target)
   }
 
-  return targets.sort((left, right) => left.localeCompare(right))
+  return targets.sort((left, right) => left.relativePath.localeCompare(right.relativePath))
 }
 
 async function removeTargets(targets) {
-  for (const relativePath of targets) {
-    const absolutePath = path.join(ROOT_DIR, relativePath)
+  for (const { relativePath, absolutePath } of targets) {
     if (dryRun) {
       console.log(`would remove ${relativePath}`)
       continue

@@ -1,40 +1,78 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { discoverAuditTargets } from '../../../scripts/lib/lighthouse-prod-discovery.mjs'
 
 function createTextResponse(body: string) {
-  return {
-    ok: true,
-    status: 200,
-    text: async () => body,
-  }
+  return new Response(body)
 }
 
 function createJsonResponse(body: unknown) {
-  return {
-    ok: true,
-    status: 200,
-    json: async () => body,
-  }
+  return Response.json(body)
 }
 
 function createStatusResponse(status: number) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    text: async () => '',
-    json: async () => ({}),
-  }
+  return new Response(null, { status })
 }
 
 describe('discoverAuditTargets', () => {
+  it.each([
+    'https://fixture-user@audit.invalid',
+    'https://audit.invalid/fixture-path',
+    'https://audit.invalid/?fixture-query',
+    'https://audit.invalid/#fixture-fragment',
+    'https://@audit.invalid/',
+    'https://audit.invalid/?',
+    'https://audit.invalid/#',
+    'https://audit.invalid/subpath/..',
+    'https://audit.invalid//',
+    'https://audit.invalid\\',
+    'https://audit.invalid:65536/',
+    'ftp://audit.invalid/',
+    '',
+  ])('rejects non-origin input %j before starting discovery', async (base) => {
+    const fetchImpl = vi.fn<typeof fetch>()
+
+    await expect(discoverAuditTargets({ base, fallbackEntries: [], fetchImpl })).rejects.toThrow(
+      'expected an HTTP(S) site origin'
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('uses the default origin when no base is supplied', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }))
+
+    const manifest = await discoverAuditTargets({ fallbackEntries: [], fetchImpl })
+
+    expect(manifest.base).toBe('https://momichan.com')
+    expect(fetchImpl.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([
+      'https://momichan.com/sitemap.xml',
+      'https://momichan.com/robots.txt',
+    ])
+  })
+
+  it.each([
+    ['https://Audit.Invalid:443/', 'https://audit.invalid'],
+    ['http://[0:0:0:0:0:0:0:1]:4181/', 'http://[::1]:4181'],
+  ])('discovers from the canonical origin for %s', async (base, origin) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }))
+
+    const manifest = await discoverAuditTargets({ base, fallbackEntries: [], fetchImpl })
+
+    expect(manifest.base).toBe(origin)
+    expect(fetchImpl.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([
+      `${origin}/sitemap.xml`,
+      `${origin}/robots.txt`,
+    ])
+  })
+
   it('combines sitemap, whitelist, api samples, and exclusion rules into a manifest', async () => {
+    const origin = 'http://127.0.0.1:4181'
     const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
       <urlset>
-        <url><loc>https://momichan.com/</loc></url>
-        <url><loc>https://momichan.com/explore</loc></url>
-        <url><loc>https://momichan.com/authors</loc></url>
-        <url><loc>https://momichan.com/favorites</loc></url>
+        <url><loc>${origin}/</loc></url>
+        <url><loc>${origin}/explore?sort=recent</loc></url>
+        <url><loc>${origin}/authors</loc></url>
+        <url><loc>${origin}/favorites</loc></url>
       </urlset>`
 
     const robots = `
@@ -51,7 +89,7 @@ describe('discoverAuditTargets', () => {
 
     const liveDetailPattern =
       /\/api\/v1\/(?:authors|posts|discussions|schedules)\/(?:author-\d+|post-\d+|discussion-\d+|schedule-\d+)$/
-    const fetchImpl = async (url: string) => {
+    const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith('/sitemap.xml')) return createTextResponse(sitemap)
       if (url.endsWith('/robots.txt')) return createTextResponse(robots)
       if (url.includes('/api/v1/authors')) {
@@ -71,34 +109,46 @@ describe('discoverAuditTargets', () => {
       if (liveDetailPattern.test(url)) return createJsonResponse({ id: url.split('/').pop() })
 
       throw new Error(`Unexpected URL: ${url}`)
-    }
-
-    const manifest = await discoverAuditTargets({
-      base: 'https://momichan.com',
-      fallbackEntries: [],
-      fetchImpl: fetchImpl as typeof fetch,
     })
 
-    expect(manifest.entries).toHaveLength(20)
-    expect(manifest.entries.map((entry) => entry.url)).not.toContain(
-      'https://momichan.com/favorites'
+    const manifest = await discoverAuditTargets({
+      base: `${origin}/`,
+      fallbackEntries: [],
+      fetchImpl,
+    })
+
+    expect(manifest).toMatchObject({
+      base: origin,
+      sitemapUrl: `${origin}/sitemap.xml`,
+      robotsUrl: `${origin}/robots.txt`,
+    })
+    expect(fetchImpl.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([
+      `${origin}/sitemap.xml`,
+      `${origin}/robots.txt`,
+    ])
+    expect(manifest.entries).toHaveLength(21)
+    expect(manifest.entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ url: `${origin}/explore?sort=recent`, indexedInSitemap: true }),
+      ])
     )
+    expect(manifest.entries.map((entry) => entry.url)).not.toContain(`${origin}/favorites`)
     expect(manifest.excluded).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          url: 'https://momichan.com/favorites',
+          url: `${origin}/favorites`,
         }),
       ])
     )
 
-    const home = manifest.entries.find((entry) => entry.url === 'https://momichan.com/')
+    const home = manifest.entries.find((entry) => entry.url === `${origin}/`)
     expect(home).toMatchObject({
       pageType: 'home',
       discoverySource: 'sitemap',
       indexedInSitemap: true,
     })
 
-    const login = manifest.entries.find((entry) => entry.url === 'https://momichan.com/login')
+    const login = manifest.entries.find((entry) => entry.url === `${origin}/login`)
     expect(login).toMatchObject({
       pageType: 'anonymous-auth',
       discoverySource: 'route-whitelist',
@@ -109,24 +159,20 @@ describe('discoverAuditTargets', () => {
       manifest.entries
         .filter((entry) => entry.pageType === 'author-detail')
         .map((entry) => entry.url)
-    ).toEqual(['https://momichan.com/author/author-1', 'https://momichan.com/author/author-2'])
+    ).toEqual([`${origin}/author/author-1`, `${origin}/author/author-2`])
     expect(
       manifest.entries.filter((entry) => entry.pageType === 'post-detail').map((entry) => entry.url)
-    ).toEqual([
-      'https://momichan.com/post/post-1',
-      'https://momichan.com/post/post-2',
-      'https://momichan.com/post/post-3',
-    ])
+    ).toEqual([`${origin}/post/post-1`, `${origin}/post/post-2`, `${origin}/post/post-3`])
     expect(
       manifest.entries
         .filter((entry) => entry.pageType === 'discussion-detail')
         .map((entry) => entry.url)
-    ).toEqual(['https://momichan.com/community/discussions/discussion-1'])
+    ).toEqual([`${origin}/community/discussions/discussion-1`])
     expect(
       manifest.entries
         .filter((entry) => entry.pageType === 'schedule-detail')
         .map((entry) => entry.url)
-    ).toEqual(['https://momichan.com/schedule/schedule-1'])
+    ).toEqual([`${origin}/schedule/schedule-1`])
 
     expect(manifest.coverage.gaps).toEqual([])
   })
@@ -157,7 +203,7 @@ describe('discoverAuditTargets', () => {
 
     const manifest = await discoverAuditTargets({
       base: 'https://momichan.com',
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl,
       fallbackEntries: [
         { url: 'https://momichan.com/author/fallback-author-a' },
         { url: 'https://momichan.com/author/fallback-author-b' },
@@ -207,7 +253,7 @@ describe('discoverAuditTargets', () => {
 
     const manifest = await discoverAuditTargets({
       base: 'https://momichan.com',
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl,
       fallbackEntries: [
         { url: 'https://momichan.com/schedule/stale-sample', pageType: 'schedule-detail' },
       ],
@@ -254,7 +300,7 @@ describe('discoverAuditTargets', () => {
     const manifest = await discoverAuditTargets({
       base: 'https://momichan.com',
       fallbackEntries: [],
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl,
     })
 
     expect(manifest.entries.map((entry) => entry.url)).toContain(

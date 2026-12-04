@@ -12,9 +12,10 @@ import {
   DEFAULT_RUNS,
   DEFAULT_URLS_FILE,
   ensureDirectory,
-  normalizeBase,
   pageTypeForUrl,
+  readLighthouseOptionValue,
   readUrlManifestDocument,
+  requireLighthouseOrigin,
   resetDirectory,
   roundScore,
   toMs,
@@ -43,12 +44,13 @@ function parseArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
-    if (arg === '--base') options.base = argv[++index]
-    else if (arg === '--profile') options.profile = argv[++index]
-    else if (arg === '--output') options.output = argv[++index]
-    else if (arg === '--urls-file') options.urlsFile = argv[++index]
-    else if (arg === '--run-id') options.runId = argv[++index]
-    else if (arg === '--runs') options.runs = Number(argv[++index])
+    if (arg === '--base') options.base = requireLighthouseOrigin(argv[++index])
+    else if (arg.startsWith('--base=')) options.base = requireLighthouseOrigin(arg.slice(7))
+    else if (arg === '--profile') options.profile = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--output') options.output = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--urls-file') options.urlsFile = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--run-id') options.runId = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--runs') options.runs = Number(readLighthouseOptionValue(arg, argv[++index]))
     else if (arg === '--orchestrate') options.orchestrate = true
     else if (arg === '--discover-only') options.discoverOnly = true
     else if (arg === '--help' || arg === '-h') options.help = true
@@ -77,7 +79,7 @@ function printHelp() {
   node scripts/lighthouse-prod-audit.mjs --orchestrate --base https://momichan.com --output .lighthouse-prod --runs 3
 
 参数:
-  --base           目标站点基础地址，默认 https://momichan.com
+  --base           HTTP(S) 站点来源，可带末尾 /；不可含路径、查询、片段或用户信息。默认 https://momichan.com
   --profile        mobile | desktop | both，默认 both；编排模式固定为 both
   --urls-file      URL 清单文件，支持字符串数组、结构化 manifest 或纯文本一行一个 URL
   --output         单轮模式输出目录；编排模式输出审计根目录，默认 .lighthouse-prod
@@ -638,7 +640,7 @@ async function executeOrchestratedAudit(options) {
     throw new Error('编排模式不支持 --run-id，请交由脚本自动生成 run-1 / run-2 / run-3')
   }
 
-  const base = normalizeBase(options.base)
+  const { base } = options
   const outputDir = path.resolve(options.output)
   fs.rmSync(outputDir, { recursive: true, force: true })
   ensureDirectory(outputDir)
@@ -700,7 +702,7 @@ async function executeOrchestratedAudit(options) {
 }
 
 async function executeSingleRunAudit(options) {
-  const base = normalizeBase(options.base)
+  const { base } = options
   const profiles = options.profile === 'both' ? ['mobile', 'desktop'] : [options.profile]
   const manifestDocument = readUrlManifestDocument(options.urlsFile, base)
   const targets = manifestDocument.entries

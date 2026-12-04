@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import deadCodeAudit from '../../../scripts/audit/dead-code'
 import { LOCAL_AUDIT_CONTRACT_VERSION } from '../../../scripts/lib/audit-env.js'
@@ -148,6 +148,7 @@ describe('dead-code audit', () => {
     const projectRoot = mkdtempSync(join(tmpdir(), 'dead-code-audit-env-'))
 
     try {
+      vi.stubEnv('VITE_CLIENT_CONTRACT_VERSION', undefined)
       writeFakeKnip(projectRoot, 0, '{}', '', true)
 
       await expect(
@@ -162,6 +163,7 @@ describe('dead-code audit', () => {
         summary: 'No dead code issues found',
       })
     } finally {
+      vi.unstubAllEnvs()
       rmSync(projectRoot, { recursive: true, force: true })
     }
   })

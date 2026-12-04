@@ -67,3 +67,11 @@ jsdom 补丁影响 DOM 测试环境，Workers 类型更新影响 Functions 与�
 - npm tag 快照见[依赖版本记录](../../output/validation/20261124-theme-depth-final/dependency-tags-final.json)。最终两站完整单测、应用/函数/worker 类型、Vue SFC 严格类型、严格 lint、格式、复杂度、`bun audit` 和生产构建均通过。`bun audit` 分别检查 `621` 与 `623` 个包，没有报告漏洞。
 - 每站生产输出静态预渲染 `10` 个 HTML 页面；`110` 个 SHA-384 SRI 资源覆盖 `11` 个 HTML，生产安全检查通过。预算门禁未放宽：主站 JS `1.73 MiB`、CSS `791.7 KiB`，图片距预算上限仅余 `328` 字节；Next JS `1.70 MiB`、CSS `830.7 KiB`、图片 `1.85 MiB`，首页初始资源均为 `6/8`。详见[完整验证日志](../../output/validation/20261124-theme-depth-final/)。
 - 本地无头 Chromium 的短时 RAF 采样只用于发现问题，不代表手机实测、生产 Lighthouse 或基准性能承诺。相关边界与用户待验收状态记录在[本轮 UI/UX 验收记录](uiux-acceptance.md)。
+
+## 2026-12-04 · 运行时、构建工具与依赖安全更新
+
+本轮先核对 [Node 官方发布索引](https://nodejs.org/dist/index.json)、[Bun 官方发布](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5)和 npm 元数据，再按兼容关系升级。Node 统一为 `26.14.0`，Bun 为 `1.4.5`，与 `.node-version`、`mise.toml`、引擎约束和 CI 一致。主站 `vue` / `@vue/compiler-sfc` 配对使用稳定版 `3.5.47`；Next 保留独立 RC 测试线，两包为 `3.6.0-rc.18`。Vue Router `5.6.1` 的 peer 范围明确包含 Vue `^3.6.0-0`。DOMPurify 为 `3.5.1`，Vite 为 `8.4.1`，Vitest / Istanbul 覆盖率插件配对为 `5.1.2`，Workers 类型为 `5.20261202.1`，Wrangler 为 `4.171.0`。TypeScript JavaScript API `6.0.3` 与原生 CLI `7.0.2` 的兼容安排保留；Lucide 现有补丁和动画依赖没有扩大到未经验证的新主版本。
+
+审计发现原锁中的工具依赖命中 7 条公告。按实际父依赖链定向刷新 `cross-spawn` 至 `7.1.2`、`glob` 至 `14.0.7`、`minimatch` 至 `11.0.10`、`ws` 至 `8.23.1`，没有执行全树 `--latest`。`typescript-estree` 的 `^10.2.2`、`editorconfig` 的 `~10.2.4` 仍需既有 minimatch 跨主版本 override，`js-beautify` 的 `glob ^13.0.6` 仍需既有 glob override；本轮只把这三条约束更新至修复版本，其他依赖通过正常锁解析更新。后续父包支持修复版本时应移除相应 override。冻结安装与 `bun audit` 已在两站重新执行，主站检查 `657` 个包、Next 检查 `659` 个包，均未报告漏洞。该结果描述当前锁的公告扫描，不能替代运行时安全测试。
+
+GitHub Actions 的冻结安装、独立依赖审计、完整本地门禁和证据保留策略，以及清理命令的缓存白名单，见[验证说明](validation.md)。本轮官方版本、peer、引擎和公告依据保留在 [2026-12-04 验证目录](../../output/validation/20261204-web-maintenance/)。本地构建与单测回执独立记录；CI 尚未推送执行，浏览器与生产验收不继承历史结果。

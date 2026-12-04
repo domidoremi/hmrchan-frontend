@@ -114,9 +114,17 @@ export function shouldIgnoreConsoleError(
   if (includeApiErrors) return false
 
   const normalized = normalizeText(text)
-  const normalizedLocation = normalizeText(locationUrl ?? '')
   if (!normalized.includes('failed to load resource')) return false
 
+  // Use the resource URL before considering hints in the console text.
+  if (locationUrl) {
+    const location = URL.parse(locationUrl)
+    if (location?.protocol === 'http:' || location?.protocol === 'https:') {
+      return shouldIgnoreRequestIssue(locationUrl, includeApiErrors, options)
+    }
+  }
+
+  const normalizedLocation = normalizeText(locationUrl ?? '')
   return (
     isIgnoredOptionalEndpoint(normalized) ||
     isIgnoredOptionalEndpoint(normalizedLocation) ||

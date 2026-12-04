@@ -51,6 +51,61 @@ describe('service worker cache strategies', () => {
     idbMocks.idbPut.mockResolvedValue(undefined)
   })
 
+  it.each(['text/html; charset=utf-8', 'Application/XHTML+XML; charset=UTF-8'])(
+    'does not retain a %s response for a static asset',
+    async (contentType) => {
+      const request = new Request('https://momichan.com/assets/route.js')
+      let saved: Response | undefined
+      cache.match.mockImplementation(async () => saved?.clone())
+      cache.put.mockImplementation(async (_request: Request, response: Response) => {
+        saved = response
+      })
+      const script = 'export const ready = true'
+      const fetchAsset = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('<html>Try again</html>', {
+            headers: { 'Content-Type': contentType },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(script, {
+            headers: { 'Content-Type': 'text/javascript' },
+          })
+        )
+        .mockRejectedValue(new Error('offline'))
+      vi.stubGlobal('fetch', fetchAsset)
+      const { cacheFirst } = await loadStrategies()
+
+      expect(await (await cacheFirst(request, 'static')).text()).toBe('<html>Try again</html>')
+      expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+      expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+      expect(fetchAsset).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('refetches a static asset when an older worker cached HTML at its URL', async () => {
+    const request = new Request('https://momichan.com/assets/route.js')
+    cache.match.mockResolvedValue(
+      new Response('<html>Try again</html>', {
+        headers: { 'Content-Type': 'text/html' },
+      })
+    )
+    const script = 'export const ready = true'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(script, {
+          headers: { 'Content-Type': 'text/javascript' },
+        })
+      )
+    )
+    const { cacheFirst } = await loadStrategies()
+
+    expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+    expect(cache.put).toHaveBeenCalledOnce()
+  })
+
   it('returns cached media even when access metadata fails', async () => {
     const cached = new Response('cached-image', {
       headers: { 'X-Cached-At': new Date().toISOString() },

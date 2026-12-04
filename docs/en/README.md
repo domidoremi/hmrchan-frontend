@@ -17,7 +17,7 @@ Built with Vue 3, TypeScript, Vite, and Pinia.
 
 ## Local development
 
-Use Node.js 26.13.1 and Bun 1.4.4, as specified in [`mise.toml`](../../mise.toml).
+Use Node.js 26.14.0 and Bun 1.4.5, as specified in [`mise.toml`](../../mise.toml).
 
 ```bash
 git clone --branch next https://github.com/domidoremi/hmrchan-frontend.git hmrchan-frontend-next

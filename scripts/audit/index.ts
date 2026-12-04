@@ -46,9 +46,16 @@ export function parseArgs(argv: string[]): { fix: boolean; verbose: boolean; onl
   let only: string | null = null
 
   for (const arg of argv) {
+    if (arg === '--') continue
     if (arg === '--fix') fix = true
     else if (arg === '--verbose') verbose = true
-    else if (arg.startsWith('--only=')) only = arg.slice('--only='.length)
+    else if (arg.startsWith('--only=')) {
+      const requested = arg.slice('--only='.length).trim()
+      if (only !== null || !requested) throw new Error('Specify --only=<module> once.')
+      only = requested
+    } else {
+      throw new Error(`Unknown argument "${arg}". Use --only=<module> to run a single audit.`)
+    }
   }
 
   return { fix, verbose, only }
@@ -121,7 +128,15 @@ function printReport(report: AuditReport): void {
 
 // --- Main ---
 export async function main(): Promise<void> {
-  const { fix, verbose, only } = parseArgs(process.argv.slice(2))
+  let args: ReturnType<typeof parseArgs>
+  try {
+    args = parseArgs(process.argv.slice(2))
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+    return
+  }
+  const { fix, verbose, only } = args
 
   const options: AuditOptions = {
     fix,

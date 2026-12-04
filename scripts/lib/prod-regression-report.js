@@ -1,5 +1,19 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { getReportTargetOrigin } from './validate-release.js'
+
+export function formatPostProbeError({ ok, status }) {
+  if (ok) return null
+  return status == null ? 'Request failed before receiving an HTTP status.' : `HTTP ${status}`
+}
+
+export function buildLegacyPostProbeReport(url, probe) {
+  const origin = getReportTargetOrigin(url.href)
+  return {
+    url: origin ? `${origin}${url.pathname}` : null,
+    error: formatPostProbeError(probe),
+  }
+}
 
 function truncate(value, max = 400) {
   const text = String(value ?? '')
@@ -71,7 +85,7 @@ export function buildRunnerPreflightChecks({
       classification: artifactDirReady ? null : 'dependency',
       detail: artifactDirReady
         ? `Artifacts will be written to ${config.artifactDir}`
-        : artifactDirError ?? `Failed to prepare ${config.artifactDir}`,
+        : (artifactDirError ?? `Failed to prepare ${config.artifactDir}`),
     },
     {
       name: 'shared route contract',
@@ -104,7 +118,7 @@ export function buildRunnerPreflightSummary({ config, checks, routeOverview }) {
     kind: 'preflight',
     generatedAt: new Date().toISOString(),
     status: failedChecks.length === 0 ? 'passed' : 'failed',
-    baseUrl: config.baseUrl,
+    baseUrl: getReportTargetOrigin(config.baseUrl) ?? 'n/a',
     artifactDir: config.artifactDir,
     browserMode: config.headless ? 'headless' : 'headed',
     checks,
@@ -122,7 +136,8 @@ export function buildRunnerPreflightMarkdownSummary(summary) {
   const failedLines =
     failedChecks.length > 0
       ? failedChecks.map(
-          (check) => `- ${check.name}: ${check.classification ?? 'failed'} · ${check.detail ?? 'n/a'}`
+          (check) =>
+            `- ${check.name}: ${check.classification ?? 'failed'} · ${check.detail ?? 'n/a'}`
         )
       : ['- none']
 

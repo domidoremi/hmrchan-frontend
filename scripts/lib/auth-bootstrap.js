@@ -56,6 +56,23 @@ const AUTH_BOOTSTRAP_PROBE_DEFINITIONS = Object.freeze([
     redirect: 'manual',
   }),
 ])
+const PUBLIC_AUTH_BOOTSTRAP_PATHS = new Set([
+  ...AUTH_BOOTSTRAP_PROBE_DEFINITIONS.map((probe) => probe.path),
+  '/api/v1/auth/google/start',
+])
+const PUBLIC_AUTH_BOOTSTRAP_CODES = new Set([
+  'AUTH_BOOTSTRAP_REQUEST_PREPARATION_FAILED',
+  'BFF_NOT_CONFIGURED',
+  'CHALLENGE_REQUIRED',
+  'CLIENT_CONTRACT_MISMATCH',
+  'CLIENT_UPGRADE_REQUIRED',
+  'GOOGLE_AUTH_DISABLED',
+  'SERVICE_UNAVAILABLE',
+  'SIGNATURE_VERIFIER_UNAVAILABLE',
+  'UPSTREAM_TIMEOUT',
+  'UPSTREAM_TUNNEL_UNAVAILABLE',
+  'UPSTREAM_UNREACHABLE',
+])
 
 function pickNonEmptyString(...values) {
   for (const value of values) {
@@ -275,13 +292,42 @@ export function extractAuthBootstrapError(payload, rawBody = '') {
   }
 }
 
+function getAuthBootstrapDiagnosticFields(probe) {
+  // Labels come from the local probe contract, never from an upstream error or body.
+  return {
+    method: probe.method === 'GET' || probe.method === 'POST' ? probe.method : 'UNKNOWN',
+    path: PUBLIC_AUTH_BOOTSTRAP_PATHS.has(probe.path) ? probe.path : '(unknown auth route)',
+    status:
+      Number.isInteger(probe.status) && probe.status >= 100 && probe.status <= 599
+        ? probe.status
+        : 0,
+    code: PUBLIC_AUTH_BOOTSTRAP_CODES.has(probe.code) ? probe.code : null,
+  }
+}
+
+function formatAuthBootstrapDiagnosticFields({ method, path, status, code }) {
+  return `${method} ${path} -> ${status ? `HTTP ${status}` : 'no HTTP status'}${code ? ` ${code}` : ''}`
+}
+
 export function buildAuthBootstrapProbeSummary(probe) {
-  const codePart = probe.code ? ` ${probe.code}` : ''
-  const messagePart = probe.message ? ` ${probe.message}` : ''
-  return `${probe.method} ${probe.path} -> HTTP ${probe.status}${codePart}${messagePart}`.trim()
+  return formatAuthBootstrapDiagnosticFields(getAuthBootstrapDiagnosticFields(probe))
+}
+
+export function buildAuthBootstrapProbeReport(probe) {
+  const fields = getAuthBootstrapDiagnosticFields(probe)
+  return {
+    ...fields,
+    ok: probe.ok === true,
+    kind: classifyAuthBootstrapProbe(probe),
+    summary: formatAuthBootstrapDiagnosticFields(fields),
+  }
 }
 
 export function classifyAuthBootstrapProbe(probe) {
+  if (probe.status === 0 && probe.code === 'AUTH_BOOTSTRAP_REQUEST_PREPARATION_FAILED') {
+    return 'request-preparation-failed'
+  }
+
   if (
     probe.code === 'UPSTREAM_TUNNEL_UNAVAILABLE' ||
     /Cloudflare Tunnel error/i.test(String(probe.message ?? ''))
@@ -422,6 +468,7 @@ function shouldStopAuthBootstrapProbes(probe) {
   }
 
   return [
+    'request-preparation-failed',
     'upstream-tunnel-unavailable',
     'upstream-unreachable',
     'client-init-missing',
@@ -440,6 +487,8 @@ export function formatFatalAuthBootstrapProbe(probe) {
   const summary = buildAuthBootstrapProbeSummary(probe)
 
   switch (probe.kind) {
+    case 'request-preparation-failed':
+      return `Auth bootstrap blocked because the request could not be prepared. Verify the probe credentials and configuration (${summary}).`
     case 'upstream-tunnel-unavailable':
       return `Auth bootstrap blocked because the API upstream is unavailable at the edge (Cloudflare Tunnel 1033) (${summary}).`
     case 'upstream-unreachable':
@@ -535,7 +584,7 @@ export function validateAuthBootstrapContract() {
   return issues
 }
 
-export async function probeAuthBootstrapEndpoint(baseUrl, probe, options = {}) {
+async function prepareAuthBootstrapRequest(baseUrl, probe, options) {
   const headers = new Headers({
     Accept: 'application/json',
   })
@@ -564,16 +613,34 @@ export async function probeAuthBootstrapEndpoint(baseUrl, probe, options = {}) {
     headers.set(ORIGIN_CSRF_HEADER_NAME, options.originCsrfToken)
   }
   await attachProbeSignatureHeaders(headers, baseUrl, probe, requestBody, options.clientCredentials)
+  return { url: new URL(probe.path, baseUrl).toString(), headers, requestBody }
+}
+
+export async function probeAuthBootstrapEndpoint(baseUrl, probe, options = {}) {
+  let request
+  try {
+    request = await prepareAuthBootstrapRequest(baseUrl, probe, options)
+  } catch {
+    return {
+      path: probe.path,
+      method: probe.method,
+      status: 0,
+      ok: false,
+      code: 'AUTH_BOOTSTRAP_REQUEST_PREPARATION_FAILED',
+      message: null,
+      body: null,
+    }
+  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), AUTH_BOOTSTRAP_REQUEST_TIMEOUT_MS)
   let response
   let rawBody = ''
   try {
-    response = await fetch(new URL(probe.path, baseUrl).toString(), {
+    response = await fetch(request.url, {
       method: probe.method,
-      headers,
-      body: requestBody,
+      headers: request.headers,
+      body: request.requestBody,
       redirect: probe.redirect ?? 'follow',
       signal: controller.signal,
     })

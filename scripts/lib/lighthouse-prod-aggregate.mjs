@@ -4,6 +4,7 @@ import {
   compareAuditEntries,
   median,
   medianFloat,
+  normalizePathname,
   pageTypeForUrl,
 } from './lighthouse-prod-shared.mjs'
 
@@ -57,6 +58,23 @@ function containsChallengeSignal(...values) {
   return /(challenge|required|turnstile|verification|captcha)/i.test(text)
 }
 
+function runNavigationMismatch(entry) {
+  if (entry.error || typeof entry.finalDisplayedUrl !== 'string') return null
+
+  const requested = URL.parse(entry.url)
+  const displayed = URL.parse(entry.finalDisplayedUrl)
+  if (!requested || !displayed) return null
+  if (
+    ![requested, displayed].every(({ protocol }) => protocol === 'http:' || protocol === 'https:')
+  ) {
+    return null
+  }
+  if (displayed.origin !== requested.origin) return 'navigation-origin-mismatch'
+  return normalizePathname(displayed.pathname) === normalizePathname(requested.pathname)
+    ? null
+    : 'navigation-path-mismatch'
+}
+
 function createRunRecord(entry, runNumber, runLabel) {
   if (!entry) {
     return {
@@ -65,6 +83,7 @@ function createRunRecord(entry, runNumber, runLabel) {
       error: 'Missing result for URL/profile in this run',
       warnings: [],
       runtimeError: null,
+      navigationMismatch: null,
       performance: null,
       accessibility: null,
       bestPractices: null,
@@ -85,6 +104,7 @@ function createRunRecord(entry, runNumber, runLabel) {
     error: entry.error ?? null,
     warnings: entry.warnings ?? [],
     runtimeError: entry.runtimeError ?? null,
+    navigationMismatch: runNavigationMismatch(entry),
     performance: entry.performance ?? null,
     accessibility: entry.accessibility ?? null,
     bestPractices: entry.bestPractices ?? null,
@@ -132,6 +152,7 @@ function createAggregateEntry({ url, profile, runs, sampleEntry, manifestLookup,
   if (lcpSpread > 1000) unstableReasons.push('lcp-spread>1000ms')
   if (runs.some((run) => run.runtimeError)) unstableReasons.push('runtime-error')
   if (challengeLikely) unstableReasons.push('challenge-signal')
+  unstableReasons.push(...uniqueStrings(runs.map((run) => run.navigationMismatch)))
 
   return {
     url,
@@ -180,8 +201,8 @@ export function mergeRunSummaries({ runSummaries, manifest = null }) {
 
   const manifestEntries = Array.isArray(manifest?.entries) ? manifest.entries : []
   const manifestLookup = new Map(manifestEntries.map((entry) => [entry.url, entry]))
-  const profiles =
-    uniqueStrings(runSummaries.flatMap((summary) => summary.profiles ?? [])) || DEFAULT_PROFILES
+  const reportedProfiles = uniqueStrings(runSummaries.flatMap((summary) => summary.profiles ?? []))
+  const profiles = reportedProfiles.length > 0 ? reportedProfiles : [...DEFAULT_PROFILES]
   const base = runSummaries[0].base
 
   const keyToEntries = new Map()

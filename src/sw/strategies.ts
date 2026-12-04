@@ -118,20 +118,16 @@ export async function handleNavigationRequest(event: FetchEventLike): Promise<Re
 async function resolveNavigationResponse(event: FetchEventLike): Promise<Response> {
   const { request } = event
   const authRoute = isAuthRoutePath(new URL(request.url).pathname)
+  let serverError: Response | undefined
 
   try {
     const preload = await event.preloadResponse
-    if (preload) {
-      return preload
+    const response = preload ?? (await fetch(request))
+    // Preserve non-5xx preload responses, including manual redirects and real 404 pages.
+    if (authRoute || response.ok || (preload && response.status < 500)) {
+      return response
     }
-
-    const networkResponse = await fetch(request)
-    if (authRoute && networkResponse) {
-      return networkResponse
-    }
-    if (networkResponse.ok) {
-      return networkResponse
-    }
+    if (response.status >= 500) serverError = response
   } catch {
     // ignore
   }
@@ -141,6 +137,9 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
     const cached = await cache.match('/index.html')
     if (cached) return cached
   }
+
+  // The standalone offline page can reload while online; keep a real server error instead.
+  if (serverError) return serverError
 
   const offline = await cache.match(OFFLINE_FALLBACK)
   if (offline) return offline
@@ -173,17 +172,23 @@ export async function networkOnly(request: Request): Promise<Response> {
   }
 }
 
+function isCacheableStaticResponse(response: Response | undefined): response is Response {
+  if (!isCacheableResponse(response)) return false
+  const mediaType = response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase()
+  return mediaType !== 'text/html' && mediaType !== 'application/xhtml+xml'
+}
+
 export async function cacheFirst(request: Request, cacheName: string): Promise<Response> {
   const cache = await caches.open(cacheName)
   const cached = await cache.match(request)
 
-  if (cached) {
+  if (isCacheableStaticResponse(cached)) {
     return cached
   }
 
   try {
     const response = await fetch(request)
-    if (isCacheableResponse(response)) {
+    if (isCacheableStaticResponse(response)) {
       await cache.put(request, withCacheTimestamp(response.clone()))
     }
     return response

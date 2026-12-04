@@ -6,6 +6,40 @@ import {
 } from '../../../scripts/lib/lighthouse-prod-aggregate.mjs'
 
 describe('mergeRunSummaries', () => {
+  it.each([
+    ['omitted profiles', {}, ['mobile', 'desktop']],
+    ['empty profiles', { profiles: [] }, ['mobile', 'desktop']],
+    ['explicit mobile profile', { profiles: ['mobile'] }, ['mobile']],
+  ] as const)(
+    'reports missing manifest results with %s',
+    (_, summaryProfiles, expectedProfiles) => {
+      const base = 'https://audit.invalid'
+      const url = `${base}/`
+      const summary = mergeRunSummaries({
+        runSummaries: [{ base, results: [], ...summaryProfiles }],
+        manifest: { entries: [{ url, pageType: 'home' }] },
+      })
+
+      expect(summary.profiles).toEqual(expectedProfiles)
+      expect(summary.results).toHaveLength(expectedProfiles.length)
+      expect(summary.results).toEqual(
+        expect.arrayContaining(
+          expectedProfiles.map((profile) =>
+            expect.objectContaining({
+              url,
+              profile,
+              unstableReasons: ['failed-run'],
+              error: [
+                expect.objectContaining({ error: 'Missing result for URL/profile in this run' }),
+              ],
+            })
+          )
+        )
+      )
+      expect(createAggregateAnalysis(summary)).toContain('## 7.')
+    }
+  )
+
   it('computes medians, preserves run details, and marks unstable pages', () => {
     const manifest = {
       entries: [
@@ -227,7 +261,7 @@ describe('mergeRunSummaries', () => {
           warnings: [],
           runs: [],
           error: null,
-          unstable: false,
+          unstable: false as const,
           challengeLikely: false,
         },
         {
@@ -262,5 +296,67 @@ describe('mergeRunSummaries', () => {
     expect(analysis).toContain('## 5. 认证页 / 第三方挑战干扰')
     expect(analysis).toContain('## 6. P0 / P1 / P2 整改建议')
     expect(analysis).toContain('/favorites')
+  })
+
+  it.each([
+    [
+      'a different origin',
+      'https://redirect.invalid/fixture-final-location',
+      'navigation-origin-mismatch',
+    ],
+    [
+      'a different path',
+      'https://audit.invalid/fixture-final-location',
+      'navigation-path-mismatch',
+    ],
+    [
+      'the same normalized path',
+      'https://audit.invalid/post/sample/?q=fixture-final-location#section',
+      null,
+    ],
+    ['no final URL', undefined, null],
+    ['an invalid final URL', 'invalid fixture-final-location', null],
+    ['a non-HTTP destination', 'about:blank', null],
+  ] as const)('records only usable evidence about %s', (_, finalDisplayedUrl, mismatch) => {
+    const base = 'https://audit.invalid'
+    const url = `${base}/post/sample`
+    const summary = mergeRunSummaries({
+      manifest: { entries: [{ url, pageType: 'post-detail', discoverySource: 'fixture' }] },
+      runSummaries: [
+        {
+          base,
+          profiles: ['mobile'],
+          runId: 'observed',
+          results: [{ url, profile: 'mobile', finalDisplayedUrl, performance: 90 }],
+        },
+        {
+          base,
+          profiles: ['mobile'],
+          runId: 'control',
+          results: [{ url, profile: 'mobile', finalDisplayedUrl: url, performance: 88 }],
+        },
+      ],
+    })
+
+    expect(summary.results).toEqual([
+      expect.objectContaining({
+        url,
+        discoverySource: 'fixture',
+        error: null,
+        performance: 89,
+        unstable: mismatch !== null,
+        unstableReasons: mismatch ? [mismatch] : [],
+        runs: [
+          expect.objectContaining({ runLabel: 'observed', navigationMismatch: mismatch }),
+          expect.objectContaining({ runLabel: 'control', navigationMismatch: null }),
+        ],
+      }),
+    ])
+
+    const analysis = createAggregateAnalysis(summary)
+    if (mismatch) expect(analysis).toContain(`mobile:${url} [${mismatch}]`)
+    else expect(analysis).not.toContain('navigation-')
+    expect(JSON.stringify(summary)).not.toContain('fixture-final-location')
+    expect(analysis).not.toContain('fixture-final-location')
   })
 })

@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import typeCheckAudit from '../../../scripts/audit/type-check'
-import { runLocalNodeTool, summarizeCommandIssues } from '../../../scripts/audit/utils'
+import * as auditUtils from '../../../scripts/audit/utils'
 
 function writeFakeViteTs(projectRoot: string, exitCode: number, stdout = '', stderr = ''): void {
   const packageRoot = join(projectRoot, 'node_modules', 'vue-tsc')
@@ -32,7 +32,7 @@ function writeFakeViteTs(projectRoot: string, exitCode: number, stdout = '', std
 
 describe('type-check audit', () => {
   it('treats a clean vue-tsc run as pass', () => {
-    expect(summarizeCommandIssues([], 0, 'ok', 'bad')).toEqual({
+    expect(auditUtils.summarizeCommandIssues([], 0, 'ok', 'bad')).toEqual({
       status: 'pass',
       summary: 'ok',
     })
@@ -66,13 +66,50 @@ describe('type-check audit', () => {
     try {
       writeFakeViteTs(projectRoot, 0, 'hello')
 
-      const result = await runLocalNodeTool('vue-tsc', ['--noEmit'], projectRoot)
+      const result = await auditUtils.runLocalNodeTool('vue-tsc', ['--noEmit'], projectRoot)
 
       expect(result).toMatchObject({
         exitCode: 0,
       })
     } finally {
       rmSync(projectRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('reports diagnostics from the app instead of passing on the empty solution', async () => {
+    const options = { fix: false, verbose: false, projectRoot: 'fixture-root' }
+    const tool = vi.spyOn(auditUtils, 'runLocalNodeTool').mockImplementation(async (_, args) => {
+      if (!args?.includes('tsconfig.app.json')) return { stdout: '', stderr: '', exitCode: 0 }
+
+      return {
+        stdout: [
+          'src/Example.vue(12,4): error TS2322: Fixture error from the application.',
+          '  A continuation in the compiler output.',
+        ].join('\r\n'),
+        stderr: '',
+        exitCode: 2,
+      }
+    })
+
+    try {
+      await expect(typeCheckAudit.run(options)).resolves.toMatchObject({
+        status: 'fail',
+        issues: [
+          {
+            severity: 'error',
+            file: 'src/Example.vue',
+            line: 12,
+            message: 'Fixture error from the application.',
+          },
+        ],
+      })
+      expect(tool).toHaveBeenCalledWith(
+        'vue-tsc',
+        ['--noEmit', '--pretty', 'false', '--project', 'tsconfig.app.json'],
+        options.projectRoot
+      )
+    } finally {
+      tool.mockRestore()
     }
   })
 })

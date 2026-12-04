@@ -17,6 +17,8 @@ export function serviceWorkerBuildPlugin(options: ServiceWorkerBuildPluginOption
       config = resolvedConfig
     },
     async closeBundle() {
+      if (!config.build.write) return
+
       const root = config.root
       const swEntry = resolve(root, options.entry ?? 'src/sw/index.ts')
       const outputFile = options.outputFile ?? 'sw.js'
@@ -26,7 +28,7 @@ export function serviceWorkerBuildPlugin(options: ServiceWorkerBuildPluginOption
         configFile: false,
         root,
         publicDir: false,
-        logLevel: config.logLevel,
+        ...(config.logLevel !== undefined ? { logLevel: config.logLevel } : {}),
         mode: config.mode,
         resolve: {
           alias: config.resolve.alias,

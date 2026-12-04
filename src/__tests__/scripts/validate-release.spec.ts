@@ -3,10 +3,17 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildAuthBootstrapProbeReport,
+  findFatalAuthBootstrapProbe,
+  formatFatalAuthBootstrapProbe,
+} from '../../../scripts/lib/auth-bootstrap.js'
+import {
+  buildValidationMarkdownSummary,
   buildValidationSummary,
   classifyValidationChanges,
   getValidationStagePlan,
   resolveValidationArtifactDir,
+  type ValidationMode,
 } from '../../../scripts/lib/validate-release.js'
 import {
   ARTIFACT_PRESENT_VALUE,
@@ -123,35 +130,10 @@ describe('validate release helpers', () => {
   })
 
   it('marks hook, prepush-full, and production validation as passed when selected stages pass', () => {
-    const hookStages = [
-      {
-        id: 'stage-0-contract-self-check',
-        order: 0,
-        name: '合同自检',
-        selected: true,
-        status: 'passed',
-        reason: null,
-      },
-      {
-        id: 'stage-1-hook-static',
-        order: 1,
-        name: 'Hook 中负载静态门禁',
-        selected: true,
-        status: 'passed',
-        reason: null,
-      },
-    ]
-    const fullStaticStages = [
-      hookStages[0],
-      {
-        id: 'stage-1-local-static',
-        order: 2,
-        name: '完整本地静态门禁',
-        selected: true,
-        status: 'passed',
-        reason: null,
-      },
-    ]
+    const completedPlan = (mode: ValidationMode) =>
+      getValidationStagePlan(mode).map(
+        (stage) => ({ ...stage, status: stage.selected ? 'passed' : 'skipped' }) as const
+      )
 
     const hookSummary = buildValidationSummary({
       mode: 'hook',
@@ -166,7 +148,7 @@ describe('validate release helpers', () => {
         controlledBaseUrl: null,
       },
       changeSummary: classifyValidationChanges([]),
-      stages: hookStages,
+      stages: completedPlan('hook'),
     })
     const prepushFullSummary = buildValidationSummary({
       mode: 'prepush-full',
@@ -181,7 +163,7 @@ describe('validate release helpers', () => {
         controlledBaseUrl: null,
       },
       changeSummary: classifyValidationChanges([]),
-      stages: fullStaticStages,
+      stages: completedPlan('prepush-full'),
     })
     const candidateSummary = buildValidationSummary({
       mode: 'candidate',
@@ -196,7 +178,7 @@ describe('validate release helpers', () => {
         controlledBaseUrl: 'https://controlled.example.com',
       },
       changeSummary: classifyValidationChanges([]),
-      stages: fullStaticStages,
+      stages: completedPlan('candidate'),
     })
     const productionSummary = buildValidationSummary({
       mode: 'production',
@@ -211,7 +193,7 @@ describe('validate release helpers', () => {
         controlledBaseUrl: 'https://controlled.example.com',
       },
       changeSummary: classifyValidationChanges([]),
-      stages: fullStaticStages,
+      stages: completedPlan('production'),
     })
 
     expect(hookSummary.status).toBe('passed')
@@ -222,9 +204,11 @@ describe('validate release helpers', () => {
     expect(candidateSummary.blockingReason).toContain('Production deep regression')
     expect(productionSummary.status).toBe('passed')
     expect(productionSummary.blockingReason).toBeNull()
+    expect(productionSummary.selectedStageCount).toBe(6)
+    expect(productionSummary.completedStageCount).toBe(6)
   })
 
-  it('fails validation when a selected stage fails or is skipped unexpectedly', () => {
+  it('fails validation when a selected stage fails', () => {
     const failedSummary = buildValidationSummary({
       mode: 'production',
       artifactDir: '/tmp/validation',
@@ -248,6 +232,31 @@ describe('validate release helpers', () => {
 
     expect(failedSummary.status).toBe('failed')
     expect(failedSummary.blockingStageId).toBe('stage-3-controlled-site')
+  })
+
+  it('blocks production validation when a selected stage is skipped unexpectedly', () => {
+    const mode = 'production'
+    const skippedId = 'stage-5-production-regression'
+    const summary = buildValidationSummary({
+      mode,
+      artifactDir: '/tmp/validation',
+      git: { branch: 'main', commitSha: 'sha', diffRange: 'HEAD~1..HEAD' },
+      targets: { baseUrl: 'https://momichan.com', controlledBaseUrl: null },
+      changeSummary: classifyValidationChanges([]),
+      stages: getValidationStagePlan(mode).map(
+        (stage) =>
+          ({
+            ...stage,
+            status: !stage.selected || stage.id === skippedId ? 'skipped' : 'passed',
+          }) as const
+      ),
+    })
+
+    expect(summary.status).toBe('failed')
+    expect(summary.blockingStageId).toBe(skippedId)
+    expect(summary.blockingReason).toBe('Selected release stage was skipped unexpectedly.')
+    expect(summary.selectedStageCount).toBe(6)
+    expect(summary.completedStageCount).toBe(5)
   })
 
   it('resolves the default artifact directory under output/validation', () => {
@@ -286,6 +295,145 @@ describe('validate release helpers', () => {
     expect(summary.blockingReason).toContain('did not complete')
   })
 
+  it('reports only the origins of configured and per-stage targets', () => {
+    const primary = new URL(
+      'https://release.invalid/private-path?grant=fixture-url-query#fixture-url-fragment'
+    )
+    primary.username = 'fixture-url-identity'
+    primary.password = 'fixture-url-opaque'
+    const baseUrl = primary.href
+    const controlledBaseUrl = 'http://[::1]:4181/staging?nonce=fixture-url-control'
+    const targets = { baseUrl, controlledBaseUrl }
+    const stage = {
+      id: 'stage-3-controlled-site',
+      order: 4,
+      name: 'Controlled site',
+      selected: true,
+      status: 'failed',
+      reason: 'Synthetic stage failed.',
+      target: controlledBaseUrl,
+    } as const
+    const summary = buildValidationSummary({
+      mode: 'candidate',
+      artifactDir: '/tmp/validation',
+      git: {},
+      targets,
+      changeSummary: classifyValidationChanges([]),
+      stages: [
+        stage,
+        { ...stage, id: 'stage-4-production-preflight', target: 'invalid fixture-url-raw' },
+        { ...stage, id: 'stage-5-production-regression', target: 'file:///fixture-url-file' },
+      ],
+    })
+    const json = JSON.stringify(sanitizeValidationArtifact(summary))
+    const markdown = buildValidationMarkdownSummary(summary)
+
+    expect(JSON.parse(json)).toMatchObject({
+      targets: { baseUrl: 'https://release.invalid', controlledBaseUrl: 'http://[::1]:4181' },
+      stages: [{ target: 'http://[::1]:4181' }, { target: null }, { target: null }],
+    })
+    expect(markdown).toContain('- BASE_URL: https://release.invalid')
+    expect(markdown).toContain('- CONTROLLED_BASE_URL: http://[::1]:4181')
+    expect(markdown).toContain('| failed | http://[::1]:4181 | Synthetic stage failed. |')
+    expect(`${json}\n${markdown}`).not.toMatch(/fixture-url-|private-path|\/staging/)
+    expect(targets).toEqual({ baseUrl, controlledBaseUrl })
+    expect(stage.target).toBe(controlledBaseUrl)
+    expect(summary.blockingStageId).toBe(stage.id)
+    expect(summary.blockingReason).toBe(stage.reason)
+  })
+
+  it('reports auth bootstrap failures without publishing raw probe values', () => {
+    const probes = [
+      {
+        method: 'POST',
+        path: '/api/v1/client/init',
+        status: 200,
+        ok: true,
+        code: null,
+        message: null,
+        body: { data: { client_token: 'fixture-client-token', client_secret: 'fixture-secret' } },
+      },
+      {
+        method: 'POST',
+        path: '/api/v1/auth/session:resolve',
+        status: 403,
+        ok: false,
+        code: 'FIXTURE_PRIVATE_CODE',
+        message: 'fixture-raw-session-message',
+        body: 'fixture-raw-session-body',
+      },
+      {
+        method: 'POST',
+        path: '/api/v1/auth/login',
+        status: 426,
+        ok: false,
+        code: 'CLIENT_CONTRACT_MISMATCH',
+        message: 'fixture-raw-login-message',
+        body: { detail: 'fixture-raw-login-body' },
+      },
+    ]
+    const fatalProbe = findFatalAuthBootstrapProbe(probes)
+    if (!fatalProbe) throw new Error('Expected the synthetic contract mismatch to block release')
+
+    const stageId = 'stage-3-controlled-site'
+    const reason = formatFatalAuthBootstrapProbe(fatalProbe)
+    const details = {
+      probes: probes.map(buildAuthBootstrapProbeReport),
+      fatalProbe: buildAuthBootstrapProbeReport(fatalProbe),
+    }
+    for (const report of [...details.probes, details.fatalProbe]) {
+      expect(report).not.toHaveProperty('body')
+      expect(report).not.toHaveProperty('message')
+    }
+    const summary = buildValidationSummary({
+      mode: 'production',
+      artifactDir: '/tmp/validation',
+      git: { branch: 'main', commitSha: 'sha', diffRange: 'HEAD~1..HEAD' },
+      targets: {
+        baseUrl: 'https://release.invalid',
+        controlledBaseUrl: 'https://controlled.invalid',
+      },
+      changeSummary: classifyValidationChanges([]),
+      stages: [
+        {
+          id: stageId,
+          order: 3,
+          name: 'Controlled site',
+          selected: true,
+          status: 'failed',
+          reason,
+          details,
+        },
+      ],
+    })
+    const json = JSON.stringify(sanitizeValidationArtifact(summary))
+    const markdown = buildValidationMarkdownSummary(summary)
+    const diagnostic = 'POST /api/v1/auth/login -> HTTP 426 CLIENT_CONTRACT_MISMATCH'
+    expect(reason).toBe(`Auth bootstrap blocked by client contract mismatch (${diagnostic}).`)
+    expect(JSON.parse(json)).toMatchObject({
+      status: 'failed',
+      blockingStageId: stageId,
+      blockingReason: reason,
+      stages: [
+        {
+          reason,
+          details: {
+            probes: [
+              { status: 200, ok: true, code: null, kind: null },
+              { status: 403, ok: false, code: null, kind: null },
+              { status: 426, code: 'CLIENT_CONTRACT_MISMATCH', kind: 'client-contract-mismatch' },
+            ],
+            fatalProbe: { code: 'CLIENT_CONTRACT_MISMATCH', summary: diagnostic },
+          },
+        },
+      ],
+    })
+    expect(markdown).toContain(`- Blocking Reason: ${reason}`)
+    for (const output of [json, markdown]) {
+      expect(output).not.toMatch(/FIXTURE_PRIVATE_CODE|fixture-(?:client-token|secret|raw-)/)
+    }
+  })
+
   it('redacts sensitive values from release validation artifacts', () => {
     const summary = buildValidationSummary({
       mode: 'hook',
@@ -322,30 +470,39 @@ describe('validate release helpers', () => {
       ],
     })
 
-    const sanitized = sanitizeValidationArtifact(summary) as typeof summary
+    const sanitized = sanitizeValidationArtifact(summary)
     const serialized = JSON.stringify(sanitized)
-    const envPreview = sanitized.stages[0]?.details.productionContractPreview.env
 
     expect(serialized).not.toContain('real-token-value')
     expect(serialized).not.toContain('real-password-value')
     expect(serialized).not.toContain('real-cookie-value')
     expect(serialized).not.toContain('real-api-key')
     expect(serialized).not.toContain('real-refresh-token')
-    expect(envPreview.VITE_PUBLIC_LABEL).toMatchObject({
-      present: true,
-      sensitive: false,
-      value: ARTIFACT_PRESENT_VALUE,
+    expect(sanitized).toMatchObject({
+      stages: [
+        {
+          details: {
+            productionContractPreview: {
+              env: {
+                VITE_PUBLIC_LABEL: {
+                  present: true,
+                  sensitive: false,
+                  value: ARTIFACT_PRESENT_VALUE,
+                },
+                API_TOKEN: {
+                  present: true,
+                  sensitive: true,
+                  value: ARTIFACT_REDACTED_VALUE,
+                },
+              },
+              nested: {
+                apiKey: ARTIFACT_REDACTED_VALUE,
+                children: [{ refreshToken: ARTIFACT_REDACTED_VALUE }],
+              },
+            },
+          },
+        },
+      ],
     })
-    expect(envPreview.API_TOKEN).toMatchObject({
-      present: true,
-      sensitive: true,
-      value: ARTIFACT_REDACTED_VALUE,
-    })
-    expect(sanitized.stages[0]?.details.productionContractPreview.nested.apiKey).toBe(
-      ARTIFACT_REDACTED_VALUE
-    )
-    expect(
-      sanitized.stages[0]?.details.productionContractPreview.nested.children[0].refreshToken
-    ).toBe(ARTIFACT_REDACTED_VALUE)
   })
 })
