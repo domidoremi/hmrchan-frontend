@@ -140,7 +140,8 @@ export const historyService = {
   },
 
   async getSearchHistory(
-    options: { limit?: number; cursor?: string | null; searchType?: string } = {}
+    options: { limit?: number; cursor?: string | null; searchType?: string } = {},
+    config?: RequestConfig
   ): Promise<SearchHistoryListResponse> {
     const params = new URLSearchParams({
       limit: String(options.limit ?? 20),
@@ -149,7 +150,8 @@ export const historyService = {
     if (options.searchType) params.set('search_type', options.searchType)
 
     const response = await apiClient.get<SearchHistoryListResponse>(
-      `/history/search?${params.toString()}`
+      `/history/search?${params.toString()}`,
+      config
     )
     return {
       ...response,
@@ -160,12 +162,12 @@ export const historyService = {
     }
   },
 
-  async deleteSearchHistory(historyId: string): Promise<void> {
-    return apiClient.delete(`/history/search/${historyId}`)
+  async deleteSearchHistory(historyId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/history/search/${historyId}`, config)
   },
 
-  async clearSearchHistory(): Promise<void> {
-    return apiClient.delete('/history/search')
+  async clearSearchHistory(config?: RequestConfig): Promise<void> {
+    return apiClient.delete('/history/search', config)
   },
 
   async recordBrowsing(
@@ -220,8 +222,8 @@ export const historyService = {
     return apiClient.delete('/history/all')
   },
 
-  async getStats(): Promise<HistoryStats> {
-    return apiClient.get<HistoryStats>('/history/stats')
+  async getStats(config?: RequestConfig): Promise<HistoryStats> {
+    return apiClient.get<HistoryStats>('/history/stats', config)
   },
 
   async getSummary(config?: RequestConfig): Promise<Record<string, unknown>> {

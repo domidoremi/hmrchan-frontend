@@ -112,6 +112,30 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
 }))
 
 import { useSearchPageState } from '../useSearchPageState'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
+
+function mountSearchState() {
+  let state!: ReturnType<typeof useSearchPageState>
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        state = useSearchPageState()
+        return () => h('div')
+      },
+    })
+  )
+  return { state, wrapper }
+}
 
 async function flushAsync() {
   await nextTick()
@@ -122,6 +146,7 @@ async function flushAsync() {
 describe('useSearchPageState', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    transitionAuthSessionScope(null)
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
     mocks.searchPosts.mockReset()
@@ -381,14 +406,20 @@ describe('useSearchPageState', () => {
     await flushAsync()
 
     expect(mocks.listPosts).toHaveBeenCalledTimes(1)
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 20 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 20 },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
     expect(state.discoverPosts.value).toHaveLength(1)
     expect(state.searchHistory.value).toHaveLength(1)
 
     await state.deleteSearchHistoryItem('history-1')
     await flushAsync()
-    expect(mocks.deleteSearchHistory).toHaveBeenCalledWith('history-1')
+    expect(mocks.deleteSearchHistory).toHaveBeenCalledWith('history-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
 
     await state.clearSearchHistory()
@@ -519,7 +550,10 @@ describe('useSearchPageState', () => {
     await nextTick()
 
     expect(mocks.listPosts).toHaveBeenCalledTimes(1)
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 28 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 28 },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
 
     emptyWrapper.unmount()
@@ -548,7 +582,10 @@ describe('useSearchPageState', () => {
     authState.value = true
     await flushAsync()
 
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 20 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 20 },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
 
     state.searchHistory.value = [
@@ -644,5 +681,236 @@ describe('useSearchPageState', () => {
     expect(state.activeTab.value).toBe('posts')
 
     wrapper.unmount()
+  })
+
+  it('replaces an in-flight discovery request when the page size changes', async () => {
+    routeState.query = {}
+    pageSizeState.value = 10
+    const first = deferred<{ items: Array<{ id: string }> }>()
+    const replacement = deferred<{ items: Array<{ id: string }> }>()
+    mocks.listPosts.mockReturnValueOnce(first.promise).mockReturnValueOnce(replacement.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      const firstSignal = mocks.listPosts.mock.calls[0]?.[1].signal as AbortSignal
+      pageSizeState.value = 12
+      await flushAsync()
+
+      expect(firstSignal.aborted).toBe(true)
+      expect(mocks.listPosts).toHaveBeenNthCalledWith(2, { limit: 12 }, expect.anything())
+
+      replacement.resolve({ items: [{ id: 'replacement' }] })
+      await flushAsync()
+      expect(state.isDiscoverLoading.value).toBe(false)
+      expect(state.discoverPosts.value.map((post) => post.id)).toEqual(['replacement'])
+
+      first.resolve({ items: [{ id: 'stale' }] })
+      await flushAsync()
+      expect(state.discoverPosts.value.map((post) => post.id)).toEqual(['replacement'])
+      expect(state.discoverError.value).toBeNull()
+      expect(state.isDiscoverLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the replacement discovery loading when the older request fails', async () => {
+    routeState.query = {}
+    const first = deferred<{ items: Array<{ id: string }> }>()
+    const replacement = deferred<{ items: Array<{ id: string }> }>()
+    mocks.listPosts.mockReturnValueOnce(first.promise).mockReturnValueOnce(replacement.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      const replacementLoad = state.fetchDiscoverPosts()
+      first.reject(new Error('stale request failed'))
+      await flushAsync()
+      expect(state.isDiscoverLoading.value).toBe(true)
+      expect(state.discoverError.value).toBeNull()
+
+      replacement.reject(new Error('current request failed'))
+      await replacementLoad
+      expect(state.isDiscoverLoading.value).toBe(false)
+      expect(state.discoverError.value).toBe('common.error')
+
+      mocks.listPosts.mockResolvedValueOnce({ items: [{ id: 'retried' }] })
+      await state.fetchDiscoverPosts()
+      expect(state.discoverPosts.value.map((post) => post.id)).toEqual(['retried'])
+      expect(state.discoverError.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['logout', 'query change', 'unmount'] as const)(
+    'discards private history that completes after %s',
+    async (transition) => {
+      routeState.query = {}
+      mocks.isAuthenticated.value = true
+      transitionAuthSessionScope('user-a')
+      const history = deferred<{ items: Array<{ id: string; query: string }> }>()
+      mocks.getSearchHistory.mockReturnValueOnce(history.promise)
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        const signal = mocks.getSearchHistory.mock.calls[0]?.[1].signal as AbortSignal
+        if (transition === 'logout') authState.value = false
+        if (transition === 'query change') routeState.query = { q: 'editorial' }
+        if (transition === 'unmount') wrapper.unmount()
+        await flushAsync()
+
+        expect(signal.aborted).toBe(true)
+        expect(state.isHistoryLoading.value).toBe(false)
+        history.resolve({ items: [{ id: 'history-a', query: 'private query' }] })
+        await flushAsync()
+
+        expect(state.searchHistory.value).toEqual([])
+        expect(state.searchStats.value).toBeNull()
+        expect(state.historyError.value).toBeNull()
+      } finally {
+        if (transition !== 'unmount') wrapper.unmount()
+      }
+    }
+  )
+
+  it('refreshes history on an account change without an authentication boolean change', async () => {
+    routeState.query = {}
+    mocks.isAuthenticated.value = true
+    transitionAuthSessionScope('user-a')
+    const oldHistory = deferred<{ items: Array<{ id: string; query: string }> }>()
+    mocks.getSearchHistory
+      .mockReturnValueOnce(oldHistory.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'history-b', query: 'new account' }] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      const oldSignal = mocks.getSearchHistory.mock.calls[0]?.[1].signal as AbortSignal
+      transitionAuthSessionScope('user-b')
+      expect(oldSignal.aborted).toBe(true)
+      await flushAsync()
+
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+      expect(state.searchHistory.value.map((item) => item.id)).toEqual(['history-b'])
+      oldHistory.resolve({ items: [{ id: 'history-a', query: 'old account' }] })
+      await flushAsync()
+      expect(state.searchHistory.value.map((item) => item.id)).toEqual(['history-b'])
+      expect(state.isHistoryLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps current history when an older page-size request fails', async () => {
+    routeState.query = {}
+    mocks.isAuthenticated.value = true
+    const oldHistory = deferred<{ items: Array<{ id: string; query: string }> }>()
+    mocks.getSearchHistory
+      .mockReturnValueOnce(oldHistory.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'current-history', query: 'current' }] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      pageSizeState.value = 24
+      await flushAsync()
+      oldHistory.reject(new Error('outdated history unavailable'))
+      await flushAsync()
+
+      expect(state.searchHistory.value.map((item) => item.id)).toEqual(['current-history'])
+      expect(state.historyError.value).toBeNull()
+      expect(state.isHistoryLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['delete', 'clear'] as const)(
+    'ignores a failed history %s after logout',
+    async (operation) => {
+      routeState.query = {}
+      mocks.isAuthenticated.value = true
+      const pending = deferred<void>()
+      const service = operation === 'delete' ? mocks.deleteSearchHistory : mocks.clearSearchHistory
+      service.mockReturnValueOnce(pending.promise)
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        const mutation =
+          operation === 'delete'
+            ? state.deleteSearchHistoryItem('history-a')
+            : state.clearSearchHistory()
+        const config = service.mock.calls[0]?.[operation === 'delete' ? 1 : 0]
+        authState.value = false
+        await flushAsync()
+        expect(config.signal.aborted).toBe(true)
+        expect(state.isHistoryMutating.value).toBe(false)
+
+        pending.reject(new Error('old account mutation failed'))
+        await mutation
+        expect(mocks.toastError).not.toHaveBeenCalled()
+        expect(mocks.toastSuccess).not.toHaveBeenCalled()
+        expect(mocks.getSearchHistory).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('prevents an old clear operation from clearing the next account or releasing its busy state', async () => {
+    routeState.query = {}
+    mocks.isAuthenticated.value = true
+    transitionAuthSessionScope('user-a')
+    const oldClear = deferred<void>()
+    const newClear = deferred<void>()
+    mocks.clearSearchHistory
+      .mockReturnValueOnce(oldClear.promise)
+      .mockReturnValueOnce(newClear.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const oldMutation = state.clearSearchHistory()
+      transitionAuthSessionScope('user-b')
+      mocks.getSearchHistory.mockResolvedValueOnce({
+        items: [{ id: 'history-b', query: 'new account' }],
+      })
+      await flushAsync()
+      const newMutation = state.clearSearchHistory()
+
+      oldClear.resolve()
+      await oldMutation
+      expect(state.searchHistory.value.map((item) => item.id)).toEqual(['history-b'])
+      expect(state.isHistoryMutating.value).toBe(true)
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+
+      newClear.resolve()
+      await newMutation
+      expect(state.isHistoryMutating.value).toBe(false)
+      expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith('search.historyCleared')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('suppresses a clear success message when its refresh finishes after unmount', async () => {
+    routeState.query = {}
+    mocks.isAuthenticated.value = true
+    const refresh = deferred<{ items: Array<{ id: string; query: string }> }>()
+    mocks.getSearchHistory.mockResolvedValueOnce({ items: [] }).mockReturnValueOnce(refresh.promise)
+    const { state, wrapper } = mountSearchState()
+    await flushAsync()
+    const mutation = state.clearSearchHistory()
+    await flushAsync()
+    const signal = mocks.getSearchHistory.mock.calls[1]?.[1].signal as AbortSignal
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    refresh.resolve({ items: [{ id: 'stale-history', query: 'stale' }] })
+    await mutation
+
+    expect(state.searchHistory.value).toEqual([])
+    expect(state.isHistoryMutating.value).toBe(false)
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 })

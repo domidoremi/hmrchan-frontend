@@ -12,6 +12,11 @@ import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { storePostNavigationContext } from '@/utils/postNavigation'
@@ -67,11 +72,15 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
+  let historyController: AbortController | null = null
+  let historyMutationController: AbortController | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
   let lastRecordedSearchKey = ''
+  let disposed = false
+  const historySessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 
   const hasMore = computed(() => hasMoreState.value)
   const loadMoreTotal = computed(() =>
@@ -117,13 +126,13 @@ export function useSearchPageState() {
   async function fetchDiscoverPosts(signal?: AbortSignal) {
     const requestToken = ++discoverRequestToken
 
-    if (isDiscoverLoading.value) return
     abortDiscoverRequest()
-    const controller = signal ? null : new AbortController()
-    if (controller) {
-      discoverController = controller
-    }
-    const requestSignal = signal ?? controller?.signal
+    const controller = new AbortController()
+    discoverController = controller
+    const abortFromCaller = () => controller.abort(signal?.reason)
+    if (signal?.aborted) abortFromCaller()
+    else signal?.addEventListener('abort', abortFromCaller, { once: true })
+    const requestSignal = controller.signal
     isDiscoverLoading.value = true
     discoverError.value = null
 
@@ -143,6 +152,7 @@ export function useSearchPageState() {
       discoverError.value = t('common.error')
       discoverPosts.value = []
     } finally {
+      signal?.removeEventListener('abort', abortFromCaller)
       if (requestToken === discoverRequestToken) {
         isDiscoverLoading.value = false
         if (controller && discoverController === controller) {
@@ -329,6 +339,7 @@ export function useSearchPageState() {
     }
 
     lastRecordedSearchKey = normalizedQuery
+    const session = captureAuthSessionSnapshot()
     void historyService
       .recordSearch(
         query.value.trim(),
@@ -337,67 +348,125 @@ export function useSearchPageState() {
         buildSearchHistoryFilters(activeTab.value)
       )
       .catch(() => {
-        if (lastRecordedSearchKey === normalizedQuery) {
+        if (isAuthSessionSnapshotCurrent(session) && lastRecordedSearchKey === normalizedQuery) {
           lastRecordedSearchKey = ''
         }
       })
   }
 
-  async function fetchSearchInsights() {
-    if (!isAuthenticated.value || query.value) return
+  function cancelHistoryRequest() {
+    historyRequestToken += 1
+    historyController?.abort()
+    historyController = null
+    isHistoryLoading.value = false
+  }
 
+  function resetHistoryState() {
+    cancelHistoryRequest()
+    historyMutationController?.abort()
+    historyMutationController = null
+    isHistoryMutating.value = false
+    searchHistory.value = []
+    searchStats.value = null
+    historyError.value = null
+    lastRecordedSearchKey = ''
+  }
+
+  async function fetchSearchInsights() {
+    if (disposed || !isAuthenticated.value || query.value) return
+
+    cancelHistoryRequest()
+    const controller = new AbortController()
+    historyController = controller
+    const session = captureAuthSessionSnapshot()
     const requestToken = ++historyRequestToken
+    const isCurrent = () =>
+      !disposed &&
+      !controller.signal.aborted &&
+      requestToken === historyRequestToken &&
+      isAuthenticated.value &&
+      !query.value &&
+      isAuthSessionSnapshotCurrent(session)
     isHistoryLoading.value = true
     historyError.value = null
 
     try {
+      const config = { signal: controller.signal, skipErrorToast: true }
       const [historyResponse, statsResponse] = await Promise.all([
-        historyService.getSearchHistory({ limit: pageSize.value }),
-        historyService.getStats(),
+        historyService.getSearchHistory({ limit: pageSize.value }, config),
+        historyService.getStats(config),
       ])
 
-      if (requestToken !== historyRequestToken) return
+      if (!isCurrent()) return
       searchHistory.value = historyResponse.items
       searchStats.value = statsResponse
     } catch {
-      if (requestToken !== historyRequestToken) return
+      if (!isCurrent()) return
       searchHistory.value = []
       searchStats.value = null
       historyError.value = t('search.historyLoadFailed')
     } finally {
       if (requestToken === historyRequestToken) {
+        controller.abort()
+        historyController = null
         isHistoryLoading.value = false
       }
     }
   }
 
-  async function deleteSearchHistoryItem(historyId: string) {
-    if (isHistoryMutating.value) return
-
+  function beginHistoryMutation() {
+    if (disposed || !isAuthenticated.value || isHistoryMutating.value) return null
+    cancelHistoryRequest()
+    const controller = new AbortController()
+    const session = captureAuthSessionSnapshot()
+    historyMutationController = controller
     isHistoryMutating.value = true
+    return {
+      config: { signal: controller.signal, skipErrorToast: true },
+      isCurrent: () =>
+        !disposed &&
+        !controller.signal.aborted &&
+        historyMutationController === controller &&
+        isAuthenticated.value &&
+        isAuthSessionSnapshotCurrent(session),
+      dispose() {
+        if (historyMutationController === controller) {
+          historyMutationController = null
+          isHistoryMutating.value = false
+        }
+      },
+    }
+  }
+
+  async function deleteSearchHistoryItem(historyId: string) {
+    const mutation = beginHistoryMutation()
+    if (!mutation) return
+
     try {
-      await historyService.deleteSearchHistory(historyId)
+      await historyService.deleteSearchHistory(historyId, mutation.config)
+      if (!mutation.isCurrent()) return
       await fetchSearchInsights()
     } catch {
-      toastStore.error(t('common.error'))
+      if (mutation.isCurrent()) toastStore.error(t('common.error'))
     } finally {
-      isHistoryMutating.value = false
+      mutation.dispose()
     }
   }
 
   async function clearSearchHistory() {
-    if (isHistoryMutating.value) return
+    const mutation = beginHistoryMutation()
+    if (!mutation) return
 
-    isHistoryMutating.value = true
     try {
-      await historyService.clearSearchHistory()
+      await historyService.clearSearchHistory(mutation.config)
+      if (!mutation.isCurrent()) return
       searchHistory.value = []
       await fetchSearchInsights()
-      toastStore.success(t('search.historyCleared'))
+      if (mutation.isCurrent()) toastStore.success(t('search.historyCleared'))
     } catch {
-      toastStore.error(t('common.error'))
+      if (mutation.isCurrent()) toastStore.error(t('common.error'))
     } finally {
-      isHistoryMutating.value = false
+      mutation.dispose()
     }
   }
 
@@ -409,6 +478,7 @@ export function useSearchPageState() {
     abortPostsLoadMoreRequest()
 
     if (nextQuery) {
+      resetHistoryState()
       discoverRequestToken += 1
       abortDiscoverRequest()
       isDiscoverLoading.value = false
@@ -459,15 +529,14 @@ export function useSearchPageState() {
     void fetchSearchInsights()
   })
 
-  watch(isAuthenticated, (authenticated) => {
-    if (!authenticated) {
-      searchHistory.value = []
-      searchStats.value = null
-      historyError.value = null
-      return
-    }
+  const stopSessionObservation = subscribeAuthSessionScope((session) => {
+    resetHistoryState()
+    historySessionEpoch.value = session.epoch
+  })
 
-    if (!query.value) {
+  watch([isAuthenticated, historySessionEpoch], ([authenticated]) => {
+    resetHistoryState()
+    if (authenticated && !query.value) {
       void fetchSearchInsights()
     }
   })
@@ -485,6 +554,9 @@ export function useSearchPageState() {
   })
 
   onBeforeUnmount(() => {
+    disposed = true
+    stopSessionObservation()
+    resetHistoryState()
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1

@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    delete: clientMocks.delete,
   },
 }))
 
@@ -83,5 +85,30 @@ describe('historyService', () => {
       '/history/my-comment-favorites?limit=13&cursor=favorites-cursor-1',
       { skipErrorToast: true }
     )
+  })
+
+  it('forwards cancellation and error handling options for search history reads and writes', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    clientMocks.get
+      .mockResolvedValueOnce({ items: null, next_cursor: null, has_more: false })
+      .mockResolvedValueOnce({ top_searches: [] })
+
+    const history = await historyService.getSearchHistory(
+      { limit: 12, cursor: 'search-cursor', searchType: 'posts' },
+      config
+    )
+    await historyService.getStats(config)
+    await historyService.deleteSearchHistory('history-1', config)
+    await historyService.clearSearchHistory(config)
+
+    expect(clientMocks.get).toHaveBeenNthCalledWith(
+      1,
+      '/history/search?limit=12&cursor=search-cursor&search_type=posts',
+      config
+    )
+    expect(history).toEqual({ items: [], next_cursor: null, has_more: false, suggestions: [] })
+    expect(clientMocks.get).toHaveBeenNthCalledWith(2, '/history/stats', config)
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/history/search/history-1', config)
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(2, '/history/search', config)
   })
 })
