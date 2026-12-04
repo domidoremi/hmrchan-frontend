@@ -40,6 +40,18 @@ describe('authService', () => {
     vi.useRealTimers()
   })
 
+  it('passes cancellation through the anonymous session check', async () => {
+    const { signal } = new AbortController()
+    apiClientPost.mockResolvedValueOnce({ authenticated: false })
+
+    await expect(authService.resolveSession({ signal })).resolves.toEqual({ authenticated: false })
+    expect(apiClientPost).toHaveBeenCalledExactlyOnceWith('/auth/session:resolve', null, {
+      signal,
+      skipAuth: true,
+      skipErrorToast: true,
+    })
+  })
+
   it('forwards recovery cancellation with the original payload and anonymous security policy', async () => {
     const controller = new AbortController()
     const config = { signal: controller.signal, skipAuth: true, skipErrorToast: true }

@@ -5,13 +5,25 @@ function normalizeInternalPath(url: URL): string {
   return normalized || '/'
 }
 
+function isAuthCallbackTarget(target: string): boolean {
+  try {
+    const parsed = new URL(target, window.location.origin)
+    return (
+      parsed.origin === window.location.origin && /^\/auth\/callback\/?$/i.test(parsed.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function resolveAuthRedirectTarget(
   candidate: string | null | undefined,
   fallback = '/'
 ): string {
-  const safeFallback = isSafeRedirect(fallback) ? fallback : '/'
+  // A completed authentication flow must not resume its handoff-only callback page.
+  const safeFallback = isSafeRedirect(fallback) && !isAuthCallbackTarget(fallback) ? fallback : '/'
 
-  if (!candidate || !isSafeRedirect(candidate)) {
+  if (!candidate || !isSafeRedirect(candidate) || isAuthCallbackTarget(candidate)) {
     return safeFallback
   }
 

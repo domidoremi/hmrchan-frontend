@@ -1,4 +1,4 @@
-import type { LocationQueryRaw } from 'vue-router'
+import type { LocationQueryRaw, Router } from 'vue-router'
 import type { SecurityLevel } from '@/security/runtimeState'
 import { isContractResourceId } from '@/utils/contractResourceId'
 
@@ -46,6 +46,11 @@ export type RouteLoginRedirect = {
   query: {
     redirect: string
   }
+}
+
+type RouteSessionUnavailableRedirect = {
+  name: 'session-unavailable'
+  query: { redirect: string }
 }
 
 const CONTRACT_RESOURCE_ROUTE_NAME_SET = new Set<string>(CONTRACT_RESOURCE_ROUTE_NAMES)
@@ -113,15 +118,39 @@ export function buildLoginRedirect(fullPath: string): RouteLoginRedirect {
 export function resolveUnauthenticatedRouteRedirect({
   route,
   isAuthenticated,
+  isInitialized,
 }: {
   route: RouteAuthPolicyTarget
   isAuthenticated: boolean
-}): RouteLoginRedirect | null {
-  const securityLevel = resolveRouteSecurityLevel(route)
-  if (!isAuthenticated && (route.meta.requiresAuth || securityLevel === 'sensitive')) {
-    return buildLoginRedirect(route.fullPath)
+  isInitialized?: boolean | undefined
+}): RouteLoginRedirect | RouteSessionUnavailableRedirect | null {
+  if (isAuthenticated || !requiresSignIn(route)) return null
+
+  if (isInitialized === false) {
+    return { name: 'session-unavailable', query: { redirect: route.fullPath } }
   }
-  return null
+  return buildLoginRedirect(route.fullPath)
+}
+
+function requiresSignIn(route: Pick<RouteAuthPolicyTarget, 'meta'>): boolean {
+  return Boolean(route.meta.requiresAuth || resolveRouteSecurityLevel(route) === 'sensitive')
+}
+
+export function resolveSessionRetryTarget(router: Pick<Router, 'resolve'>, candidate: unknown) {
+  if (typeof candidate !== 'string' || !/^\/(?!\/)/.test(candidate) || candidate.includes('\\')) {
+    return null
+  }
+
+  const target = router.resolve(candidate)
+  if (
+    !requiresSignIn(target) ||
+    target.matched.some((record) => record.redirect) ||
+    shouldRejectInvalidContractResourceRoute(target)
+  ) {
+    return null
+  }
+
+  return target.fullPath
 }
 
 export function shouldRedirectAuthenticatedGuestRoute({

@@ -13,7 +13,6 @@ let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
 let prefetchStartTimer: number | null = null
-let prefetchDataTimer: number | null = null
 const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
 
@@ -40,10 +39,6 @@ export function disposePrefetch(): void {
   if (prefetchStartTimer) {
     clearTimeout(prefetchStartTimer)
     prefetchStartTimer = null
-  }
-  if (prefetchDataTimer) {
-    clearTimeout(prefetchDataTimer)
-    prefetchDataTimer = null
   }
   for (const cancelTask of pendingIdlePrefetchTasks) {
     cancelTask()
@@ -196,12 +191,6 @@ function executePrefetch(): void {
       { name: 'community', importFn: ROUTE_CONFIG.community.importFn, priority: 'low' },
       { name: 'profile', importFn: ROUTE_CONFIG.profile.importFn, priority: 'low' },
     ])
-
-    prefetchDataTimer = window.setTimeout(async () => {
-      prefetchDataTimer = null
-      await prefetchExploreData()
-      await prefetchAuthorsData()
-    }, 4000)
   }, PREFETCH_DELAY_MS)
 }
 
@@ -366,24 +355,30 @@ export async function prefetchAuthorsData(): Promise<void> {
 
 export async function prefetchPostDetail(
   postId: string,
-  options: { includeComments?: boolean } = {}
+  {
+    includeComments,
+    canStart = () => true,
+  }: { includeComments?: boolean; canStart?: () => boolean } = {}
 ): Promise<void> {
-  if (!postId) {
+  if (!postId || !canStart()) {
     return
   }
 
   await prefetchData(async () => {
+    if (!canStart()) return
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
       import('@/api/commentService'),
       import('@/utils/cache'),
     ])
+    if (!canStart()) return
 
-    const postPromise = getPublicPostDetail(postId, (id, config) =>
-      postService.getPost(id, { ...config, skipErrorToast: true })
-    )
+    const postPromise = getPublicPostDetail(postId, async (id, config) => {
+      if (!canStart()) throw new DOMException('Post prefetch is no longer current', 'AbortError')
+      return postService.getPost(id, { ...config, skipErrorToast: true })
+    })
 
-    if (options.includeComments) {
+    if (includeComments) {
       await Promise.all([postPromise, commentService.getPostComments(postId, { limit: 20 })])
     } else {
       await postPromise
@@ -394,7 +389,7 @@ export async function prefetchPostDetail(
       error,
       {
         postId,
-        includeComments: options.includeComments === true,
+        includeComments: includeComments === true,
       },
       { severity: 'warn' }
     )

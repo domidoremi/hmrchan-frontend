@@ -171,6 +171,16 @@ const routes: RouteRecordRaw[] = [
       name: 'discussion-detail',
       params: { id: to.params['id'] },
       query: to.query,
+      hash: to.hash,
+    }),
+  },
+  {
+    path: '/discussions/:id',
+    redirect: (to) => ({
+      name: 'discussion-detail',
+      params: { id: to.params['id'] },
+      query: to.query,
+      hash: to.hash,
     }),
   },
   {
@@ -388,6 +398,17 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/session-unavailable',
+    name: 'session-unavailable',
+    component: journalLegacyView(() => import('@/views/SessionUnavailablePage.vue')),
+    meta: {
+      title: 'auth.sessionUnavailable.title',
+      appUpdateMode: 'prompt',
+      securityLevel: 'public',
+      dataSensitivity: 'none',
+    },
+  },
+  {
     path: '/auth/callback',
     name: 'auth-callback',
     component: journalLegacyView(() => import('@/views/AuthCallbackPage.vue')),
@@ -590,6 +611,7 @@ router.beforeEach(async (to) => {
   const unauthenticatedRedirect = resolveUnauthenticatedRouteRedirect({
     route: to,
     isAuthenticated,
+    isInitialized: authStore?.isInitialized,
   })
   if (unauthenticatedRedirect) return unauthenticatedRedirect
 
@@ -624,7 +646,9 @@ router.beforeEach(async (to) => {
   return true
 })
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
+
   setCurrentSecurityLevel(
     to.meta.securityLevel ?? (to.meta.requiresAuth ? 'authenticated' : 'public')
   )

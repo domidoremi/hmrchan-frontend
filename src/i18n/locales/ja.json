@@ -106,6 +106,11 @@
     "loadedCount": "{count} 件を読み込み済み"
   },
   "auth": {
+    "sessionUnavailable": {
+      "title": "ログイン状態を確認できませんでした",
+      "description": "接続を確認し、もう一度お試しください。確認でき次第、開こうとしたページに戻ります。",
+      "checking": "ログイン状態を確認しています…"
+    },
     "email": "メールアドレス",
     "usernameOrEmail": "ユーザー名またはメールアドレス",
     "usernameOrEmailPlaceholder": "ユーザー名またはメールアドレスを入力してください",
@@ -723,6 +728,7 @@
     "share": "共有",
     "report": "報告",
     "empty": "コメントはまだありません",
+    "loaded": "コメントを読み込みました。",
     "beFirst": "最初のコメントを投稿しましょう！",
     "loginRequired": "コメントするにはログインしてください",
     "submitSuccess": "コメントを投稿しました",
@@ -734,6 +740,11 @@
     "confirmDeleteTitle": "コメントを削除",
     "confirmDeleteMessage": "このコメントを削除しますか？この操作は取り消しできません。",
     "showReplies": "{count} 件の返信を表示",
+    "pagination": {
+      "failed": "コメントをさらに読み込めませんでした。",
+      "unchanged": "このページには新たに表示できるコメントがありません。",
+      "finished": "すべてのコメントを読み込みました。"
+    },
     "threadOwner": "スレ主",
     "replyingTo": "返信先",
     "pinned": "ピン留め",
@@ -749,6 +760,12 @@
     "preloadFew": "返信 2 件",
     "preloadMore": "返信 5 件",
     "loadMoreReplies": "返信をさらに読み込む",
+    "repliesPagination": {
+      "loaded": "返信を追加で読み込みました。",
+      "unchanged": "このページに新しい返信はありません。",
+      "finished": "すべての返信を読み込みました。",
+      "empty": "表示できる返信はありません。"
+    },
     "reportTitle": "コメントを報告",
     "reportReasonLabel": "理由",
     "reportDescriptionLabel": "詳細（任意）",

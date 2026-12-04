@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import { authService, ApiError, type AuthResponse, type MeResponse, type UserResponse } from '@/api'
+import { REQUEST_TIMEOUT } from '@/api/client/transport'
 import {
   clearAuthRuntimeSession,
   establishAuthRuntimeSession,
@@ -36,6 +37,12 @@ interface AuthSessionState {
   sessionExpiresAt: Ref<string | null>
   stepUpRequired: Ref<boolean>
   isInitialized: Ref<boolean>
+}
+
+type SessionCheckResult = { hydration: Promise<void> } | { error: unknown } | undefined
+
+function isRetryableSessionStatus(status: number | undefined): boolean {
+  return status === 0 || status === 408 || (status !== undefined && status >= 500 && status <= 599)
 }
 
 function isAbortError(error: unknown): boolean {
@@ -90,12 +97,19 @@ function normalizeUserSnapshot(user: UserResponse): UserResponse {
 }
 
 export function createAuthSessionController(options: {
+  canRestoreSession?: () => boolean
   onSessionTransition?: () => void
   router: RouterLike
   state: AuthSessionState
 }) {
   const { router, state } = options
-  let initPromise: Promise<void> | null = null
+  let pendingCheck: {
+    controller: AbortController
+    promise: Promise<SessionCheckResult>
+    retryAfterReconnect: boolean
+  } | null = null
+  let retryOnReconnect = false
+  let reconnectHandler: (() => void) | null = null
   let authLogoutHandler: ((to?: Event) => void) | null = null
   let authzVersionHandler: ((to?: Event) => void) | null = null
   let riskModeHandler: ((to?: Event) => void) | null = null
@@ -154,11 +168,19 @@ export function createAuthSessionController(options: {
     }
   }
 
-  function suspendSession(): void {
-    // BFF-first mode no longer keeps a client-side heartbeat timer.
+  function cancelSessionCheck(): void {
+    const check = pendingCheck
+    pendingCheck = null
+    check?.controller.abort()
+  }
+
+  function finishSessionCheck(): void {
+    retryOnReconnect = false
+    state.isInitialized.value = true
   }
 
   function clearSession(options: { navigateToLogin?: boolean } = {}): void {
+    cancelSessionCheck()
     transitionSession(null)
     state.user.value = null
     state.runtimeAuthzCache.value = null
@@ -166,6 +188,7 @@ export function createAuthSessionController(options: {
     state.stepUpRequired.value = false
     clearStoredAuthSource()
     clearAuthRuntimeSession()
+    finishSessionCheck()
 
     if (options.navigateToLogin) {
       router.push('/login')
@@ -229,6 +252,7 @@ export function createAuthSessionController(options: {
   }
 
   async function establishSession(response: AuthResponse) {
+    cancelSessionCheck()
     transitionSession(response.user.id)
     establishAuthRuntimeSession({
       ...(response.permission_version === undefined
@@ -253,6 +277,7 @@ export function createAuthSessionController(options: {
         stepUpRequired: false,
       }
     )
+    finishSessionCheck()
 
     try {
       await hydrateCurrentUser({
@@ -265,30 +290,95 @@ export function createAuthSessionController(options: {
     }
   }
 
-  async function resolveSessionSummary(): Promise<AuthResponse | null> {
+  async function resolveSessionCheck(controller: AbortController): Promise<SessionCheckResult> {
     const snapshot = captureAuthSessionSnapshot()
-    const result = await authService.resolveSession()
-    if (!isAuthSessionSnapshotCurrent(snapshot)) {
-      return null
-    }
-    if (!('authenticated' in result) || !result.authenticated) {
+    const { signal } = controller
+    const isCurrent = () =>
+      pendingCheck?.controller === controller && isAuthSessionSnapshotCurrent(snapshot)
+    // Bound the whole check, including request signing and transport queueing.
+    const timeout = setTimeout(
+      () => controller.abort(new ApiError('Session check timed out', 408)),
+      REQUEST_TIMEOUT
+    )
+
+    try {
+      const result = await new Promise<Awaited<ReturnType<typeof authService.resolveSession>>>(
+        (resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          void authService.resolveSession({ signal }).then(resolve, reject)
+        }
+      )
+      if (!isCurrent() || signal.aborted) return undefined
+
+      if (result?.authenticated === true && result.user?.id) {
+        pendingCheck = null
+        // The summary is sufficient for routing; details can finish after the page renders.
+        return { hydration: establishSession(result) }
+      }
+      if (result?.authenticated !== false) throw new Error('Invalid session summary')
+      pendingCheck = null
       clearSession()
-      return null
+    } catch (error) {
+      if (!isCurrent() || isAbortError(error)) return undefined
+      const status = error instanceof ApiError ? error.status : undefined
+      if (status === 401) {
+        pendingCheck = null
+        clearSession()
+        return { error }
+      }
+
+      retryOnReconnect = isRetryableSessionStatus(status)
+      state.isInitialized.value = false
+      reportClientEvent(
+        'auth.session.bootstrap_failed',
+        { status },
+        {
+          category: 'security',
+          requiresAnalyticsConsent: false,
+          severity: 'warn',
+        }
+      )
+      return { error }
+    } finally {
+      clearTimeout(timeout)
     }
 
-    await establishSession(result)
-    return result
+    return undefined
+  }
+
+  function checkSession(): Promise<SessionCheckResult> {
+    if (pendingCheck) return pendingCheck.promise
+    if (options.canRestoreSession?.() === false) return Promise.resolve(undefined)
+
+    const controller = new AbortController()
+    const promise = resolveSessionCheck(controller).then((result) => {
+      if (pendingCheck?.controller !== controller) return result
+      const { retryAfterReconnect } = pendingCheck
+      pendingCheck = null
+
+      // A reconnect can arrive before the failed request observes the old connection loss.
+      if (
+        retryAfterReconnect &&
+        retryOnReconnect &&
+        !isAuthBoundaryPath(window.location.pathname)
+      ) {
+        return checkSession()
+      }
+      return result
+    })
+    pendingCheck = { controller, promise, retryAfterReconnect: false }
+    return promise
+  }
+
+  async function ensureAuthInitialized(): Promise<void> {
+    if (!state.isInitialized.value) await checkSession()
   }
 
   async function fetchCurrentUser(clearOnAuthError = true): Promise<UserResponse | null> {
-    let restoredSession = false
     if (!getAuthRuntimeSession()) {
-      const summary = await resolveSessionSummary()
-      if (!summary) return null
-      restoredSession = true
-    }
-
-    if (restoredSession) {
+      const result = await checkSession()
+      if (result && 'error' in result) throw result.error
+      if (result) await result.hydration
       return state.user.value
     }
 
@@ -317,42 +407,10 @@ export function createAuthSessionController(options: {
     return Boolean(refreshedUser)
   }
 
-  async function initAuth() {
-    try {
-      await resolveSessionSummary()
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        clearSession()
-        return
-      }
-
-      reportClientEvent(
-        'auth.session.bootstrap_failed',
-        {
-          status: error instanceof ApiError ? error.status : undefined,
-        },
-        {
-          category: 'security',
-          requiresAnalyticsConsent: false,
-          severity: 'warn',
-        }
-      )
-    }
-  }
-
-  function ensureAuthInitialized(): Promise<void> {
-    if (state.isInitialized.value) return Promise.resolve()
-    if (initPromise) return initPromise
-
-    initPromise = initAuth().finally(() => {
-      state.isInitialized.value = true
-      initPromise = null
-    })
-
-    return initPromise
-  }
-
   function setupAuthListener(): () => void {
+    if (reconnectHandler) {
+      window.removeEventListener('online', reconnectHandler)
+    }
     if (authLogoutHandler) {
       window.removeEventListener('auth:logout', authLogoutHandler)
     }
@@ -361,6 +419,15 @@ export function createAuthSessionController(options: {
     }
     if (riskModeHandler) {
       window.removeEventListener('security:risk-mode-changed', riskModeHandler)
+    }
+
+    reconnectHandler = () => {
+      if (state.isInitialized.value || isAuthBoundaryPath(window.location.pathname)) return
+      if (pendingCheck) {
+        pendingCheck.retryAfterReconnect = true
+      } else if (retryOnReconnect) {
+        void ensureAuthInitialized()
+      }
     }
 
     authLogoutHandler = (event?: Event) => {
@@ -403,11 +470,16 @@ export function createAuthSessionController(options: {
       invalidateAuthz('risk-mode-degraded')
     }
 
+    window.addEventListener('online', reconnectHandler)
     window.addEventListener('auth:logout', authLogoutHandler)
     window.addEventListener('authz:version-changed', authzVersionHandler)
     window.addEventListener('security:risk-mode-changed', riskModeHandler)
 
     return () => {
+      if (reconnectHandler) {
+        window.removeEventListener('online', reconnectHandler)
+        reconnectHandler = null
+      }
       if (authLogoutHandler) {
         window.removeEventListener('auth:logout', authLogoutHandler)
         authLogoutHandler = null
@@ -432,21 +504,22 @@ export function createAuthSessionController(options: {
   }
 
   function cleanup() {
+    cancelSessionCheck()
     stopHeartbeat()
   }
 
   return {
+    cancelSessionCheck,
     clearSession,
     cleanup,
     ensureAuthInitialized,
     ensureFreshAuthz,
     establishSession,
     fetchCurrentUser,
-    initAuth,
+    initAuth: ensureAuthInitialized,
     invalidateAuthz,
     setupAuthListener,
     startHeartbeat,
     stopHeartbeat,
-    suspendSession,
   }
 }

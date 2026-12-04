@@ -202,7 +202,7 @@ describe('prefetch utilities', () => {
     )
   })
 
-  it('schedules critical route and data prefetch after load and timers', async () => {
+  it('loads critical route modules without prefetching list data', async () => {
     Object.defineProperty(document, 'readyState', {
       configurable: true,
       value: 'loading',
@@ -230,21 +230,32 @@ describe('prefetch utilities', () => {
     await vi.runOnlyPendingTimersAsync()
     await flushMicrotasks()
 
-    expect(mocks.exploreData).toHaveBeenCalledWith(
+    expect({ posts: mocks.exploreData.mock.calls, authors: mocks.authorsData.mock.calls }).toEqual({
+      posts: [],
+      authors: [],
+    })
+  })
+
+  it('still prefetches lists when explicitly requested', async () => {
+    const { prefetchExploreData, prefetchAuthorsData } = await loadPrefetchModule()
+
+    await prefetchExploreData()
+    await prefetchAuthorsData()
+
+    expect(mocks.exploreData).toHaveBeenCalledExactlyOnceWith(
       { limit: 20, cursor: null },
       { skipErrorToast: true }
     )
-    expect(mocks.authorsData).toHaveBeenCalledWith(
+    expect(mocks.authorsData).toHaveBeenCalledExactlyOnceWith(
       { cursor: null, limit: 20 },
       { skipErrorToast: true }
     )
   })
 
-  it('cleans up pending critical prefetch work when disposed before timers fire', async () => {
+  it('cancels pending route imports when disposed before idle work runs', async () => {
     const idleCleanup = vi.fn()
     mocks.runWhenIdle.mockImplementation(() => idleCleanup)
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')
-    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
 
     Object.defineProperty(document, 'readyState', {
       configurable: true,
@@ -260,7 +271,6 @@ describe('prefetch utilities', () => {
     disposePrefetch()
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('load', expect.any(Function))
-    expect(clearTimeoutSpy).toHaveBeenCalled()
     expect(idleCleanup).toHaveBeenCalled()
   })
 
@@ -308,5 +318,37 @@ describe('prefetch utilities', () => {
     expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', { skipErrorToast: true })
     expect(mocks.setPostEntity).not.toHaveBeenCalled()
     expect(mocks.getPostComments).toHaveBeenCalledWith('post-fresh', { limit: 20 })
+  })
+
+  it('does not read the detail cache when its session changes while waiting for idle', async () => {
+    let runIdleTask = () => {}
+    mocks.runWhenIdle.mockImplementation((task) => {
+      runIdleTask = task
+      return vi.fn()
+    })
+
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    let current = true
+    const pending = prefetchPostDetail('post-stale', { canStart: () => current })
+    current = false
+    runIdleTask()
+    await pending
+
+    expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
+    expect(mocks.getPost).not.toHaveBeenCalled()
+  })
+
+  it('does not request a post when its session changes during the local detail read', async () => {
+    let current = true
+    mocks.getPublicPostDetail.mockImplementationOnce(async (postId, fetcher) => {
+      current = false
+      return fetcher(postId)
+    })
+    const { prefetchPostDetail } = await loadPrefetchModule()
+
+    await prefetchPostDetail('post-stale', { canStart: () => current })
+
+    expect(mocks.getPublicPostDetail).toHaveBeenCalledTimes(1)
+    expect(mocks.getPost).not.toHaveBeenCalled()
   })
 })

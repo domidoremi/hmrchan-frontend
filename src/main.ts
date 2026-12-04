@@ -17,6 +17,10 @@ import {
 } from './utils/analyticsConsent'
 import { reportClientError, reportClientEvent } from './utils/clientReporter'
 import vClickOutside from './directives/clickOutside'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from './services/authSessionScope'
 import { ensureAuthStoreLoaded, useAuthSurface } from './services/authSurface'
 
 import { initConsoleGuard } from './utils/consoleGuard'
@@ -417,6 +421,7 @@ if (import.meta.hot) {
 
 const authSurface = useAuthSurface()
 const AUTH_ENTRY_ROUTE_NAMES = new Set([
+  'session-unavailable',
   'login',
   'register',
   'forgot-password',
@@ -432,6 +437,7 @@ function isAuthEntryRouteActive(): boolean {
 
   const pathname = typeof window !== 'undefined' ? window.location.pathname : ''
   return (
+    pathname === '/session-unavailable' ||
     pathname === '/login' ||
     pathname === '/register' ||
     pathname === '/forgot-password' ||
@@ -595,29 +601,34 @@ function triggerPrefetchPipeline(reason: 'intent' | 'fallback'): void {
   setupHoverPrefetch()
 
   if (!enableDataPrefetch) return
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !scheduledTasksDisposed && !prefetchTaskDisposed && isAuthSessionSnapshotCurrent(session)
+
   scheduleTask(
-    () => {
-      if (scheduledTasksDisposed || prefetchTaskDisposed) return
-      import('./utils/cache/smartPrefetch').then(({ prefetchPopularContent }) => {
-        prefetchPopularContent()
-          .then((result) => {
-            if (import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true') {
-              console.log('[Prefetch] Popular content prefetched:', result)
-            }
-            reportClientEvent('prefetch.popular_content_completed', result)
-          })
-          .catch((error) => {
-            if (import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true') {
-              console.warn('[Prefetch] Popular content prefetch skipped:', error)
-            }
-            reportClientError(
-              'prefetch.popular_content_failed',
-              error,
-              { reason },
-              { severity: 'warn' }
-            )
-          })
-      })
+    async () => {
+      if (!isCurrent()) return
+      try {
+        const { prefetchPopularContent } = await import('./utils/cache/smartPrefetch')
+        if (!isCurrent()) return
+        const result = await prefetchPopularContent(isCurrent)
+        if (!isCurrent()) return
+        if (import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true') {
+          console.log('[Prefetch] Popular content prefetched:', result)
+        }
+        reportClientEvent('prefetch.popular_content_completed', result)
+      } catch (error) {
+        if (!isCurrent()) return
+        if (import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true') {
+          console.warn('[Prefetch] Popular content prefetch skipped:', error)
+        }
+        reportClientError(
+          'prefetch.popular_content_failed',
+          error,
+          { reason },
+          { severity: 'warn' }
+        )
+      }
     },
     { priority: 'background', delay: POPULAR_PREFETCH_DELAY_AFTER_INTENT_MS }
   )

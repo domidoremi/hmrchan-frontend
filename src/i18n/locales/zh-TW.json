@@ -106,6 +106,11 @@
     "loadedCount": "已載入 {count} 項"
   },
   "auth": {
+    "sessionUnavailable": {
+      "title": "暫時無法確認登入狀態",
+      "description": "請檢查網路後重試，以繼續瀏覽剛才開啟的頁面。",
+      "checking": "正在確認登入狀態…"
+    },
     "email": "電子郵件",
     "usernameOrEmail": "使用者名稱或電子郵件",
     "usernameOrEmailPlaceholder": "請輸入使用者名稱或電子郵件",
@@ -723,6 +728,7 @@
     "share": "分享",
     "report": "檢舉",
     "empty": "暫無評論",
+    "loaded": "評論已載入。",
     "beFirst": "來發表第一條評論吧！",
     "loginRequired": "請登入後評論",
     "submitSuccess": "評論發布成功",
@@ -734,6 +740,11 @@
     "confirmDeleteTitle": "刪除評論",
     "confirmDeleteMessage": "確定要刪除這條評論嗎？此操作不可撤銷。",
     "showReplies": "檢視 {count} 條回覆",
+    "pagination": {
+      "failed": "無法載入更多評論。",
+      "unchanged": "本頁沒有新增評論。",
+      "finished": "已載入全部評論。"
+    },
     "threadOwner": "層主",
     "replyingTo": "回覆",
     "pinned": "置頂",
@@ -749,6 +760,12 @@
     "preloadFew": "2 則回覆",
     "preloadMore": "5 則回覆",
     "loadMoreReplies": "載入更多回覆",
+    "repliesPagination": {
+      "loaded": "已載入更多回覆。",
+      "unchanged": "本頁沒有新增回覆。",
+      "finished": "已載入所有回覆。",
+      "empty": "沒有可顯示的回覆。"
+    },
     "reportTitle": "檢舉評論",
     "reportReasonLabel": "檢舉原因",
     "reportDescriptionLabel": "補充說明（可選）",
