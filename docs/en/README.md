@@ -4,7 +4,7 @@
 
 MomiChan is a fan community for Momiyama Himeri, bringing together posts, photographs, events, and discussions in a chapter-based home page.
 
-This is the `main` branch. For the photography-focused edition, see [`next`](https://github.com/domidoremi/hmrchan-frontend/tree/next).
+Both editions are maintained on `main`: the reading-focused edition is at the repository root, and the photography-focused edition is in [`apps/next`](../../apps/next/README.md). Each application keeps its own dependencies, lockfile, and validation results.
 
 ## Features
 

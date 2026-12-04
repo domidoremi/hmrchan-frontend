@@ -28,9 +28,29 @@ bun run validate:release --mode production
 | `candidate`       | 本地门禁、受控站点门禁、生产预检             | 生产深回归前为 `incomplete` |
 | `production`      | candidate 阶段与生产深回归                   | 全部通过才得到发布 `passed` |
 
-Git pre-push hook 执行 `hook --quiet`，不运行全量单测、构建、Docker、浏览器自动化或生产验证。
+Git pre-push hook 分别进入根应用与 `apps/next` 执行 `hook --quiet`；任一应用失败都会阻止推送。该模式不运行全量单测、构建、Docker、浏览器自动化或生产验证。
 
-GitHub Actions 对 `main` 和 `next` 的推送及合并请求依次执行冻结锁文件安装、独立的 `bun audit` 和 `prepush-full`。Node 版本读取 `.node-version`，Bun 固定为 `1.4.5`；单测使用单 worker。验证证据无论成功或失败均上传并保留 7 天。此工作流不执行部署及生产访问，不能替代 `candidate` / `production`。
+GitHub Actions 仅对 `main` 的推送及合并请求执行检查，矩阵分别在根目录与 `apps/next` 使用本应用的依赖和锁文件完成冻结安装、独立的 `bun audit` 和 `prepush-full`。两个应用共用根目录 `.node-version`，Bun 固定为 `1.4.5`；单测使用单 worker。各应用的验证证据无论成功或失败均分别上传并保留 7 天。此工作流不执行部署及生产访问，不能替代 `candidate` / `production`。
+
+## 2026-12-05 远端根应用基线
+
+[Actions 47433016060](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47433016060) 在 `6c3d71f849e2711dbc9805f6fd6dbc63c15c2722` 完成并成功，冻结安装、`bun audit` 与 `prepush-full` 均通过。该提交早于 Next 迁入，只证明根应用基线；迁入后的双应用完整检查和 CI 结果分别登记于[持续优化路线图](optimization-roadmap.md)，不能从此历史运行推定。
+
+## 2026-12-05 迁入后本地核验
+
+根应用与 `apps/next` 的实际目录各通过 Service Worker 策略 83/83、导航 23/23、runtime 5/5，共 3 个文件、111/111 项。API 容量实现为 100 项、24 小时离线窗口，完整写入 / 清理及失效共用当前 Worker 的维护队列；回归包含并发容量、held lookup 后失效 / 刷新、维护失败与完整查询 / Vary 键。成功维护建立条目上限；存储失败时隔离当前 Worker 的 API 命名空间，不提供跨 Worker 事务或持久隔离标记。
+
+两应用各自的 `bun audit --json` 均退出 0 且返回 `{}`，各 43 个直接依赖与 manifest、锁文件、实际安装一致，普通和可选依赖边未发现缺失。Node `26.14.0` 与 Bun `1.4.5` 满足现有约束；本轮四份 manifest / 锁文件哈希未变。证据位于 `output/validation/20261205-optimization/targeted-final/` 与 `dependency-final/`，保持不跟踪。
+
+根应用 `final-main-approved` 的 `prepush-full` 整次退出 0，contract 自检和 10 项静态命令均通过。369 个测试文件全通过，3,086 项通过、1 项既有条件跳过，单元耗时 370.51 秒。构建、安全与预算通过：JS 1.76 MiB、CSS 732.4 KiB、图片 1.91 MiB，首页初始资源 6 / 8。原沙箱 `final-main` 因 `clean.spec.ts:90` 创建 external junction 夹具出现 `EPERM` 而失败，仍保留失败状态；获准环境完成了整次重跑，没有修改产品清理逻辑或跳过断言。完整回执位于 `output/validation/20261205-optimization/final-main-approved/summary.json`。
+
+摄影版 `final-next-approved` 的 `prepush-full` 也整次退出 0，contract 自检和 10 项静态命令均通过。364 个测试文件全通过，3,024 项通过、2 项既有条件跳过，单元耗时 346.13 秒。构建、安全与预算通过：JS 1.73 MiB、CSS 759.4 KiB、图片 1.85 MiB，首页初始资源 6 / 8。回执位于 `apps/next/output/validation/20261205-optimization/final-next-approved/summary.json`。两应用的跳过均来自各自 journal 参数化用例的既有 archive 条件：根应用 gallery URL 1 项、摄影版 list URL 和图库方向键 2 项均在 archive 运行、在 editorial 跳过；没有用新增跳过代替回归验证。
+
+容量实现已提交为 `dbb4dcc2318b7d17f76fc8f8c410263c649fa34a`。两个完整 runner 当时记录的 HEAD 均为前置提交 `0474d66116c7cb82bdb0da74a726ad4a90900558`，容量六个文件尚未提交；`api-cap-source-inputs.json`、`api-cap-inputs-recheck.json` 与 `api-cap-committed-inputs.json` 记录的 SHA-256 确认被测工作区字节与容量提交的六份原始 blob 一致，证据位于根应用 `output/validation/20261205-optimization/`。这些是提交前工作区的完整运行，不是干净提交上的运行。
+
+Next 实际开发应用另以 Chromium / Puppeteer、全新浏览器上下文及公开合成数据完成 16/16 场景，耗时 23.132 秒，覆盖搜索、历史导航、存储 getter 拒绝后的详情直达及 SPA 换帖、摄影图库 / 筛选 / 索引 / 灯箱与移动入口。77 个 fixture 请求中没有未知 API 或拦截错误，Puppeteer pageerror、初始与最终 cookie 均为 0。3 条 auth POST 因非 GET 请求规则被阻断，另 1 条 console 来自主动注入的存储拒绝，均逐条分类。16 张截图齐全，图库、第二张灯箱、移动菜单与搜索截图已视觉复核。终端另记录 1 条 Vite 转发的 ResizeObserver 提示，保留待查，不将 pageerror 为 0 写成没有浏览器诊断。证据位于 `output/validation/20261205-optimization/browser-next/runs/2026-12-04T23-25-32-266Z/evidence.json` 与 `browser-next/final-run-terminal.log`。
+
+浏览器仅访问回环开发应用，外部 HTTP 与所有非 GET 请求均被阻断，不覆盖真实 API、登录账号、生产站点或 SW 生命周期。迁入后的两个完整本地 runner 已分别通过；最终 main 推送与双应用远端 CI 尚待实际回执。以上本地结果不计为 `candidate` / `production` 发布验收通过。
 
 ## 2026-12-04 本地核验
 
