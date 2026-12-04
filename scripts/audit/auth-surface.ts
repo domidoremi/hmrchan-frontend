@@ -103,7 +103,7 @@ function isRipgrepUnavailableError(error: unknown): boolean {
 
 function runRipgrep(projectRoot: string, terms: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const args = ['-n', '-I']
+    const args = ['-n', '-H']
     for (const glob of RG_EXCLUDE_GLOBS) {
       args.push('-g', `!${glob}`)
     }
