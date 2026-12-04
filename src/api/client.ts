@@ -9,11 +9,11 @@ import {
 import {
   attachClientSecurityHeaders,
   isCredentialRefreshInProgress,
-  isSignatureErrorResponse,
   onCredentialsRefreshFailed,
   onCredentialsRefreshed,
   refreshClientSecurityCredentials,
   setCredentialRefreshInProgress,
+  shouldRetrySignatureErrorResponse,
   subscribeCredentialRefresh,
 } from './client/client-security'
 import {
@@ -319,7 +319,10 @@ async function handleForbiddenResponse<T>(options: {
       })
     }
 
-    if (isSignatureErrorResponse(errorCode, errorMessage) && !config.skipClientSignatureRetry) {
+    if (
+      shouldRetrySignatureErrorResponse(method, errorCode, errorMessage) &&
+      !config.skipClientSignatureRetry
+    ) {
       if (!isCredentialRefreshInProgress()) {
         setCredentialRefreshInProgress(true)
         try {

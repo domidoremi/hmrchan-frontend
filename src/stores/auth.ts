@@ -127,12 +127,14 @@ export const useAuthStore = defineStore('auth', () => {
   const stepUpRequired = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
-  const startAuthRequest = createAuthRequestScope({ isLoading, error })
+  const beginAuthRequest = createAuthRequestScope({ isLoading, error })
+  let isLoggingOut = false
 
   const isInitialized = ref(false)
 
   const isAuthenticated = computed(() => !!user.value)
   const sessionController = createAuthSessionController({
+    canRestoreSession: () => !isLoading.value && !isLoggingOut,
     onSessionTransition: resetPrivateSessionState,
     router,
     state: {
@@ -143,6 +145,12 @@ export const useAuthStore = defineStore('auth', () => {
       isInitialized,
     },
   })
+
+  function startAuthRequest(externalSignal?: AbortSignal, background = false) {
+    const operation = beginAuthRequest(externalSignal, background)
+    if (!background) sessionController.cancelSessionCheck()
+    return operation
+  }
 
   async function register(
     username: string,
@@ -297,6 +305,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     isLoading.value = true
     error.value = null
+    sessionController.cancelSessionCheck()
 
     try {
       startGoogleAuthRedirect(intent, redirectTo)
@@ -476,7 +485,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
-    sessionController.suspendSession()
+    if (isLoggingOut) return
+    isLoggingOut = true
+    sessionController.cancelSessionCheck()
     try {
       await authService.logout()
     } catch {
@@ -495,6 +506,8 @@ export const useAuthStore = defineStore('auth', () => {
         clientSecurityManager.clear()
       } catch {
         // ignore
+      } finally {
+        isLoggingOut = false
       }
     }
   }

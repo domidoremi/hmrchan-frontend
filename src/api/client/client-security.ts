@@ -192,6 +192,23 @@ export function isSignatureErrorResponse(errorCode?: string, errorMessage?: stri
   return SIGNATURE_ERROR_HINTS.some((hint) => lowerMessage.includes(hint))
 }
 
+export function shouldRetrySignatureErrorResponse(
+  method: string,
+  errorCode?: string,
+  errorMessage?: string
+): boolean {
+  if (!isSignatureErrorResponse(errorCode, errorMessage)) {
+    return false
+  }
+
+  const nonceReplayed =
+    errorCode?.toUpperCase() === 'REQUEST_NONCE_REPLAYED' ||
+    errorMessage?.toLowerCase().includes('request nonce already used') === true
+
+  // A used nonce can belong to an earlier successful write whose response was lost.
+  return !nonceReplayed || ['GET', 'HEAD'].includes(method.toUpperCase())
+}
+
 export function isCredentialRefreshInProgress(): boolean {
   return isRefreshingCredentials
 }

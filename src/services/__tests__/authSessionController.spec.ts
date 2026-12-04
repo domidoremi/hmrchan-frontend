@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAuthSessionController } from '../authSessionController'
-import { authService } from '@/api'
+import { ApiError, authService } from '@/api'
 import { clearAuthRuntimeSession } from '@/api/client/auth-runtime'
 
 const mockRouterPush = vi.hoisted(() => vi.fn())
@@ -292,6 +292,141 @@ describe('createAuthSessionController', () => {
     expect(authService.getCurrentUser).toHaveBeenCalledTimes(1)
     expect(state.user.value).toEqual(expect.objectContaining({ email: 'tester@example.com' }))
     expect(state.isInitialized.value).toBe(true)
+  })
+
+  it.each([0, 408, 500, 599])(
+    'keeps initialization open after session status %i',
+    async (status) => {
+      const state = createState()
+      const controller = createAuthSessionController({ router, state })
+      vi.mocked(authService.resolveSession).mockRejectedValueOnce(
+        new ApiError('Unavailable', status)
+      )
+
+      await controller.ensureAuthInitialized()
+
+      expect(state.isInitialized.value).toBe(false)
+      expect(state.user.value).toBeNull()
+      expect(authService.getCurrentUser).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([false, 401, 429] as const)('does not recheck on reconnect after %s', async (result) => {
+    const state = createState()
+    const controller = createAuthSessionController({ router, state })
+    const stopListening = controller.setupAuthListener()
+    const resolveSession = vi.mocked(authService.resolveSession)
+    if (result === false) resolveSession.mockResolvedValueOnce({ authenticated: false })
+    else resolveSession.mockRejectedValueOnce(new ApiError('Session not restored', result))
+    resolveSession.mockResolvedValueOnce({ authenticated: false })
+
+    try {
+      await controller.ensureAuthInitialized()
+      expect(state.isInitialized.value).toBe(result !== 429)
+      window.dispatchEvent(new Event('online'))
+      expect(resolveSession).toHaveBeenCalledOnce()
+      expect(state.user.value).toBeNull()
+
+      await controller.ensureAuthInitialized()
+      expect(resolveSession).toHaveBeenCalledTimes(result === 429 ? 2 : 1)
+      expect(state.isInitialized.value).toBe(true)
+    } finally {
+      stopListening()
+      controller.cleanup()
+      resolveSession.mockReset()
+    }
+  })
+
+  it.each(['during', 'after'] as const)(
+    'shares one retry with a protected caller when online fires %s the first failure',
+    async (reconnectTiming) => {
+      const state = createState()
+      const controller = createAuthSessionController({ router, state })
+      const stopListening = controller.setupAuthListener()
+      const resolveSession = vi.mocked(authService.resolveSession)
+      let failFirst!: (reason: unknown) => void
+      let finishRetry!: (value: ReturnType<typeof createSessionSummary>) => void
+      resolveSession
+        .mockReturnValueOnce(
+          new Promise((_resolve, reject) => {
+            failFirst = reject
+          })
+        )
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishRetry = resolve
+          })
+        )
+      vi.mocked(authService.getCurrentUser).mockResolvedValueOnce(createMeResponse())
+
+      try {
+        const first = controller.ensureAuthInitialized()
+        await vi.waitFor(() => expect(resolveSession).toHaveBeenCalledOnce())
+        if (reconnectTiming === 'during') {
+          window.dispatchEvent(new Event('online'))
+          window.dispatchEvent(new Event('online'))
+        }
+        expect(resolveSession).toHaveBeenCalledOnce()
+
+        failFirst(new ApiError('Disconnected', 0))
+        if (reconnectTiming === 'after') {
+          await first
+          window.dispatchEvent(new Event('online'))
+        }
+
+        await vi.waitFor(() => expect(resolveSession).toHaveBeenCalledTimes(2))
+        const protectedCaller = controller.ensureAuthInitialized()
+        expect(state.isInitialized.value).toBe(false)
+        finishRetry(createSessionSummary())
+        await Promise.all([first, protectedCaller])
+
+        expect(resolveSession).toHaveBeenCalledTimes(2)
+        expect(resolveSession).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal) })
+        expect(state.isInitialized.value).toBe(true)
+        expect(state.user.value?.id).toBe('user-1')
+      } finally {
+        stopListening()
+        controller.cleanup()
+        resolveSession.mockReset()
+        vi.mocked(authService.getCurrentUser).mockReset()
+      }
+    }
+  )
+
+  it('bounds a stalled session check at 30 seconds without accepting late success', async () => {
+    vi.useFakeTimers()
+    const state = createState()
+    const controller = createAuthSessionController({ router, state })
+    const resolveSession = vi.mocked(authService.resolveSession)
+    let finishStalled!: (value: ReturnType<typeof createSessionSummary>) => void
+    resolveSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishStalled = resolve
+      })
+    )
+
+    try {
+      const check = controller.ensureAuthInitialized()
+      await vi.advanceTimersByTimeAsync(29_999)
+      const signal = resolveSession.mock.calls[0]?.[0]?.signal
+      expect(signal).toBeInstanceOf(AbortSignal)
+      expect(signal?.aborted).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+      await check
+      expect(state.isInitialized.value).toBe(false)
+
+      finishStalled(createSessionSummary())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state.user.value).toBeNull()
+      expect(state.isInitialized.value).toBe(false)
+      expect(authService.getCurrentUser).not.toHaveBeenCalled()
+    } finally {
+      controller.cleanup()
+      resolveSession.mockReset()
+      vi.useRealTimers()
+    }
   })
 
   it('preserves the protected redirect when auth:logout fires for an auth failure', async () => {

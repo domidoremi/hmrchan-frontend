@@ -67,18 +67,21 @@ export async function getPopularResources(
   return records.slice(0, limit)
 }
 
-export async function prefetchPopularContent(): Promise<{
+export async function prefetchPopularContent(isCurrent: () => boolean): Promise<{
   prefetched: number
   skipped: number
 }> {
-  const popularPosts = await getPopularResources('post', 20)
   let prefetched = 0
   let skipped = 0
+  if (!isCurrent()) return { prefetched, skipped }
+
+  const popularPosts = await getPopularResources('post', 20)
 
   for (const record of popularPosts) {
+    if (!isCurrent()) break
     if (record.accessCount >= PREFETCH_THRESHOLD) {
       try {
-        await prefetchPostDetail(record.resourceId)
+        await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
         prefetched++
 
         await new Promise((resolve) => setTimeout(resolve, 100))

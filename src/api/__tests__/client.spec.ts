@@ -490,6 +490,77 @@ describe('apiClient', () => {
     })
   })
 
+  describe('signature recovery', () => {
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+      'does not retry a %s after nonce replay rejection even with an idempotency key',
+      async (method) => {
+        mockFetch.mockResolvedValueOnce(
+          jsonResponse(
+            { error: { code: 'REQUEST_NONCE_REPLAYED', message: 'request nonce already used' } },
+            { status: 403 }
+          )
+        )
+
+        await expect(
+          apiClient.request('/discussions', {
+            method,
+            body: JSON.stringify({ title: 'publish once' }),
+            idempotencyKey: 'optional-key-without-server-guarantee',
+          })
+        ).rejects.toMatchObject({ status: 403, code: 'REQUEST_NONCE_REPLAYED' })
+
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect(mockClientSecurity.init).not.toHaveBeenCalled()
+      }
+    )
+
+    it('does not retry a write for legacy nonce replay messages without a code', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ detail: 'Request nonce already used' }, { status: 403 })
+      )
+
+      await expect(apiClient.post('/discussions', { title: 'publish once' })).rejects.toMatchObject(
+        {
+          status: 403,
+        }
+      )
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockClientSecurity.init).not.toHaveBeenCalled()
+    })
+
+    it('still recovers a read rejected for a used nonce', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { error: { code: 'REQUEST_NONCE_REPLAYED', message: 'request nonce already used' } },
+            { status: 403 }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ success: true, data: { recovered: true } }))
+
+      await expect(apiClient.get('/discussions')).resolves.toEqual({ recovered: true })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockClientSecurity.init).toHaveBeenCalledTimes(1)
+    })
+
+    it('still recovers writes rejected before execution for invalid credentials', async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { error: { code: 'INVALID_CLIENT_TOKEN', message: 'invalid client token' } },
+            { status: 403 }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ success: true, data: { id: 'discussion-1' } }))
+
+      await expect(apiClient.post('/discussions', { title: 'publish once' })).resolves.toEqual({
+        id: 'discussion-1',
+      })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockClientSecurity.init).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('mutating requests', () => {
     it.each(['post', 'put', 'patch'] as const)(
       'keeps %s binary view bytes and signed bytes identical',

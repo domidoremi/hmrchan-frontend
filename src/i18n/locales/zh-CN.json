@@ -106,6 +106,11 @@
     "loadedCount": "已加载 {count} 项"
   },
   "auth": {
+    "sessionUnavailable": {
+      "title": "暂时无法确认登录状态",
+      "description": "请检查网络后重试，以继续访问刚才打开的页面。",
+      "checking": "正在确认登录状态…"
+    },
     "email": "邮箱",
     "usernameOrEmail": "用户名或邮箱",
     "usernameOrEmailPlaceholder": "请输入用户名或邮箱",
@@ -723,6 +728,7 @@
     "share": "分享",
     "report": "举报",
     "empty": "暂无评论",
+    "loaded": "评论已加载。",
     "beFirst": "来发表第一条评论吧！",
     "loginRequired": "请登录后评论",
     "submitSuccess": "评论发布成功",
@@ -734,6 +740,11 @@
     "confirmDeleteTitle": "删除评论",
     "confirmDeleteMessage": "确定要删除这条评论吗？此操作不可撤销。",
     "showReplies": "查看 {count} 条回复",
+    "pagination": {
+      "failed": "无法加载更多评论。",
+      "unchanged": "本页没有新增评论。",
+      "finished": "已加载全部评论。"
+    },
     "threadOwner": "层主",
     "replyingTo": "回复",
     "pinned": "置顶",
@@ -749,6 +760,12 @@
     "preloadFew": "2 条回复",
     "preloadMore": "5 条回复",
     "loadMoreReplies": "加载更多回复",
+    "repliesPagination": {
+      "loaded": "已加载更多回复。",
+      "unchanged": "本页没有新增回复。",
+      "finished": "已加载全部回复。",
+      "empty": "没有可显示的回复。"
+    },
     "reportTitle": "举报评论",
     "reportReasonLabel": "举报原因",
     "reportDescriptionLabel": "补充说明（可选）",

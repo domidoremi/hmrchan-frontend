@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { getPendingGoogleAuthRequest } from '@/services/googleAuthService'
 import AuthCallbackPage from '../AuthCallbackPage.vue'
 
 enableAutoUnmount(afterEach)
@@ -22,13 +23,7 @@ const testState = vi.hoisted(() => ({
     siteKey: '',
     enabled: false,
   },
-  pendingGoogleAuthRequest: {
-    requestId: 'popup-request-1',
-    mode: 'popup' as const,
-    intent: 'login' as const,
-    redirectTo: '/profile',
-    createdAt: 0,
-  },
+  getPendingGoogleAuthRequest: vi.fn<typeof getPendingGoogleAuthRequest>(),
   authStore: {
     isLoading: false,
     completeGoogleAuth: vi.fn(),
@@ -105,7 +100,7 @@ vi.mock('@/services/googleAuthService', async () => {
   )
   return {
     ...actual,
-    getPendingGoogleAuthRequest: () => testState.pendingGoogleAuthRequest,
+    getPendingGoogleAuthRequest: testState.getPendingGoogleAuthRequest,
   }
 })
 
@@ -166,13 +161,13 @@ describe('AuthCallbackPage', () => {
     })
     testState.turnstile.siteKey = 'site-key'
     testState.turnstile.enabled = true
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReset().mockReturnValue({
       requestId: 'popup-request-1',
       mode: 'popup',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
     testState.authStore.completeGoogleAuth = vi.fn()
     testState.authStore.verifyRiskLogin = vi.fn()
     testState.toastStore.success.mockReset()
@@ -224,7 +219,7 @@ describe('AuthCallbackPage', () => {
     const postMessage = vi.fn()
     const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined)
 
-    testState.pendingGoogleAuthRequest = null as never
+    testState.getPendingGoogleAuthRequest.mockReturnValue(null)
     window.name = 'momi-google-auth:popup-request-recovered'
 
     Object.defineProperty(window, 'opener', {
@@ -302,13 +297,13 @@ describe('AuthCallbackPage', () => {
   it('does not call google exchange when callback contains an OAuth error', async () => {
     testState.route.query = { error: 'access_denied' }
     window.history.replaceState({}, '', '/auth/callback?error=access_denied')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-error-1',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
     Object.defineProperty(window, 'opener', {
       configurable: true,
       value: undefined,
@@ -328,13 +323,13 @@ describe('AuthCallbackPage', () => {
   it('treats a callback without error or handoff code as invalid and does not start bootstrap', async () => {
     testState.route.query = {}
     window.history.replaceState({}, '', '/auth/callback')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-invalid-1',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
 
     Object.defineProperty(window, 'opener', {
       configurable: true,
@@ -360,13 +355,13 @@ describe('AuthCallbackPage', () => {
       '',
       '/auth/callback?error=server_error&handoff_code=redirect-handoff'
     )
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-error-2',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
 
     Object.defineProperty(window, 'opener', {
       configurable: true,
@@ -388,13 +383,13 @@ describe('AuthCallbackPage', () => {
   it('continues full-page exchange when the pending auth mode is redirect', async () => {
     testState.route.query = { handoff_code: 'redirect-handoff' }
     window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-request-1',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
     testState.authStore.completeGoogleAuth = vi.fn().mockResolvedValue({
       status: 'success',
       redirectTo: '/profile',
@@ -427,13 +422,13 @@ describe('AuthCallbackPage', () => {
   it('shows an inline client challenge step before exchange when client init requires verification', async () => {
     testState.route.query = { handoff_code: 'redirect-handoff' }
     window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-request-1',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
     testState.api.clientSecurityService.init.mockResolvedValueOnce({
       trust_level: 'untrusted',
       challenge_required: true,
@@ -461,13 +456,13 @@ describe('AuthCallbackPage', () => {
   it('verifies the inline client challenge before exchanging the Google handoff', async () => {
     testState.route.query = { handoff_code: 'redirect-handoff' }
     window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-request-1',
       mode: 'redirect',
       intent: 'login',
       redirectTo: '/profile',
       createdAt: Date.now(),
-    }
+    })
     testState.api.clientSecurityService.init.mockResolvedValueOnce({
       trust_level: 'untrusted',
       challenge_required: true,
@@ -507,13 +502,13 @@ describe('AuthCallbackPage', () => {
   it('exits the callback client challenge step when the Google handoff has expired', async () => {
     testState.route.query = { handoff_code: 'redirect-handoff' }
     window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
-    testState.pendingGoogleAuthRequest = {
+    testState.getPendingGoogleAuthRequest.mockReturnValue({
       requestId: 'redirect-request-1',
       mode: 'redirect',
       intent: 'login',
-      redirectTo: '/profile',
+      redirectTo: '/profile/favorites?from=offline#saved',
       createdAt: Date.now(),
-    }
+    })
     testState.api.clientSecurityService.init.mockResolvedValueOnce({
       trust_level: 'untrusted',
       challenge_required: true,
@@ -546,5 +541,17 @@ describe('AuthCallbackPage', () => {
     })
     expect(wrapper.text()).toContain('auth.error.googleLoginExpired')
     expect(wrapper.text()).not.toContain('auth.clientChallengeHint')
+    expect(wrapper.findComponent({ name: 'TurnstileWidget' }).exists()).toBe(false)
+    expect(testState.routerReplace).not.toHaveBeenCalled()
+
+    const backToLogin = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'auth.backToLogin')
+    expect(backToLogin?.isVisible()).toBe(true)
+    await backToLogin?.trigger('click')
+
+    expect(testState.routerReplace).toHaveBeenCalledExactlyOnceWith(
+      '/login?redirect=%2Fprofile%2Ffavorites%3Ffrom%3Doffline%23saved'
+    )
   })
 })

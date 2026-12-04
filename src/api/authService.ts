@@ -303,11 +303,14 @@ export const authService = {
     }
   },
 
-  async resolveSession(): Promise<AuthResponse | { authenticated: false }> {
+  async resolveSession(
+    options: { signal?: AbortSignal } = {}
+  ): Promise<AuthResponse | { authenticated: false }> {
     return apiClient.post<AuthResponse | { authenticated: false }>(
       AUTH_SESSION_RESOLVE_PATH,
       null,
       {
+        ...options,
         skipAuth: true,
         skipErrorToast: true,
       }

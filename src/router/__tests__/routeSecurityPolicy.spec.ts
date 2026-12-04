@@ -10,6 +10,7 @@ import {
   resolveInvalidContractResourceRedirect,
   resolveRouteAuthStoreLoadPolicy,
   resolveRouteSecurityLevel,
+  resolveSessionRetryTarget,
   resolveUnauthenticatedRouteRedirect,
   shouldRedirectAuthenticatedGuestRoute,
   shouldRejectInvalidContractResourceRoute,
@@ -187,6 +188,55 @@ describe('route security policy', () => {
         sensitiveReauthLogin: true,
       })
     ).toBe(false)
+  })
+
+  it('accepts only existing protected recovery targets without discarding their query and hash', () => {
+    const target = '/profile/favorites?from=offline#saved'
+    expect(resolveSessionRetryTarget(router, target)).toBe(target)
+    expect(resolveSessionRetryTarget(router, `/users/${VALID_CONTRACT_ID}`)).toBe(
+      `/users/${VALID_CONTRACT_ID}`
+    )
+
+    for (const rejected of [
+      'https://example.com/profile',
+      '//example.com/profile',
+      '/\\example.com/profile',
+      '/about',
+      '/session-unavailable?redirect=/profile',
+      '/profile/devices',
+      '/users/null',
+      '/unknown',
+      [target, '/profile/settings'],
+      null,
+    ]) {
+      expect(resolveSessionRetryTarget(router, rejected)).toBeNull()
+    }
+  })
+
+  it.each(['/discussion/:id', '/discussions/:id'])(
+    'preserves old notification state while redirecting %s to the guarded canonical detail',
+    (path) => {
+      const legacyUrl = path.replace(':id', VALID_CONTRACT_ID)
+      const legacyRoute = router.resolve(`${legacyUrl}?from=inbox#reply-1`)
+      const redirect = legacyRoute.matched.at(-1)?.redirect
+      expect(typeof redirect).toBe('function')
+      if (typeof redirect !== 'function') throw new Error('Legacy discussion redirect missing')
+
+      const canonicalRoute = router.resolve(redirect(legacyRoute))
+      expect(canonicalRoute.fullPath).toBe(
+        `/community/discussions/${VALID_CONTRACT_ID}?from=inbox#reply-1`
+      )
+      expect(canonicalRoute.name).toBe('discussion-detail')
+      expect(resolveInvalidContractResourceRedirect(canonicalRoute)).toBeNull()
+    }
+  )
+
+  it('rejects invalid discussion IDs after the legacy notification redirect', async () => {
+    await router.push('/discussions/42?from=inbox#reply-1')
+
+    expect(router.currentRoute.value.name).toBe('not-found')
+    expect(router.currentRoute.value.query).toEqual({ from: 'inbox' })
+    expect(router.currentRoute.value.hash).toBe('#reply-1')
   })
 
   it('redirects invalid contract resource navigation to not found with query state preserved', async () => {

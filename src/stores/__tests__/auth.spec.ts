@@ -170,6 +170,58 @@ describe('auth store', () => {
     expect(authService.resolveSession).toHaveBeenCalledTimes(1)
   })
 
+  it('cancels background restoration at login start and ignores its late unauthorized response', async () => {
+    const store = useAuthStore()
+    const background = deferred<ReturnType<typeof createSessionSummary>>()
+    const foreground = deferred<ReturnType<typeof createSessionSummary>>()
+    vi.mocked(authService.resolveSession).mockReturnValueOnce(background.promise)
+    vi.mocked(authService.login).mockReturnValueOnce(foreground.promise)
+    vi.mocked(authService.getCurrentUser).mockResolvedValueOnce(createMeResponse({ id: 'user-2' }))
+
+    const check = store.ensureAuthInitialized()
+    const signal = vi.mocked(authService.resolveSession).mock.calls[0]?.[0]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    const login = store.login('tester@example.com', 'test-login-fixture')
+    expect(signal?.aborted).toBe(true)
+    foreground.resolve(createSessionSummary({ user: createUser({ id: 'user-2' }) }))
+    await expect(login).resolves.toMatchObject({ status: 'success' })
+
+    background.reject(new ApiError('Old session expired', 401))
+    await check
+    expect(store.user?.id).toBe('user-2')
+    expect(getAuthRuntimeSession()).not.toBeNull()
+    expect(store.isInitialized).toBe(true)
+    expect(store.error).toBeNull()
+    expect(mockRouterPush).not.toHaveBeenCalled()
+  })
+
+  it('cancels background restoration at logout start and ignores success while logout is pending', async () => {
+    const store = useAuthStore()
+    const background = deferred<ReturnType<typeof createSessionSummary>>()
+    const foreground = deferred<void>()
+    vi.mocked(authService.resolveSession).mockReturnValueOnce(background.promise)
+    vi.mocked(authService.logout).mockReturnValueOnce(foreground.promise)
+
+    const check = store.ensureAuthInitialized()
+    const signal = vi.mocked(authService.resolveSession).mock.calls[0]?.[0]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    const logout = store.logout()
+    expect(signal?.aborted).toBe(true)
+    background.resolve(createSessionSummary())
+    await check
+    expect(store.user).toBeNull()
+    expect(getAuthRuntimeSession()).toBeNull()
+    expect(authService.getCurrentUser).not.toHaveBeenCalled()
+
+    foreground.resolve(undefined)
+    await logout
+    expect(store.user).toBeNull()
+    expect(store.isInitialized).toBe(true)
+    expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
   it('starts empty with BFF-first auth state', () => {
     const store = useAuthStore()
     expect(store.user).toBeNull()
