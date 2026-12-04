@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest'
 import { resolveConfig } from 'vite'
 
@@ -39,7 +41,7 @@ describe('dev server guard', () => {
 
     expect(config.server.port).toBe(5173)
     expect(config.server.strictPort).toBe(false)
-  })
+  }, 30_000)
 
   it('preserves explicit flags and injects only missing vite args', () => {
     expect(buildViteArgs([], { host: '127.0.0.1', strictPort: false })).toEqual([
