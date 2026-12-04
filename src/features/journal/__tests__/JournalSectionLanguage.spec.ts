@@ -199,6 +199,7 @@ describe.each([
         loading: false,
         error: '',
         hasMore: true,
+        loadMore: async () => undefined,
       },
       global: { plugins: [i18n], stubs: { JournalIcon: true } },
     })
@@ -233,6 +234,7 @@ it('uses the full available Archive column for an empty discussion state', async
       loading: false,
       error: '',
       hasMore: false,
+      loadMore: async () => undefined,
     },
     global: { plugins: [i18n], stubs: { JournalIcon: true } },
   })

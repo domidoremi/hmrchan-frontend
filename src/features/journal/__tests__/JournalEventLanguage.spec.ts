@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ScheduleResponse } from '@/api/scheduleService'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalEvents } from '../useJournalEvents'
 import type { JournalEvent } from '../models'
@@ -14,7 +15,6 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('@/api/scheduleService', () => ({ scheduleService: { getById: mocks.getById } }))
-vi.mock('../models', () => ({ eventModel: (event: JournalEvent) => event }))
 vi.mock('@/utils/modernAPIs', () => ({
   createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
 }))
@@ -47,6 +47,18 @@ const item = (): JournalEvent => ({
   description: '作者原説明 <&>',
   url: 'https://example.com/event',
 })
+const detailItem = (event = item()): ScheduleResponse => ({
+  id: event.id,
+  title: event.title,
+  description: event.description,
+  category: 'live',
+  start_date: '2026-11-11T12:00:00Z',
+  is_all_day: false,
+  is_published: true,
+  venue: event.venue,
+  event_url: event.url,
+  created_at: '2026-11-01T00:00:00Z',
+})
 let runtime: JournalRuntime
 let wrapper: VueWrapper
 let events: ReturnType<typeof useJournalEvents>
@@ -55,7 +67,7 @@ let values: string
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
-  mocks.getById.mockResolvedValue(item())
+  mocks.getById.mockResolvedValue(detailItem())
   values = '[]'
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => values)
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation((_key, value) => {
@@ -84,15 +96,106 @@ afterEach(() => {
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
-function openEvent(value: JournalEvent = item()) {
-  events.remember([value])
+function pressEventButton(eventId: string, action: 'event' | 'remind' = 'event') {
   const button = document.createElement('button')
-  button.dataset['event'] = id
+  button.dataset[action] = eventId
   document.body.append(button)
   button.click()
 }
 
+function openEvent(value: JournalEvent = item()) {
+  events.remember([value])
+  pressEventButton(value.id)
+}
+
+function monthEvents(month: string, count: number): JournalEvent[] {
+  return Array.from({ length: count }, (_, index) => ({
+    ...item(),
+    id: `${month}-${index + 1}`,
+    title: `${month} event ${index + 1}`,
+  }))
+}
+
 describe('event dialog language', () => {
+  it.each(['a densely booked month', 'returning to an earlier month'] as const)(
+    'opens and saves current events after %s',
+    (scenario) => {
+      const current = monthEvents('July', scenario === 'a densely booked month' ? 301 : 250)
+      events.remember(current)
+      if (scenario === 'returning to an earlier month') {
+        events.remember(monthEvents('August', 250))
+        events.remember(current)
+      }
+      const chosen = current[scenario === 'a densely booked month' ? 0 : 249]!
+
+      pressEventButton(chosen.id)
+      expect.soft(document.querySelector('#dialog-title')?.textContent).toBe(chosen.title)
+      pressEventButton(chosen.id, 'remind')
+      expect.soft(JSON.parse(values)).toEqual([chosen.id])
+      expect(mocks.getById).not.toHaveBeenCalled()
+    }
+  )
+
+  it('releases the page lookup on leave and can reload an older saved event', async () => {
+    const cleanup = vi.fn<(release: () => void) => void>()
+    const August = monthEvents('August', 301)
+    const chosen = August[0]!
+    events.remember(monthEvents('July', 1), cleanup)
+    events.remember(August, cleanup)
+    cleanup.mock.calls[0]![0]()
+
+    pressEventButton(chosen.id, 'remind')
+    expect(JSON.parse(values)).toEqual([chosen.id])
+    cleanup.mock.calls[1]![0]()
+    mocks.getById.mockResolvedValueOnce(detailItem(chosen))
+
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    expect(mocks.getById).toHaveBeenCalledExactlyOnceWith(chosen.id, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+    expect(saved.textContent).toContain(chosen.title)
+    saved.click()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(chosen.title)
+  })
+
+  it.each([
+    ['current', '2026-06-30T15:00:00Z', '2026-07-01'],
+    ['stale', '2026-06-30T14:00:00Z', '2026-06-30'],
+  ])(
+    'uses the calendar date when reopening a saved all-day event with a %s marker',
+    async (_, markerStart, day) => {
+      values = JSON.stringify([id])
+      mocks.getById.mockResolvedValueOnce({
+        ...detailItem(),
+        start_date: '2026-06-30T15:00:00Z',
+        is_all_day: true,
+        metadata: {
+          schedule_time: {
+            version: 1,
+            zone: 'Asia/Tokyo',
+            start: markerStart,
+            all_day: true,
+            start_day: '2026-07-01',
+          },
+        },
+      } satisfies ScheduleResponse)
+
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+
+      const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+      expect(saved.querySelector('.notification-date')?.getAttribute('data-date')).toBe(day)
+      expect(saved.querySelector('.notification-timezone')).toBeNull()
+      saved.click()
+      expect(document.querySelector('.event-date')?.getAttribute('data-date')).toBe(day)
+      expect(document.querySelector('.event-timezone')).toBeNull()
+    }
+  )
+
   it('refreshes the all-day time without replacing the dialog or losing reminder focus', async () => {
     openEvent({ ...item(), allDay: true, time: '全天' })
     const time = document.querySelector('.event-time')!
@@ -169,7 +272,7 @@ describe('event dialog language', () => {
     expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
     expect(mocks.getById).toHaveBeenCalledOnce()
     expect(signal.aborted).toBe(false)
-    finish(item())
+    finish(detailItem())
     await flushPromises()
     expect(document.querySelector('.notification-summary')!.textContent).toBe(
       i18n.global.t('journal.calendar.eventCount', { count: 1 })
@@ -195,7 +298,7 @@ describe('event dialog language', () => {
     mocks.auth.user.id = 'another-owner'
     i18n.global.locale.value = 'ja'
     await nextTick()
-    finish(item())
+    finish(detailItem())
     await flushPromises()
     expect(document.querySelector('.search-result')).toBeNull()
     expect(mocks.getById).toHaveBeenCalledOnce()

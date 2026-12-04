@@ -23,7 +23,7 @@
           ><JournalIcon name="chevron" />
         </button>
       </div>
-      <section class="forum-threads" data-reveal>
+      <section class="forum-threads" data-reveal data-community-results>
         <div class="panel-heading">
           <h2>
             {{
@@ -37,6 +37,7 @@
         <div v-for="item in discussions" :key="item.id" class="idol-thread">
           <button
             class="forum-thread"
+            :data-community-row="item.id"
             :class="{ selected: selected?.id === item.id }"
             :aria-pressed="selected?.id === item.id"
             @click="selectedId = item.id"
@@ -69,11 +70,12 @@
           <JournalIcon name="messages" />
           <h3>{{ t('journal.states.noDiscussions') }}</h3>
         </div>
-        <div v-if="hasMore" class="load-more">
-          <button class="button button-outline" :disabled="loading" @click="$emit('more')">
-            {{ t('journal.community.more') }} <JournalIcon name="plus" />
-          </button>
-        </div>
+        <JournalCommunityPagination
+          :has-more="hasMore"
+          :loading="loading"
+          :error="error"
+          :load-more="loadMore"
+        />
       </section>
       <aside v-if="selected" class="forum-preview" :aria-label="t('journal.community.preview')">
         <Transition name="archive-preview" mode="out-in"
@@ -107,6 +109,7 @@ import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
 import JournalIcon from '../JournalIcon.vue'
+import JournalCommunityPagination from '../JournalCommunityPagination.vue'
 import type { JournalDiscussion } from '../models'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
@@ -115,8 +118,9 @@ const props = defineProps<{
   loading: boolean
   error: string
   hasMore: boolean
+  loadMore: () => Promise<ReadonlySet<string> | undefined>
 }>()
-defineEmits<{ category: [value: string]; compose: []; more: [] }>()
+defineEmits<{ category: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈'],
   icons = ['messages', 'users', 'file', 'image', 'flag']
 const selectedId = ref('')

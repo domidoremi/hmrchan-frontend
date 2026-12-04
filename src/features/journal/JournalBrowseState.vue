@@ -29,7 +29,7 @@
         <p :id="descriptionId">{{ description }}</p>
         <div class="browse-state-actions">
           <button
-            v-if="!busy || pending"
+            v-if="(!busy || pending) && !(continuation && phase === 'error')"
             ref="action"
             type="button"
             class="button button-dark browse-state-action"
@@ -74,6 +74,7 @@ const props = defineProps<{
   hasFilters: boolean
   favorites: boolean
   hasAnyPosts: boolean
+  continuation?: boolean
   retry?: () => Promise<void>
 }>()
 const emit = defineEmits<{

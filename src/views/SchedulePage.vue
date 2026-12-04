@@ -2,7 +2,7 @@
   <div
     class="schedule-page"
     :data-view="plannerView"
-    :class="{ 'schedule-page--detail': detailPanelVisible }"
+    :class="{ 'schedule-page--detail': routeScheduleId }"
   >
     <div class="schedule-bg" aria-hidden="true" />
 
@@ -331,10 +331,7 @@
           @action="fetchEvents"
         />
 
-        <div
-          class="schedule-workspace"
-          :class="{ 'schedule-workspace--detail': detailPanelVisible }"
-        >
+        <div class="schedule-workspace" :class="{ 'schedule-workspace--detail': routeScheduleId }">
           <div v-if="!routeScheduleId" class="schedule-workspace__main">
             <div
               v-if="plannerView === 'month'"
@@ -469,7 +466,7 @@
           </div>
 
           <section
-            v-if="detailPanelVisible"
+            v-if="routeScheduleId"
             ref="detailPanelRef"
             class="schedule-detail-shell schedule-panel content-auto-xl"
           >
@@ -510,9 +507,9 @@
                   </span>
                 </div>
 
-                <time class="schedule-date-stamp" :datetime="detailEvent.start_date">{{
-                  formatDetailDate(detailEvent.start_date)
-                }}</time>
+                <time v-if="detailDates" class="schedule-date-stamp" :datetime="detailDates.start">
+                  {{ formatDetailDate(detailDates.start, detailDates.civil) }}
+                </time>
                 <component
                   :is="routeScheduleId ? 'h1' : 'h2'"
                   class="schedule-detail-article__title"
@@ -554,14 +551,12 @@
                     <Clock :size="16" class="detail-icon" />
                     <div class="detail-row-content">
                       <template v-if="detailEvent.is_all_day">
-                        <span>{{ formatDetailDate(detailEvent.start_date) }}</span>
-                        <template
-                          v-if="
-                            detailEvent.end_date && detailEvent.end_date !== detailEvent.start_date
-                          "
-                        >
+                        <span v-if="detailDates">{{
+                          formatDetailDate(detailDates.start, detailDates.civil)
+                        }}</span>
+                        <template v-if="detailDates?.end">
                           <span class="detail-separator">—</span>
-                          <span>{{ formatDetailDate(detailEvent.end_date) }}</span>
+                          <span>{{ formatDetailDate(detailDates.end, detailDates.civil) }}</span>
                         </template>
                         <span class="detail-allday-tag">{{ $t('schedule.allDay') }}</span>
                       </template>
@@ -759,7 +754,7 @@ import {
   buildScheduleDetailSharePayload,
   canShareScheduleDetail,
   filterScheduleEvents,
-  formatCalendarDateKey,
+  formatEventDateLabel,
   formatEventDateTimeLabel,
   getScheduleCategoryColor,
   getTodayScheduleEvents,
@@ -792,11 +787,11 @@ import {
   type ScheduleMonthTransitionName,
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
-
+import { resolveScheduleDetailDates, scheduleReturnQuery } from './schedule/scheduleDetailDates'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
 import { categories, plannerViews } from './schedule/schedulePageOptions'
 
-const { t, locale } = useI18n()
+const { t, locale, getLocaleMessage } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const scheduleStore = useScheduleStore()
@@ -814,10 +809,13 @@ const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
 
 const detailEvent = ref<ScheduleResponse | null>(null)
+const detailDates = computed(() => resolveScheduleDetailDates(detailEvent.value))
 const detailLoading = ref(false)
 const detailStatus = ref<'idle' | 'ready' | 'not-found' | 'error'>('idle')
 const detailError = ref<string | null>(null)
 let latestFetchId = 0
+let detailRequest: AbortController | undefined
+let detailReturn: symbol | undefined
 const routeScheduleId = computed(() => {
   if (route.name !== 'schedule-detail') return null
   const value = route.params['id']
@@ -985,7 +983,7 @@ const nextAgendaMeta = computed(() => {
 const nextAgendaDateLabel = computed(() => {
   const event = upcomingEvents.value[0]
   if (!event) return ''
-  return formatEventDate(event.start)
+  return formatEventDateLabel(event, locale.value)
 })
 
 const highlightedEvent = computed(
@@ -997,7 +995,7 @@ const nextHighlightLabel = computed(() => {
   return resolveScheduleNextHighlightLabel({
     event,
     emptyLabel: t('schedule.insights.empty'),
-    dateLabel: event ? formatEventDate(event.start) : '',
+    dateLabel: event ? formatEventDateLabel(event, locale.value) : '',
   })
 })
 
@@ -1136,11 +1134,6 @@ function formatEventTime(dateStr: string): string {
   return d.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
-function formatEventDate(dateStr: string): string {
-  const d = new Date(dateStr)
-  return d.toLocaleDateString(locale.value, { month: 'short', day: 'numeric' })
-}
-
 function formatEventDateTime(dateStr: string, allDay: boolean): string {
   return formatEventDateTimeLabel({
     dateStr,
@@ -1161,34 +1154,19 @@ function jumpToAgendaDate(target: ScheduleAgendaJumpTarget) {
   plannerView.value = 'week'
 }
 
-function resolveCalendarDay(dateStr: string): CalendarDay | null {
-  const targetDate = dateStr.slice(0, 10)
-  return (
-    calendarDays.value.find((day) => formatCalendarDateKey(day.fullDate) === targetDate) ?? null
-  )
-}
+function syncSelectedDayWithDetail() {
+  const dates = detailDates.value
+  if (!dates) return
+  const eventDate = dates.civil ? parseScheduleDateJumpValue(dates.start) : new Date(dates.start)
+  if (!eventDate || Number.isNaN(eventDate.getTime())) return
 
-function syncSelectedDayWithDetail(event: ScheduleResponse | null | undefined) {
-  if (!event?.start_date) return
-
-  const eventDate = new Date(event.start_date)
-  if (!Number.isNaN(eventDate.getTime())) {
-    currentYear.value = eventDate.getFullYear()
-    currentMonth.value = eventDate.getMonth()
-  }
-
-  const matchedDay = resolveCalendarDay(event.start_date)
-  if (matchedDay) {
-    selectedDay.value = matchedDay
-  }
+  currentYear.value = eventDate.getFullYear()
+  currentMonth.value = eventDate.getMonth()
+  selectedDay.value = buildCalendarDay(eventDate)
 }
 
 const safeDetailLinks = computed(() => resolveScheduleDetailLinks(detailEvent.value))
 const hasDetailLinks = computed(() => Object.values(safeDetailLinks.value).some(Boolean))
-
-const detailPanelVisible = computed(() =>
-  Boolean(routeScheduleId.value || detailLoading.value || detailEvent.value)
-)
 
 const detailLead = computed(() => resolveScheduleDetailLead(detailEvent.value))
 
@@ -1215,24 +1193,41 @@ function applyReadyScheduleDetail(event: ScheduleResponse, source: PublicPageDat
   detailEvent.value = event
   detailStatus.value = 'ready'
   eventsSource.value = source
-  syncScheduleDetailMeta(event)
-  syncSelectedDayWithDetail(event)
+  syncSelectedDayWithDetail()
+}
+
+function cancelDetailRequest() {
+  const previous = detailRequest
+  detailRequest = undefined
+  previous?.abort()
 }
 
 async function loadDetail(eventId: string) {
+  if (detailReturn) return
+  cancelDetailRequest()
+  const controller = new AbortController()
+  detailRequest = controller
+  const isCurrent = () => detailRequest === controller && eventId === routeScheduleId.value
+
   detailLoading.value = true
   detailStatus.value = 'idle'
   detailError.value = null
-  detailEvent.value = { id: eventId } as ScheduleResponse
+  detailEvent.value = null
   try {
-    const liveDetail = await scheduleService.getById(eventId, { skipErrorToast: true })
+    const liveDetail = await scheduleService.getById(eventId, {
+      skipErrorToast: true,
+      signal: controller.signal,
+    })
+    if (!isCurrent()) return
     await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
-    applyReadyScheduleDetail(liveDetail, 'live')
+    if (isCurrent()) applyReadyScheduleDetail(liveDetail, 'live')
   } catch (err) {
+    if (!isCurrent()) return
     const serviceUnavailable = isServiceUnavailableError(err)
     const cachedDetail = serviceUnavailable
       ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId })
       : undefined
+    if (!isCurrent()) return
     const fallbackDetail = serviceUnavailable ? getFallbackScheduleById(eventId) : null
     const recoverySource = resolveScheduleDetailRecoverySource({
       serviceUnavailable,
@@ -1259,25 +1254,33 @@ async function loadDetail(eventId: string) {
       detailError.value = err instanceof ApiError ? err.message : t('common.error')
     }
   } finally {
-    detailLoading.value = false
+    if (isCurrent()) detailLoading.value = false
+    if (detailRequest === controller) detailRequest = undefined
   }
 }
 
 async function openDetail(eventId: string) {
-  if (routeScheduleId.value !== eventId) {
-    await router.push({ name: 'schedule-detail', params: { id: eventId }, query: route.query })
-    return
-  }
-
-  await loadDetail(eventId)
+  if (routeScheduleId.value === eventId) return loadDetail(eventId)
+  await router.push({ name: 'schedule-detail', params: { id: eventId }, query: route.query })
 }
 
-function closeDetail() {
-  detailEvent.value = null
-  detailStatus.value = 'idle'
-  detailError.value = null
-  if (routeScheduleId.value) {
-    void router.replace({ name: 'schedule', query: route.query })
+async function closeDetail() {
+  const eventId = routeScheduleId.value
+  if (!eventId || detailReturn) return
+
+  const returnAttempt = Symbol()
+  detailReturn = returnAttempt
+  cancelDetailRequest()
+
+  try {
+    const dates = detailEvent.value?.id === eventId ? detailDates.value : null
+    await router.replace({ name: 'schedule', query: scheduleReturnQuery(route.query, dates) })
+  } finally {
+    if (detailReturn === returnAttempt) {
+      detailReturn = undefined
+      // If the return was blocked, restart only the read it interrupted.
+      if (eventId === routeScheduleId.value && detailLoading.value) void loadDetail(eventId)
+    }
   }
 }
 
@@ -1340,9 +1343,10 @@ function formatDetailTime(dateStr: string): string {
   })
 }
 
-function formatDetailDate(dateStr: string): string {
+function formatDetailDate(dateStr: string, civil: boolean): string {
   const d = new Date(dateStr)
   return d.toLocaleDateString(locale.value, {
+    timeZone: civil ? 'UTC' : undefined,
     month: 'long',
     day: 'numeric',
     weekday: 'short',
@@ -1358,16 +1362,20 @@ function isSameDay(a: string, b: string): boolean {
   return isSameScheduleDate(a, b)
 }
 
-function syncScheduleDetailMeta(event: ScheduleResponse | null | undefined) {
-  const title = event?.title?.trim()
-  if (!title) return
-
-  applyPageMeta({
-    title,
-    description: event?.description ?? event?.venue,
-    canonicalPath: route.path,
-  })
-}
+// Route and locale updates can replace the event metadata with route defaults.
+watch(
+  [() => route.fullPath, detailEvent, locale, () => getLocaleMessage(locale.value)],
+  ([, event, language]) => {
+    if (!event || event.id !== routeScheduleId.value || !event.title?.trim()) return
+    applyPageMeta({
+      title: event.title,
+      description: event.description ?? event.venue,
+      canonicalPath: route.path,
+      locale: language,
+    })
+  },
+  { flush: 'post' }
+)
 
 const parsedDescription = computed<ScheduleDescriptionSection[]>(() =>
   parseScheduleDescription(detailEvent.value?.description)
@@ -1465,19 +1473,6 @@ watch(
 )
 
 watch(
-  [events, routeScheduleId],
-  ([, nextId]) => {
-    if (!nextId || !detailEvent.value?.start_date) return
-
-    const matchedDay = resolveCalendarDay(detailEvent.value.start_date)
-    if (matchedDay) {
-      selectedDay.value = matchedDay
-    }
-  },
-  { flush: 'post' }
-)
-
-watch(
   routeScheduleId,
   (nextId) => {
     if (!nextId) {
@@ -1488,6 +1483,10 @@ watch(
       return
     }
 
+    onWatcherCleanup(() => {
+      detailReturn = undefined
+      cancelDetailRequest()
+    })
     scrollDetailPanelIntoView()
     void loadDetail(nextId)
   },

@@ -185,6 +185,52 @@ describe('useSearchPageState', () => {
     void state
   })
 
+  it.each([
+    ['a repeated query', ['first', 'second']],
+    ['a bare query', null],
+  ])('opens discovery for %s and resumes search for a single term', async (_label, q) => {
+    mocks.isAuthenticated.value = true
+    routeState.query = { q }
+    let state!: ReturnType<typeof useSearchPageState>
+
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+
+      expect(state.query.value).toBe('')
+      expect(mocks.listPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      expect(mocks.searchAuthors).not.toHaveBeenCalled()
+      expect(mocks.recordSearch).not.toHaveBeenCalled()
+
+      routeState.query = { q: 'editorial' }
+      await flushAsync()
+
+      expect(state.query.value).toBe('editorial')
+      expect(mocks.searchPosts).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ q: 'editorial' }),
+        expect.anything()
+      )
+      expect(mocks.searchAuthors).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ q: 'editorial' }),
+        expect.anything()
+      )
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 0, {
+        tab: 'posts',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads more post search results with cursor pagination and closes hasMore when exhausted', async () => {
     mocks.searchPosts
       .mockResolvedValueOnce({

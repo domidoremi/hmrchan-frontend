@@ -94,6 +94,40 @@ describe('schedulePageModel', () => {
     expect(buildEventsByDate([offsetEvent]).get(expectedDate)?.[0]?.id).toBe('offset-event')
   })
 
+  it('uses the all-day civil date for grouping, labels, and agenda navigation', () => {
+    const event = { ...events[0]!, start: '2026-07-01', allDay: true }
+    const before = new Date(2026, 5, 30, 20)
+    const today = new Date(2026, 6, 1, 0, 30)
+
+    expect(buildEventsByDate([event]).get('2026-07-01')).toEqual([event])
+    expect(getTodayScheduleEvents([event], today)).toEqual([event])
+    expect(getUpcomingScheduleEvents([event], before)).toEqual([event])
+    expect(getUpcomingScheduleEvents([event], today)).toEqual([])
+    expect(resolveScheduleAgendaJumpTargetDate({ target: 'next', upcomingEvent: event })).toEqual(
+      new Date(2026, 6, 1)
+    )
+    expect(
+      formatEventDateTimeLabel({
+        dateStr: event.start,
+        allDay: event.allDay,
+        locale: 'en',
+        allDayLabel: 'All day',
+      })
+    ).toBe('Jul 1 · All day')
+  })
+
+  it('puts timed events in the today group for their local day, not their UTC date', () => {
+    const event = { ...events[0]!, start: '2026-07-01T17:00:00Z' }
+    const localTime = new Date(event.start)
+    const localDay = formatCalendarDateKey(localTime)
+
+    expect(buildEventsByDate([event]).get(localDay)).toEqual([event])
+    expect(getTodayScheduleEvents([event], localTime)).toEqual([event])
+    expect(resolveScheduleAgendaJumpTargetDate({ target: 'next', upcomingEvent: event })).toEqual(
+      localTime
+    )
+  })
+
   it('builds a stable six-week month grid with event hydration', () => {
     const byDate = buildEventsByDate(events)
     const days = buildCalendarDays({
@@ -349,7 +383,7 @@ describe('schedulePageModel', () => {
     expect(
       resolveScheduleAgendaJumpTargetDate({
         target: 'next',
-        upcomingEvent: { start: 'not-a-date' },
+        upcomingEvent: { start: 'not-a-date', allDay: false },
       })
     ).toBeNull()
   })

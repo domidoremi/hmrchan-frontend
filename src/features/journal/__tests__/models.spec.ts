@@ -82,7 +82,7 @@ describe('journal favorite presentation', () => {
   })
 })
 
-describe('journal event description', () => {
+describe('journal event model', () => {
   const event: ScheduleResponse = {
     id: '01a1b5a5-0c10-7d5d-9ba8-39318248b253',
     title: '作者原活动',
@@ -92,6 +92,18 @@ describe('journal event description', () => {
     is_published: true,
     created_at: '2026-11-06T00:00:00+08:00',
   }
+
+  it('uses the projected Tokyo civil day for the month, day and weekday', () => {
+    const tokyo = { ...event, start_date: '2026-06-30T15:00:00Z' }
+    expect(eventModel(tokyo)).toMatchObject({ date: '2026-06-30', day: 30, month: 6, week: '周二' })
+    expect(eventModel({ ...tokyo, display_day: '2026-07-01' })).toMatchObject({
+      date: '2026-07-01',
+      day: 1,
+      month: 7,
+      week: '周三',
+      allDay: true,
+    })
+  })
 
   it('removes visible legacy closing break tags without changing the API record', () => {
     const source = { ...event, description: '11月 6, 2026 </br></br>' }

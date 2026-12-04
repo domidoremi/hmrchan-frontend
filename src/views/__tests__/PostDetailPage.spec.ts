@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
+import type { PostDetailResponse } from '@/api/postService'
+import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
 const mocks = vi.hoisted(() => {
@@ -27,8 +29,8 @@ const mocks = vi.hoisted(() => {
     applyPageMetaMock: vi.fn(),
     getFallbackPostDetailMock: vi.fn(),
     isServiceUnavailableErrorMock: vi.fn(() => false),
-    getPostNavigationContextMock: vi.fn(() => null),
-    getPostNavigationSummaryMock: vi.fn(() => null),
+    getPostNavigationContextMock: vi.fn<typeof getPostNavigationContext>(() => null),
+    getPostNavigationSummaryMock: vi.fn<typeof getPostNavigationSummary>(() => null),
     updatePostNavigationIndexMock: vi.fn(),
     formatDateMock: vi.fn(() => 'Apr 14, 2026'),
     getMediaStreamUrlMock: vi.fn((id: string) => `/media/${id}/stream`),
@@ -81,8 +83,8 @@ vi.mock('vue-router', async () => {
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => {
-      if (key === 'post.publishedAt' && params?.date) {
-        return `${key}:${params.date}`
+      if (key === 'post.publishedAt' && params?.['date']) {
+        return `${key}:${params['date']}`
       }
       return key
     },
@@ -128,8 +130,8 @@ vi.mock('@/composables/useViewTracking', () => ({
 }))
 
 vi.mock('@/utils/postNavigation', () => ({
-  getPostNavigationContext: (...args: unknown[]) => mocks.getPostNavigationContextMock(...args),
-  getPostNavigationSummary: (...args: unknown[]) => mocks.getPostNavigationSummaryMock(...args),
+  getPostNavigationContext: mocks.getPostNavigationContextMock,
+  getPostNavigationSummary: mocks.getPostNavigationSummaryMock,
   updatePostNavigationIndex: (...args: unknown[]) => mocks.updatePostNavigationIndexMock(...args),
 }))
 
@@ -179,18 +181,18 @@ vi.mock('@/fallbacks/postFallback', () => ({
 }))
 
 vi.mock('@/fallbacks/publicPageFallback', () => ({
-  isServiceUnavailableError: (...args: unknown[]) => mocks.isServiceUnavailableErrorMock(...args),
+  isServiceUnavailableError: mocks.isServiceUnavailableErrorMock,
 }))
 
 vi.mock('@/utils/mediaOptimizer', () => ({
-  getMediaStreamUrl: (...args: unknown[]) => mocks.getMediaStreamUrlMock(...args),
-  getMediaThumbnailSrcset: (...args: unknown[]) => mocks.getMediaThumbnailSrcsetMock(...args),
-  getMediaThumbnailUrl: (...args: unknown[]) => mocks.getMediaThumbnailUrlMock(...args),
+  getMediaStreamUrl: mocks.getMediaStreamUrlMock,
+  getMediaThumbnailSrcset: mocks.getMediaThumbnailSrcsetMock,
+  getMediaThumbnailUrl: mocks.getMediaThumbnailUrlMock,
 }))
 
 vi.mock('@/utils/thumbnailPresentation', () => ({
-  resolveThumbnailSrc: (...args: unknown[]) => mocks.resolveThumbnailSrcMock(...args),
-  resolveThumbnailSrcset: (...args: unknown[]) => mocks.resolveThumbnailSrcsetMock(...args),
+  resolveThumbnailSrc: mocks.resolveThumbnailSrcMock,
+  resolveThumbnailSrcset: mocks.resolveThumbnailSrcsetMock,
 }))
 
 vi.mock('@/utils/pageMeta', () => ({
@@ -198,7 +200,7 @@ vi.mock('@/utils/pageMeta', () => ({
 }))
 
 vi.mock('@/utils/date', () => ({
-  formatDate: (...args: unknown[]) => mocks.formatDateMock(...args),
+  formatDate: mocks.formatDateMock,
 }))
 
 vi.mock('@/utils/bodyScrollLock', () => ({
@@ -262,13 +264,9 @@ function mountDetailPage(options?: {
   errorHandler?: (error: unknown) => void
 }) {
   return mount(PostDetailPage, {
-    attachTo: options?.attachToBody ? document.body : undefined,
+    ...(options?.attachToBody ? { attachTo: document.body } : {}),
     global: {
-      config: options?.errorHandler
-        ? {
-            errorHandler: options.errorHandler,
-          }
-        : undefined,
+      ...(options?.errorHandler ? { config: { errorHandler: options.errorHandler } } : {}),
       stubs: {
         Transition: false,
         Suspense: false,
@@ -288,8 +286,8 @@ function mountDetailPage(options?: {
       },
       mocks: {
         $t: (key: string, params?: Record<string, unknown>) => {
-          if (key === 'post.publishedAt' && params?.date) {
-            return `${key}:${params.date}`
+          if (key === 'post.publishedAt' && params?.['date']) {
+            return `${key}:${params['date']}`
           }
           return key
         },
@@ -386,8 +384,6 @@ const PostCommentListHarness = defineComponent({
 })
 
 describe('PostDetailPage', () => {
-  let originalIntersectionObserver: typeof window.IntersectionObserver | undefined
-
   beforeEach(() => {
     mocks.mockedRoute = {
       ...mocks.mockedRoute,
@@ -439,16 +435,11 @@ describe('PostDetailPage', () => {
       url ? `${url}?resolved=1 1x` : ''
     )
     mocks.settingsRef.value.enableSwipeNavigation = false
-    originalIntersectionObserver = window.IntersectionObserver
-    window.IntersectionObserver = vi.fn() as unknown as typeof window.IntersectionObserver
+    vi.stubGlobal('IntersectionObserver', vi.fn())
   })
 
   afterEach(() => {
-    if (originalIntersectionObserver) {
-      window.IntersectionObserver = originalIntersectionObserver
-    } else {
-      delete (window as Partial<Window>).IntersectionObserver
-    }
+    vi.unstubAllGlobals()
     vi.clearAllMocks()
   })
 
@@ -711,7 +702,10 @@ describe('PostDetailPage', () => {
   })
 
   it('uses cached pending media state first and then refreshes into thumbnail fallback content', async () => {
-    const deferredRefresh = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+    const deferredRefresh = createDeferred<{
+      data: Omit<typeof basePost, 'thumbnail_url'> & Pick<PostDetailResponse, 'thumbnail_url'>
+      fromCache: boolean
+    }>()
     mocks.getPostEntityMock.mockResolvedValue({
       ...basePost,
       media_count: 3,
@@ -826,6 +820,7 @@ describe('PostDetailPage', () => {
       ids: [basePost.id, 'post-2'],
       index: 0,
       source: 'search',
+      timestamp: Date.now(),
     })
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
@@ -852,6 +847,7 @@ describe('PostDetailPage', () => {
     await flushPromises()
 
     expect(mocks.pushSpy).not.toHaveBeenCalled()
+    expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
     expect(wrapper.find('.post-nav-hint').exists()).toBe(true)
 
     const secondWheel = new WheelEvent('wheel', {
@@ -863,5 +859,6 @@ describe('PostDetailPage', () => {
     await flushPromises()
 
     expect(mocks.pushSpy).toHaveBeenCalledWith('/post/post-2')
+    expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(1)
   })
 })

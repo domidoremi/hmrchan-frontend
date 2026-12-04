@@ -47,13 +47,14 @@ const posts: JournalPost[] = [
 
 let wrapper: VueWrapper | undefined
 
-function render(values = posts) {
+function render(values = posts, realTransitions = false) {
   wrapper = mount(NextStage, {
     props: { posts: values },
     attachTo: document.body,
     global: {
       plugins: [createJournalTestI18n()],
       stubs: {
+        transition: !realTransitions,
         JournalIcon: true,
         JournalImage: true,
         RouterLink: { template: '<a><slot /></a>' },
@@ -111,6 +112,29 @@ describe('Next photograph composition', () => {
     expect(stage.get('.idol-photo-field').attributes('aria-hidden')).toBe('true')
     expect(stage.get('.idol-photo-subject').attributes('fit')).toBe('contain')
     expect(stage.get('.idol-feature-index').attributes('href')).toBe('#next-index')
+  })
+
+  it('shows the first deferred photograph without fading in and animates later selections', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    const stage = render([], true)
+    expect(stage.get('.idol-story-open').element.tagName).toBe('A')
+
+    await stage.setProps({ posts })
+    const first = stage.get('.idol-photo-take:not([inert])')
+    expect(first.get('.idol-photo-subject').attributes('alt')).toBe(posts[0]!.title)
+    expect(first.classes()).not.toContain('idol-exposure-enter-from')
+    expect(stage.get('.idol-photo-open').attributes('data-open')).toBe(posts[0]!.id)
+
+    const frame = stage.findAll<HTMLButtonElement>('.idol-feature-frame')[1]!
+    frame.element.focus()
+    await frame.trigger('click')
+
+    const second = stage.get('.idol-photo-take:not([inert])')
+    expect(second.get('.idol-photo-subject').attributes('alt')).toBe(posts[1]!.title)
+    expect(second.classes()).toContain('idol-exposure-enter-from')
+    expect(first.attributes('inert')).toBe('')
+    expect(first.attributes('aria-hidden')).toBe('true')
+    expect(document.activeElement).toBe(frame.element)
   })
 
   it('uses a forward exposure for autoplay after a manual backward selection', async () => {

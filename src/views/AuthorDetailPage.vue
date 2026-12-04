@@ -266,6 +266,8 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
         author: AuthorResponse
         posts: PostListItem[]
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
+      if (requestSignal?.aborted || requestId !== latestRequestId) return
+
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
         posts.value = cachedSnapshot.posts

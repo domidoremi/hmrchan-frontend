@@ -39,16 +39,16 @@
       :sort="sort"
       :content-type="contentType"
       :layout="layout"
-      :has-more="hasMore"
+      :has-more="browseHasMore"
       :loading="loading"
       :state="browseState"
       :retry="retryBrowse"
+      :load-more="loadBrowseMore"
       :data-testid="page === 'favorites' ? 'profile-favorites-tab' : undefined"
       @change="change"
       @reset="resetFilters"
       @save="save"
       @open="dialogs.openPost($event)"
-      @more="load(true)"
       @explore="router.push('/explore')"
     />
     <JournalSchedule
@@ -70,11 +70,13 @@
       :loading="loading"
       :error="error"
       :has-more="hasMore"
+      :load-more="loadCommunityMore"
       @category="change('category', $event)"
       @compose="compose"
-      @more="load(true)"
-      ><template #state><JournalState :loading="loading" :error="error" @retry="load()" /></template
-    ></JournalCommunity>
+      ><template #state
+        ><JournalState v-if="!hasMore" :loading="loading" :error="error" @retry="load()" />
+      </template>
+    </JournalCommunity>
   </div>
 </template>
 <script setup lang="ts">
@@ -176,8 +178,43 @@ const {
 const browseState = computed<JournalResourceState>(() =>
   loading.value ? 'loading' : error.value ? 'error' : resourceStates.value.posts
 )
+const browseContinuationStarted = ref(false)
+const browseHasMore = computed(
+  () =>
+    hasMore.value &&
+    (posts.value.length > 0 || browseState.value === 'ready' || browseContinuationStarted.value)
+)
+watch(hasMore, (available) => {
+  if (!available) browseContinuationStarted.value = false
+})
 async function retryBrowse() {
   await load(posts.value.length > 0 && hasMore.value)
+}
+async function loadBrowseMore() {
+  const path = route.path
+  const query = route.query
+  const isFavorites = page.value === 'favorites'
+  const account = isFavorites ? auth.user?.id : undefined
+  browseContinuationStarted.value = true
+  await load(true)
+  return (
+    route.path === path &&
+    route.query === query &&
+    (!isFavorites || auth.user?.id === account) &&
+    browseState.value === 'ready'
+  )
+}
+async function loadCommunityMore() {
+  const knownIds = new Set(discussions.value.map(({ id }) => id))
+  const requestedMonth = month.value
+  await load(true)
+  if (
+    page.value !== 'community' ||
+    month.value !== requestedMonth ||
+    resourceStates.value.discussions !== 'ready'
+  )
+    return
+  return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
 const param = (key: string, fallback = '') =>
   typeof route.query[key] === 'string' ? (route.query[key] as string) : fallback
@@ -440,11 +477,13 @@ watch(
   },
   { immediate: true }
 )
+watch(events, (items, _, onCleanup) => eventDialogs.remember(items, onCleanup), {
+  immediate: true,
+})
 watch(
   () => [runtime.value, posts.value, events.value, discussions.value, route.query],
   async () => {
     dialogs.remember(posts.value)
-    eventDialogs.remember(events.value)
     await nextTick()
     if (root.value) runtime.value?.mount(root.value)
   },

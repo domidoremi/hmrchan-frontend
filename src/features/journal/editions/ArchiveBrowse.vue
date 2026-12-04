@@ -62,6 +62,7 @@ const props = defineProps<{
   loading: boolean
   state?: JournalResourceState
   retry?: () => Promise<void>
+  loadMore?: () => Promise<boolean>
 }>()
 const emit = defineEmits<{
   open: [post: JournalPost]
@@ -87,6 +88,7 @@ const collectionProps = computed(() => ({
   loading: props.loading,
   state: props.state ?? (props.loading ? 'loading' : 'ready'),
   ...(props.retry ? { retry: props.retry } : {}),
+  ...(props.loadMore ? { loadMore: props.loadMore } : {}),
 }))
 const search = ref(props.query),
   searchInput = ref<HTMLInputElement>()

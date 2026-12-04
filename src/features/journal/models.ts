@@ -163,20 +163,16 @@ export function discussionModel(item: Discussion): JournalDiscussion {
 }
 export function eventModel(item: ScheduleResponse): JournalEvent {
   const date = new Date(item.start_date)
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Taipei',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date)
+  const day =
+    item.display_day ?? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(date)
   return {
     id: item.id,
     title: item.title,
-    day: Number(parts.slice(-2)),
-    month: Number(parts.slice(5, 7)),
-    date: parts,
-    week: new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Taipei', weekday: 'short' }).format(
-      date
+    day: Number(day.slice(-2)),
+    month: Number(day.slice(5, 7)),
+    date: day,
+    week: new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', weekday: 'short' }).format(
+      new Date(day)
     ),
     time: item.is_all_day
       ? '全天'

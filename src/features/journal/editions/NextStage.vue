@@ -33,8 +33,13 @@
         @touchend.passive="touchEnd($event, move)"
         @touchcancel.passive="touchCancel"
       >
-        <Transition name="idol-exposure" :css="fullMotion" @before-leave="retireLayer">
-          <div :key="selected?.id ?? 'cover'" class="idol-photo-take">
+        <Transition
+          v-if="selected"
+          name="idol-exposure"
+          :css="fullMotion"
+          @before-leave="retireLayer"
+        >
+          <div :key="selected.id" class="idol-photo-take">
             <JournalImage
               v-if="selected?.image"
               class="idol-photo-subject"

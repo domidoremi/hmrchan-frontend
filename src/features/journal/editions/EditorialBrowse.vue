@@ -106,6 +106,7 @@
       :has-any-posts="allPosts.length > 0"
       :has-filters="hasFilters"
       :favorites="favorites"
+      :continuation="Boolean(loadMore && hasMore)"
       v-bind="retry ? { retry } : {}"
       @retry="$emit('retry')"
       @adjust="searchInput?.focus()"
@@ -113,7 +114,17 @@
       @reset="$emit('reset')"
       @settled="focusResults"
     />
-    <div v-if="hasMore" class="load-more">
+    <JournalBrowsePagination
+      v-if="loadMore"
+      :has-more="hasMore"
+      :state="readState"
+      :posts="posts"
+      :label="t('journal.browse.continue')"
+      outline
+      :load-more="loadMore"
+      :focus-post="focusPost"
+    />
+    <div v-else-if="hasMore" class="load-more">
       <button class="button button-outline" :disabled="loading" @click="$emit('more')">
         {{ t(loading ? 'common.loading' : 'journal.browse.continue') }}<JournalIcon name="plus" />
       </button>
@@ -127,6 +138,7 @@ import { platforms, type JournalPost } from '../models'
 import JournalIcon from '../JournalIcon.vue'
 import JournalPostCard from '../JournalPostCard.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
+import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import type { JournalResourceState } from '../resourceState'
 import { useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
@@ -147,6 +159,7 @@ const props = defineProps<{
   loading: boolean
   state?: JournalResourceState
   retry?: () => Promise<void>
+  loadMore?: () => Promise<boolean>
 }>()
 const emit = defineEmits<{
   change: [key: string, value: string]
@@ -181,6 +194,14 @@ async function focusResults(trigger: HTMLButtonElement) {
   await nextTick()
   if (document.activeElement !== trigger && document.activeElement !== document.body) return
   grid.value?.querySelector<HTMLButtonElement>('button[data-open]')?.focus()
+}
+function focusPost(id: string) {
+  const button = Array.from(
+    grid.value?.querySelectorAll<HTMLButtonElement>('button[data-open]') ?? []
+  ).find((candidate) => candidate.dataset['open'] === id)
+  if (!button) return false
+  button.focus()
+  return button.ownerDocument.activeElement === button
 }
 watch(
   () => props.query,

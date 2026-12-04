@@ -58,6 +58,7 @@
             :count="authors.length"
             :has-more="hasMore"
             :loading="isLoadingMore"
+            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -101,11 +102,13 @@ const authors = ref<AuthorListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
+const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
 const nextCursor = ref<string | null>(null)
 const hasMoreState = ref(false)
+const seenCursors = new Set<string>()
 const pageSize = 24
 const isPageActive = ref(true)
 
@@ -144,12 +147,14 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     }
     nextCursor.value = null
     hasMoreState.value = false
+    seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
     isLoadingMore.value = true
   }
 
   error.value = null
+  paginationFailed.value = false
 
   const params = buildAuthorsListParams({
     cursor: reset ? null : nextCursor.value,
@@ -170,6 +175,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
             ? (cached.meta['next_cursor'] as string | null)
             : null
         hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value)
+        if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
       }
     }
 
@@ -180,6 +186,14 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
     const cursorState = extractAuthorsCursorState(res)
+    if (
+      !reset &&
+      res.has_more &&
+      (!cursorState.nextCursor?.trim() || seenCursors.has(cursorState.nextCursor))
+    ) {
+      paginationFailed.value = true
+      return false
+    }
     if (reset) {
       authors.value = res.items
 
@@ -192,12 +206,18 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     }
     nextCursor.value = cursorState.nextCursor
     hasMoreState.value = cursorState.hasMore
+    if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
     dataSource.value = 'live'
     await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
 
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+
+    if (!reset) {
+      paginationFailed.value = true
+      return false
+    }
 
     if (isServiceUnavailableError(err) && authors.value.length === 0) {
       const cachedSnapshot = await getPublicSnapshot<{
@@ -211,11 +231,10 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor: fallbackResult.next_cursor ?? null,
         has_more: Boolean(fallbackResult.has_more),
       })
-      authors.value = reset
-        ? fallbackResult.items
-        : mergeUniqueAuthorsById(authors.value, fallbackResult.items)
+      authors.value = fallbackResult.items
       nextCursor.value = cursorState.nextCursor
       hasMoreState.value = cursorState.hasMore
+      if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
       error.value = null
       return true
@@ -249,7 +268,12 @@ async function loadMore(): Promise<boolean> {
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => isPageActive.value && hasMore.value && !isLoading.value && !isLoadingMore.value,
+  enabled: () =>
+    isPageActive.value &&
+    hasMore.value &&
+    !isLoading.value &&
+    !isLoadingMore.value &&
+    !paginationFailed.value,
 })
 
 function goToAuthor(authorId: string) {

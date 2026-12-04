@@ -73,12 +73,19 @@ export function formatCalendarDateKey(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
+function parseScheduleEventStart({
+  start,
+  allDay,
+}: Pick<ScheduleCalendarItem, 'start' | 'allDay'>) {
+  return new Date(allDay && /^\d{4}-\d{2}-\d{2}$/.test(start) ? `${start}T00:00:00` : start)
+}
+
 export function buildEventsByDate(
   events: ScheduleCalendarItem[]
 ): Map<string, ScheduleCalendarItem[]> {
   const map = new Map<string, ScheduleCalendarItem[]>()
   for (const event of events) {
-    const parsedStart = new Date(event.start)
+    const parsedStart = parseScheduleEventStart(event)
     if (Number.isNaN(parsedStart.getTime())) continue
     const dateStr = formatCalendarDateKey(parsedStart)
     const existing = map.get(dateStr)
@@ -210,9 +217,11 @@ export function getUpcomingScheduleEvents(
   limit = 10
 ): ScheduleCalendarItem[] {
   return events
-    .filter((event) => new Date(event.start) >= now)
-    .sort((left, right) => new Date(left.start).getTime() - new Date(right.start).getTime())
+    .map((event) => ({ event, start: parseScheduleEventStart(event).getTime() }))
+    .filter(({ start }) => start >= now.getTime())
+    .sort((left, right) => left.start - right.start)
     .slice(0, limit)
+    .map(({ event }) => event)
 }
 
 export function getTodayScheduleEvents(
@@ -220,9 +229,10 @@ export function getTodayScheduleEvents(
   today = new Date()
 ): ScheduleCalendarItem[] {
   const todayKey = formatCalendarDateKey(today)
-  return events
-    .filter((event) => event.start.slice(0, 10) === todayKey)
-    .sort((left, right) => new Date(left.start).getTime() - new Date(right.start).getTime())
+  return (buildEventsByDate(events).get(todayKey) ?? []).sort(
+    (left, right) =>
+      parseScheduleEventStart(left).getTime() - parseScheduleEventStart(right).getTime()
+  )
 }
 
 export function buildCategoryBreakdown(
@@ -401,10 +411,11 @@ export function resolveScheduleAgendaJumpTargetDate({
   now = new Date(),
 }: {
   target: ScheduleAgendaJumpTarget
-  upcomingEvent?: Pick<ScheduleCalendarItem, 'start'> | null | undefined
+  upcomingEvent?: Pick<ScheduleCalendarItem, 'start' | 'allDay'> | null | undefined
   now?: Date
 }): Date | null {
-  const targetDate = target === 'today' ? now : upcomingEvent ? new Date(upcomingEvent.start) : null
+  const targetDate =
+    target === 'today' ? now : upcomingEvent ? parseScheduleEventStart(upcomingEvent) : null
   if (!targetDate || Number.isNaN(targetDate.getTime())) return null
 
   return targetDate
@@ -461,6 +472,16 @@ export function resolveScheduleTodayTransition(
   return 'month-slide-left'
 }
 
+export function formatEventDateLabel(
+  event: Pick<ScheduleCalendarItem, 'start' | 'allDay'>,
+  locale: string
+): string {
+  return parseScheduleEventStart(event).toLocaleDateString(locale, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
 export function formatEventDateTimeLabel({
   dateStr,
   allDay,
@@ -472,14 +493,16 @@ export function formatEventDateTimeLabel({
   locale: string
   allDayLabel: string
 }): string {
-  const date = new Date(dateStr)
-  const dateLabel = date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+  const dateLabel = formatEventDateLabel({ start: dateStr, allDay }, locale)
 
   if (allDay) {
     return `${dateLabel} · ${allDayLabel}`
   }
 
-  const timeLabel = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+  const timeLabel = new Date(dateStr).toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
   return `${dateLabel} · ${timeLabel}`
 }
 
