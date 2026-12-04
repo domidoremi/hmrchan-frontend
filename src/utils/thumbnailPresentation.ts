@@ -5,6 +5,7 @@ import {
   type MediaSourceLike,
   type MediaThumbnailSize,
 } from '@/utils/mediaOptimizer'
+import { optionalSessionStorage } from '@/utils/optionalStorage'
 
 const POST_PREVIEW_STORAGE_PREFIX = 'post-media-preview-v2-'
 
@@ -29,11 +30,11 @@ export function cachePostThumbnailPreview(
   postId: string,
   media: MediaSourceLike | string | null | undefined
 ): void {
-  if (typeof sessionStorage === 'undefined' || !postId || !media) return
+  if (!postId || !media) return
 
   const source = typeof media === 'string' ? { thumbnail_url: media } : media
   const displayUrl = resolveMediaSources(source).displayUrl
   if (!displayUrl) return
 
-  sessionStorage.setItem(getPostPreviewStorageKey(postId), displayUrl)
+  optionalSessionStorage.setItem(getPostPreviewStorageKey(postId), displayUrl)
 }

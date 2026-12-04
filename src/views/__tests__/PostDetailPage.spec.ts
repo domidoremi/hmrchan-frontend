@@ -445,6 +445,60 @@ describe('PostDetailPage', () => {
     vi.clearAllMocks()
   })
 
+  it.each(['getter', 'operations'] as const)(
+    'loads, changes posts, and unmounts when session storage %s fail',
+    async (failure) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const getter = vi.spyOn(window, 'sessionStorage', 'get')
+      if (failure === 'getter') {
+        getter.mockImplementation(() => {
+          throw new DOMException('Storage denied', 'SecurityError')
+        })
+      } else {
+        const unavailable = () => {
+          throw new DOMException('Storage denied', 'SecurityError')
+        }
+        getter.mockReturnValue({
+          getItem: unavailable,
+          setItem: unavailable,
+          removeItem: unavailable,
+        } as unknown as Storage)
+      }
+      const errorHandler = vi.fn()
+      let wrapper: ReturnType<typeof mountDetailPage> | undefined
+
+      try {
+        wrapper = mountDetailPage({ errorHandler })
+        await flushPromises()
+
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(basePost.id, undefined)
+        expect(wrapper.find('.post-title').text()).toContain(basePost.title)
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+        const nextPostId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+        mocks.loadCachedPostMock.mockResolvedValueOnce({
+          data: { ...basePost, id: nextPostId, title: 'Next post' },
+          fromCache: false,
+        })
+        mocks.mockedRoute.params.id = nextPostId
+        await flushPromises()
+
+        expect(mocks.loadCachedPostMock).toHaveBeenLastCalledWith(nextPostId, {
+          signal: expect.any(AbortSignal),
+        })
+        expect(wrapper.find('.post-title').text()).toContain('Next post')
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+        wrapper.unmount()
+        wrapper = undefined
+        expect(errorHandler).not.toHaveBeenCalled()
+      } finally {
+        wrapper?.unmount()
+        getter.mockRestore()
+      }
+    }
+  )
+
   it('redirects to not-found when the detail request returns 404', async () => {
     mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
 

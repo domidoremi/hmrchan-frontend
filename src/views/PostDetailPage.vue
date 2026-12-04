@@ -380,6 +380,7 @@ import {
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
 import { getPostPreviewStorageKey } from '@/utils/thumbnailPresentation'
+import { optionalSessionStorage } from '@/utils/optionalStorage'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -868,11 +869,7 @@ function navigateToOffset(offset: 1 | -1) {
 
   isSwitchingPost.value = true
 
-  try {
-    sessionStorage.setItem('post-detail-transition', target.transition)
-  } catch {
-    // ignore
-  }
+  optionalSessionStorage.setItem('post-detail-transition', target.transition)
 
   updatePostNavigationIndex(target.index)
   router.push(`/post/${target.postId}`)
@@ -1059,7 +1056,7 @@ async function fetchPost(signal?: AbortSignal) {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
 
-  const cachedThumb = sessionStorage.getItem(getPostPreviewStorageKey(currentPostId))
+  const cachedThumb = optionalSessionStorage.getItem(getPostPreviewStorageKey(currentPostId))
   if (cachedThumb) {
     cachedThumbnailUrl.value = cachedThumb
     primeImageRequest(cachedThumb)
@@ -1162,7 +1159,7 @@ watch(postId, (nextId, prevId) => {
   isSwitchingPost.value = false
 
   if (prevId && prevId !== nextId) {
-    sessionStorage.removeItem(getPostPreviewStorageKey(prevId))
+    optionalSessionStorage.removeItem(getPostPreviewStorageKey(prevId))
   }
   cachedThumbnailUrl.value = null
   preloadedImages.value = new Set()
@@ -1331,7 +1328,7 @@ onUnmounted(() => {
     postNavHintTimer = null
   }
 
-  sessionStorage.removeItem(getPostPreviewStorageKey(postId.value))
+  optionalSessionStorage.removeItem(getPostPreviewStorageKey(postId.value))
 })
 </script>
 
