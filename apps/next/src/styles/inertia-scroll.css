@@ -1,0 +1,59 @@
+html {
+  scroll-behavior: smooth;
+
+  overscroll-behavior: none;
+}
+
+html[data-smooth-scroll] {
+  scroll-behavior: auto;
+}
+
+body {
+  -webkit-overflow-scrolling: touch;
+
+  overscroll-behavior-y: contain;
+}
+
+[style*='overflow-y'],
+[style*='overflow: auto'],
+[style*='overflow: scroll'] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.scrollable,
+.scroll-container,
+[data-scrollable] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+
+  will-change: scroll-position;
+}
+
+.settings-panel,
+.dialog-body,
+.modal-body,
+.dropdown-menu,
+.popover-content {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-gray-300) transparent;
+}
+
+[data-color-mode='dark'] * {
+  scrollbar-color: var(--color-gray-600) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+#app[data-animation-intensity='none'] {
+  scroll-behavior: auto;
+}

@@ -1,0 +1,51 @@
+{
+  "softLineLimit": 1000,
+  "hardLineLimit": 1500,
+  "registeredLargeFiles": {
+    "src/components/business/PostCard.vue": {
+      "maxLines": 1076,
+      "refactorQueued": false,
+      "reason": "Content cards now resolve original image streams and retain large-thumbnail fallbacks; keep the current ceiling while media presentation logic is assessed for a later extraction. Text-only cards now render their inline text preview in-card so text posts stop showing fallback media placeholders."
+    },
+    "src/views/ExplorePage.vue": {
+      "maxLines": 1190,
+      "refactorQueued": false,
+      "reason": "Fan-site explore presentation now includes the editorial fallback grid, source-aware cards, original media resolution, and responsive empty/loading states; keep the current ceiling while the reusable feed sections are assessed for a later extraction."
+    },
+    "src/components/ui/VideoPlayer.vue": {
+      "maxLines": 1360,
+      "refactorQueued": false,
+      "reason": "Playback constants, subtitle selection helpers, progress percent, seek target, keyboard seek, volume input normalization, VTT fallback normalization, and active cue HTML extraction were extracted into the video player model; remaining controls workflow can be split in a later pass."
+    },
+    "src/edge/detailDocumentResolver.ts": {
+      "maxLines": 1300,
+      "refactorQueued": false,
+      "reason": "Existing edge rendering contract; requires an explicit note before further growth."
+    },
+    "src/views/HomePage.vue": {
+      "maxLines": 3129,
+      "refactorQueued": true,
+      "reason": "Batch 2 extracted scoped CSS; homepage image, support refresh, scene capability/progress/snap, viewport blend, motion CSS variable, rail/story scene style, footer blend, rail navbar lock, bubble reveal lifecycle, scene layout refresh policies, trending author view-model derivation, and quick-nav section observer orchestration were moved into dedicated boundaries; remaining scene/runtime orchestration is queued for staged extraction."
+    },
+    "src/views/LoginPage.vue": {
+      "maxLines": 1257,
+      "refactorQueued": false,
+      "reason": "Login step titles, credential validation, restore-account validation, restore query cleanup, risk WebAuthn visibility, Turnstile retry predicates, Turnstile freshness, Google handoff expiry predicates, route query state, Google visual state, conditional passkey start, and back navigation intent were extracted; preserve current auth flow while tracking remaining complexity."
+    },
+    "src/views/PostDetailPage.vue": {
+      "maxLines": 2469,
+      "refactorQueued": true,
+      "reason": "Post detail title/description, published meta, media state, image sources, placeholders, media transition rules, adjacent preload indexes, not-found route params, comments viewport preload checks, adjacent post navigation gesture rules, fallback recovery decisions, and text modal lifecycle bindings were extracted; API orchestration remains queued."
+    },
+    "src/views/RegisterPage.vue": {
+      "maxLines": 1427,
+      "refactorQueued": false,
+      "reason": "Register step titles, password strength text keys, email masking, progress visibility, login redirect target, form validation gates, Turnstile freshness, Google handoff expiry predicates, Google visual state, client challenge visibility, and back navigation intent were extracted; preserve current auth flow while tracking remaining complexity."
+    },
+    "src/views/SchedulePage.vue": {
+      "maxLines": 1508,
+      "refactorQueued": true,
+      "reason": "Schedule calendar grid, event indexing, weekday labels, upcoming/today lists, category breakdown, keyboard navigation index resolution, month swipe direction, planner/month step targets, today transition direction, detail link availability, lead text, host label, same-day check, description parsing/linkification, detail recovery source decisions, and detail share/link policies were extracted; the fan-site filter disclosure and runtime fallback now cross the hard line, so the remaining detail/API orchestration is queued for staged extraction."
+    }
+  }
+}

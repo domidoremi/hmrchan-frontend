@@ -15,7 +15,7 @@ function getTrackedMarkdownFiles() {
       stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter(Boolean)
+        .filter((file) => file && !file.startsWith('apps/next/'))
     ),
   ]
 }

@@ -12,6 +12,7 @@ export default defineConfigWithVueTs(
 
   {
     ignores: [
+      'apps/next/**',
       '**/dist/**',
       '**/dist-ssr/**',
       '**/coverage/**',

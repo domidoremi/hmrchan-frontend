@@ -1,0 +1,243 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const NativeRequest = globalThis.Request
+
+class ServiceWorkerRequest extends NativeRequest {
+  constructor(input: RequestInfo | URL, init?: RequestInit) {
+    super(typeof input === 'string' ? new URL(input, 'https://momichan.com/') : input, init)
+  }
+}
+
+const idbMocks = vi.hoisted(() => ({
+  getMediaMetaStats: vi.fn(),
+  idbDelete: vi.fn(),
+  idbGet: vi.fn(),
+  idbGetAll: vi.fn(),
+  idbPut: vi.fn(),
+  openDatabase: vi.fn(),
+}))
+
+vi.mock('../idb', () => ({
+  MEDIA_META_STORE: 'media-meta',
+  ...idbMocks,
+}))
+
+async function loadStrategies() {
+  vi.resetModules()
+  vi.stubGlobal('__SW_CACHE_VERSION__', 'test-v1')
+  return import('../strategies')
+}
+
+describe('service worker cache strategies', () => {
+  const cache = {
+    delete: vi.fn(),
+    keys: vi.fn(),
+    match: vi.fn(),
+    put: vi.fn(),
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('Request', ServiceWorkerRequest)
+    vi.stubGlobal('caches', {
+      open: vi.fn().mockResolvedValue(cache),
+      keys: vi.fn().mockResolvedValue([]),
+      delete: vi.fn(),
+    })
+    cache.match.mockResolvedValue(undefined)
+    cache.put.mockResolvedValue(undefined)
+    idbMocks.getMediaMetaStats.mockResolvedValue({ count: 0, totalSize: 0 })
+    idbMocks.idbGet.mockResolvedValue(undefined)
+    idbMocks.idbPut.mockResolvedValue(undefined)
+  })
+
+  it.each(['text/html; charset=utf-8', 'Application/XHTML+XML; charset=UTF-8'])(
+    'does not retain a %s response for a static asset',
+    async (contentType) => {
+      const request = new Request('https://momichan.com/assets/route.js')
+      let saved: Response | undefined
+      cache.match.mockImplementation(async () => saved?.clone())
+      cache.put.mockImplementation(async (_request: Request, response: Response) => {
+        saved = response
+      })
+      const script = 'export const ready = true'
+      const fetchAsset = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('<html>Try again</html>', {
+            headers: { 'Content-Type': contentType },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(script, {
+            headers: { 'Content-Type': 'text/javascript' },
+          })
+        )
+        .mockRejectedValue(new Error('offline'))
+      vi.stubGlobal('fetch', fetchAsset)
+      const { cacheFirst } = await loadStrategies()
+
+      expect(await (await cacheFirst(request, 'static')).text()).toBe('<html>Try again</html>')
+      expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+      expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+      expect(fetchAsset).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('refetches a static asset when an older worker cached HTML at its URL', async () => {
+    const request = new Request('https://momichan.com/assets/route.js')
+    cache.match.mockResolvedValue(
+      new Response('<html>Try again</html>', {
+        headers: { 'Content-Type': 'text/html' },
+      })
+    )
+    const script = 'export const ready = true'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(script, {
+          headers: { 'Content-Type': 'text/javascript' },
+        })
+      )
+    )
+    const { cacheFirst } = await loadStrategies()
+
+    expect(await (await cacheFirst(request, 'static')).text()).toBe(script)
+    expect(cache.put).toHaveBeenCalledOnce()
+  })
+
+  it('returns cached media even when access metadata fails', async () => {
+    const cached = new Response('cached-image', {
+      headers: { 'X-Cached-At': new Date().toISOString() },
+    })
+    cache.match.mockResolvedValue(cached)
+    idbMocks.idbGet.mockRejectedValue(new Error('idb unavailable'))
+    const { cacheFirstMedia } = await loadStrategies()
+
+    const response = await cacheFirstMedia(new Request('https://momichan.com/image.webp'))
+
+    expect(await response.text()).toBe('cached-image')
+  })
+
+  it('returns successful network media when cache or metadata persistence fails', async () => {
+    cache.put.mockRejectedValue(new Error('cache quota exceeded'))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('network-image')))
+    const { cacheFirstMedia } = await loadStrategies()
+
+    const response = await cacheFirstMedia(new Request('https://momichan.com/image.webp'))
+
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('network-image')
+  })
+
+  it('uses the placeholder only when the media fetch itself fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const { cacheFirstMedia } = await loadStrategies()
+
+    const response = await cacheFirstMedia(new Request('https://momichan.com/image.webp'))
+
+    expect(response.headers.get('Content-Type')).toBe('image/svg+xml')
+    expect(await response.text()).toContain('Image unavailable')
+  })
+
+  it.each([401, 403, 404, 410])(
+    'evicts a post after status %i and never serves it offline',
+    async (status) => {
+      let entry: Response | undefined = new Response('old post', {
+        headers: { 'X-Cached-At': new Date(Date.now() - 360000).toISOString() },
+      })
+      cache.match.mockImplementation(async () => entry?.clone())
+      cache.delete.mockImplementation(async () => {
+        entry = undefined
+        return true
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('gone', { status }))
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+      const request = new Request(
+        'https://momichan.com/api/v1/posts/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+      )
+      expect((await staleWhileRevalidatePost(request)).status).toBe(status)
+      expect((await staleWhileRevalidatePost(request)).status).toBe(503)
+    }
+  )
+
+  it.each(['private', 'no-store', 'PRIVATE, max-age=0'])(
+    'evicts API data when Cache-Control becomes %s',
+    async (cacheControl) => {
+      let entry: Response | undefined = new Response('old list', {
+        headers: { 'X-Cached-At': new Date().toISOString() },
+      })
+      cache.match.mockImplementation(async () => entry?.clone())
+      cache.delete.mockImplementation(async () => {
+        entry = undefined
+        return true
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response('private list', {
+              headers: { 'Cache-Control': cacheControl },
+            })
+          )
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { networkFirstApi } = await loadStrategies()
+      const request = new Request('https://momichan.com/api/v1/posts')
+      expect(await (await networkFirstApi(request)).text()).toBe('private list')
+      expect((await networkFirstApi(request)).status).toBe(503)
+    }
+  )
+
+  it.each(['', 'invalid', new Date(Date.now() - 8 * 86400000).toISOString()])(
+    'does not serve expired or undated post/API/media entries (%s)',
+    async (timestamp) => {
+      cache.match.mockImplementation(
+        async () => new Response('expired', { headers: { 'X-Cached-At': timestamp } })
+      )
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+      const { networkFirstApi, staleWhileRevalidatePost, cacheFirstMedia } = await loadStrategies()
+      expect((await networkFirstApi(new Request('https://momichan.com/api/v1/posts'))).status).toBe(
+        503
+      )
+      expect(
+        (await staleWhileRevalidatePost(new Request('https://momichan.com/api/v1/posts/example')))
+          .status
+      ).toBe(503)
+      const media = await cacheFirstMedia(new Request('https://momichan.com/image.webp'))
+      expect(media.headers.get('Content-Type')).toBe('image/svg+xml')
+      expect(await media.text()).toContain('Image unavailable')
+    }
+  )
+
+  it('tolerates optional precache failures but rejects missing essential assets', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) =>
+        request.url.endsWith('/manifest.json')
+          ? new Response('missing', { status: 404 })
+          : new Response('asset')
+      )
+    )
+    let strategies = await loadStrategies()
+    await expect(strategies.precacheStaticAssets()).resolves.toBeUndefined()
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) =>
+        request.url.endsWith('/offline.html')
+          ? new Response('missing', { status: 404 })
+          : new Response('asset')
+      )
+    )
+    strategies = await loadStrategies()
+    await expect(strategies.precacheStaticAssets()).rejects.toThrow('Essential precache failed')
+  })
+})

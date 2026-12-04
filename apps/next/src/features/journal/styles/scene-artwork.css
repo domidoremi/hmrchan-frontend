@@ -1,0 +1,169 @@
+.site-body .journal-shell .home-atmosphere {
+  --scene-wash: color-mix(in srgb, var(--accent) 12%, var(--canvas));
+  --scene-line: color-mix(in srgb, var(--ink) 23%, transparent);
+  --scene-light: color-mix(in srgb, var(--paper) 46%, transparent);
+  --scene-far-x: -4%;
+  --scene-far-y: -8%;
+  --scene-near-x: 5%;
+  --scene-near-y: -12%;
+  --scene-near-zoom: 1.06;
+  --scene-progress: 0;
+  view-timeline: --home-journey block;
+}
+
+.home-atmosphere-field {
+  contain: paint;
+}
+
+.atmosphere-far,
+.atmosphere-near,
+.atmosphere-light {
+  position: absolute;
+  pointer-events: none;
+}
+
+.atmosphere-far {
+  inset: -14%;
+  background: var(--canvas);
+}
+
+.atmosphere-near {
+  inset: -18% -12%;
+}
+
+.theme-scene-art {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.atmosphere-light {
+  inset: 3% 3% auto auto;
+  inline-size: min(46%, 34rem);
+  block-size: 1px;
+  opacity: 0.4;
+  background: var(--scene-line);
+}
+
+.theme-scene-art {
+  fill: none;
+  stroke: var(--scene-line);
+  stroke-width: 1;
+}
+
+.theme-scene-art .scene-fill {
+  fill: var(--scene-wash);
+  fill-opacity: 0.34;
+}
+
+.theme-scene-art .scene-companion {
+  fill: var(--theme-companion);
+  fill-opacity: 0.38;
+  stroke: none;
+}
+
+.theme-scene-art .scene-trace {
+  stroke: var(--accent);
+  stroke-width: 2;
+  opacity: 0.45;
+}
+
+.home-atmosphere[data-scene='apple-native'] {
+  --scene-far-x: 0%;
+  --scene-far-y: -5%;
+  --scene-near-x: 0%;
+  --scene-near-y: -10%;
+}
+
+.home-atmosphere[data-scene='material-expressive'] {
+  --scene-wash: var(--theme-tone);
+  --scene-far-x: -6%;
+  --scene-far-y: 4%;
+  --scene-near-x: 6%;
+  --scene-near-y: -12%;
+}
+
+.home-atmosphere[data-scene='fluent-workspace'] {
+  --scene-far-x: 5%;
+  --scene-far-y: -3%;
+  --scene-near-x: 9%;
+  --scene-near-y: -4%;
+  --scene-near-zoom: 1;
+}
+
+.home-atmosphere[data-scene='carbon-index'] {
+  --scene-far-x: -8%;
+  --scene-far-y: 0%;
+  --scene-near-x: 8%;
+  --scene-near-y: 0%;
+  --scene-near-zoom: 1;
+}
+
+.site-body[data-motion='full'] .theme-scene-art .scene-trace {
+  animation: scene-trace-drift var(--theme-ambient-duration) var(--theme-ease) infinite alternate
+    both;
+}
+
+.site-body:is(.journal-suspended, .journal-appearance-open, :has(dialog[open]))
+  .theme-scene-art
+  .scene-trace,
+.home-atmosphere[data-scene-away] .theme-scene-art .scene-trace {
+  animation-play-state: paused;
+}
+
+@keyframes scene-trace-drift {
+  to {
+    translate: var(--theme-float-x) var(--theme-float-y);
+    opacity: 0.95;
+  }
+}
+
+@supports (animation-timeline: view()) and (animation-range: contain) {
+  .site-body[data-motion='full'] .atmosphere-far {
+    animation: atmosphere-far-travel linear both;
+    animation-timeline: --home-journey;
+    animation-range: contain;
+  }
+  .site-body[data-motion='full'] .atmosphere-near {
+    animation: atmosphere-near-travel linear both;
+    animation-timeline: --home-journey;
+    animation-range: contain;
+  }
+}
+
+.site-body[data-motion='full'] [data-scene-fallback] .atmosphere-far {
+  transform: translate3d(
+    calc(var(--scene-far-x) * var(--scene-progress)),
+    calc(var(--scene-far-y) * var(--scene-progress)),
+    0
+  );
+}
+
+.site-body[data-motion='full'] [data-scene-fallback] .atmosphere-near {
+  transform: translate3d(
+      calc(var(--scene-near-x) * var(--scene-progress)),
+      calc(var(--scene-near-y) * var(--scene-progress)),
+      0
+    )
+    scale(calc(1 + (var(--scene-near-zoom) - 1) * var(--scene-progress)));
+}
+
+@keyframes atmosphere-far-travel {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(var(--scene-far-x), var(--scene-far-y), 0);
+  }
+}
+
+@keyframes atmosphere-near-travel {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(var(--scene-near-x), var(--scene-near-y), 0)
+      scale(var(--scene-near-zoom));
+  }
+}

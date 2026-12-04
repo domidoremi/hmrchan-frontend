@@ -1,0 +1,31 @@
+@layer reset, foundation, semantics, components, page-systems, scene-roles, presets,
+  enhancers, utilities, overrides;
+
+@import './base.css' layer(reset);
+@import './tokens.css' layer(foundation);
+@import './foundation/primitives.css' layer(foundation);
+@import './locale.css' layer(semantics);
+@import './semantics/appearance.css' layer(semantics);
+@import './chrome-system.css' layer(semantics);
+@import './ui-compat.css' layer(semantics);
+@import './components/core.css' layer(components);
+@import './components/page-primitives.css' layer(components);
+@import './components/button-system.css' layer(components);
+@import './components/component-state-system.css' layer(components);
+@import './components/post-preview-modal.css' layer(components);
+@import './auth-compat.css' layer(page-systems);
+@import './public-pages.css' layer(page-systems);
+@import './profile-system.css' layer(page-systems);
+@import './page-systems/profile-security-mfa-section.css' layer(page-systems);
+@import './page-systems/site-experience-system.css' layer(page-systems);
+@import './animations.css' layer(page-systems);
+@import './scene-roles/core.css' layer(scene-roles);
+@import './presets/system.css' layer(presets);
+@import './presets/apple-native.css' layer(presets);
+@import './presets/fluent-workspace.css' layer(presets);
+@import './presets/material-expressive.css' layer(presets);
+@import './presets/carbon-index.css' layer(presets);
+@import './utilities/appearance.css' layer(utilities);
+@import './utilities.css' layer(utilities);
+@import './glass.css' layer(overrides);
+@import './analog-system.css' layer(overrides);

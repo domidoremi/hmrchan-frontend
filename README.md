@@ -4,7 +4,7 @@
 
 MomiChan 是面向籾山ひめり粉丝的内容社区，汇集动态、写真、日程与讨论，首页采用章节式阅读布局。
 
-当前为 `main` 分支；以写真浏览为主的 Next 版本见 [`next`](https://github.com/domidoremi/hmrchan-frontend/tree/next) 分支。
+两套应用统一在 `main` 维护：根目录为章节式阅读版本，以写真浏览为主的 Next 版本位于 [`apps/next`](apps/next/README.md)。两者分别安装依赖、构建与验证。
 
 ## 功能
 
@@ -33,6 +33,15 @@ bun run dev
 
 访问终端输出的本地地址。
 
+Next 使用独立的 Vue RC 与编译器配对。在仓库根目录另行安装其锁文件，再启动独立端口：
+
+```bash
+bun install --cwd apps/next --frozen-lockfile
+bun run dev:next
+```
+
+Next 的环境变量位于 `apps/next`，构建输出为 `apps/next/dist/`。两套应用均使用根目录的 Node / Bun 版本配置；不使用 workspace 依赖提升。
+
 ## 常用命令
 
 | 命令                  | 用途             |
@@ -42,6 +51,8 @@ bun run dev
 | `bun run test:unit`   | 单元测试         |
 | `bun run build`       | 构建至 `dist/`   |
 | `bun run preview`     | 本地预览构建产物 |
+
+根目录的现有命令检查主应用；Next 对应入口为 `type-check:next`、`test:unit:next`、`build:next`、`preview:next`、`audit:next` 和 `validate:next`。`validate:next` 执行 Next 的完整静态门禁。提交检查自动使用各应用的配置，推送 hook 和 `main` 的 CI 分别检查两套应用。
 
 API、Gateway 和旧上传代理直接透传响应流，SSE 与媒体无需等待响应结束。上游连接失败时，仅 `GET` / `HEAD` 自动回退；写请求返回失败，浏览器也不会在 nonce 重放错误后重新提交。写入结果不明确时，应先核对服务端状态。旧 `/discussions/:id` 通知链接会跳转至 `/community/discussions/:id`，保留查询参数和锚点。
 

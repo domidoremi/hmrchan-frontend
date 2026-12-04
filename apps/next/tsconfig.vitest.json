@@ -1,0 +1,33 @@
+{
+  "extends": "./tsconfig.app.json",
+  "include": [
+    "src/**/__tests__/*",
+    "src/**/*.spec.ts",
+    "src/**/*.test.ts",
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "build/vite/plugins/serviceWorkerBuild.ts",
+    "build/vite/plugins/sri.ts",
+    "build/vite/plugins/staticPrerender.ts",
+    "build/vite/swCacheVersion.ts",
+    "functions/_middleware.ts",
+    "functions/api/[[path]].ts",
+    "functions/api/mediaCachePolicy.ts",
+    "scripts/audit/*.ts",
+    "scripts/generate-screenshots.ts",
+    "scripts/lib/dev-proxy-safety.ts",
+    "scripts/lib/frontend-health.ts",
+    "scripts/lib/lighthouse-content.ts",
+    "scripts/lib/local-preview-csrf.ts",
+    "scripts/lib/local-preview-upstream.ts",
+    "scripts/lib/screenshot-mock.ts",
+    "scripts/test-performance.ts",
+    "env.d.ts"
+  ],
+  "exclude": [],
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo",
+    "types": ["node", "vitest/globals"]
+  }
+}

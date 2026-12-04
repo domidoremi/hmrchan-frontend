@@ -4,6 +4,7 @@ import type { AuditIssue, AuditModule, AuditOptions, AuditResult } from './types
 import { summarizeIssueSeverities } from './utils'
 
 const MARKDOWN_GLOB = '**/*.md'
+const EXCLUDED_APP_PATH = 'apps/next'
 
 const EXCLUDED_PATH_PARTS = [
   '/node_modules/',
@@ -37,7 +38,11 @@ function normalizePath(file: string): string {
 }
 
 function shouldSkipFile(file: string): boolean {
-  const normalized = `/${normalizePath(file)}`
+  const relativePath = normalizePath(file)
+  if (relativePath === EXCLUDED_APP_PATH || relativePath.startsWith(`${EXCLUDED_APP_PATH}/`)) {
+    return true
+  }
+  const normalized = `/${relativePath}`
   return EXCLUDED_PATH_PARTS.some((part) => normalized.includes(part))
 }
 
@@ -86,7 +91,10 @@ const textStyleAudit: AuditModule = {
     const start = Date.now()
     const issues: AuditIssue[] = []
 
-    for await (const entry of glob(MARKDOWN_GLOB, { cwd: options.projectRoot })) {
+    for await (const entry of glob(MARKDOWN_GLOB, {
+      cwd: options.projectRoot,
+      exclude: [EXCLUDED_APP_PATH, `${EXCLUDED_APP_PATH}/**`],
+    })) {
       const file = normalizePath(entry)
       if (shouldSkipFile(file)) continue
 

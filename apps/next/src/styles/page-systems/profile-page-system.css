@@ -1,0 +1,327 @@
+/**
+ * Profile page system
+ * Extracted global page-system selectors from Vue SFCs to eliminate mixed scoped/unscoped blocks.
+ */
+
+/**
+ * Contract bridge selectors
+ * These rules previously relied on scoped deep selectors in page/components.
+ */
+
+.sub-header .header-actions .btn-ghost {
+  background: var(--profile-action-bg);
+  border: 1px solid var(--profile-action-border);
+  color: var(--color-text-secondary);
+  box-shadow: none;
+}
+
+.sub-header .header-actions .btn-ghost:hover:not(:disabled) {
+  background: var(--profile-action-bg-hover);
+  border-color: var(--profile-action-border-strong);
+  color: var(--color-primary);
+}
+
+.profile-page .profile-quick-nav svg,
+.profile-page .profile-quick-nav--mobile svg,
+.profile-page .tab-btn svg {
+  flex-shrink: 0;
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.notifications-page .surface-editorial,
+.notifications-page .empty-surface,
+.notifications-page .glass-surface--editorial {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.notifications-page .sub-header__content,
+.notifications-page .sub-header .back-btn,
+.notifications-header-actions .btn,
+.notifications-filter-row .page-control {
+  box-shadow: none;
+}
+
+.notifications-header-actions .btn {
+  border-radius: calc(var(--profile-section-radius) - 0.1rem);
+  border: 1px solid var(--profile-action-border);
+  background: var(--profile-action-bg);
+  color: var(--color-text-secondary);
+}
+
+.notifications-header-actions .btn:hover:not(:disabled),
+.notifications-header-actions .btn:focus-visible {
+  border-color: var(--profile-action-border-strong);
+  background: var(--profile-action-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.notifications-tab .notification-item__actions .btn {
+  min-inline-size: 6.5rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--profile-action-border);
+  background: var(--profile-action-bg);
+  color: var(--color-text-secondary);
+  box-shadow: none;
+}
+
+.notifications-tab .notification-item__actions .btn:hover:not(:disabled),
+.notifications-tab .notification-item__actions .btn:focus-visible {
+  border-color: var(--profile-action-border-strong);
+  background: var(--profile-action-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.notifications-tab .notifications-load-more .btn {
+  min-inline-size: 8rem;
+  border-radius: 0.7rem;
+  box-shadow: none;
+}
+
+.settings-section--embedded .settings-panel {
+  max-inline-size: none;
+}
+
+@media (max-width: 768px) {
+  .notifications-header-actions .btn {
+    flex: 1 1 100%;
+  }
+
+  .settings-page .form-group .input-with-icon {
+    min-block-size: 3rem;
+    font-size: 1rem;
+  }
+
+  .settings-page .form-actions > *,
+  .settings-page .two-factor-actions > *,
+  .settings-page .account-actions > * {
+    inline-size: 100%;
+  }
+
+  .settings-page .form-actions > * {
+    min-block-size: 3rem;
+  }
+}
+
+/* --- src/components/profile/DeviceManagement.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme ===== */
+[data-color-mode='dark'] .device-management .device-card.is-current {
+  background: rgba(var(--color-primary-rgb), 0.06);
+}
+
+[data-color-mode='dark'] .device-management .device-icon {
+  background: rgba(var(--color-primary-rgb), 0.1);
+}
+
+/* ===== Blue Theme ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileCommentFavoritesTab.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme Overrides ===== */
+[data-color-mode='dark'] .comment-favorites-tab .timeline-dot {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+[data-color-mode='dark'] .comment-favorites-tab .timeline-line {
+  background: linear-gradient(to bottom, rgba(245, 158, 11, 0.25), transparent);
+}
+
+[data-color-mode='dark'] .comment-favorites-tab .card-bottom {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-color-mode='dark'] .comment-favorites-tab .source-icon {
+  color: #fbbf24;
+}
+
+/* ===== Blue Theme Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileCommentsTab.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme Overrides ===== */
+[data-color-mode='dark'] .comments-tab .timeline-dot {
+  background: rgba(var(--color-primary-rgb), 0.2);
+}
+
+[data-color-mode='dark'] .comments-tab .timeline-line {
+  background: linear-gradient(to bottom, rgba(var(--color-primary-rgb), 0.25), transparent);
+}
+
+[data-color-mode='dark'] .comments-tab .card-footer {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+/* ===== Blue Theme Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileFavoritesTab.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme Overrides ===== */
+[data-color-mode='dark'] .favorites-tab .favorite-content {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.85) 0%,
+    rgba(0, 0, 0, 0.4) 60%,
+    transparent 100%
+  );
+}
+
+[data-color-mode='dark'] .favorites-tab .remove-btn {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+[data-color-mode='dark'] .favorites-tab .image-placeholder {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* ===== Blue Theme Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileHistoryTab.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme Overrides ===== */
+[data-color-mode='dark'] .history-tab .card-time {
+  background: rgba(0, 0, 0, 0.75);
+}
+
+[data-color-mode='dark'] .history-tab .group-line {
+  background: linear-gradient(to right, rgba(255, 255, 255, 0.08), transparent);
+}
+
+[data-color-mode='dark'] .history-tab .thumb-placeholder {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* ===== Blue Theme Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileLikesTab.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme Overrides ===== */
+[data-color-mode='dark'] .likes-tab .timeline-dot {
+  background: rgba(244, 63, 94, 0.2);
+}
+
+[data-color-mode='dark'] .likes-tab .timeline-line {
+  background: linear-gradient(to bottom, rgba(244, 63, 94, 0.25), transparent);
+}
+
+[data-color-mode='dark'] .likes-tab .card-bottom {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-color-mode='dark'] .likes-tab .profile-stat-pill {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ===== Blue Theme Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/components/profile/ProfileNotificationsTab.vue --- */
+[data-color-mode='dark'] .notifications-tab .notification-item--unread {
+  background: var(--profile-surface-bg);
+  box-shadow: inset 0.1875rem 0 0 rgba(var(--color-primary-rgb), 0.45);
+}
+
+#app .notifications-tab .notification-skeleton,
+#app .notifications-tab .notification-item {
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+#app .notifications-tab .notification-item:hover,
+#app .notifications-tab .notification-item:focus-visible {
+  box-shadow: none;
+}
+
+/* --- src/components/profile/ProfileSubPageHeader.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/views/ProfileNotificationsPage.vue --- */
+[data-color-mode='dark'] .notifications-page {
+  --profile-surface-bg: rgba(13, 16, 22, 0.98);
+  --profile-surface-bg-soft: rgba(17, 21, 29, 0.96);
+  --profile-surface-border: rgba(255, 255, 255, 0.08);
+  --profile-surface-border-strong: rgba(255, 255, 255, 0.14);
+  --profile-surface-shadow: 0 0.9rem 1.8rem -1.4rem rgba(0, 0, 0, 0.6);
+  --profile-surface-shadow-hover: 0 1rem 2rem -1.35rem rgba(0, 0, 0, 0.64);
+  --profile-muted-bg: rgba(255, 255, 255, 0.04);
+  --profile-muted-bg-strong: rgba(255, 255, 255, 0.08);
+  --profile-muted-border: rgba(255, 255, 255, 0.08);
+  --profile-muted-border-strong: rgba(255, 255, 255, 0.14);
+  --profile-action-bg: rgba(255, 255, 255, 0.03);
+  --profile-action-bg-hover: rgba(255, 255, 255, 0.06);
+  --profile-action-border: rgba(255, 255, 255, 0.08);
+  --profile-action-border-strong: rgba(255, 255, 255, 0.14);
+}
+
+[data-color-mode='dark'] .notifications-page .notifications-live-pill--degraded {
+  background: var(--profile-action-bg);
+}
+
+[data-color-mode='dark'] .notifications-page .notifications-feedback {
+  background: rgba(var(--color-warning-rgb, 245, 158, 11), 0.08);
+}
+
+/* --- src/views/ProfilePage.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme ===== */
+[data-color-mode='dark'] .profile-page .stat-item:hover {
+  background: rgba(var(--color-primary-rgb), 0.06);
+}
+
+[data-color-mode='dark'] .profile-page .profile-stats {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+/* ===== Blue Theme ===== */
+
+/* ===== Material + Dark ===== */
+
+/* --- src/views/ProfileSettingsPage.vue --- */
+/* ===== Material 3 Overrides ===== */
+
+/* ===== Dark Theme ===== */
+[data-color-mode='dark'] .settings-page .settings-section:hover {
+  border-inline-start-color: rgba(var(--color-primary-rgb), 0.3);
+}
+
+[data-color-mode='dark'] .settings-page .settings-section-head {
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-color-mode='dark'] .settings-page .form-actions {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-color-mode='dark'] .settings-page .avatar-preview {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-color-mode='dark'] .settings-page .input-readonly .input-with-icon {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* ===== Blue Theme ===== */
+
+/* ===== Material + Dark ===== */

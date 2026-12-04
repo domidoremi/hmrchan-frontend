@@ -21,7 +21,12 @@ function getTrackedCodeFiles() {
     encoding: 'utf8',
   })
     .split('\0')
-    .filter((file) => file && SUPPORTED_EXTENSIONS.has(extname(file).toLowerCase()))
+    .filter(
+      (file) =>
+        file &&
+        !file.startsWith('apps/next/') &&
+        SUPPORTED_EXTENSIONS.has(extname(file).toLowerCase())
+    )
 }
 
 const issues = []

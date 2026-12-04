@@ -1,0 +1,1339 @@
+<template>
+  <div class="auth-page auth-page--register">
+    <AuthEntryShell
+      :title="pageTitle"
+      :subtitle="pageSubtitle"
+      active-tab="register"
+      :redirect-to="redirectTo"
+      split
+      @back="handleBack"
+    >
+      <div v-if="showRegistrationProgress" class="step-indicator" role="presentation">
+        <div class="step" :class="{ active: true, done: step === 'register' }">
+          <span class="step-num">1</span>
+          <span class="step-label">{{ $t('auth.stepEmail') }}</span>
+        </div>
+        <div class="step-line" :class="{ active: step === 'register' }" />
+        <div class="step" :class="{ active: step === 'register' }">
+          <span class="step-num">2</span>
+          <span class="step-label">{{ $t('auth.stepRegister') }}</span>
+        </div>
+      </div>
+
+      <Transition name="step-fade" mode="out-in">
+        <form
+          v-if="step === 'email'"
+          key="step-email"
+          class="auth-form"
+          @submit.prevent="handleSendCode"
+        >
+          <div class="auth-card auth-card--stack">
+            <p class="auth-helper">{{ $t('auth.registerEmailHint') }}</p>
+
+            <div class="form-group">
+              <label for="reg-email">{{ $t('auth.email') }}</label>
+              <Input
+                id="reg-email"
+                v-model="email"
+                type="email"
+                :placeholder="$t('auth.emailPlaceholder')"
+                autocomplete="email"
+                :error="!!emailError"
+                required
+              />
+              <p v-if="emailError" class="field-error">{{ emailError }}</p>
+            </div>
+
+            <AuthTurnstileStatus
+              v-if="turnstileEnabled"
+              :status="sendCodeTurnstileStatus"
+              :show-widget-frame="
+                forceTurnstileForSend || sendCodeTurnstileStatus === 'interactive_required'
+              "
+            >
+              <TurnstileWidget
+                ref="turnstileRef"
+                :site-key="turnstileSiteKey"
+                action="register"
+                size="compact"
+                appearance="execute"
+                execution="execute"
+                auto-execute
+                @verify="handleTurnstileVerify"
+                @expire="handleTurnstileExpire"
+                @error="handleTurnstileError"
+                @status="sendCodeTurnstileStatus = $event"
+              />
+            </AuthTurnstileStatus>
+
+            <div class="action-group">
+              <Button
+                type="submit"
+                :loading="isSendingCode || sendCodeTurnstileStatus === 'executing'"
+                :disabled="!email || isSendCodeTurnstileBusy || isLoading"
+                full-width
+              >
+                {{ $t('auth.sendCodeButton') }}
+              </Button>
+            </div>
+          </div>
+        </form>
+
+        <form
+          v-else-if="step === 'register'"
+          key="step-register"
+          class="auth-form"
+          @submit.prevent="handleRegister"
+        >
+          <div class="auth-card auth-card--stack">
+            <div class="code-sent-banner">
+              <Mail :size="16" />
+              <span>{{ $t('auth.codeSentBanner', { email: maskedEmail }) }}</span>
+            </div>
+
+            <div class="form-group">
+              <label for="reg-username">{{ $t('auth.username') }}</label>
+              <Input
+                id="reg-username"
+                v-model="username"
+                type="text"
+                :placeholder="$t('auth.usernamePlaceholder')"
+                autocomplete="username"
+                required
+              />
+              <p class="field-hint">{{ $t('auth.usernameHint') }}</p>
+            </div>
+
+            <div class="form-group">
+              <label for="reg-password">{{ $t('auth.password') }}</label>
+              <div class="password-field">
+                <Input
+                  id="reg-password"
+                  v-model="password"
+                  :type="showPassword ? 'text' : 'password'"
+                  :placeholder="$t('auth.passwordPlaceholder')"
+                  class="password-input"
+                  autocomplete="new-password"
+                  required
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  :aria-label="showPassword ? $t('common.hide') : $t('common.show')"
+                  @click="showPassword = !showPassword"
+                >
+                  <EyeOff v-if="showPassword" :size="16" />
+                  <Eye v-else :size="16" />
+                </button>
+              </div>
+              <p class="field-hint">{{ $t('auth.passwordRequirement') }}</p>
+              <div v-if="password" class="password-strength">
+                <div class="strength-bar">
+                  <div
+                    class="strength-fill"
+                    :class="`strength-${passwordStrengthResult.level}`"
+                    :style="{ width: `${passwordStrengthResult.percentage}%` }"
+                  />
+                </div>
+                <span class="strength-text" :class="`strength-${passwordStrengthResult.level}`">
+                  {{ passwordStrengthText }}
+                </span>
+              </div>
+              <ul
+                v-if="password && passwordStrengthResult.suggestions.length > 0"
+                class="password-suggestions"
+              >
+                <li v-for="suggestion in passwordStrengthResult.suggestions" :key="suggestion">
+                  {{ suggestion }}
+                </li>
+              </ul>
+              <ul v-if="serverPasswordErrors.length > 0" class="server-password-errors">
+                <li v-for="error in serverPasswordErrors" :key="error">{{ error }}</li>
+              </ul>
+            </div>
+
+            <div class="form-group">
+              <label for="reg-confirm-password">{{ $t('auth.confirmPassword') }}</label>
+              <div class="password-field">
+                <Input
+                  id="reg-confirm-password"
+                  v-model="confirmPassword"
+                  :type="showConfirmPassword ? 'text' : 'password'"
+                  :placeholder="$t('auth.confirmPasswordPlaceholder')"
+                  class="password-input"
+                  autocomplete="new-password"
+                  :error="!!confirmPassword && password !== confirmPassword"
+                  required
+                />
+                <button
+                  type="button"
+                  class="password-toggle"
+                  :aria-label="showConfirmPassword ? $t('common.hide') : $t('common.show')"
+                  @click="showConfirmPassword = !showConfirmPassword"
+                >
+                  <EyeOff v-if="showConfirmPassword" :size="16" />
+                  <Eye v-else :size="16" />
+                </button>
+              </div>
+              <p v-if="confirmPassword && password !== confirmPassword" class="field-error">
+                {{ $t('auth.passwordMismatch') }}
+              </p>
+            </div>
+
+            <div class="form-group">
+              <label>{{ $t('auth.verificationCode') }}</label>
+              <EmailCodeInput
+                ref="codeInputRef"
+                :disabled="isLoading"
+                :error="codeError"
+                @complete="handleCodeComplete"
+              />
+              <div class="resend-row">
+                <button
+                  type="button"
+                  class="resend-btn"
+                  :disabled="resendCooldown > 0 || isLoading"
+                  @click="handleResendCodeClick"
+                >
+                  {{
+                    resendCooldown > 0
+                      ? $t('emailCode.resendCooldown', { seconds: resendCooldown })
+                      : $t('emailCode.resend')
+                  }}
+                </button>
+                <button type="button" class="change-email-btn" @click="handleChangeEmailClick">
+                  {{ $t('auth.changeEmail') }}
+                </button>
+              </div>
+            </div>
+
+            <AuthTurnstileStatus
+              v-if="showRegisterTurnstile"
+              :status="registerTurnstileStatus"
+              :show-widget-frame="registerTurnstileStatus === 'interactive_required'"
+            >
+              <TurnstileWidget
+                ref="turnstileRef"
+                :site-key="turnstileSiteKey"
+                action="register"
+                size="compact"
+                appearance="execute"
+                execution="execute"
+                auto-execute
+                @verify="handleTurnstileVerify"
+                @expire="handleTurnstileExpire"
+                @error="handleTurnstileError"
+                @status="registerTurnstileStatus = $event"
+              />
+            </AuthTurnstileStatus>
+
+            <div class="action-group">
+              <Button
+                type="submit"
+                :loading="isLoading || registerTurnstileStatus === 'executing'"
+                :disabled="
+                  verificationCode.length !== 6 ||
+                  isRegisterTurnstileBusy ||
+                  (!!confirmPassword && password !== confirmPassword) ||
+                  (showRegisterTurnstile && !isTurnstileTokenFresh())
+                "
+                full-width
+              >
+                {{ $t('auth.registerButton') }}
+              </Button>
+            </div>
+          </div>
+        </form>
+
+        <form
+          v-else-if="step === 'risk-verification'"
+          key="step-risk"
+          class="auth-form"
+          @submit.prevent="handleRiskVerificationSubmit"
+        >
+          <div class="auth-card auth-card--stack">
+            <p class="auth-helper">{{ $t('auth.riskVerificationHint') }}</p>
+            <p v-if="riskMessage" class="auth-helper auth-helper--emphasis">
+              {{ riskMessage }}
+            </p>
+            <p v-if="riskExpiresIn" class="auth-helper">
+              {{ $t('auth.riskVerificationExpiresIn', { seconds: riskExpiresIn }) }}
+            </p>
+
+            <div class="form-group">
+              <label for="register-risk-code">{{ $t('auth.riskVerificationCode') }}</label>
+              <Input
+                id="register-risk-code"
+                v-model="riskVerificationCode"
+                type="text"
+                inputmode="numeric"
+                maxlength="8"
+                :placeholder="$t('auth.riskVerificationCodePlaceholder')"
+                autocomplete="one-time-code"
+              />
+            </div>
+
+            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+
+            <AuthTurnstileStatus
+              v-if="turnstileEnabled"
+              :status="riskTurnstileStatus"
+              :show-widget-frame="riskTurnstileStatus === 'interactive_required'"
+            >
+              <TurnstileWidget
+                ref="riskTurnstileRef"
+                :site-key="turnstileSiteKey"
+                action="risk-login"
+                size="compact"
+                appearance="execute"
+                execution="execute"
+                auto-execute
+                @verify="handleRiskTurnstileVerify"
+                @expire="handleRiskTurnstileExpire"
+                @error="handleTurnstileError"
+                @status="riskTurnstileStatus = $event"
+              />
+            </AuthTurnstileStatus>
+
+            <div class="action-group">
+              <Button
+                type="submit"
+                full-width
+                :loading="isLoading || riskTurnstileStatus === 'executing'"
+                :disabled="isRiskTurnstileBusy"
+              >
+                {{ $t('auth.verifyButton') }}
+              </Button>
+              <Button type="button" variant="ghost" full-width @click="returnToPrimaryStep">
+                {{ $t('auth.stepRegister') }}
+              </Button>
+            </div>
+          </div>
+        </form>
+
+        <div v-else key="step-mfa" class="auth-form">
+          <AuthMfaStep
+            :pending-mfa-login-token="pendingMfaLoginToken"
+            :methods="mfaMethods"
+            :message="mfaMessage"
+            :error-message="mfaError"
+            @resolved="handleMfaResolved"
+          />
+
+          <button type="button" class="auth-link-button auth-2fa-back" @click="returnToPrimaryStep">
+            {{ $t('auth.stepRegister') }}
+          </button>
+        </div>
+      </Transition>
+
+      <template #footer>
+        <template v-if="showRegistrationProgress && googleAuthEnabled">
+          <AuthDivider :label="$t('auth.googleDivider')" />
+
+          <AuthProviderButton
+            action="google"
+            :label="$t('auth.googleRegisterButton')"
+            :loading="googleProviderBusy"
+            :icon="IconGoogle"
+            @click="handleGoogleContinue"
+          />
+
+          <div
+            v-if="googlePopupState === 'waiting' || googlePopupState === 'recovery'"
+            class="auth-inline-state"
+            :class="{ 'auth-inline-state--warning': googlePopupState === 'recovery' }"
+          >
+            <div class="auth-inline-state__icon" aria-hidden="true">
+              <LoaderCircle
+                v-if="googlePopupState === 'waiting'"
+                :size="16"
+                class="auth-inline-spin"
+              />
+              <CircleAlert v-else :size="16" />
+            </div>
+            <div class="auth-inline-state__content">
+              <p class="auth-restore__title">
+                {{
+                  googlePopupState === 'recovery'
+                    ? $t('auth.googlePopupFallbackTitle')
+                    : $t('auth.googlePopupWaitingTitle')
+                }}
+              </p>
+              <p class="auth-inline-state__copy">
+                {{
+                  googlePopupState === 'recovery'
+                    ? $t('auth.googlePopupRecoveryHint')
+                    : $t('auth.googlePopupWaitingHint')
+                }}
+              </p>
+              <div class="auth-inline-state__actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  full-width
+                  :loading="isLoading"
+                  @click="continueGoogleInCurrentPage()"
+                >
+                  {{ $t('auth.googlePopupFallbackAction') }}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-else-if="showGoogleClientChallenge"
+            class="auth-inline-state auth-inline-state--warning"
+          >
+            <div class="auth-inline-state__icon" aria-hidden="true">
+              <CircleAlert :size="16" />
+            </div>
+            <div class="auth-inline-state__content">
+              <p class="auth-restore__title">{{ $t('auth.verifyTitle') }}</p>
+
+              <AuthTurnstileStatus
+                v-if="resolvedGoogleClientChallengeSiteKey"
+                :status="googleClientChallengeStatus"
+                :error-message="googleClientChallengeError"
+                :detail="googleClientChallengeDetail"
+                :show-widget-frame="googleClientChallengeStatus === 'interactive_required'"
+              >
+                <TurnstileWidget
+                  ref="googleClientChallengeRef"
+                  :site-key="resolvedGoogleClientChallengeSiteKey"
+                  action="google-exchange"
+                  size="compact"
+                  appearance="execute"
+                  execution="execute"
+                  auto-execute
+                  @verify="handleGoogleClientChallengeVerify"
+                  @expire="handleGoogleClientChallengeExpire"
+                  @error="handleTurnstileError"
+                  @status="googleClientChallengeStatus = $event"
+                />
+              </AuthTurnstileStatus>
+
+              <p v-else class="auth-inline-state__copy">{{ $t('auth.clientChallengeLoading') }}</p>
+            </div>
+          </div>
+
+          <div
+            v-else-if="googlePopupState === 'blocked' || googlePopupState === 'error'"
+            class="auth-inline-state"
+            :class="
+              googlePopupState === 'blocked'
+                ? 'auth-inline-state--warning'
+                : 'auth-inline-state--error'
+            "
+          >
+            <div class="auth-inline-state__icon" aria-hidden="true">
+              <CircleAlert :size="16" />
+            </div>
+            <div class="auth-inline-state__content">
+              <p class="auth-restore__title">{{ $t('auth.googlePopupFallbackTitle') }}</p>
+              <p class="auth-inline-state__copy">{{ googlePopupErrorMessage }}</p>
+              <div v-if="googlePopupState === 'blocked'" class="auth-inline-state__actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  full-width
+                  :loading="isLoading"
+                  @click="continueGoogleInCurrentPage()"
+                >
+                  {{ $t('auth.googlePopupFallbackAction') }}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <p class="auth-footer">
+            {{ $t('auth.hasAccount') }}
+            <RouterLink to="/login">{{ $t('nav.login') }}</RouterLink>
+          </p>
+        </template>
+      </template>
+    </AuthEntryShell>
+  </div>
+</template>
+
+<script setup lang="ts">
+defineOptions({ name: 'RegisterPage' })
+
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import { CircleAlert, Eye, EyeOff, LoaderCircle, Mail } from '@lucide/vue'
+import { useAuthStore, useToastStore } from '@/stores'
+import { authService, ApiError } from '@/api'
+import { useI18n } from 'vue-i18n'
+import { checkPasswordStrength } from '@/utils/crypto'
+import {
+  mapGooglePopupError,
+  openGoogleAuthPopupFlow,
+  prefersGoogleAuthPopup,
+  prepareGoogleAuthHandoff,
+  resolveGoogleAuthSecurityError,
+  type GooglePopupMessage,
+} from '@/services/googleAuthService'
+import { resolveAuthRedirectTarget } from '@/utils/authRedirect'
+import Button from '@/components/ui/Button.vue'
+import Input from '@/components/ui/Input.vue'
+import TurnstileWidget from '@/components/ui/TurnstileWidget.vue'
+import EmailCodeInput from '@/components/ui/EmailCodeInput.vue'
+import { AuthDivider, AuthEntryShell, AuthProviderButton } from '@/components/auth/entry'
+import { AuthMfaStep, AuthTurnstileStatus } from '@/components/auth/security'
+import IconGoogle from '@/components/icons/IconGoogle.vue'
+import { useTurnstileConfig } from '@/composables/useTurnstileConfig'
+import { validateMainstreamEmailDomain } from '@/utils/emailDomainPolicy'
+import { getTurnstileErrorMessageKey, isTurnstileRequiredError } from '@/utils/turnstile'
+import { isTurnstileBusy, type TurnstileWidgetStatus } from '@/utils/turnstileWidgetStatus'
+import type { AuthFlowResult } from '@/stores/auth'
+import { clientSecurityService } from '@/api/clientSecurityService'
+import * as registerModel from './register/registerPageModel'
+import { useAuthEntryAttempt, isCancelledAuthResult } from '@/composables/useAuthEntryAttempt'
+import { useGooglePopupState } from '@/composables/useGooglePopupState'
+const GOOGLE_AUTH_ENABLED =
+  import.meta.env.MODE === 'test' || import.meta.env['VITEST'] === 'true'
+    ? true
+    : import.meta.env.VITE_GOOGLE_AUTH_ENABLED === 'true'
+
+const route = useRoute()
+const router = useRouter()
+const authStore = useAuthStore()
+const toastStore = useToastStore()
+const { t } = useI18n()
+
+const { isLoading: storeLoading, isAuthenticated } = storeToRefs(authStore)
+const formRequests = useAuthEntryAttempt()
+const codeRequests = useAuthEntryAttempt()
+const isSendingCode = codeRequests.busy
+const isLoading = computed(
+  () => storeLoading.value || formRequests.busy.value || isSendingCode.value || googleBusy.value
+)
+
+const step = ref<registerModel.RegisterStep>('email')
+const primaryStep = ref<registerModel.RegistrationStep>('email')
+const nextRedirectTarget = ref('/')
+
+const email = ref('')
+const username = ref('')
+const password = ref('')
+const confirmPassword = ref('')
+const showPassword = ref(false)
+const showConfirmPassword = ref(false)
+const verificationCode = ref('')
+const codeError = ref(false)
+const registerToken = ref<string | null>(null)
+const registerTokenExpiresAt = ref<number | null>(null)
+const forceTurnstileForSend = ref(false)
+const forceTurnstileForRegister = ref(false)
+
+const riskPendingToken = ref('')
+const riskVerificationCode = ref('')
+const riskMessage = ref('')
+const riskExpiresIn = ref<number | null>(null)
+const riskError = ref('')
+
+const pendingMfaLoginToken = ref('')
+const mfaMethods = ref<string[]>([])
+const mfaMessage = ref('')
+const mfaError = ref('')
+
+const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
+const emailError = ref('')
+const serverPasswordErrors = ref<string[]>([])
+type TurnstileWidgetHandle = {
+  reset: () => void
+  getResponse?: () => string | undefined
+  execute?: () => Promise<string>
+}
+
+const googleClientChallengeRef = useTemplateRef<TurnstileWidgetHandle>('googleClientChallengeRef')
+const {
+  googlePopupState,
+  googlePopupErrorKey,
+  pendingGoogleHandoffCode,
+  googleClientChallengeSiteKey,
+  googleClientChallengeError,
+  googleClientChallengeDetail,
+  googleClientChallengeStatus,
+  googleBusy,
+  resetGoogleClientChallengeState,
+  setGooglePopupStatus,
+  clearGooglePopupListener,
+  resetGooglePopupState,
+  currentGoogleAttempt,
+  beginGoogleChallenge,
+  finishGoogleChallenge,
+  listenForGooglePopup,
+} = useGooglePopupState(googleClientChallengeRef, () => route.query)
+const riskTurnstileRef = useTemplateRef<TurnstileWidgetHandle>('riskTurnstileRef')
+
+const passwordStrengthResult = computed(() => checkPasswordStrength(password.value))
+const passwordStrengthText = computed(() =>
+  t(registerModel.resolveRegisterPasswordStrengthTextKey(passwordStrengthResult.value.level))
+)
+
+const { turnstileSiteKey, turnstileEnabled } = useTurnstileConfig()
+const turnstileToken = ref<string | null>(null)
+const turnstileIssuedAt = ref<number | null>(null)
+const turnstileRef = useTemplateRef<TurnstileWidgetHandle>('turnstileRef')
+const sendCodeTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
+const registerTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
+const riskTurnstileToken = ref<string | null>(null)
+const riskTurnstileIssuedAt = ref<number | null>(null)
+const riskTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
+
+const resendCooldown = ref(0)
+let cooldownTimer: ReturnType<typeof setInterval> | null = null
+
+const redirectTo = computed(() => {
+  const redirect = typeof route.query['redirect'] === 'string' ? route.query['redirect'] : null
+  return resolveAuthRedirectTarget(redirect, '/')
+})
+
+const maskedEmail = computed(() => registerModel.maskRegistrationEmail(email.value))
+
+const showRegistrationProgress = computed(() =>
+  registerModel.shouldShowRegistrationProgress(step.value)
+)
+const googleProviderBusy = computed(() =>
+  registerModel.isRegisterGoogleProviderBusy({
+    popupState: googlePopupState.value,
+    isLoading: isLoading.value,
+  })
+)
+const googleAuthEnabled = computed(() => GOOGLE_AUTH_ENABLED)
+const showRegisterTurnstile = computed(
+  () => turnstileEnabled.value && (forceTurnstileForSend.value || forceTurnstileForRegister.value)
+)
+const isSendCodeTurnstileBusy = computed(() => isTurnstileBusy(sendCodeTurnstileStatus.value))
+const isRegisterTurnstileBusy = computed(() => isTurnstileBusy(registerTurnstileStatus.value))
+const isRiskTurnstileBusy = computed(() => isTurnstileBusy(riskTurnstileStatus.value))
+const googlePopupErrorMessage = computed(() =>
+  googlePopupErrorKey.value ? t(googlePopupErrorKey.value) : ''
+)
+const resolvedGoogleClientChallengeSiteKey = computed(
+  () => googleClientChallengeSiteKey.value || turnstileSiteKey.value
+)
+const showGoogleClientChallenge = computed(() =>
+  registerModel.shouldShowRegisterGoogleClientChallenge({
+    popupState: googlePopupState.value,
+    handoffCode: pendingGoogleHandoffCode.value,
+  })
+)
+const pageTitle = computed(() => t(registerModel.resolveRegisterPageTitleKey(step.value)))
+const pageSubtitle = computed(() => t(registerModel.resolveRegisterPageSubtitleKey(step.value)))
+
+watch(
+  email,
+  () => {
+    cancelRegistrationRequests()
+    setRegisterToken()
+    emailError.value = ''
+  },
+  { flush: 'sync' }
+)
+
+watch(password, () => {
+  serverPasswordErrors.value = []
+})
+
+if (isAuthenticated.value) {
+  void router.replace(redirectTo.value)
+}
+
+function clearInlineErrors() {
+  emailError.value = ''
+  riskError.value = ''
+  mfaError.value = ''
+}
+
+function rememberPrimaryStep() {
+  if (step.value === 'email' || step.value === 'register') {
+    primaryStep.value = step.value
+  }
+}
+
+function returnToPrimaryStep() {
+  step.value = primaryStep.value
+  riskPendingToken.value = ''
+  riskVerificationCode.value = ''
+  riskMessage.value = ''
+  riskExpiresIn.value = null
+  riskError.value = ''
+  pendingMfaLoginToken.value = ''
+  mfaMethods.value = []
+  mfaMessage.value = ''
+  mfaError.value = ''
+  resetRiskTurnstile()
+  resetGooglePopupState()
+}
+
+function handleBack() {
+  cancelRegistrationRequests()
+  resetGooglePopupState()
+  if (step.value === 'register') {
+    goBackToEmail()
+    return
+  }
+
+  switch (
+    registerModel.resolveRegisterBackNavigationIntent({
+      step: step.value,
+      historyLength: window.history.length,
+    })
+  ) {
+    case 'return-to-primary':
+      returnToPrimaryStep()
+      return
+    case 'history-back':
+      router.back()
+      return
+    case 'home-replace':
+      void router.replace('/')
+  }
+}
+
+function startCooldown() {
+  resendCooldown.value = 60
+  if (cooldownTimer) clearInterval(cooldownTimer)
+  cooldownTimer = setInterval(() => {
+    resendCooldown.value -= 1
+    if (resendCooldown.value <= 0 && cooldownTimer) {
+      clearInterval(cooldownTimer)
+      cooldownTimer = null
+    }
+  }, 1000)
+}
+
+function cancelRegistrationRequests() {
+  codeRequests.cancel()
+  formRequests.cancel()
+}
+
+function setRegisterToken(token?: string, expiresIn?: number) {
+  forceTurnstileForRegister.value = false
+  if (!token) {
+    registerToken.value = null
+    registerTokenExpiresAt.value = null
+    return
+  }
+  registerToken.value = token
+  registerTokenExpiresAt.value = Date.now() + (expiresIn ?? 600) * 1000
+}
+
+function hasValidRegisterToken() {
+  if (!registerToken.value || !registerTokenExpiresAt.value) return false
+  return Date.now() < registerTokenExpiresAt.value
+}
+
+function isTurnstileTokenFresh() {
+  return registerModel.isTurnstileTokenFresh({
+    token: turnstileToken.value,
+    issuedAt: turnstileIssuedAt.value,
+    enabled: turnstileEnabled.value,
+  })
+}
+
+function isRiskTurnstileTokenFresh() {
+  if (!turnstileEnabled.value) return true
+  if (!riskTurnstileToken.value || !riskTurnstileIssuedAt.value) return false
+  return Date.now() - riskTurnstileIssuedAt.value < 4 * 60 * 1000
+}
+
+async function executeTurnstileChallenge(
+  widget: TurnstileWidgetHandle | null | undefined,
+  onToken?: (token: string) => void
+): Promise<string | null> {
+  const token = await widget?.execute?.()
+  if (token) {
+    onToken?.(token)
+    return token
+  }
+  return null
+}
+
+async function ensureRegistrationTurnstileToken(
+  attempt: NonNullable<ReturnType<typeof codeRequests.begin>>
+): Promise<string | null> {
+  if (!turnstileEnabled.value) return null
+
+  if (isTurnstileTokenFresh() && turnstileToken.value) {
+    return turnstileToken.value
+  }
+
+  if (step.value === 'register') {
+    forceTurnstileForSend.value = true
+    await nextTick()
+    if (!attempt.isCurrent()) return null
+  }
+  const token = await executeTurnstileChallenge(turnstileRef.value)
+  if (!attempt.isCurrent()) return null
+
+  if (!token) {
+    forceTurnstileForSend.value = true
+    toastStore.warning(t('auth.error.turnstileRequired'))
+    return null
+  }
+  turnstileToken.value = token
+  turnstileIssuedAt.value = Date.now()
+  forceTurnstileForSend.value = false
+  return token
+}
+
+function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
+  const { showToast = false } = options
+  const validation = validateMainstreamEmailDomain(email.value)
+
+  if (!validation.valid) {
+    const message =
+      validation.reason === 'domain'
+        ? t('auth.error.mainstreamEmailOnly')
+        : t('auth.error.invalidEmail')
+
+    emailError.value = message
+    if (showToast) {
+      toastStore.warning(message)
+    }
+
+    return {
+      valid: false,
+      normalizedEmail: validation.normalizedEmail,
+    }
+  }
+
+  emailError.value = ''
+  return {
+    valid: true,
+    normalizedEmail: validation.normalizedEmail,
+  }
+}
+
+function handleTurnstileVerify(token: string) {
+  turnstileToken.value = token
+  turnstileIssuedAt.value = Date.now()
+}
+
+function handleTurnstileExpire() {
+  turnstileToken.value = null
+  turnstileIssuedAt.value = null
+  if (step.value === 'email') {
+    sendCodeTurnstileStatus.value = 'expired'
+  } else {
+    registerTurnstileStatus.value = 'expired'
+  }
+}
+
+function handleRiskTurnstileVerify(token: string) {
+  riskTurnstileToken.value = token
+  riskTurnstileIssuedAt.value = Date.now()
+}
+
+function handleRiskTurnstileExpire() {
+  riskTurnstileToken.value = null
+  riskTurnstileIssuedAt.value = null
+  riskTurnstileStatus.value = 'expired'
+}
+
+function resetRiskTurnstile() {
+  riskTurnstileToken.value = null
+  riskTurnstileIssuedAt.value = null
+  riskTurnstileStatus.value = 'idle'
+  riskTurnstileRef.value?.reset()
+}
+
+function handleTurnstileError(error?: Error) {
+  turnstileToken.value = null
+  turnstileIssuedAt.value = null
+  toastStore.error(t(getTurnstileErrorMessageKey(error)))
+}
+
+async function finalizeSuccessfulGoogleAuth(
+  result: Extract<AuthFlowResult, { status: 'success' }>
+) {
+  resetGooglePopupState()
+  toastStore.success(t('auth.registerSuccess'))
+  await router.replace(resolveAuthRedirectTarget(result.redirectTo, nextRedirectTarget.value))
+}
+
+async function applyAuthFlowResult(result: AuthFlowResult) {
+  if (result.status !== 'error') {
+    nextRedirectTarget.value = resolveAuthRedirectTarget(
+      result.redirectTo,
+      nextRedirectTarget.value
+    )
+  }
+  switch (result.status) {
+    case 'success':
+      await finalizeSuccessfulGoogleAuth(result)
+      return
+    case 'risk-verification':
+      rememberPrimaryStep()
+      resetGooglePopupState()
+      step.value = 'risk-verification'
+      riskPendingToken.value = result.pendingToken
+      riskVerificationCode.value = ''
+      riskMessage.value = result.message || ''
+      riskExpiresIn.value = result.expiresIn ?? null
+      riskError.value = ''
+      resetRiskTurnstile()
+      return
+    case 'mfa':
+      rememberPrimaryStep()
+      resetGooglePopupState()
+      step.value = 'mfa'
+      pendingMfaLoginToken.value = result.pendingMfaLoginToken
+      mfaMethods.value = result.methods
+      mfaMessage.value = result.message || ''
+      mfaError.value = ''
+      return
+    case 'error':
+      if (step.value === 'risk-verification') {
+        riskError.value = t(result.error)
+      } else if (step.value === 'mfa') {
+        mfaError.value = t(result.error)
+      } else {
+        toastStore.error(t(result.error))
+      }
+      return
+    default:
+      return
+  }
+}
+
+async function handleGooglePopupResult(message: GooglePopupMessage) {
+  const attempt = currentGoogleAttempt()
+  if (!attempt) return
+  if (message.status === 'success' && message.handoffCode) {
+    nextRedirectTarget.value = resolveAuthRedirectTarget(message.redirectTo, redirectTo.value)
+    pendingGoogleHandoffCode.value = message.handoffCode
+    googleClientChallengeError.value = ''
+    googleClientChallengeDetail.value = ''
+
+    const handoffPreparation = await prepareGoogleAuthHandoff(
+      message.handoffCode,
+      turnstileSiteKey.value.trim(),
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent()) return
+
+    if (handoffPreparation.status === 'challenge-required') {
+      googleClientChallengeSiteKey.value = handoffPreparation.siteKey
+      setGooglePopupStatus('handling')
+      return
+    }
+
+    if (handoffPreparation.status === 'error') {
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', handoffPreparation.messageKey)
+      toastStore.error(t(handoffPreparation.messageKey))
+      return
+    }
+
+    attempt.handoffToStore()
+    const result = await authStore.completeGoogleAuth(handoffPreparation.handoffCode, {
+      signal: attempt.signal,
+    })
+    if (!attempt.isCurrent()) return
+    if (isCancelledAuthResult(result)) {
+      resetGooglePopupState()
+      return
+    }
+    if (result.status === 'error') attempt.observeSession()
+    await applyAuthFlowResult(result)
+    return
+  }
+
+  resetGoogleClientChallengeState()
+  const errorKey = mapGooglePopupError(message.error)
+  setGooglePopupStatus(
+    message.error === 'popup_blocked' || message.error === 'popup_closed' ? 'blocked' : 'error',
+    errorKey
+  )
+}
+
+function handleGoogleClientChallengeExpire() {
+  googleClientChallengeError.value = t('auth.error.turnstileRequired')
+  googleClientChallengeDetail.value = ''
+}
+
+async function handleGoogleClientChallengeVerify(token: string) {
+  if (isLoading.value) return
+  const attempt = beginGoogleChallenge()
+  if (!attempt) return
+  const handoff = pendingGoogleHandoffCode.value.trim()
+
+  try {
+    await clientSecurityService.verify(token, {
+      diagnosticsContext: 'google-auth',
+      signal: attempt.signal,
+    })
+    if (!attempt.isCurrent()) return
+
+    if (!handoff) {
+      setGooglePopupStatus('error', 'auth.error.callbackMissingHandoffCode')
+      toastStore.error(t('auth.error.callbackMissingHandoffCode'))
+      return
+    }
+
+    attempt.handoffToStore()
+    const result = await authStore.completeGoogleAuth(handoff, { signal: attempt.signal })
+    if (!attempt.isCurrent()) return
+    if (isCancelledAuthResult(result)) {
+      resetGooglePopupState()
+      return
+    }
+    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      if (registerModel.isExpiredGoogleHandoffResult(result)) {
+        resetGoogleClientChallengeState()
+        setGooglePopupStatus('error', 'auth.error.googleLoginExpired')
+        return
+      }
+      googleClientChallengeError.value = t(result.error)
+      googleClientChallengeDetail.value = result.detail || ''
+      return
+    }
+    await applyAuthFlowResult(result)
+  } catch (error) {
+    if (!attempt.isCurrent()) return
+    const resolvedError = resolveGoogleAuthSecurityError(error)
+    googleClientChallengeError.value = t(resolvedError.messageKey)
+    googleClientChallengeDetail.value = resolvedError.detail
+    googleClientChallengeRef.value?.reset?.()
+  } finally {
+    finishGoogleChallenge(attempt)
+  }
+}
+
+async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {}) {
+  formRequests.cancel()
+  if (!GOOGLE_AUTH_ENABLED) {
+    emailError.value = t('auth.error.googleLoginFailed')
+    return
+  }
+
+  clearGooglePopupListener({
+    closePopup: options.closePopup ?? false,
+  })
+  resetGoogleClientChallengeState()
+  setGooglePopupStatus('handling')
+  const result = await authStore.startGoogleAuth('register', redirectTo.value)
+
+  if (result.status === 'error') {
+    setGooglePopupStatus('error', result.error)
+    toastStore.error(t(result.error))
+  }
+}
+
+async function handleGoogleContinue() {
+  if (googleProviderBusy.value) return
+
+  clearInlineErrors()
+  resetGoogleClientChallengeState()
+
+  if (!prefersGoogleAuthPopup()) {
+    await continueGoogleInCurrentPage()
+    return
+  }
+
+  clearGooglePopupListener({ closePopup: true })
+  setGooglePopupStatus('opening')
+  const popupResult = openGoogleAuthPopupFlow('register', redirectTo.value, {
+    timeoutMs: 4 * 60 * 1000,
+  })
+
+  if (popupResult.status === 'blocked') {
+    setGooglePopupStatus('blocked', 'auth.error.googlePopupBlocked')
+    return
+  }
+
+  listenForGooglePopup(popupResult, handleGooglePopupResult)
+}
+
+async function handleSendCode() {
+  await requestRegistrationCode(false)
+}
+
+async function requestRegistrationCode(resend: boolean) {
+  if (isLoading.value || (resend && resendCooldown.value > 0)) return
+  clearInlineErrors()
+  if (!email.value.trim()) {
+    if (resend) toastStore.warning(t('auth.emailRequired'))
+    else emailError.value = t('auth.emailRequired')
+    return
+  }
+  const validation = validateRegistrationEmail({ showToast: resend })
+  if (!validation.valid) return
+  const normalizedEmail = validation.normalizedEmail
+  email.value = normalizedEmail
+  resetGooglePopupState()
+  const attempt = codeRequests.begin()
+  if (!attempt) return
+  try {
+    const token = await ensureRegistrationTurnstileToken(attempt)
+    if (!attempt.isCurrent() || (turnstileEnabled.value && !token)) return
+    if (token) await clientSecurityService.verify(token, { signal: attempt.signal })
+    if (!attempt.isCurrent()) return
+    const response = await authService.sendRegistrationCode(
+      { email: normalizedEmail, ...(token ? { turnstile_token: token } : {}) },
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent()) return
+    setRegisterToken(response.register_token, response.expires_in)
+    if (!resend) {
+      step.value = 'register'
+      primaryStep.value = 'register'
+    } else {
+      verificationCode.value = ''
+      codeError.value = false
+      codeInputRef.value?.reset()
+    }
+    forceTurnstileForSend.value = false
+    toastStore.success(t('emailCode.codeSent'))
+    startCooldown()
+    resetRegistrationTurnstile()
+  } catch (error) {
+    if (!attempt.isCurrent()) return
+    resetRegistrationTurnstile()
+    if (error instanceof ApiError) {
+      if (isTurnstileRequiredError(error)) {
+        forceTurnstileForSend.value = true
+        toastStore.warning(t('auth.error.turnstileRequired'))
+      } else if (error.status === 429) {
+        toastStore.error(t('emailCode.tooManyRequests'))
+      } else if (!resend && (error.code === 'EMAIL_EXISTS' || error.status === 409)) {
+        emailError.value = t('auth.error.emailExists')
+      } else if (!resend && error.status === 400) {
+        emailError.value = error.message || t('error.badRequest')
+      } else {
+        toastStore.error(error.message)
+      }
+    } else {
+      toastStore.error(t('emailCode.sendFailed'))
+    }
+  } finally {
+    attempt.dispose()
+  }
+}
+
+function resetRegistrationTurnstile() {
+  turnstileToken.value = null
+  turnstileIssuedAt.value = null
+  turnstileRef.value?.reset()
+}
+
+function handleResendCodeClick() {
+  void requestRegistrationCode(true)
+}
+
+function handleChangeEmailClick() {
+  goBackToEmail()
+}
+
+function handleCodeComplete(code: string) {
+  verificationCode.value = code
+}
+
+function goBackToEmail() {
+  cancelRegistrationRequests()
+  step.value = 'email'
+  primaryStep.value = 'email'
+  verificationCode.value = ''
+  codeError.value = false
+  serverPasswordErrors.value = []
+  setRegisterToken()
+  resetGooglePopupState()
+
+  if (turnstileEnabled.value) {
+    turnstileToken.value = null
+    turnstileIssuedAt.value = null
+    turnstileRef.value?.reset()
+  }
+
+  forceTurnstileForSend.value = false
+  forceTurnstileForRegister.value = false
+}
+
+async function handleRegister() {
+  if (isLoading.value) return
+  const emailValidation = validateRegistrationEmail({ showToast: true })
+  const normalizedEmail = emailValidation.normalizedEmail
+  const formValidation = registerModel.validateRegisterForm({
+    username: username.value,
+    emailValid: emailValidation.valid,
+    password: password.value,
+    confirmPassword: confirmPassword.value,
+    verificationCode: verificationCode.value,
+    passwordStrengthLevel: passwordStrengthResult.value.level,
+  })
+
+  if (!formValidation.valid) {
+    if (formValidation.messageKey) {
+      toastStore.warning(t(formValidation.messageKey))
+    }
+    return
+  }
+
+  email.value = normalizedEmail
+  resetGooglePopupState()
+  const attempt = formRequests.begin()
+  if (!attempt) return
+  const submittedPassword = password.value
+  const submittedCode = verificationCode.value
+  const submittedToken = hasValidRegisterToken() ? registerToken.value || undefined : undefined
+  const loginTarget = registerModel.resolveRegisterLoginTarget(redirectTo.value)
+  try {
+    if (turnstileEnabled.value && !submittedToken && !isTurnstileTokenFresh()) {
+      forceTurnstileForRegister.value = true
+      await nextTick()
+      if (!attempt.isCurrent()) return
+      const token = await executeTurnstileChallenge(turnstileRef.value)
+      if (!attempt.isCurrent()) return
+      if (!token) {
+        toastStore.warning(t('auth.error.turnstileRequired'))
+        return
+      }
+      turnstileToken.value = token
+      turnstileIssuedAt.value = Date.now()
+    }
+    serverPasswordErrors.value = []
+    attempt.handoffToStore()
+    const result = await authStore.register(
+      formValidation.trimmedUsername,
+      normalizedEmail,
+      submittedPassword,
+      submittedCode,
+      undefined,
+      submittedToken ? undefined : turnstileToken.value || undefined,
+      submittedToken,
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent() || (!result.success && result.code === 'auth_flow_cancelled')) return
+    await applyRegistrationResult(result, loginTarget)
+  } catch (error) {
+    if (attempt.isCurrent()) toastStore.error(t(getTurnstileErrorMessageKey(error)))
+  } finally {
+    attempt.dispose()
+  }
+}
+
+async function applyRegistrationResult(
+  result: Awaited<ReturnType<typeof authStore.register>>,
+  loginTarget: string
+) {
+  if (result.success) {
+    forceTurnstileForRegister.value = false
+    toastStore.success(t('auth.registerSuccess'))
+    await router.replace(loginTarget)
+    return
+  }
+
+  codeError.value = true
+  verificationCode.value = ''
+  codeInputRef.value?.reset()
+
+  if (result.passwordErrors && result.passwordErrors.length > 0) {
+    serverPasswordErrors.value = result.passwordErrors
+  }
+
+  if (
+    result.error === 'auth.error.turnstileRequired' ||
+    result.error === 'auth.error.turnstileFailed'
+  ) {
+    setRegisterToken()
+    forceTurnstileForRegister.value = true
+    turnstileToken.value = null
+    turnstileIssuedAt.value = null
+    turnstileRef.value?.reset()
+  }
+
+  if (result.error) {
+    const message =
+      result.error.startsWith('auth.') || result.error.startsWith('error.')
+        ? t(result.error)
+        : result.error
+    toastStore.error(message)
+  } else {
+    toastStore.error(t('auth.error.registerFailed'))
+  }
+}
+
+async function handleRiskVerificationSubmit() {
+  if (isLoading.value) return
+  clearInlineErrors()
+  const code = riskVerificationCode.value.trim()
+  if (!code) {
+    riskError.value = t('auth.error.codeRequired')
+    return
+  }
+  const attempt = formRequests.begin()
+  if (!attempt) return
+  const pendingToken = riskPendingToken.value
+  try {
+    if (turnstileEnabled.value && !isRiskTurnstileTokenFresh()) {
+      const token = await executeTurnstileChallenge(riskTurnstileRef.value)
+      if (!attempt.isCurrent()) return
+      if (!token) {
+        riskError.value = t('auth.error.turnstileRequired')
+        return
+      }
+      riskTurnstileToken.value = token
+      riskTurnstileIssuedAt.value = Date.now()
+    }
+    attempt.handoffToStore()
+    const result = await authStore.verifyRiskLogin(
+      pendingToken,
+      code,
+      riskTurnstileToken.value || undefined,
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent() || isCancelledAuthResult(result)) return
+    if (turnstileEnabled.value) resetRiskTurnstile()
+    await applyAuthFlowResult(result)
+  } catch (error) {
+    if (attempt.isCurrent()) riskError.value = t(getTurnstileErrorMessageKey(error))
+  } finally {
+    attempt.dispose()
+  }
+}
+
+watch([step, riskPendingToken], formRequests.cancel, { flush: 'sync' })
+watch(() => route.query, cancelRegistrationRequests, { deep: true, flush: 'sync' })
+
+async function handleMfaResolved(result: AuthFlowResult) {
+  await applyAuthFlowResult(result)
+}
+
+onMounted(() => {
+  void import('@/views/LoginPage.vue').catch(() => {})
+})
+
+onUnmounted(() => {
+  if (cooldownTimer) {
+    clearInterval(cooldownTimer)
+    cooldownTimer = null
+  }
+})
+</script>
+
+<style scoped>
+.auth-inline-spin {
+  animation: auth-inline-spin 0.9s linear infinite;
+}
+
+.turnstile-block--silent {
+  position: relative;
+  inline-size: 0;
+  block-size: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+@keyframes auth-inline-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

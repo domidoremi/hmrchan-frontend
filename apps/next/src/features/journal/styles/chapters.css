@@ -1,0 +1,234 @@
+@property --chapter-enter {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+@property --chapter-leave {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --chapter-flow {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --chapter-shift {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --slot {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --depth {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+/* Native content flows continuously; only media sequences reserve scroll travel. */
+.site-body .journal-shell .immersive-home section.immersive-chapter {
+  --chapter-height: calc(100svh - 4.5rem);
+  position: relative;
+  margin: 0;
+  scroll-margin-block-start: var(--chapter-top, 4.5rem);
+  isolation: isolate;
+}
+.site-body .journal-shell .chapter-stage {
+  position: relative;
+  min-inline-size: 0;
+}
+.site-body .journal-shell .chapter-surface {
+  position: relative;
+  min-block-size: var(--chapter-height);
+  background: transparent;
+  isolation: isolate;
+}
+.site-body .journal-shell .chapter-content {
+  position: relative;
+  min-block-size: var(--chapter-height);
+  padding: clamp(1rem, 3svh, 2.5rem) var(--chapter-inset);
+  display: flow-root;
+}
+.site-body .journal-shell .immersive-chapter[data-scene-pinned='true'] {
+  block-size: calc(var(--chapter-height) + var(--chapter-run, 0rem));
+}
+.site-body .journal-shell [data-scene-pinned='true'] > .chapter-stage {
+  position: sticky;
+  inset-block-start: var(--chapter-top);
+  block-size: var(--chapter-height);
+  overflow: visible;
+  perspective: 100rem;
+}
+.site-body .journal-shell [data-scene-pinned='true'] .chapter-surface {
+  block-size: 100%;
+  overflow: clip;
+}
+.site-body .journal-shell [data-scene-pinned='true'] .chapter-content {
+  transform: translateY(var(--chapter-shift));
+}
+.site-body
+  .journal-shell
+  [data-scene-enhanced='true']
+  :is(.section-heading, .conversation-heading, .panel-heading) {
+  translate: 0 calc((1 - var(--chapter-enter)) * 2rem - var(--chapter-leave) * 1rem);
+}
+.site-body .journal-shell [data-scene-enhanced='true'] .month-poster {
+  translate: calc((var(--chapter-enter) - 1) * 3rem) 0;
+  rotate: calc((1 - var(--chapter-enter) + var(--chapter-leave)) * -3deg);
+}
+.site-body .journal-shell .immersive-home .editorial-contents {
+  margin-block: 0;
+}
+.site-body .journal-shell .immersive-home .journal-masthead {
+  padding-block-start: 0;
+}
+.site-body .journal-shell .immersive-home .journal-masthead > strong {
+  font-size: clamp(3rem, min(9vw, 13svh), 8rem);
+}
+.site-body .journal-shell .immersive-home .spatial-cover {
+  min-block-size: 0;
+  padding-block: 1rem;
+}
+.site-body .journal-shell .immersive-home .cover-scene {
+  min-block-size: clamp(20rem, calc(var(--chapter-height) - 13rem), 36rem);
+}
+.site-body .journal-shell .immersive-home .cover-kicker {
+  margin-block-end: 0.75rem;
+}
+.site-body .journal-shell .immersive-home .cover-copy {
+  display: grid;
+  grid-template-rows: auto minmax(calc(15rem * var(--journal-reading-scale)), 1fr) auto;
+}
+.site-body .journal-shell .immersive-home .cover-story {
+  grid-row: 2;
+  grid-template-rows:
+    auto minmax(4.5rem, auto) minmax(calc(3.8 * var(--cover-summary-size) + 1.7rem), 1fr)
+    auto;
+}
+.site-body .journal-shell .immersive-home .cover-controls {
+  grid-row: 3;
+  margin-block-start: 0.75rem;
+}
+.site-body .journal-shell .immersive-home .editorial-reading-layout {
+  margin: 0;
+}
+.site-body .journal-shell .immersive-chapter[data-chapter='film'] .chapter-content {
+  padding: 0;
+}
+.site-body .journal-shell .immersive-chapter .editorial-film {
+  margin: 0;
+  block-size: var(--chapter-height);
+  min-block-size: 24rem;
+  padding-inline: var(--chapter-inset);
+}
+.site-body .journal-shell [data-scene-enhanced='true'] .film-track {
+  scroll-snap-type: none;
+  scroll-behavior: auto;
+  overflow-x: hidden;
+  touch-action: pan-y pinch-zoom;
+}
+.site-body .journal-shell .immersive-chapter .editorial-calendar {
+  padding-block: 0;
+}
+.site-body .journal-shell .immersive-chapter .editorial-calendar-body {
+  min-block-size: calc(var(--chapter-height) - 9rem);
+  align-items: stretch;
+}
+.site-body .journal-shell .immersive-chapter .month-poster {
+  min-block-size: 18rem;
+}
+.site-body .journal-shell .immersive-chapter .editorial-calendar-body > div {
+  display: grid;
+  align-content: center;
+}
+.site-body .journal-shell .immersive-chapter .editorial-conversation {
+  min-block-size: calc(var(--chapter-height) - 4rem);
+  padding-block: 1rem;
+  align-items: center;
+}
+.site-body .journal-shell .immersive-chapter .conversation-heading {
+  position: relative;
+  top: auto;
+}
+.site-body .journal-shell .immersive-chapter .conversation-heading > span {
+  color: var(--accent);
+  font-size: clamp(3rem, 8vw, 8rem);
+  font-family: var(--theme-title-font);
+  line-height: 1;
+}
+/* Next keeps its floating workspace, with a wider spatial stage between collections. */
+.site-body .journal-shell .immersive-chapter .archive-panel {
+  padding: clamp(1.25rem, 4vw, 4rem);
+  min-block-size: calc(var(--chapter-height) - 4rem);
+  display: grid;
+  align-content: center;
+}
+.site-body .journal-shell .immersive-chapter .archive-panel .panel-heading h2 {
+  font-size: clamp(1.6rem, 3.5vw, 3.5rem);
+  letter-spacing: 0;
+}
+.site-body .journal-shell .immersive-chapter .archive-agenda article,
+.site-body .journal-shell .immersive-chapter .archive-discussion-row {
+  padding-block: clamp(1rem, 3svh, 2rem);
+}
+.site-body .journal-shell .immersive-chapter .archive-agenda b,
+.site-body .journal-shell .immersive-chapter .archive-discussion-row button {
+  font-size: calc(clamp(1rem, 1.5vw, 1.4rem) * var(--journal-reading-scale));
+}
+.site-body .journal-shell [data-scene-pinned='true'] .chapter-stage > .archive-selection-dock {
+  position: absolute;
+  inset-block-end: 1rem;
+}
+@media (max-width: 800px) {
+  .site-body .journal-shell .immersive-home {
+    --chapter-inset: 1rem;
+  }
+}
+@media (max-width: 560px) {
+  .site-body .journal-shell .immersive-chapter .chapter-content {
+    padding-block: 1rem;
+  }
+  .site-body .journal-shell .immersive-chapter[data-chapter='film'] .chapter-content {
+    padding: 0;
+  }
+  .site-body .journal-shell .immersive-home .journal-masthead > strong {
+    font-size: clamp(2.8rem, 12vw, 4rem);
+  }
+  .site-body .journal-shell .immersive-home .cover-scene {
+    min-block-size: clamp(12rem, 30svh, 18rem);
+  }
+  .site-body .journal-shell .immersive-home .cover-deck {
+    inset: 0.5rem 22% 0.75rem;
+  }
+  .site-body .journal-shell .immersive-home .spatial-cover {
+    gap: 0.5rem;
+    padding-block: 0.75rem 0;
+  }
+  .site-body .journal-shell .immersive-chapter .archive-panel {
+    padding: 1rem;
+  }
+}
+@media (max-width: 560px) and (max-height: 700px) {
+  .site-body .journal-shell .immersive-home .cover-scene {
+    min-block-size: clamp(6rem, calc(var(--chapter-height) - 26rem), 9rem);
+  }
+  .site-body .journal-shell .immersive-home .cover-story {
+    --cover-title-size: calc(1.45rem * var(--journal-reading-scale));
+    grid-template-rows:
+      auto minmax(3.25rem, auto) minmax(calc(3.8 * var(--cover-summary-size) + 0.6rem), 1fr)
+      auto;
+  }
+  .site-body .journal-shell .immersive-home .cover-copy {
+    grid-template-rows: auto minmax(calc(12.5rem * var(--journal-reading-scale)), 1fr) auto;
+  }
+  .site-body .journal-shell .immersive-home .cover-story p {
+    margin-block: 0.3rem;
+  }
+  .site-body .journal-shell .immersive-home .cover-source {
+    margin-block-end: 0.25rem;
+  }
+}

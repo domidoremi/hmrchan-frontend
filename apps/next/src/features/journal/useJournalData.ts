@@ -1,0 +1,309 @@
+import { ref, computed, watch, onScopeDispose, type Ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { postService } from '@/api/postService'
+import { searchService } from '@/api/searchService'
+import { discussionService } from '@/api/discussionService'
+import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
+import { useAuthStore, useFavoritesStore } from '@/stores'
+import { useJournalFavoritePosts } from './useJournalFavoritePosts'
+import type { JournalResource, JournalResourceStates } from './resourceState'
+import {
+  postModel,
+  discussionModel,
+  eventModel,
+  type JournalPost,
+  type JournalEvent,
+  type JournalDiscussion,
+} from './models'
+
+function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
+  if (
+    !page ||
+    !Array.isArray(page.items) ||
+    page.items.some((item) => !item || typeof item !== 'object' || Array.isArray(item)) ||
+    typeof page.has_more !== 'boolean'
+  ) {
+    throw new Error('Invalid schedule page')
+  }
+  const next = page.next_cursor
+  if (!page.has_more) {
+    if (next != null && next !== '') throw new Error('Unexpected schedule cursor')
+    return null
+  }
+  if (typeof next !== 'string' || !next.trim() || !page.items.length || cursors.has(next)) {
+    throw new Error('Invalid schedule cursor')
+  }
+  cursors.add(next)
+  return next
+}
+
+function readFeedCursor(
+  page: { has_more: boolean; next_cursor?: string | null },
+  seen: ReadonlySet<string>
+) {
+  if (!page.has_more) return null
+  const next = page.next_cursor
+  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
+    throw new Error('Invalid Journal feed cursor')
+  }
+  return next
+}
+
+function mergeById<T extends { id: string }>(existing: T[], incoming: T[]) {
+  const seen = new Set(existing.map(({ id }) => id))
+  const newItems: T[] = []
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    newItems.push(item)
+  }
+  return newItems.length ? [...existing, ...newItems] : existing
+}
+
+export function useJournalData(page: Ref<string>) {
+  const route = useRoute(),
+    auth = useAuthStore(),
+    favorites = useFavoritesStore()
+  const posts = ref<JournalPost[]>([]),
+    events = ref<JournalEvent[]>([]),
+    discussions = ref<JournalDiscussion[]>([])
+  const resourceStates = ref<JournalResourceStates>({
+    posts: 'idle',
+    events: 'idle',
+    discussions: 'idle',
+  })
+  const loading = ref(false),
+    error = ref(''),
+    hasMore = ref(false)
+  let cursor: string | null = null,
+    controller: AbortController | null = null,
+    generation = 0
+  const feedCursors = new Set<string>()
+  const fixture = computed(
+    () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
+  )
+  const favoritePosts = useJournalFavoritePosts(
+    computed(() => page.value === 'favorites' && !fixture.value)
+  )
+  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const month = computed(() => {
+    const value = route.query['month']
+    if (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return value
+    return fixture.value
+      ? '2026-11'
+      : new Intl.DateTimeFormat('sv-SE', {
+          timeZone: 'Asia/Taipei',
+          year: 'numeric',
+          month: '2-digit',
+        }).format(new Date())
+  })
+  function applyFeedCursor(next: string | null) {
+    if (next) feedCursors.add(next)
+    cursor = next
+    hasMore.value = next !== null
+  }
+  async function load(more = false) {
+    if (more && (loading.value || !hasMore.value)) return
+    controller?.abort()
+    const current = new AbortController()
+    controller = current
+    const request = ++generation
+    const valid = () => request === generation && !current.signal.aborted
+    const config = { signal: current.signal, skipErrorToast: true }
+    async function track(resource: JournalResource, task: () => Promise<void>) {
+      resourceStates.value[resource] = 'loading'
+      try {
+        await task()
+        if (valid()) resourceStates.value[resource] = 'ready'
+      } catch (cause) {
+        if (valid()) resourceStates.value[resource] = 'error'
+        throw cause
+      }
+    }
+    loading.value = true
+    error.value = ''
+    if (!more) {
+      feedCursors.clear()
+      cursor = null
+      hasMore.value = false
+      posts.value = []
+      events.value = []
+      discussions.value = []
+      resourceStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
+    }
+    try {
+      if (import.meta.env.DEV && fixture.value) {
+        const reference = await import('./reference-data.json')
+        if (!valid()) return
+        posts.value =
+          page.value === 'favorites'
+            ? []
+            : reference.posts.map((post) => ({
+                ...post,
+                image: post.image ? '/journal/' + post.image : null,
+                avatar: null,
+                authorId: null,
+              }))
+        events.value = reference.events.map((event) => ({
+          ...event,
+          month: 11,
+          date: '2026-11-' + String(event.day).padStart(2, '0'),
+          description: event.desc,
+          url: null,
+        }))
+        discussions.value = reference.discussions
+        resourceStates.value = { posts: 'ready', events: 'ready', discussions: 'ready' }
+        return
+      }
+      const jobs: Promise<void>[] = []
+      if (page.value === 'home' || page.value === 'explore')
+        jobs.push(
+          track('posts', async () => {
+            const response = query.value
+              ? await searchService.searchPosts({ q: query.value, limit: 24, cursor }, config)
+              : await postService.listPosts({ limit: 24, cursor }, config)
+            if (!valid()) return
+            const next = readFeedCursor(response, feedCursors)
+            posts.value = mergeById(more ? posts.value : [], response.items.map(postModel))
+            applyFeedCursor(next)
+          })
+        )
+      if (page.value === 'favorites' && auth.isAuthenticated)
+        jobs.push(
+          track('posts', async () => {
+            const ok = await favorites.fetchFavorites(!more)
+            if (!valid()) return
+            if (!ok) throw new Error('收藏暂时无法加载')
+            posts.value = favoritePosts.value
+            hasMore.value = favorites.hasMore
+          })
+        )
+      if (page.value === 'schedule' || page.value === 'home')
+        jobs.push(
+          track('events', async () => {
+            const selectedMonth = month.value
+            const monthStart = new Date(`${selectedMonth}-01T00:00:00Z`)
+            monthStart.setUTCMonth(monthStart.getUTCMonth() + 1, 0)
+            const lastDay = monthStart.getUTCDate()
+            const range = {
+              start: `${selectedMonth}-01T00:00:00+08:00`,
+              end: `${selectedMonth}-${lastDay}T23:59:59.999999+08:00`,
+            }
+            const collected: JournalEvent[] = []
+            const cursors = new Set<string>()
+            let legacy = false
+            let next: string | null = null
+            do {
+              const response = await scheduleService.list(
+                {
+                  limit: 100,
+                  cursor: next,
+                  ...(legacy ? range : { month: selectedMonth }),
+                  published_only: true,
+                },
+                config
+              )
+              if (!valid()) return
+              const nextCursor = checkSchedulePage(response, cursors)
+              const hasProjection = Object.hasOwn(response, 'calendar_month')
+              if (
+                !hasProjection &&
+                response.items.some((item) => Object.hasOwn(item, 'display_day'))
+              ) {
+                throw new Error('Missing schedule month marker')
+              }
+              if (!legacy && !next && !hasProjection) {
+                // Old services ignore the month parameter. The probe items are not month-bound.
+                legacy = true
+                cursors.clear()
+                continue
+              }
+              if (legacy ? hasProjection : response.calendar_month !== selectedMonth) {
+                throw new Error('Unexpected schedule month')
+              }
+              if (
+                !legacy &&
+                response.items.some(({ display_day: day }) => {
+                  return (
+                    typeof day !== 'string' ||
+                    day.length !== 10 ||
+                    !day.startsWith(`${selectedMonth}-`) ||
+                    !/^[0-9]{2}$/.test(day.slice(-2)) ||
+                    Number(day.slice(-2)) < 1 ||
+                    Number(day.slice(-2)) > lastDay
+                  )
+                })
+              ) {
+                throw new Error('Invalid schedule display day')
+              }
+              collected.push(...response.items.map(eventModel))
+              next = nextCursor
+              if (!next) break
+            } while (true)
+            events.value = collected
+          })
+        )
+      if (page.value === 'community' || page.value === 'home')
+        jobs.push(
+          track('discussions', async () => {
+            const response = await discussionService.list(
+              { limit: 20, ...(more && cursor ? { cursor } : {}) },
+              config
+            )
+            if (!valid()) return
+            const paginated = page.value === 'community'
+            const next = paginated ? readFeedCursor(response, feedCursors) : null
+            discussions.value = mergeById(
+              more ? discussions.value : [],
+              response.items.map(discussionModel)
+            )
+            if (paginated) applyFeedCursor(next)
+          })
+        )
+      const results = await Promise.allSettled(jobs)
+      if (valid() && results.some((result) => result.status === 'rejected'))
+        error.value = '暂时无法加载，请重试'
+    } catch {
+      if (valid()) error.value = '暂时无法加载，请重试'
+    } finally {
+      if (request === generation) loading.value = false
+    }
+  }
+  watch(
+    [
+      page,
+      () => (['home', 'explore'].includes(page.value) ? query.value : ''),
+      month,
+      fixture,
+      () => (page.value === 'favorites' ? auth.user?.id : undefined),
+    ],
+    () => {
+      void load()
+    },
+    { immediate: true }
+  )
+  watch(
+    favoritePosts,
+    (items) => {
+      if (page.value === 'favorites' && !fixture.value)
+        posts.value = auth.isAuthenticated ? items : []
+    },
+    { deep: true }
+  )
+  onScopeDispose(() => {
+    generation++
+    controller?.abort()
+  })
+  return {
+    posts,
+    events,
+    discussions,
+    resourceStates,
+    loading,
+    error,
+    hasMore,
+    load,
+    fixture,
+    month,
+  }
+}

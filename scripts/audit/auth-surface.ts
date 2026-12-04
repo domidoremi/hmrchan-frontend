@@ -64,9 +64,16 @@ const BANNED_SURFACE_TERMS: BannedSurfaceTerm[] = [
   },
 ]
 
-const RG_EXCLUDE_GLOBS = ['node_modules/**', 'dist/**', 'coverage/**', 'output/**', '.git/**']
+const RG_EXCLUDE_GLOBS = [
+  'node_modules/**',
+  'dist/**',
+  'coverage/**',
+  'output/**',
+  '.git/**',
+  'apps/next/**',
+]
 const EXCLUDED_ROOT_DIRS = ['node_modules', 'dist', 'coverage', 'output', '.git']
-const EXCLUDED_RELATIVE_PREFIXES: string[] = []
+const EXCLUDED_RELATIVE_PREFIXES: string[] = ['apps/next/']
 
 function normalizeRelativePath(filePath: string): string {
   return filePath.split(sep).join('/')

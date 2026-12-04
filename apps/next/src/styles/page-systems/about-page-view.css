@@ -1,0 +1,177 @@
+.about-page {
+  --directory-seam: var(--line);
+
+  display: grid;
+  gap: clamp(2rem, 5vi, 5rem);
+  min-inline-size: 0;
+  padding-block: clamp(1.5rem, 4vi, 4rem);
+}
+
+.about-page .about-masthead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  align-items: end;
+  gap: clamp(1.25rem, 4vi, 4rem);
+  min-inline-size: 0;
+  padding-block-end: clamp(1.25rem, 3vi, 2.5rem);
+  border-block-end: 1px solid var(--directory-seam);
+}
+
+.about-page .about-masthead > *,
+.about-page .about-directory > *,
+.about-page .about-directory-group > * {
+  min-inline-size: 0;
+}
+
+.about-page .about-masthead h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15em 0.4em;
+  min-inline-size: 0;
+  font-family: var(--theme-title-font);
+  font-size: clamp(2.45rem, 6vi, 5.5rem);
+  font-weight: 500;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.about-page .about-masthead h1 span {
+  color: var(--accent);
+  font-size: 0.48em;
+}
+
+.about-page .about-index,
+.about-page .about-directory-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  min-inline-size: 0;
+  gap: 0.4rem 1rem;
+}
+
+.about-page .about-directory-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-page :is(.about-index, .about-directory-links) li {
+  min-inline-size: 0;
+}
+
+.about-page :is(.about-index, .about-directory-links) a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.7rem;
+  min-block-size: 2.75rem;
+  min-inline-size: 0;
+  padding: 0.7rem 0.85rem;
+  font-size: calc(0.94rem * var(--journal-reading-scale, 1));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--directory-seam);
+}
+
+.about-page :is(.about-index, .about-directory-links) a > span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.about-page .about-directory-links a {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  block-size: 100%;
+}
+
+.about-page .about-index a {
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--directory-seam);
+  border-radius: var(--theme-control-radius);
+}
+
+.about-page a svg {
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+  color: var(--accent);
+}
+
+.about-page .about-directory {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  min-inline-size: 0;
+  gap: clamp(1.25rem, 3vi, 2.75rem);
+}
+
+.about-page .about-directory-group {
+  display: grid;
+  align-content: start;
+  min-inline-size: 0;
+  gap: 0.75rem;
+  padding: clamp(0.75rem, 2vi, 1.5rem);
+  border-block-start: 1px solid var(--directory-seam);
+}
+
+.about-page .about-directory-group h2 {
+  font: 600 calc(1.05rem * var(--journal-reading-scale, 1)) / 1.35 var(--theme-title-font);
+  overflow-wrap: anywhere;
+}
+
+.about-page .about-directory-group[data-directory='group'] {
+  grid-column: 1 / -1;
+}
+
+.about-page .about-directory-links a:hover,
+.about-page .about-directory-links a:focus-visible {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.about-page .about-colophon {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  min-inline-size: 0;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--directory-seam);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.about-page .about-colophon p {
+  flex: 1 1 24ch;
+}
+
+.about-page .about-colophon a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+}
+
+.edition-archive .about-page .about-directory {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.edition-archive .about-page .about-directory-group {
+  grid-template-columns: minmax(0, 0.27fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.edition-archive .about-page .about-masthead h1 {
+  font-family: var(--journal-sans, system-ui);
+}
+
+@media (max-width: 700px) {
+  .about-page :is(.about-masthead, .about-directory),
+  .edition-archive .about-page .about-directory-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .about-page .about-masthead h1 {
+    font-size: clamp(2.2rem, 10vi, 3.25rem);
+  }
+}

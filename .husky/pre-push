@@ -4,22 +4,25 @@
 echo "🔍 运行推送前检查..."
 echo ""
 
-# Medium-load pre-push validation. This intentionally excludes build, full unit,
-# Docker, browser, and local audit gates.
-echo "🚦 运行中负载 Hook 门禁..."
-if resolve_bun_bin; then
-  run_bun run validate:release --mode hook --quiet
-else
-  run_node_tool scripts/validate-release.mjs --mode hook --quiet
-fi
-if [ $? -ne 0 ]; then
-  echo ""
-  echo "❌ 中负载推送门禁失败，请根据 validate:release 输出修复后再推送"
-  exit 1
-fi
+# Validate both apps with their own dependencies and artifacts.
+# Hook mode excludes build, full unit, Docker, and browser gates.
+for app_dir in . apps/next; do
+  echo "🚦 运行 $app_dir 中负载 Hook 门禁..."
+  if ! (
+    cd "$app_dir" || exit 1
+    if resolve_bun_bin; then
+      run_bun run validate:release --mode hook --quiet
+    else
+      run_node_tool scripts/validate-release.mjs --mode hook --quiet
+    fi
+  ); then
+    echo ""
+    echo "❌ $app_dir 推送门禁失败，请根据 validate:release 输出修复后再推送"
+    exit 1
+  fi
+done
 
 echo ""
-echo "ℹ️  pre-push 不运行 build/full unit/Docker/browser gate。发布前请显式执行：bun run validate:release --mode local"
-
+echo "ℹ️  发布前请分别在 . 和 apps/next 执行：bun run validate:release --mode local"
 echo ""
-echo "✅ 所有检查通过，准备推送..."
+echo "✅ 两个应用的检查通过，准备推送..."

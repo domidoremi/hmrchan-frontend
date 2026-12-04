@@ -1,0 +1,32 @@
+{
+  "extends": "@tsconfig/node26/tsconfig.json",
+  "include": [
+    "vite.config.*",
+    "vite-plugin-*.ts",
+    "vitest.config.*",
+    "eslint.config.*",
+    "build/vite/**/*.ts",
+    "scripts/lib/dev-proxy-safety.ts",
+    "src/config/designEdition.ts",
+    "src/edge/documentTitle.ts",
+    "src/edge/prerenderHtml.ts",
+    "src/edge/htmlDocument.ts",
+    "src/edge/prerenderShell.ts",
+    "src/utils/contractResourceId.ts"
+  ],
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "isolatedModules": true
+  }
+}

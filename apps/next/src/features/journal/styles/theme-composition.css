@@ -1,0 +1,240 @@
+/* Independent art direction layered over shared, accessible components. */
+.site-body .journal-shell {
+  --composition-gutter: clamp(1rem, 5vw, 5rem);
+  --composition-surface: color-mix(in srgb, var(--paper) 94%, transparent);
+  --composition-motion: var(--theme-ease);
+}
+
+.site-body
+  .journal-shell
+  :is(
+    .edition-workspace,
+    #main-content,
+    .edition-footer,
+    .editorial-page,
+    .archive-page,
+    .journal-legacy,
+    .archive-result-row,
+    .forum-thread,
+    .editorial-discussion,
+    .result-title,
+    .author-info,
+    .about-directory-group
+  ) {
+  min-inline-size: 0;
+}
+
+.site-body .journal-shell :is(.editorial-page, .archive-page, .journal-legacy) {
+  inline-size: min(calc(100% - var(--composition-gutter) - var(--composition-gutter)), 88rem);
+  max-inline-size: none;
+  margin-inline: auto;
+}
+
+.site-body .journal-shell :is(.editorial-page, .archive-page) > *,
+.site-body .journal-legacy > :is(.container, .about-page) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.site-body
+  .journal-shell
+  :is(
+    .result-title,
+    .author-info,
+    .about-directory-group,
+    .editorial-page-heading h1,
+    .archive-page-title h1,
+    .forum-preview h3,
+    .preview-copy h2,
+    .preview-copy p,
+    .ledger-event h2
+  ) {
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.site-body .journal-shell .result-byline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.7rem;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.78em;
+}
+
+.site-body .journal-shell .result-byline > * {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.site-body .journal-shell .preview-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.site-body .journal-shell .browse-filter-row {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+.site-body .journal-shell .browse-filter-row :is(label, select) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+@media (max-width: 760px) {
+  .site-body .journal-shell {
+    --composition-gutter: 1rem;
+  }
+
+  .site-body
+    .journal-shell
+    :is(.next-index-browser, .archive-forum, .schedule-book, .community-panels) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .site-body .journal-shell :is(.forum-preview, .archive-inspector) {
+    position: relative;
+    inset-block-start: auto;
+    inline-size: 100%;
+    max-inline-size: 100%;
+  }
+
+  .site-body
+    .journal-shell
+    :is(
+      .editorial-page-heading,
+      .archive-page-title,
+      .next-collection-heading,
+      .next-collection-filters,
+      .next-filter-selects,
+      .preview-actions
+    ) {
+    flex-wrap: wrap;
+    min-inline-size: 0;
+  }
+}
+
+@media (max-width: 460px) {
+  .site-body .journal-shell :is(.archive-result-row, .next-collection .archive-result-row) {
+    grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+    gap: 0.55rem;
+    padding-inline: 0.55rem;
+  }
+
+  .site-body .journal-shell :is(.preview-actions, .profile-stats, .footer-bottom) {
+    flex-wrap: wrap;
+  }
+}
+
+.site-body .journal-shell .about-page {
+  --directory-columns: repeat(2, minmax(0, 1fr));
+  --directory-masthead-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+}
+
+.site-body .journal-shell .about-masthead {
+  grid-template-columns: var(--directory-masthead-columns);
+}
+
+.site-body .journal-shell .about-directory {
+  grid-template-columns: var(--directory-columns);
+}
+
+.site-body .journal-shell .about-directory-group {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  border-radius: var(--theme-radius);
+}
+
+.site-body .journal-shell .about-directory-group[data-directory='group'] {
+  grid-column: 1 / -1;
+}
+
+.site-body .journal-shell .about-page :is(.about-directory-links a, .about-index a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+:root[data-preset='apple-native'] .site-body .journal-shell .about-page {
+  --directory-columns: minmax(0, 1fr);
+  --directory-masthead-columns: minmax(0, 1fr);
+  max-inline-size: 66rem;
+}
+
+:root[data-preset='apple-native'] .site-body .journal-shell .about-directory-group {
+  border-inline: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-preset='material-expressive'] .site-body .journal-shell .about-directory-group {
+  background: var(--theme-tone);
+  color: var(--theme-on-tone);
+  border-color: transparent;
+}
+
+:root[data-preset='material-expressive']
+  .site-body
+  .journal-shell
+  .about-directory-group[data-directory='personal'] {
+  background: var(--theme-companion);
+  color: var(--theme-on-companion);
+}
+
+:root[data-preset='fluent-workspace'] .site-body .journal-shell .about-directory-group {
+  box-shadow: var(--theme-shadow);
+}
+
+:root[data-preset='carbon-index'] .site-body .journal-shell .about-page {
+  --directory-columns: minmax(0, 1fr);
+}
+
+:root[data-preset='carbon-index'] .site-body .journal-shell .about-directory-group {
+  grid-template-columns: minmax(0, 0.32fr) minmax(0, 1fr);
+  border: 0;
+  border-block-start: 1px solid var(--line);
+}
+
+@media (max-width: 760px) {
+  :root[data-preset] .site-body .journal-shell .about-page {
+    --directory-columns: minmax(0, 1fr);
+    --directory-masthead-columns: minmax(0, 1fr);
+  }
+
+  :root[data-preset='carbon-index'] .site-body .journal-shell .about-directory-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .site-body .journal-shell .month-turn-face {
+    gap: 1rem;
+  }
+  .site-body .journal-shell .month-turn-face > strong {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    font-size: clamp(7rem, 32vw, 9.5rem);
+    letter-spacing: 0;
+  }
+  .site-body .journal-shell .month-turn-face > span {
+    flex: none;
+    max-block-size: 8rem;
+    font-size: 0.65rem;
+    letter-spacing: 0.15em;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 380px) {
+  .site-body .journal-shell .month-turn-face {
+    gap: 0.5rem;
+  }
+  .site-body .journal-shell .month-turn-face > strong {
+    font-size: clamp(5rem, 30vw, 6rem);
+  }
+  .site-body .journal-shell .month-turn-face > span {
+    max-block-size: 6.5rem;
+    font-size: 0.6rem;
+  }
+}

@@ -2,9 +2,9 @@ name: Web quality
 
 on:
   pull_request:
-    branches: [main, next]
+    branches: [main]
   push:
-    branches: [main, next]
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,8 +15,20 @@ concurrency:
 
 jobs:
   static:
+    name: Static (${{ matrix.app }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: main
+            directory: .
+          - app: next
+            directory: apps/next
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
     env:
       HUSKY: '0'
     steps:
@@ -33,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: web-validation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: output/validation/
+          name: web-validation-${{ matrix.app }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ matrix.directory }}/output/validation/
           if-no-files-found: ignore
           retention-days: 7

@@ -1,0 +1,220 @@
+# =====================
+# Dependencies
+# =====================
+node_modules/
+.pnp
+.pnp.js
+
+# =====================
+# Build outputs
+# =====================
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# =====================
+# Logs
+# =====================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+bun-debug.log*
+.codex*.log
+
+# =====================
+# Environment variables
+# =====================
+.env
+.env.local
+.env.*.local
+!.env.example
+!.env.development
+!.env.production
+
+# =====================
+# Editor & IDE
+# =====================
+.vscode/
+.idea/
+.history/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+*.swo
+*~
+
+# =====================
+# OS generated files
+# =====================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# =====================
+# TypeScript
+# =====================
+*.tsbuildinfo
+
+# =====================
+# Testing
+# =====================
+coverage/
+*.lcov
+.nyc_output/
+__screenshots__/
+.e2e-smoke*/
+.frontend-health*/
+playwright-report/
+test-results/
+blob-report/
+.playwright/
+.tmp-playwright/
+vitest-results*.json
+
+# Cypress
+cypress/videos/
+cypress/screenshots/
+cypress/downloads/
+
+# =====================
+# Linting & Formatting
+# =====================
+.eslintcache
+.stylelintcache
+.prettiercache
+
+# =====================
+# Cloudflare / Wrangler
+# =====================
+.wrangler/
+.wrangler/tmp/
+.wrangler/state/
+.dev.vars
+worker-configuration.d.ts
+
+# =====================
+# Deployment provider state
+# =====================
+.vercel/
+.netlify/
+
+# =====================
+# Lighthouse Reports
+# =====================
+lighthouse-report.*
+*.report.html
+*.report.json
+lighthouse-reports/
+.lighthouse/
+.lighthouse-prod*/
+.tmp-lighthouse-prod/
+.tmp-lighthouse-*.json
+.lighthouse-a11y
+/%SystemDrive%/
+
+# =====================
+# Package Managers
+# =====================
+bun.lockb
+package-lock.json
+npm-shrinkwrap.json
+yarn.lock
+.yarn/
+.yarnrc
+.yarnrc.yml
+pnpm-lock.yaml
+.pnpm-store/
+
+# =====================
+# Cache & Temp
+# =====================
+*.cache
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+.cache/
+.temp/
+.tmp/
+.tmp-gh-artifacts/
+.tmp-codex/
+tmp/
+output/
+
+# =====================
+# Local toolchain overrides
+# =====================
+.mise.local.toml
+
+# =====================
+# AI Agent Tools
+# =====================
+.agent/
+.agents/
+.aider*
+.claude/
+.codex/
+.codex-temp/
+.continue/
+.cursor/
+.gitnexus/
+.kiro/
+.qoder/
+.qoderignore
+.roo/
+.serena/
+.windsurf/
+.mcp.json
+.skills/
+.superpowers/
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+
+# Local workspace integrations and planning logs
+.postman/
+postman/
+/FRONTEND_OPTIMIZATION_PLAN.md
+
+# =====================
+# Project specific generated files
+# =====================
+.unused-code/
+production_test_report_*.md
+output_*.png
+output_*.jpg
+output_*.jpeg
+warp_configs.json
+
+# Shared script config stays tracked; ignore only local/generated variants
+scripts/config/*.local.json
+scripts/config/*.generated.json
+scripts/config/*.tmp.json
+
+# =====================
+# Draft & Notes (not for production)
+# =====================
+**/notes.md
+**/draft*.md
+**/temp*.md
+**/TODO.md
+
+# allow specific expression PNG assets
+!public/images/expressions/22.png
+!public/images/expressions/55.png
+!public/images/expressions/fly.png

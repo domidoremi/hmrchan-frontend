@@ -1,0 +1,26 @@
+{
+  "generatedAt": "2026-03-20T00:00:00+09:00",
+  "base": "https://momichan.com",
+  "notes": {
+    "purpose": "Anonymous-surface Lighthouse fallback sample URLs",
+    "authorDetail": "No verified live author detail URL is currently available; discovery must fill this from the production API or report an explicit gap.",
+    "postDetail": "No verified live post detail URL is currently available; discovery must fill this from the production API or report an explicit gap.",
+    "discussionDetail": "No public discussion IDs were available when this fallback set was refreshed; discovery should report an explicit gap if the public API remains empty.",
+    "scheduleDetail": "No verified live schedule detail URL is currently available; discovery must fill this from the production API or report an explicit gap."
+  },
+  "entries": [
+    "https://momichan.com/",
+    "https://momichan.com/explore",
+    "https://momichan.com/search",
+    "https://momichan.com/authors",
+    "https://momichan.com/community",
+    "https://momichan.com/schedule",
+    "https://momichan.com/about",
+    "https://momichan.com/contact",
+    "https://momichan.com/login",
+    "https://momichan.com/register",
+    "https://momichan.com/forgot-password",
+    "https://momichan.com/reset-password",
+    "https://momichan.com/verify-email"
+  ]
+}

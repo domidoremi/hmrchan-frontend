@@ -1,0 +1,93 @@
+.site-body .journal-shell .archive-inspector .preview-spatial {
+  margin: 0;
+  transform: none;
+}
+
+.site-body .journal-shell .archive-inspector .preview-edge {
+  display: none;
+}
+
+.site-body[data-motion='full'] .journal-shell .preview-media[data-tilt]:hover img {
+  transform: perspective(50rem) rotateX(calc(var(--tilt-x, 0deg) * 0.48))
+    rotateY(calc(var(--tilt-y, 0deg) * 0.48)) scale(0.98);
+  transition: transform 260ms ease-out;
+}
+
+:root[data-preset] .site-body .edition-editorial .edition-header {
+  background: var(--paper);
+  border-block-end: 1px solid var(--line);
+  backdrop-filter: none;
+}
+
+:root[data-preset] .site-body .edition-editorial :is(.desktop-navigation, .mobile-navigation) a {
+  border-radius: var(--theme-control-radius);
+}
+
+:root[data-preset] .site-body .edition-editorial .desktop-navigation a[aria-current='page'] {
+  background: var(--theme-tone);
+  color: var(--theme-on-tone);
+}
+
+:root[data-preset='apple-native'] .site-body .edition-editorial .edition-header {
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: var(--appearance-backdrop-token);
+}
+
+:root[data-preset='apple-native']
+  .site-body
+  .edition-editorial
+  .desktop-navigation
+  a[aria-current='page'] {
+  color: var(--accent);
+  background: transparent;
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+:root[data-preset='material-expressive'] .site-body .edition-editorial .edition-header {
+  background: var(--appearance-surface-2);
+  border-block-end-color: transparent;
+}
+
+:root[data-preset='fluent-workspace'] .site-body .edition-editorial .desktop-navigation {
+  margin-inline-start: 0;
+  margin-inline-end: auto;
+  padding-inline-start: 1rem;
+  border-inline-start: 1px solid var(--line);
+}
+
+:root[data-preset='fluent-workspace'] .site-body .edition-editorial .header-actions {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 0.35rem;
+}
+
+:root[data-preset='carbon-index'] .site-body .edition-editorial .edition-header {
+  color: #f4f4f4;
+  background: #161616;
+  border-block-end: 1px solid #525252;
+}
+
+:root[data-preset='carbon-index'] .site-body .edition-editorial .edition-header :is(a, button) {
+  color: inherit;
+}
+
+:root[data-preset='carbon-index']
+  .site-body
+  .edition-editorial
+  .edition-header
+  :is(a, button):hover {
+  background: #353535;
+}
+
+:root[data-preset='carbon-index']
+  .site-body
+  .edition-editorial
+  .desktop-navigation
+  a[aria-current='page'] {
+  color: #ffffff;
+  background: #262626;
+  box-shadow: inset 0 -3px #78a9ff;
+}
+
+:root[data-preset='carbon-index'] .site-body .edition-editorial .edition-header :focus-visible {
+  outline-color: #a6c8ff;
+}

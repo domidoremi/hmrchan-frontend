@@ -1,0 +1,428 @@
+#app .journal-shell.edition-archive {
+  --idol-gutter: clamp(1rem, 4.2vw, 4rem);
+  --idol-max: 84rem;
+  --idol-display: var(--theme-title-font);
+  --idol-heading-weight: var(--theme-heading-weight);
+  --idol-control-radius: var(--theme-control-radius);
+  --idol-panel-radius: var(--theme-radius);
+  --idol-rose: var(--theme-tone);
+  --idol-border: var(--line);
+  --idol-surface: var(--material-panel);
+  --idol-panel-paint: none;
+  --idol-panel-shadow: var(--theme-shadow);
+  --idol-selected-surface: var(--theme-tone);
+  --idol-selected-ink: var(--theme-on-tone);
+  --idol-meta: var(--theme-meta-font);
+  --composition-surface: var(--paper);
+  --idol-dock-space: calc(5.25rem + env(safe-area-inset-bottom));
+  --idol-auth-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  --idol-auth-copy-column: 1;
+  --idol-auth-media-column: 2;
+  background: var(--canvas);
+}
+
+#app .edition-archive .idol-header {
+  inline-size: min(var(--idol-max), calc(100% - 2 * var(--idol-gutter)));
+  max-inline-size: none;
+  min-inline-size: 0;
+  inset-block-start: 0.7rem;
+  margin: 0.7rem auto 0;
+  padding: 0.4rem 0.65rem;
+  min-block-size: 3.8rem;
+  border: 1px solid var(--idol-border);
+  border-radius: var(--idol-control-radius);
+  gap: clamp(0.5rem, 2vw, 2rem);
+  background: var(--idol-panel-paint), var(--idol-surface);
+  box-shadow: var(--idol-panel-shadow);
+  backdrop-filter: none;
+  overflow: visible;
+}
+
+#app .edition-archive .idol-header::before,
+#app .edition-archive .idol-header::after {
+  content: none;
+}
+
+#app .edition-archive .desktop-navigation {
+  flex: 1 1 auto;
+  gap: clamp(0.1rem, 0.7vw, 0.7rem);
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+#app .edition-archive .next-edition-logo {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 0.65rem;
+  min-block-size: 2.75rem;
+  padding-inline: 0.35rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+#app .edition-archive .next-edition-logo:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#app .edition-archive .next-edition-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 2.35rem;
+  block-size: 2.35rem;
+  border: 1px solid var(--idol-border);
+  border-radius: var(--idol-control-radius);
+  color: var(--accent);
+  font: 650 1rem/1 var(--idol-meta);
+}
+
+#app .edition-archive .next-edition-wordmark {
+  display: grid;
+  gap: 0.05rem;
+  line-height: 1;
+}
+
+#app .edition-archive .next-edition-wordmark b {
+  font: 650 calc(0.82rem * var(--journal-reading-scale)) / 1.1 var(--idol-display);
+}
+
+#app .edition-archive .next-edition-wordmark small {
+  font: 600 0.58rem/1 var(--idol-meta);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+#app .edition-archive :is(.desktop-navigation, .mobile-navigation) > :is(a, button) {
+  position: relative;
+  min-block-size: 2.75rem;
+  padding: 0.4rem clamp(0.6rem, 1.2vw, 1.05rem);
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.2em;
+  font-size: calc(0.9rem * var(--journal-reading-scale));
+  text-align: center;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 0;
+  border-radius: var(--idol-control-radius);
+  color: var(--ink);
+  background: transparent;
+}
+
+#app .edition-archive :is(.desktop-navigation, .mobile-navigation) > a::after,
+#app .edition-archive :is(.desktop-navigation, .mobile-navigation) > .nav-indicator {
+  display: none;
+}
+
+#app .edition-archive :is(.desktop-navigation, .mobile-navigation) > a[aria-current='page'],
+#app .edition-archive .favorites-trigger[aria-current='page'],
+#app .edition-archive .idol-dock button[aria-expanded='true'] {
+  background: var(--idol-selected-surface);
+  color: var(--idol-selected-ink);
+  box-shadow: none;
+}
+
+#app .edition-archive .header-actions {
+  flex: none;
+  gap: 0.15rem;
+}
+
+#app .edition-archive .idol-header :is(a, button):hover {
+  background: var(--idol-rose);
+  color: var(--accent);
+}
+
+#app .edition-archive .header-actions > :is(.icon-button, .account-link) {
+  min-block-size: 2.75rem;
+  border-radius: var(--idol-control-radius);
+}
+
+#app .edition-archive .account-link {
+  margin-inline-start: 0.25rem;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--idol-border);
+  font-size: calc(0.82rem * var(--journal-reading-scale));
+}
+
+#app .edition-archive .archive-page {
+  inline-size: min(var(--idol-max), calc(100% - 2 * var(--idol-gutter)));
+  margin-inline: auto;
+  padding: clamp(1rem, 2.5vw, 2.5rem) 0 clamp(2.2rem, 6vw, 5rem);
+}
+
+#app .edition-archive #main-content.journal-legacy {
+  inline-size: min(var(--idol-max), calc(100% - 2 * var(--idol-gutter)));
+  max-inline-size: none;
+  min-block-size: 0;
+  margin-inline: auto;
+  padding: clamp(1rem, 2.5vw, 2.5rem) 0 clamp(2rem, 5vw, 4rem);
+}
+
+#app .edition-archive :is(.archive-page-title, .about-masthead) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  margin: 0 0 clamp(1rem, 2.5vw, 2rem);
+  padding: 0.65rem 0 1.2rem;
+  border: 0;
+  border-block-end: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+#app .edition-archive :is(.archive-page-title h1, .about-masthead h1, .idol-search-title) {
+  margin: 0;
+  font-family: var(--idol-display);
+  font-size: calc(2.5rem * var(--journal-reading-scale));
+  font-weight: var(--idol-heading-weight);
+  letter-spacing: 0;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+
+#app .edition-archive .next-searchbar {
+  min-block-size: 3rem;
+  padding: 0.2rem 0.25rem 0.2rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--idol-control-radius);
+  background: var(--idol-panel-paint), var(--idol-surface);
+  box-shadow: var(--idol-panel-shadow);
+}
+
+#app .edition-archive .next-searchbar input {
+  min-inline-size: 0;
+  font-size: calc(0.95rem * var(--journal-reading-scale));
+}
+
+#app .edition-archive .next-searchbar input:focus-visible {
+  outline: none;
+}
+#app .edition-archive .next-searchbar:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#app .edition-archive .idol-home-feed {
+  margin-block-start: clamp(1.5rem, 4svh, 3rem);
+}
+#app .edition-archive #next-index:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0.25rem;
+}
+#app .edition-archive .idol-home-feed:first-child {
+  margin-block-start: 0;
+}
+#app .edition-archive .idol-search-title {
+  margin-block-end: 1.25rem;
+}
+#app .edition-archive .idol-feed-search {
+  margin-block: 0;
+  max-inline-size: 27rem;
+}
+#app .edition-archive .idol-feed-more {
+  display: flex;
+  justify-content: flex-end;
+  margin-block: 1.25rem 0;
+}
+#app .edition-archive .idol-feed-more a {
+  min-block-size: 2.75rem;
+  color: var(--accent);
+  font-size: calc(0.9rem * var(--journal-reading-scale));
+  font-weight: 600;
+}
+
+#app .edition-archive .idol-footer {
+  margin: 0 max(var(--idol-gutter), calc((100% - var(--idol-max)) / 2));
+  padding: 0;
+  background: transparent;
+}
+#app .edition-archive .footer-bottom {
+  border: 0;
+  font-family: inherit;
+  gap: 0.35rem 1.5rem;
+  padding-block: 0.75rem 1.75rem;
+  flex-wrap: wrap;
+}
+#app .edition-archive .footer-bottom :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  color: var(--muted);
+  font-size: calc(0.8rem * var(--journal-reading-scale));
+}
+#app .edition-archive .footer-bottom a:first-of-type {
+  margin-inline-start: 0;
+}
+#app .edition-archive .footer-bottom button {
+  margin-inline-start: auto;
+}
+#app .edition-archive .idol-mobile-chrome {
+  display: none;
+}
+
+:root[data-preset='apple-native'] #app .edition-archive .idol-header {
+  margin-block-start: 0;
+  inset-block-start: 0;
+  border: 0;
+  border-block-end: 1px solid var(--line);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: var(--appearance-backdrop-token);
+}
+
+:root[data-preset='apple-native'] #app .edition-archive .desktop-navigation a[aria-current='page'] {
+  background: transparent;
+  color: var(--accent);
+  border-radius: 0;
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+:root[data-preset='material-expressive'] #app .edition-archive .idol-header {
+  background: var(--appearance-surface-2);
+  border: 0;
+  border-radius: var(--theme-control-radius);
+}
+
+:root[data-preset='fluent-workspace'] #app .edition-archive .header-actions {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 0.45rem;
+}
+
+:root[data-preset='carbon-index'] #app .edition-archive :is(.idol-header, .idol-dock) {
+  --ink: #f4f4f4;
+  --accent: #a6c8ff;
+  --idol-rose: #353535;
+  --idol-selected-surface: #262626;
+  --idol-selected-ink: #ffffff;
+  --idol-border: #525252;
+  background: #161616;
+  border-radius: 0;
+}
+
+:root[data-preset='carbon-index'] #app .edition-archive .idol-header {
+  margin-block-start: 0;
+  inset-block-start: 0;
+  border: 0;
+  border-block-end: 1px solid var(--idol-border);
+}
+
+:root[data-preset='carbon-index']
+  #app
+  .edition-archive
+  .idol-header
+  .header-actions
+  > :is(a, button) {
+  color: var(--ink);
+}
+
+:root[data-preset='carbon-index']
+  #app
+  .edition-archive
+  :is(.desktop-navigation, .idol-dock)
+  a[aria-current='page'] {
+  box-shadow: inset 0 -3px var(--accent);
+}
+
+@media (max-width: 59rem) {
+  #app .edition-archive .idol-header {
+    display: none;
+  }
+  #app .edition-archive .idol-mobile-chrome {
+    display: block;
+  }
+  #app .edition-archive .archive-page {
+    padding-block-start: 0.8rem;
+  }
+  #app .edition-archive #main-content {
+    padding-block-end: var(--idol-dock-space);
+  }
+  #app .edition-archive .idol-dock {
+    position: fixed;
+    inset: auto max(0.6rem, env(safe-area-inset-right)) max(0.6rem, env(safe-area-inset-bottom))
+      max(0.6rem, env(safe-area-inset-left));
+    z-index: 31;
+    display: flex;
+    justify-content: space-around;
+    gap: 0.15rem;
+    padding: 0.35rem;
+    border: 1px solid var(--line);
+    border-radius: var(--theme-radius);
+    background: var(--paper);
+    box-shadow: 0 0.3rem 1rem color-mix(in srgb, var(--ink) 12%, transparent);
+  }
+  #app .edition-archive .idol-dock > :is(a, button) {
+    flex: 1 1 0;
+    flex-direction: column;
+    min-inline-size: 0;
+    gap: 0.12rem;
+    padding: 0.3rem 0.1rem;
+    font-size: calc(0.72rem * var(--journal-reading-scale));
+    overflow-wrap: anywhere;
+  }
+  #app .edition-archive .idol-dock > :is(a, button) .icon {
+    inline-size: 1.25em;
+    block-size: 1.25em;
+  }
+  #app .edition-archive .idol-menu {
+    position: fixed;
+    inset: auto 0.75rem var(--idol-dock-space);
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-block-size: calc(100dvh - var(--idol-dock-space) - 1rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    gap: 0.4rem;
+    padding: 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: var(--idol-panel-radius);
+    background: var(--paper);
+    box-shadow: 0 1rem 3rem color-mix(in srgb, var(--ink) 18%, transparent);
+  }
+  #app .edition-archive .idol-menu > :is(a, button) {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    min-block-size: 3.5rem;
+    min-inline-size: 0;
+    padding: 0.65rem;
+    border-radius: var(--idol-control-radius);
+    color: var(--ink);
+    font-size: calc(0.9rem * var(--journal-reading-scale));
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+  #app .edition-archive .idol-menu > :is(a, button):hover {
+    background: var(--idol-rose);
+    color: var(--accent);
+  }
+  #app .edition-archive .idol-menu .icon {
+    inline-size: 1.2em;
+    block-size: 1.2em;
+    flex: none;
+  }
+  #app .edition-archive .idol-footer {
+    padding-block-end: var(--idol-dock-space);
+  }
+  #app .edition-archive .back-to-top {
+    inset-block-end: var(--idol-dock-space);
+  }
+  html:has(body.next-body) {
+    scroll-padding-block-end: calc(6rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 35rem) {
+  #app .edition-archive :is(.archive-page-title, .about-masthead) {
+    flex-wrap: wrap;
+  }
+  #app .edition-archive .idol-footer {
+    margin-inline: 1rem;
+  }
+}

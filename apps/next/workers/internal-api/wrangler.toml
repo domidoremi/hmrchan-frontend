@@ -1,0 +1,30 @@
+name = "hmrchan-internal-api-gateway"
+main = "./index.ts"
+compatibility_date = "2026-08-23"
+workers_dev = false
+
+[[env.production.vpc_services]]
+binding = "VPC_SERVICE"
+service_id = "019c954f-b5bf-7e81-aea7-fa4eb3e05cb9"
+remote = true
+
+[env.production.vars]
+API_BASE_URL = "https://api.momichan.com"
+VPC_IDENTITY_API_ORIGIN = "http://caddy:80"
+VPC_COMMUNITY_API_ORIGIN = "http://caddy:80"
+VPC_CONTENT_API_ORIGIN = "http://caddy:80"
+VPC_API_ORIGIN = "http://caddy:80"
+ENABLE_VPC_PROXY = "true"
+
+[[env.preview.vpc_services]]
+binding = "VPC_SERVICE"
+service_id = "019c954f-b5bf-7e81-aea7-fa4eb3e05cb9"
+remote = true
+
+[env.preview.vars]
+API_BASE_URL = "https://api.momichan.com"
+VPC_IDENTITY_API_ORIGIN = "http://caddy:80"
+VPC_COMMUNITY_API_ORIGIN = "http://caddy:80"
+VPC_CONTENT_API_ORIGIN = "http://caddy:80"
+VPC_API_ORIGIN = "http://caddy:80"
+ENABLE_VPC_PROXY = "true"
