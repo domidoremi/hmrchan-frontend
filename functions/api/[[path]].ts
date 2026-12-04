@@ -2,7 +2,7 @@ import { hasMediaAuthContext, resolveMediaCacheControl } from './mediaCachePolic
 
 // Same-origin API facade; edge credentials never enter browser-visible configuration.
 import { resolveConfiguredApiBaseUrl, resolveUpstreamDomain } from '../../src/edge/upstream'
-import { buildBufferedResponse } from '../../src/edge/bufferedResponse'
+import { buildProxyResponse } from '../../src/edge/proxyResponse'
 import {
   buildInternalGatewayUrl,
   fetchViaInternalApiGateway,
@@ -41,7 +41,7 @@ interface ForwardRequestOptions {
   bodyBuffer: ArrayBuffer | null
   env: ProxyEnv
   headers: Headers
-  internalApiGateway?: EdgeBindingFetcher
+  internalApiGateway: EdgeBindingFetcher | undefined
   path: string
   redirectMode: RedirectMode
   request: Request
@@ -67,11 +67,17 @@ interface BffSessionMaterial {
   return_to?: string
 }
 
+type BffRefreshResult =
+  { kind: 'rotated'; material: BffSessionMaterial } | { kind: 'rejected' | 'unavailable' }
+
+type BffAccessResult =
+  { kind: 'resolved'; session: JsonRecord } | { kind: 'rejected' | 'unverified' | 'unavailable' }
+
 type SessionSummaryResponse = {
   authenticated: boolean
-  user?: Record<string, unknown>
+  user?: Record<string, unknown> | undefined
   session_expires_at?: string | null
-  permission_version?: number | string
+  permission_version?: number | string | undefined
   return_to?: string
 }
 
@@ -267,8 +273,9 @@ function isAuthChallengePayload(payload: unknown): boolean {
   if (!isJsonRecord(payload)) return false
 
   return (
-    (payload.requires_risk_verification === true && typeof payload.pending_token === 'string') ||
-    (payload.requires_mfa === true && typeof payload.pending_mfa_login_token === 'string')
+    (payload['requires_risk_verification'] === true &&
+      typeof payload['pending_token'] === 'string') ||
+    (payload['requires_mfa'] === true && typeof payload['pending_mfa_login_token'] === 'string')
   )
 }
 
@@ -288,8 +295,8 @@ function parseJwtPayload(token: string): Record<string, unknown> | null {
 
 function getTokenExpiresAt(token: string, fallbackExpiresIn?: number): number | null {
   const payload = parseJwtPayload(token)
-  if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp)) {
-    return payload.exp * 1000
+  if (typeof payload?.['exp'] === 'number' && Number.isFinite(payload['exp'])) {
+    return payload['exp'] * 1000
   }
 
   if (typeof fallbackExpiresIn === 'number' && Number.isFinite(fallbackExpiresIn)) {
@@ -344,7 +351,7 @@ function appendClearedSessionCookies(headers: Headers): void {
   headers.append('Set-Cookie', formatSetCookie(BFF_REFRESH_COOKIE_NAME, '', 0))
 }
 
-async function sha256Hex(bodyBytes: Uint8Array): Promise<string> {
+async function sha256Hex(bodyBytes: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bodyBytes)
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('')
 }
@@ -376,10 +383,10 @@ function normalizeBrowserFingerprint(value: unknown): string | null {
 
 function extractBrowserFingerprint(request: Request, payload?: unknown): string | null {
   if (isJsonRecord(payload)) {
-    const clientFingerprint = normalizeBrowserFingerprint(payload.client_fingerprint)
+    const clientFingerprint = normalizeBrowserFingerprint(payload['client_fingerprint'])
     if (clientFingerprint) return clientFingerprint
 
-    const compatibilityFingerprint = normalizeBrowserFingerprint(payload.fingerprint)
+    const compatibilityFingerprint = normalizeBrowserFingerprint(payload['fingerprint'])
     if (compatibilityFingerprint) return compatibilityFingerprint
   }
 
@@ -397,7 +404,7 @@ function withBrowserFingerprint(payload: unknown, fingerprint: string | null): u
     }
   }
 
-  if (normalizeBrowserFingerprint(payload.client_fingerprint) === fingerprint) {
+  if (normalizeBrowserFingerprint(payload['client_fingerprint']) === fingerprint) {
     return payload
   }
 
@@ -413,8 +420,8 @@ function extractPayloadFingerprint(payload: unknown): string | null {
   }
 
   return (
-    normalizeBrowserFingerprint(payload.client_fingerprint) ??
-    normalizeBrowserFingerprint(payload.fingerprint)
+    normalizeBrowserFingerprint(payload['client_fingerprint']) ??
+    normalizeBrowserFingerprint(payload['fingerprint'])
   )
 }
 
@@ -719,28 +726,120 @@ function requiresOriginCsrf(path: string, request: Request): boolean {
   return isStateChangingBrowserFacadePath(path, request) || hasBffSessionCookie(request)
 }
 
+async function readBffUnauthorizedDetail(response: Response): Promise<unknown> {
+  if (response.status !== 401) return undefined
+  const body: unknown = await response.json().catch(() => undefined)
+  return isJsonRecord(body) && !('error' in body) ? body['detail'] : undefined
+}
+
+function isBffPermissionVersionRejection(detail: JsonRecord): boolean {
+  return (
+    detail['code'] === 'PERMISSION_VERSION_STALE' &&
+    detail['message'] === 'Session permissions changed, please login again'
+  )
+}
+
+function isBffRefreshRejection(detail: unknown): boolean {
+  if (detail === 'Invalid refresh token') return true
+  if (!isJsonRecord(detail)) return false
+
+  // Rotation conflicts can come from another request; blacklist failures can come from Redis.
+  return (
+    isBffPermissionVersionRejection(detail) ||
+    (detail['code'] === '' &&
+      (detail['message'] === 'Session not found or has been revoked' ||
+        detail['message'] === 'Session has expired. Please login again.' ||
+        detail['message'] === 'User not found or inactive'))
+  )
+}
+
+function isBffAccessRejection(detail: unknown): boolean {
+  return (
+    detail === 'Invalid access token' ||
+    (isJsonRecord(detail) &&
+      ((detail['code'] === 'invalid_access_token' &&
+        detail['message'] === 'Invalid access token') ||
+        isBffPermissionVersionRejection(detail)))
+  )
+}
+
 async function refreshBffSession(
   env: ProxyEnv,
   refreshToken: string,
   fingerprint: string | null
-): Promise<BffSessionMaterial | null> {
-  const response = await fetchInternalBff(
-    env,
-    '/internal/v1/auth/bff/refresh',
-    withBrowserFingerprint(
-      {
-        refresh_token: refreshToken,
-      },
-      fingerprint
+): Promise<BffRefreshResult> {
+  try {
+    const response = await fetchInternalBff(
+      env,
+      '/internal/v1/auth/bff/refresh',
+      withBrowserFingerprint({ refresh_token: refreshToken }, fingerprint)
     )
-  )
-
-  if (!response.ok) {
-    return null
+    if (response.ok) {
+      const material: unknown = unwrapApiEnvelope(await response.json())
+      if (
+        isSessionMaterial(material) &&
+        material.access_token.trim() &&
+        material.refresh_token.trim()
+      ) {
+        return { kind: 'rotated', material }
+      }
+    } else if (isBffRefreshRejection(await readBffUnauthorizedDetail(response))) {
+      return { kind: 'rejected' }
+    }
+  } catch {
+    // A lost or malformed response does not establish that the session has ended.
   }
+  return { kind: 'unavailable' }
+}
 
-  const payload = unwrapApiEnvelope(await response.json())
-  return isSessionMaterial(payload) ? payload : null
+async function resolveBffAccess(
+  env: ProxyEnv,
+  accessToken: string,
+  fingerprint: string | null
+): Promise<BffAccessResult> {
+  try {
+    const response = await fetchInternalBff(env, '/internal/v1/auth/bff/session:resolve', {
+      access_token: accessToken,
+      ...(fingerprint ? { client_fingerprint: fingerprint } : {}),
+    })
+    if (response.ok) {
+      const session = unwrapApiEnvelope(await response.json())
+      if (
+        isJsonRecord(session) &&
+        (isJsonRecord(session['user']) || isJsonRecord(session['principal']))
+      ) {
+        return { kind: 'resolved', session }
+      }
+    } else {
+      const detail = await readBffUnauthorizedDetail(response)
+      if (isBffAccessRejection(detail)) return { kind: 'rejected' }
+      // Identity can report a storage failure as an access denial. Refresh may disambiguate it.
+      if (
+        typeof detail === 'string' ||
+        (isJsonRecord(detail) && typeof detail['code'] === 'string')
+      ) {
+        return { kind: 'unverified' }
+      }
+    }
+  } catch {
+    // Do not expose transport or parsing errors from the internal identity service.
+  }
+  return { kind: 'unavailable' }
+}
+
+function buildBffSessionUnavailableResponse(method: string, headers: Headers): Response {
+  headers.set('Cache-Control', 'no-store')
+  headers.set('Content-Type', 'application/json')
+  if (method === 'HEAD') return new Response(null, { status: 503, headers })
+
+  return jsonResponse(
+    {
+      error: 'BFF_SESSION_UNAVAILABLE',
+      message: 'Could not verify your session. Please try again shortly.',
+    },
+    503,
+    headers
+  )
 }
 
 async function resolveSessionFromCookies(
@@ -748,60 +847,54 @@ async function resolveSessionFromCookies(
   env: ProxyEnv,
   apiBaseUrl: string
 ): Promise<Response> {
-  const responseHeaders = new Headers()
+  const responseHeaders = new Headers({ 'Cache-Control': 'no-store' })
   let accessToken = getCookieValue(request, BFF_ACCESS_COOKIE_NAME)
   const refreshToken = getCookieValue(request, BFF_REFRESH_COOKIE_NAME)
   const fingerprint = extractBrowserFingerprint(request)
-  const hasSessionCookies = Boolean(accessToken || refreshToken)
+  let refresh: BffRefreshResult | undefined
+
+  const unauthenticated = (clearCookies: boolean) => {
+    if (clearCookies) appendClearedSessionCookies(responseHeaders)
+    return jsonResponse({ authenticated: false }, 200, responseHeaders)
+  }
+  const attemptRefresh = async (token: string) => {
+    const result = await refreshBffSession(env, token, fingerprint)
+    if (result.kind === 'rotated') appendSessionCookies(responseHeaders, result.material)
+    return result
+  }
 
   if ((!accessToken || isAccessTokenNearExpiry(accessToken)) && refreshToken) {
-    const refreshed = await refreshBffSession(env, refreshToken, fingerprint)
-    if (refreshed) {
-      appendSessionCookies(responseHeaders, refreshed)
-      accessToken = refreshed.access_token
-    }
+    refresh = await attemptRefresh(refreshToken)
+    if (refresh.kind === 'rotated') accessToken = refresh.material.access_token
   }
 
   if (!accessToken) {
-    if (hasSessionCookies) {
-      appendClearedSessionCookies(responseHeaders)
-    }
-    return jsonResponse({ authenticated: false }, 200, responseHeaders)
+    return refresh?.kind === 'unavailable'
+      ? buildBffSessionUnavailableResponse(request.method, responseHeaders)
+      : unauthenticated(refresh?.kind === 'rejected')
   }
 
-  let resolveResponse = await fetchInternalBff(env, '/internal/v1/auth/bff/session:resolve', {
-    access_token: accessToken,
-    ...(fingerprint ? { client_fingerprint: fingerprint } : {}),
-  })
-
-  if (resolveResponse.status === 401 && refreshToken) {
-    const refreshed = await refreshBffSession(env, refreshToken, fingerprint)
-    if (refreshed) {
-      appendSessionCookies(responseHeaders, refreshed)
-      accessToken = refreshed.access_token
-      resolveResponse = await fetchInternalBff(env, '/internal/v1/auth/bff/session:resolve', {
-        access_token: accessToken,
-        ...(fingerprint ? { client_fingerprint: fingerprint } : {}),
-      })
+  let access = await resolveBffAccess(env, accessToken, fingerprint)
+  if ((access.kind === 'rejected' || access.kind === 'unverified') && refreshToken && !refresh) {
+    refresh = await attemptRefresh(refreshToken)
+    if (refresh.kind === 'rotated') {
+      accessToken = refresh.material.access_token
+      access = await resolveBffAccess(env, accessToken, fingerprint)
     }
   }
 
-  if (resolveResponse.status === 401) {
-    appendClearedSessionCookies(responseHeaders)
-    return jsonResponse({ authenticated: false }, 200, responseHeaders)
+  if (access.kind !== 'resolved') {
+    if (access.kind === 'rejected' && (!refreshToken || refresh?.kind === 'rejected')) {
+      return unauthenticated(true)
+    }
+    return buildBffSessionUnavailableResponse(request.method, responseHeaders)
   }
 
-  if (!resolveResponse.ok) {
-    return copyResponse(resolveResponse, responseHeaders)
-  }
-
-  const payload = unwrapApiEnvelope(await resolveResponse.json()) as {
-    user?: Record<string, unknown>
-    principal?: { permission_version?: number | string }
-  }
+  const { principal, user: sessionUser } = access.session
   const user =
     (await fetchCurrentUserFromBackend(env, apiBaseUrl, accessToken)) ??
-    (payload?.user && typeof payload.user === 'object' ? payload.user : undefined)
+    (isJsonRecord(sessionUser) ? sessionUser : undefined)
+  const permissionVersion = isJsonRecord(principal) ? principal['permission_version'] : undefined
 
   const summary: SessionSummaryResponse = {
     authenticated: true,
@@ -811,8 +904,8 @@ async function resolveSessionFromCookies(
         ? new Date(getTokenExpiresAt(accessToken) as number).toISOString()
         : null,
     permission_version:
-      typeof payload?.principal === 'object' && payload.principal
-        ? payload.principal.permission_version
+      typeof permissionVersion === 'string' || typeof permissionVersion === 'number'
+        ? permissionVersion
         : undefined,
   }
 
@@ -1269,6 +1362,11 @@ async function forwardToUpstream(options: ForwardRequestOptions): Promise<Upstre
         response,
       }
     } catch (error) {
+      // The write may already have committed before the gateway response failed.
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        throw error
+      }
+
       console.error('[API Proxy] Internal gateway fetch failed, falling back to public:', error)
       return {
         response: await fetchViaPublic(options),
@@ -1401,64 +1499,67 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
 
   const refreshToken = getCookieValue(request, BFF_REFRESH_COOKIE_NAME)
   let accessToken = getCookieValue(request, BFF_ACCESS_COOKIE_NAME)
-  let refreshedBeforeForward = false
+  const hasExplicitAuthorization = headers.has('Authorization')
+  let refresh: BffRefreshResult | undefined
   const bffCookieHeaders = new Headers()
   const requestRequiresBrowserRetry = requiresBrowserSignatureReplay(headers)
 
   if ((!accessToken || isAccessTokenNearExpiry(accessToken)) && refreshToken) {
-    const refreshed = await refreshBffSession(env, refreshToken, extractBrowserFingerprint(request))
-    if (refreshed) {
-      appendSessionCookies(bffCookieHeaders, refreshed)
-      accessToken = refreshed.access_token
-      refreshedBeforeForward = true
+    refresh = await refreshBffSession(env, refreshToken, extractBrowserFingerprint(request))
+    if (refresh.kind === 'rotated') {
+      appendSessionCookies(bffCookieHeaders, refresh.material)
+      accessToken = refresh.material.access_token
     }
   }
 
-  if (accessToken && !headers.has('Authorization')) {
+  if (accessToken && !hasExplicitAuthorization) {
     headers.set('Authorization', `Bearer ${accessToken}`)
   }
 
+  const forwardOptions: ForwardRequestOptions = {
+    apiBaseUrl,
+    bodyBuffer,
+    env,
+    headers,
+    path: compactPath,
+    redirectMode,
+    request,
+    requestUrl,
+    search: requestUrl.search,
+    internalApiGateway: isInternalApiGatewayEnabled(env) ? env.INTERNAL_API_GATEWAY : undefined,
+  }
   try {
-    let upstream = await forwardToUpstream({
-      apiBaseUrl,
-      bodyBuffer,
-      env,
-      headers,
-      path: compactPath,
-      redirectMode,
-      request,
-      requestUrl,
-      search: requestUrl.search,
-      internalApiGateway: isInternalApiGatewayEnabled(env) ? env.INTERNAL_API_GATEWAY : undefined,
-    })
+    let retryInBrowser = false
+    let upstream = await forwardToUpstream(forwardOptions)
 
-    if (upstream.response.status === 401 && refreshToken && !refreshedBeforeForward) {
-      const refreshed = await refreshBffSession(
-        env,
-        refreshToken,
-        extractBrowserFingerprint(request)
-      )
-      if (refreshed) {
-        appendSessionCookies(bffCookieHeaders, refreshed)
-        if (!requestRequiresBrowserRetry) {
-          headers.set('Authorization', `Bearer ${refreshed.access_token}`)
-          upstream = await forwardToUpstream({
-            apiBaseUrl,
-            bodyBuffer,
-            env,
-            headers,
-            path: compactPath,
-            redirectMode,
-            request,
-            requestUrl,
-            search: requestUrl.search,
-            internalApiGateway: isInternalApiGatewayEnabled(env)
-              ? env.INTERNAL_API_GATEWAY
-              : undefined,
-          })
+    if (upstream.response.status === 401 && refreshToken) {
+      if (!refresh) {
+        refresh = await refreshBffSession(env, refreshToken, extractBrowserFingerprint(request))
+        if (refresh.kind === 'rotated') {
+          appendSessionCookies(bffCookieHeaders, refresh.material)
+          if (requestRequiresBrowserRetry) {
+            retryInBrowser = true
+          } else {
+            headers.set('Authorization', `Bearer ${refresh.material.access_token}`)
+            upstream = await forwardToUpstream(forwardOptions)
+          }
         }
-      } else {
-        appendClearedSessionCookies(bffCookieHeaders)
+      }
+
+      if (upstream.response.status === 401 && !retryInBrowser) {
+        const cookiesRejected =
+          refresh.kind === 'rejected' &&
+          !hasExplicitAuthorization &&
+          (!accessToken ||
+            isBffAccessRejection(await readBffUnauthorizedDetail(upstream.response.clone())))
+        if (cookiesRejected) {
+          appendClearedSessionCookies(bffCookieHeaders)
+        } else {
+          const headers = withCorsHeaders(request, isDev, env, bffCookieHeaders)
+          headers.set('X-Proxy-Upstream-Source', upstream.source)
+          headers.set('X-Proxy-Upstream-Domain', upstreamDomain)
+          return buildBffSessionUnavailableResponse(request.method, headers)
+        }
       }
     }
 
@@ -1472,11 +1573,8 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
       stripResponseHeaders(redirectHeaders, compactPath)
       redirectHeaders.set('X-Proxy-Upstream-Source', upstream.source)
       redirectHeaders.set('X-Proxy-Upstream-Domain', upstreamDomain)
-      for (const [key, value] of bffCookieHeaders.entries()) {
-        if (key.toLowerCase() === 'set-cookie') {
-          redirectHeaders.append(key, value)
-        }
-      }
+      appendSetCookieHeaders(bffCookieHeaders, redirectHeaders)
+      if (bffCookieHeaders.has('Set-Cookie')) redirectHeaders.set('Cache-Control', 'no-store')
 
       const location = upstream.response.headers.get('Location')
       if (location) {
@@ -1506,20 +1604,14 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
     RESPONSE_HEADERS_TO_SKIP.forEach((header) => responseHeaders.delete(header))
     responseHeaders.set('X-Proxy-Upstream-Source', upstream.source)
     responseHeaders.set('X-Proxy-Upstream-Domain', upstreamDomain)
-    if (
-      upstream.response.status === 401 &&
-      refreshToken &&
-      !refreshedBeforeForward &&
-      requestRequiresBrowserRetry
-    ) {
+    responseHeaders.delete(BFF_AUTH_RETRY_REQUIRED_HEADER)
+    responseHeaders.delete(BFF_AUTH_RETRY_REASON_HEADER)
+    if (retryInBrowser) {
       responseHeaders.set(BFF_AUTH_RETRY_REQUIRED_HEADER, 'true')
       responseHeaders.set(BFF_AUTH_RETRY_REASON_HEADER, 'signed-request-refresh')
     }
-    for (const [key, value] of bffCookieHeaders.entries()) {
-      if (key.toLowerCase() === 'set-cookie') {
-        responseHeaders.append(key, value)
-      }
-    }
+    appendSetCookieHeaders(bffCookieHeaders, responseHeaders)
+    if (bffCookieHeaders.has('Set-Cookie')) responseHeaders.set('Cache-Control', 'no-store')
 
     const apiVersion = extractApiVersion(compactPath)
     if (apiVersion) {
@@ -1533,6 +1625,9 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
       if (apiVersion) {
         fallbackResponse.headers.set('X-API-Version', apiVersion)
       }
+      appendSetCookieHeaders(bffCookieHeaders, fallbackResponse.headers)
+      if (bffCookieHeaders.has('Set-Cookie'))
+        fallbackResponse.headers.set('Cache-Control', 'no-store')
       return fallbackResponse
     }
 
@@ -1553,10 +1648,10 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
       }
     }
 
-    return await buildBufferedResponse(upstream.response, responseHeaders, request.method)
+    return buildProxyResponse(upstream.response, responseHeaders, request.method)
   } catch (error) {
     console.error('[API Proxy] Error:', error)
-    return buildErrorResponse(
+    const response = buildErrorResponse(
       request,
       isDev,
       env,
@@ -1564,5 +1659,7 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
       'SERVICE_UNAVAILABLE',
       'Unable to process request. Please try again later.'
     )
+    if (refresh?.kind === 'rotated') appendSetCookieHeaders(bffCookieHeaders, response.headers)
+    return response
   }
 }

@@ -271,6 +271,37 @@ describe('handleInternalApiGatewayRequest', () => {
     expect(response.headers.get('X-Proxy-Upstream-Source')).toBe('public-fallback')
   })
 
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+    'does not replay %s writes when a VPC response fails',
+    async (method) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const publicFetch = vi.fn()
+      vi.stubGlobal('fetch', publicFetch)
+      const vpcFetch = vi.fn().mockRejectedValue(new Error('response lost after commit'))
+
+      const response = await handleInternalApiGatewayRequest(
+        new Request('https://momichan.com/api/v1/discussions', {
+          method,
+          body: JSON.stringify({ title: 'one write' }),
+          headers: { [GATEWAY_AUTH_HEADER]: GATEWAY_SECRET },
+        }),
+        {
+          INTERNAL_API_GATEWAY_SHARED_SECRET: GATEWAY_SECRET,
+          API_BASE_URL: BACKEND_ORIGIN,
+          ENABLE_VPC_PROXY: 'true',
+          VPC_COMMUNITY_API_ORIGIN: 'http://community-api:8000',
+          VPC_SERVICE: { fetch: vpcFetch },
+        }
+      )
+
+      expect(vpcFetch).toHaveBeenCalledTimes(1)
+      expect(publicFetch).not.toHaveBeenCalled()
+      expect(response.status).toBe(502)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      await expect(response.json()).resolves.toMatchObject({ error: 'VPC_UPSTREAM_UNAVAILABLE' })
+    }
+  )
+
   it('does not fall back to public upstream for private internal BFF calls', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
 

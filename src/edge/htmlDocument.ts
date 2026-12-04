@@ -450,6 +450,18 @@ export function resolveHtmlDocument(url: URL): HtmlDocumentConfig {
     )
   }
 
+  if (path === '/session-unavailable') {
+    return createDocumentConfig(
+      path,
+      'Session unavailable',
+      '暂时无法确认会话。请检查网络连接后重试。',
+      'Authentication',
+      'Couldn’t check your session',
+      '请检查网络连接后重试，即可继续访问原页面。',
+      { robots: 'noindex, nofollow' }
+    )
+  }
+
   const userProfileMatch = path.match(/^\/users\/([^/]+)$/)
   if (
     path === '/favorites' ||

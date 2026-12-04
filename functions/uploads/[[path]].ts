@@ -1,7 +1,7 @@
 import { resolveConfiguredApiBaseUrl } from '../../src/edge/upstream'
 
 // Compatibility proxy for retired /uploads paths; new public media uses storage-backed URLs.
-import { buildBufferedResponse } from '../../src/edge/bufferedResponse'
+import { buildProxyResponse } from '../../src/edge/proxyResponse'
 import { hasMediaAuthContext } from '../api/mediaCachePolicy'
 
 interface Env {
@@ -77,7 +77,7 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
     responseHeaders.delete('content-encoding')
     responseHeaders.delete('transfer-encoding')
 
-    return await buildBufferedResponse(response, responseHeaders, request.method)
+    return buildProxyResponse(response, responseHeaders, request.method)
   } catch (error) {
     console.error('[Uploads Proxy] Error:', error)
     return new Response('Not Found', { status: 404 })

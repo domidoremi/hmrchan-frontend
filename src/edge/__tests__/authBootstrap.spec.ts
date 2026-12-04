@@ -47,7 +47,7 @@ describe('auth bootstrap probes', () => {
   })
 
   it('probes google start with manual redirect handling', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
       new Response('', {
         status: 302,
         headers: {
@@ -77,41 +77,32 @@ describe('auth bootstrap probes', () => {
   })
 
   it('signs passkey login probes after client init returns request-integrity credentials', async () => {
-    let passkeyLoginHeaders: Headers | null = null
-    const fetchMock = vi
-      .fn()
-      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input) === 'https://momichan.com/api/v1/client/init') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              client_token: 'token-1',
+              client_secret: 'secret-1',
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+            },
+          }
+        )
+      }
 
-        if (url === 'https://momichan.com/api/v1/client/init') {
-          return new Response(
-            JSON.stringify({
-              success: true,
-              data: {
-                client_token: 'token-1',
-                client_secret: 'secret-1',
-              },
-            }),
-            {
-              status: 200,
-              headers: {
-                'Content-Type': 'application/json',
-              },
-            }
-          )
-        }
-
-        if (url === 'https://momichan.com/api/v1/auth/passkeys/login/options') {
-          passkeyLoginHeaders = new Headers(init?.headers)
-        }
-
-        return new Response(JSON.stringify({ success: true }), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        })
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+        },
       })
+    })
     vi.stubGlobal('fetch', fetchMock)
 
     const results = await probeAuthBootstrapEndpoints('https://momichan.com', {
@@ -121,38 +112,41 @@ describe('auth bootstrap probes', () => {
 
     expect(results).toHaveLength(5)
     expect(fetchMock).toHaveBeenCalledTimes(5)
-    expect(passkeyLoginHeaders?.get('X-Client-Token')).toBe('token-1')
-    expect(passkeyLoginHeaders?.get('X-Client-Fingerprint')).toBe('auth-bootstrap-probe')
-    expect(passkeyLoginHeaders?.get('Origin')).toBe('https://momichan.com')
-    expect(passkeyLoginHeaders?.get('Referer')).toBe('https://momichan.com/')
-    expect(passkeyLoginHeaders?.get('X-Signature-Version')).toBe('2')
-    expect(passkeyLoginHeaders?.get('X-Signature')).toBeTruthy()
+    const passkeyLoginCall = fetchMock.mock.calls.find(
+      ([input]) => String(input) === 'https://momichan.com/api/v1/auth/passkeys/login/options'
+    )
+    expect(passkeyLoginCall).toBeDefined()
+    const passkeyLoginHeaders = new Headers(passkeyLoginCall?.[1]?.headers)
+    expect(passkeyLoginHeaders.get('X-Client-Token')).toBe('token-1')
+    expect(passkeyLoginHeaders.get('X-Client-Fingerprint')).toBe('auth-bootstrap-probe')
+    expect(passkeyLoginHeaders.get('Origin')).toBe('https://momichan.com')
+    expect(passkeyLoginHeaders.get('Referer')).toBe('https://momichan.com/')
+    expect(passkeyLoginHeaders.get('X-Signature-Version')).toBe('2')
+    expect(passkeyLoginHeaders.get('X-Signature')).toBeTruthy()
   })
 
   it('treats passkey login 403 and google start 404 as fatal bootstrap regressions', () => {
-    const probes = [
-      {
-        path: '/api/v1/auth/passkeys/login/options',
-        method: 'POST',
-        status: 403,
-        ok: false,
-        code: null,
-        message: 'forbidden',
-        body: null,
-      },
-      {
-        path: '/api/v1/auth/google/start',
-        method: 'GET',
-        status: 404,
-        ok: false,
-        code: null,
-        message: 'Not found',
-        body: null,
-      },
-    ]
+    const passkeyProbe = {
+      path: '/api/v1/auth/passkeys/login/options',
+      method: 'POST',
+      status: 403,
+      ok: false,
+      code: null,
+      message: 'forbidden',
+      body: null,
+    }
+    const googleProbe = {
+      path: '/api/v1/auth/google/start',
+      method: 'GET',
+      status: 404,
+      ok: false,
+      code: null,
+      message: 'Not found',
+      body: null,
+    }
 
-    const passkeyLoginFatal = findFatalAuthBootstrapProbe([probes[0]])
-    const googleFatal = findFatalAuthBootstrapProbe([probes[1]])
+    const passkeyLoginFatal = findFatalAuthBootstrapProbe([passkeyProbe])
+    const googleFatal = findFatalAuthBootstrapProbe([googleProbe])
 
     expect(passkeyLoginFatal).toMatchObject({
       kind: 'passkeys-login-forbidden',

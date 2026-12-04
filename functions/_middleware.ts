@@ -1,4 +1,8 @@
 // Response security headers and server-rendered shells are applied before public HTML is served.
+import type {
+  Element as RewriterElement,
+  HTMLRewriter as WorkersHTMLRewriter,
+} from '@cloudflare/workers-types'
 import {
   DEFAULT_OG_IMAGE,
   resolveCanonicalUrl,
@@ -8,12 +12,30 @@ import {
 import { resolveHtmlDocumentWithEdgeData } from '../src/edge/detailDocumentResolver'
 import type { InternalApiGatewayRuntimeEnv } from '../src/edge/internalApiGateway'
 
+type HtmlMiddlewareContext = {
+  request: Request
+  env: InternalApiGatewayRuntimeEnv & {
+    API_BASE_URL?: string
+    VPC_API_ORIGIN?: string
+  }
+  next: () => Promise<Response>
+}
+
+interface MiddlewareHtmlRewriter {
+  on(...args: Parameters<WorkersHTMLRewriter['on']>): MiddlewareHtmlRewriter
+  transform(response: Response): Response
+}
+
+// Cloudflare supplies the constructor at runtime. Keep its types local to this module.
+declare const HTMLRewriter: new () => MiddlewareHtmlRewriter
+
 const CANONICAL_HOSTNAME = 'momichan.com'
 const CSRF_COOKIE_NAME = '__Host-momi_origin_csrf'
 const REPORTING_ENDPOINT_GROUP = 'csp-endpoint'
 const REDIRECT_HOSTNAMES = new Set(['www.momichan.com'])
 const AUTH_ROUTE_PATHS = new Set([
   '/login',
+  '/session-unavailable',
   '/register',
   '/forgot-password',
   '/reset-password',
@@ -97,7 +119,7 @@ function ensureCsrfCookie(request: Request, headers: Headers): void {
 class ScriptNonceHandler {
   constructor(private readonly nonce: string) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     if (!el.getAttribute('nonce')) {
       el.setAttribute('nonce', this.nonce)
     }
@@ -107,7 +129,7 @@ class ScriptNonceHandler {
 class TitleHandler {
   constructor(private readonly titleText: string) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     el.setInnerContent(this.titleText)
   }
 }
@@ -115,7 +137,7 @@ class TitleHandler {
 class MetaContentHandler {
   constructor(private readonly content: string) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     el.setAttribute('content', this.content)
   }
 }
@@ -123,7 +145,7 @@ class MetaContentHandler {
 class CanonicalHandler {
   constructor(private readonly href: string) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     el.setAttribute('href', this.href)
   }
 }
@@ -131,7 +153,7 @@ class CanonicalHandler {
 class StructuredDataHandler {
   constructor(private readonly payload: string | null) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     if (!this.payload) {
       el.remove()
       return
@@ -145,7 +167,7 @@ class StructuredDataHandler {
 class AppRootHandler {
   constructor(private readonly html: string) {}
 
-  element(el: Element) {
+  element(el: RewriterElement) {
     el.setInnerContent(this.html, { html: true })
   }
 }
@@ -176,16 +198,7 @@ function isAuthRoutePath(pathname: string): boolean {
   )
 }
 
-export async function onRequest(
-  context: EventContext<
-    InternalApiGatewayRuntimeEnv & {
-      API_BASE_URL?: string
-      VPC_API_ORIGIN?: string
-    },
-    string,
-    unknown
-  >
-): Promise<Response> {
+export async function onRequest(context: HtmlMiddlewareContext): Promise<Response> {
   const requestUrl = new URL(context.request.url)
   const canonicalRedirectUrl = resolveCanonicalHostRedirect(requestUrl)
   if (canonicalRedirectUrl) {

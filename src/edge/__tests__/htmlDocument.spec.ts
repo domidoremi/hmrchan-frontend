@@ -114,6 +114,20 @@ describe('resolveHtmlDocument', () => {
     )
   })
 
+  it('does not index session recovery or publish the protected destination in its metadata', () => {
+    const config = resolveHtmlDocument(
+      new URL('https://momichan.com/session-unavailable?redirect=%2Fprofile%2Ffavorites')
+    )
+
+    expect(config).toMatchObject({
+      status: 200,
+      robots: 'noindex, nofollow',
+      canonicalPath: '/session-unavailable',
+      shellLinks: [],
+    })
+    expect(resolveCanonicalUrl(config)).toBe('https://momichan.com/session-unavailable')
+  })
+
   it('returns a real 404 contract for invalid and unknown routes', () => {
     const invalidDetailPaths = [
       '/post/00000000-0000-4000-8000-000000000000',

@@ -4,7 +4,7 @@ import {
   resolveVpcOriginForPath,
   type UpstreamRuntimeEnv,
 } from './upstream'
-import { buildBufferedResponse } from './bufferedResponse'
+import { buildProxyResponse } from './proxyResponse'
 import { INTERNAL_API_GATEWAY_AUTH_HEADER, type EdgeBindingFetcher } from './internalApiGateway'
 
 export type InternalApiGatewayWorkerEnv = UpstreamRuntimeEnv & {
@@ -214,7 +214,7 @@ async function withUpstreamSourceHeaders(
     headers.set('X-API-Version', apiVersion)
   }
 
-  return buildBufferedResponse(response, headers, requestMethod)
+  return buildProxyResponse(response, headers, requestMethod)
 }
 
 function buildConfigurationError(): Response {
@@ -286,8 +286,12 @@ export async function handleInternalApiGatewayRequest(
       const response = await fetchViaVPC(request, requestUrl, path, search, env, bodyBuffer)
       return await withUpstreamSourceHeaders(response, 'vpc', path, request.method)
     } catch (error) {
-      if (requiresPrivateVpc(path)) {
-        console.error('[Internal API Gateway] VPC fetch failed for private internal path:', error)
+      // A failed response does not prove that an upstream mutation was not committed.
+      if (requiresPrivateVpc(path) || !['GET', 'HEAD'].includes(request.method)) {
+        console.error(
+          '[Internal API Gateway] VPC fetch failed; request will not be replayed:',
+          error
+        )
         return buildVpcUpstreamError(error)
       }
 
