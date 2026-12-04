@@ -43,6 +43,7 @@ import {
   ensureLocalAuditSmokeAccount,
   shouldEnsureLocalAuditSmokeAccount,
 } from './lib/local-audit-smoke-account.js'
+import { getReportTargetOrigin } from './lib/validate-release.js'
 
 applyLocalAuditEnvToProcess()
 
@@ -236,6 +237,7 @@ async function detectStaticPrerenderMismatch(
   baseUrl: string,
   probe: StaticRouteCheck
 ): Promise<string | null> {
+  const origin = getReportTargetOrigin(baseUrl) ?? '(unknown origin)'
   try {
     const response = await fetch(`${baseUrl}${probe.path}`, {
       headers: createHtmlNavigationHeaders(),
@@ -244,7 +246,7 @@ async function detectStaticPrerenderMismatch(
 
     const expectedStatus = probe.path === '/404/' ? 404 : 200
     if (response.status !== expectedStatus || !html.includes('data-prerender-shell="true"')) {
-      return `External base URL ${baseUrl} does not expose prerender shell HTML for ${probe.path}`
+      return `External base URL ${origin} does not expose prerender shell HTML for ${probe.path}`
     }
 
     const title = html.match(/<title>(.*?)<\/title>/i)?.[1]?.trim() ?? ''
@@ -254,9 +256,9 @@ async function detectStaticPrerenderMismatch(
       return null
     }
 
-    return `External base URL ${baseUrl} returned a different prerender shell for ${probe.path} (title: ${title || 'unknown'}, canonical: ${canonical || 'unknown'})`
-  } catch (error) {
-    return `Unable to probe prerender HTML for ${probe.path}: ${formatError(error)}`
+    return `External base URL ${origin} returned a different prerender shell for ${probe.path} (title: ${title || 'unknown'}, canonical: ${canonical || 'unknown'})`
+  } catch {
+    return `Unable to probe prerender HTML at ${origin} for ${probe.path}`
   }
 }
 
@@ -1353,7 +1355,10 @@ async function authenticateViaApi(
       await openAndFillLoginForm({ resetSession: !prewarmedLocalTrust })
       const preflightProbes = await runAuthBootstrapPreflight(baseUrl)
       if (AUDIT_ENV.LOCAL_AUDIT_DEBUG_CLIENT_TRUST === 'true') {
-        console.log('   • Debug: preflight probes', preflightProbes)
+        console.log(
+          '   • Debug: preflight probes',
+          preflightProbes.map(buildAuthBootstrapProbeSummary)
+        )
       }
       throwIfFatalAuthBootstrapProbe([...pageAuthBootstrapProbes, ...preflightProbes])
 
@@ -1366,7 +1371,10 @@ async function authenticateViaApi(
       const firstLoginProbe = await submitLoginFormAndReadProbe()
       await flushAuthBootstrapResponses()
       if (AUDIT_ENV.LOCAL_AUDIT_DEBUG_CLIENT_TRUST === 'true') {
-        console.log('   • First login probe:', firstLoginProbe)
+        console.log(
+          '   • First login probe:',
+          firstLoginProbe ? buildAuthBootstrapProbeSummary(firstLoginProbe) : null
+        )
         console.log('   • First login state:', await readLoginState())
       }
       if (firstLoginProbe) {
@@ -1412,7 +1420,10 @@ async function authenticateViaApi(
         const secondLoginProbe = await submitLoginFormAndReadProbe()
         await flushAuthBootstrapResponses()
         if (AUDIT_ENV.LOCAL_AUDIT_DEBUG_CLIENT_TRUST === 'true') {
-          console.log('   • Second login probe:', secondLoginProbe)
+          console.log(
+            '   • Second login probe:',
+            secondLoginProbe ? buildAuthBootstrapProbeSummary(secondLoginProbe) : null
+          )
           console.log('   • Second login state:', await readLoginState())
         }
         if (secondLoginProbe) {
@@ -1778,7 +1789,9 @@ async function main(): Promise<void> {
     if (externalBaseUrl) {
       setStage('resolve external base URL')
       baseUrl = normalizeBaseUrl(externalBaseUrl)
-      console.log(`🌐 Using existing E2E base URL: ${baseUrl}`)
+      console.log(
+        `🌐 Using existing E2E base URL: ${getReportTargetOrigin(baseUrl) ?? '(unknown origin)'}`
+      )
     } else {
       setStage('build production bundle')
       console.log('🏗️ Building production bundle...')
@@ -1802,7 +1815,7 @@ async function main(): Promise<void> {
       baseUrl = previewServer.baseUrl ?? ''
     }
 
-    summary.baseUrl = baseUrl
+    summary.baseUrl = getReportTargetOrigin(baseUrl)
     await mkdir(artifactDir, { recursive: true })
 
     setStage('ensure local audit smoke account')

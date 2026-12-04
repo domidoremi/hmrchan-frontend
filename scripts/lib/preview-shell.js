@@ -826,6 +826,7 @@ export class PreviewShellManager {
     startupTimeoutMs = 45_000,
     maxOutputLines = 120,
     logOutput = false,
+    outDir = /** @type {string | undefined} */ (undefined),
     candidatePorts = [],
     allowRandomPortFallback = true,
     serverMode = 'vite',
@@ -842,6 +843,7 @@ export class PreviewShellManager {
     this.startupTimeoutMs = startupTimeoutMs
     this.maxOutputLines = maxOutputLines
     this.logOutput = logOutput
+    this.outDir = outDir
     this.serverMode = serverMode
     this.localApiBridgeFactory = localApiBridgeFactory
     this.serverSpawner = serverSpawner
@@ -1014,7 +1016,12 @@ export class PreviewShellManager {
               '--host',
               this.host
             )
-        : getBunRunArgs('preview', '--port', String(this.port))
+        : getBunRunArgs(
+            'preview',
+            '--port',
+            String(this.port),
+            ...(this.outDir ? ['--outDir', this.outDir] : [])
+          )
     this.runtimeHealthPath =
       this.serverMode === 'pages' && !useWranglerPagesRuntime ? '/health/ready' : null
 

@@ -9,7 +9,8 @@ import {
   DEFAULT_OUTPUT_DIR,
   DEFAULT_URLS_FILE,
   ensureDirectory,
-  normalizeBase,
+  readLighthouseOptionValue,
+  requireLighthouseOrigin,
 } from './lib/lighthouse-prod-shared.mjs'
 import { discoverAuditTargets } from './lib/lighthouse-prod-discovery.mjs'
 import { mergeRunSummaries, createAggregateAnalysis } from './lib/lighthouse-prod-aggregate.mjs'
@@ -27,10 +28,11 @@ function parseArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
-    if (arg === '--base') options.base = argv[++index]
-    else if (arg === '--output') options.output = argv[++index]
-    else if (arg === '--urls-file') options.urlsFile = argv[++index]
-    else if (arg === '--runs') options.runs = Number(argv[++index])
+    if (arg === '--base') options.base = requireLighthouseOrigin(argv[++index])
+    else if (arg.startsWith('--base=')) options.base = requireLighthouseOrigin(arg.slice(7))
+    else if (arg === '--output') options.output = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--urls-file') options.urlsFile = readLighthouseOptionValue(arg, argv[++index])
+    else if (arg === '--runs') options.runs = Number(readLighthouseOptionValue(arg, argv[++index]))
     else if (arg === '--discover-only') options.discoverOnly = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else throw new Error(`未知参数: ${arg}`)
@@ -49,7 +51,7 @@ function printHelp() {
   node scripts/lighthouse-prod-full-audit.mjs --base https://momichan.com --output .lighthouse-prod --runs 3
 
 参数:
-  --base           目标站点基础地址，默认 https://momichan.com
+  --base           HTTP(S) 站点来源，可带末尾 /；不可含路径、查询、片段或用户信息。默认 https://momichan.com
   --output         输出目录，默认 .lighthouse-prod
   --urls-file      现有兜底 URL 清单，默认 scripts/config/lighthouse-prod-urls.json
   --runs           重复轮次，默认 3
@@ -178,7 +180,7 @@ async function main() {
     return
   }
 
-  const base = normalizeBase(options.base)
+  const { base } = options
   const outputDir = path.resolve(options.output)
   fs.rmSync(outputDir, { recursive: true, force: true })
   ensureDirectory(outputDir)

@@ -8,11 +8,14 @@ function parseTypeErrors(output: string): AuditIssue[] {
   let match: RegExpExecArray | null
 
   while ((match = errorPattern.exec(output)) !== null) {
+    const [, file, line, message] = match
+    if (file === undefined || line === undefined || message === undefined) continue
+
     issues.push({
       severity: 'error',
-      message: match[3].trim(),
-      file: match[1].trim(),
-      line: parseInt(match[2], 10),
+      message: message.trim(),
+      file: file.trim(),
+      line: parseInt(line, 10),
     })
   }
 
@@ -25,7 +28,11 @@ const typeCheckAudit: AuditModule = {
   async run(options: AuditOptions): Promise<AuditResult> {
     const start = Date.now()
 
-    const result = await runLocalNodeTool('vue-tsc', ['--noEmit'], options.projectRoot)
+    const result = await runLocalNodeTool(
+      'vue-tsc',
+      ['--noEmit', '--pretty', 'false', '--project', 'tsconfig.app.json'],
+      options.projectRoot
+    )
 
     // vue-tsc outputs errors to stdout (not stderr) in most setups
     const combined = result.stdout + '\n' + result.stderr
@@ -34,7 +41,7 @@ const typeCheckAudit: AuditModule = {
     const { status, summary } = summarizeCommandIssues(
       issues,
       result.exitCode,
-      'All type checks passed',
+      'Application type check passed',
       `Found ${issues.length} type error(s)`
     )
 

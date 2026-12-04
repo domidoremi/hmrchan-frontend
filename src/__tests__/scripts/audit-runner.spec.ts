@@ -21,13 +21,24 @@ describe('audit runner helpers', () => {
     })
   })
 
-  it('keeps default options when no supported flags are provided', () => {
-    expect(parseArgs(['--unknown'])).toEqual({
+  it('keeps the default full audit when no arguments are provided', () => {
+    expect(parseArgs([])).toEqual({
       fix: false,
       verbose: false,
       only: null,
     })
   })
+
+  it('accepts the package runner argument separator', () => {
+    expect(parseArgs(['--', '--only=pwa']).only).toBe('pwa')
+  })
+
+  it.each([['--module', 'pwa'], ['--only='], ['--only=pwa', '--only=build']])(
+    'rejects an invalid selection starting with %s before any audit runs',
+    (...args) => {
+      expect(() => parseArgs(args)).toThrow('--only=<module>')
+    }
+  )
 
   it('selects audit modules by name without requiring exact case', () => {
     expect(selectModules('TEXT-STYLE').map((mod) => mod.name)).toEqual(['text-style'])

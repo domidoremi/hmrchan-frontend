@@ -1,10 +1,21 @@
 import { readFile } from 'fs/promises'
-import { existsSync } from 'fs'
-import { join } from 'path'
+import { existsSync, statSync } from 'fs'
+import { join, sep } from 'path'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 import type { AuditModule, AuditIssue, AuditOptions, AuditResult } from './types'
 import { summarizeIssueSeverities } from './utils'
 
 const REQUIRED_MANIFEST_FIELDS = ['name', 'short_name', 'icons', 'start_url', 'display'] as const
+const MANIFEST_URL = new URL('https://pwa-audit.invalid/manifest.json')
+
+function resolvePublicFile(publicRoot: URL, pathname: string): string | undefined {
+  try {
+    return fileURLToPath(new URL(`.${pathname}`, publicRoot))
+  } catch {
+    return undefined
+  }
+}
 
 async function checkManifest(options: AuditOptions): Promise<AuditIssue[]> {
   const issues: AuditIssue[] = []
@@ -49,6 +60,28 @@ async function checkManifest(options: AuditOptions): Promise<AuditIssue[]> {
           message: `Declared icon file not found: ${icon.src}`,
           file: iconPath,
           rule: 'pwa-icons',
+        })
+      }
+    }
+  }
+
+  const screenshots = manifest.screenshots as Array<{ src?: unknown } | null> | undefined
+  if (Array.isArray(screenshots)) {
+    const publicRoot = pathToFileURL(join(options.projectRoot, 'public') + sep)
+    for (const screenshot of screenshots) {
+      const src = screenshot?.src
+      if (typeof src !== 'string' || !src.trim()) continue
+      const url = URL.parse(src, MANIFEST_URL)
+      if (url?.origin !== MANIFEST_URL.origin) continue
+
+      const file = resolvePublicFile(publicRoot, url.pathname)
+      if (!file) continue
+      if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+        issues.push({
+          severity: 'warning',
+          message: `Declared installation screenshot file not found: ${src}`,
+          file: 'public/manifest.json',
+          rule: 'pwa-screenshots',
         })
       }
     }
@@ -144,15 +177,45 @@ async function checkIndexHtml(options: AuditOptions): Promise<AuditIssue[]> {
     })
   }
 
-  // Check apple-touch-icon
-  if (!/<link[^>]+rel=["']apple-touch-icon["'][^>]*>/.test(content)) {
+  // Load the parser only when this audit runs. jsdom does not load page resources by default.
+  const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
+    JSDOM: new (html: string, options: { url: string }) => { window: Window }
+  }
+  const { window } = new JSDOM(content, { url: MANIFEST_URL.origin })
+  const { document } = window
+  const base = document.baseURI
+  const hrefs = Array.from(document.querySelectorAll('link[rel~="apple-touch-icon" i]'), (link) =>
+    link.getAttribute('href')
+  )
+  window.close()
+
+  if (hrefs.length === 0) {
     issues.push({
       severity: 'error',
-      message: 'index.html missing <link rel="apple-touch-icon"> tag',
+      message: 'index.html is missing an Apple touch icon link',
       file: 'index.html',
       rule: 'pwa-html',
-      suggestion: 'Add <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />',
+      suggestion: 'Add a <link rel="apple-touch-icon"> with a local icon path.',
     })
+  }
+
+  const publicRoot = pathToFileURL(join(options.projectRoot, 'public') + sep)
+  for (const [index, href] of hrefs.entries()) {
+    const icon = href?.trim() ? URL.parse(href, base) : null
+    const file =
+      icon?.origin === MANIFEST_URL.origin
+        ? resolvePublicFile(publicRoot, icon.pathname)
+        : undefined
+    if (!file || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      const reference = href?.trim() ? `href ${JSON.stringify(href)}` : 'missing or blank href'
+      issues.push({
+        severity: 'error',
+        message: `Apple touch icon link ${index + 1} (${reference}) must reference an existing file in public/`,
+        file: 'index.html',
+        rule: 'pwa-html',
+        suggestion: 'Set the href of <link rel="apple-touch-icon"> to a local icon path.',
+      })
+    }
   }
 
   return issues

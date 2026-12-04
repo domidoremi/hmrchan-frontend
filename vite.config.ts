@@ -3,6 +3,7 @@ import { execSync } from 'node:child_process'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 
 import { defineConfig, loadEnv } from 'vite'
+import type { ConfigEnv, Plugin } from 'vite'
 import {
   DEFAULT_LOCAL_API_PROXY_TARGET,
   assertDevProxyTargetsAllowed,
@@ -258,7 +259,7 @@ function createProxyConfig(
   }
 }
 
-export default defineConfig(async ({ mode }: { mode: string }) => {
+export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
   const env = {
     ...loadEnv(mode, process.cwd(), ''),
     // Explicit shell values (including the short-lived Docker API bridge
@@ -275,7 +276,9 @@ export default defineConfig(async ({ mode }: { mode: string }) => {
   }
   const obfuscationEnabled = parseBoolEnv(env, 'VITE_ENABLE_OBFUSCATION', false)
   const asyncMainCss = parseBoolEnv(env, 'VITE_ASYNC_MAIN_CSS', true)
-  const disablePreviewProxy = parseBoolEnv(env, 'VITE_DISABLE_PREVIEW_PROXY', false)
+  const usePerfFixtures = isPreview === true && process.env.LOCAL_PERF_FIXTURES === 'true'
+  const disablePreviewProxy =
+    usePerfFixtures || parseBoolEnv(env, 'VITE_DISABLE_PREVIEW_PROXY', false)
   const devtoolsEnabled = isDev && parseBoolEnv(env, 'VITE_ENABLE_DEVTOOLS', false)
   const sourcemapMode = isProd ? false : parseSourcemapEnv(env.VITE_SOURCEMAP)
   const apiProxyTarget = normalizeProxyTarget(
@@ -321,9 +324,15 @@ export default defineConfig(async ({ mode }: { mode: string }) => {
   const devtoolsPlugins = devtoolsEnabled
     ? [(await import('vite-plugin-vue-devtools')).default()]
     : []
+  // Keep the tool and its application data out of the build config's module graph.
+  const perfFixtureUrl = new URL('./scripts/lib/screenshot-mock.ts', import.meta.url).href
+  const perfFixturePlugins: Plugin[] = usePerfFixtures
+    ? [(await import(perfFixtureUrl)).localPerfFixturesPlugin()]
+    : []
 
   return {
     plugins: [
+      ...perfFixturePlugins,
       bootstrapRecoveryPlugin(),
       vue({
         script: {

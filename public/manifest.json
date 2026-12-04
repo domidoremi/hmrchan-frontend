@@ -48,22 +48,7 @@
       "purpose": "maskable"
     }
   ],
-  "screenshots": [
-    {
-      "src": "/screenshots/home-mobile.png",
-      "sizes": "390x844",
-      "type": "image/png",
-      "form_factor": "narrow",
-      "label": "Home - Mobile"
-    },
-    {
-      "src": "/screenshots/home-desktop.png",
-      "sizes": "1920x1080",
-      "type": "image/png",
-      "form_factor": "wide",
-      "label": "Home - Desktop"
-    }
-  ],
+  "screenshots": [],
   "shortcuts": [
     {
       "name": "Home",

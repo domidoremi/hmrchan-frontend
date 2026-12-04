@@ -7,8 +7,10 @@
     "eslint.config.*",
     "build/vite/**/*.ts",
     "scripts/lib/dev-proxy-safety.ts",
+    "src/config/designEdition.ts",
     "src/edge/prerenderHtml.ts",
     "src/edge/htmlDocument.ts",
+    "src/edge/prerenderShell.ts",
     "src/utils/contractResourceId.ts"
   ],
   "compilerOptions": {

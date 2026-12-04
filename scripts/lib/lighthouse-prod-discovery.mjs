@@ -7,11 +7,11 @@ import {
   STATIC_ANONYMOUS_ROUTE_PATHS,
   compareAuditEntries,
   isAuditExcludedUrl,
-  normalizeBase,
   normalizeManifestEntry,
   normalizePathname,
   pageTypeForUrl,
   readUrlManifestInput,
+  requireLighthouseOrigin,
   toAbsoluteAuditUrl,
 } from './lighthouse-prod-shared.mjs'
 
@@ -388,7 +388,7 @@ export async function discoverAuditTargets({
   fallbackEntries,
   fetchImpl = fetch,
 } = {}) {
-  const normalizedBase = normalizeBase(base)
+  const normalizedBase = requireLighthouseOrigin(base)
   const sitemapUrl = `${normalizedBase}/sitemap.xml`
   const robotsUrl = `${normalizedBase}/robots.txt`
 

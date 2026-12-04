@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import buildAudit from '../../../scripts/audit/build'
 import { LOCAL_AUDIT_CONTRACT_VERSION } from '../../../scripts/lib/audit-env.js'
@@ -46,6 +46,7 @@ describe('build audit', () => {
     const projectRoot = mkdtempSync(join(tmpdir(), 'build-audit-'))
 
     try {
+      vi.stubEnv('VITE_CLIENT_CONTRACT_VERSION', undefined)
       writeFakeVite(projectRoot)
 
       await expect(
@@ -61,6 +62,7 @@ describe('build audit', () => {
         summary: 'Build succeeded with no issues',
       })
     } finally {
+      vi.unstubAllEnvs()
       rmSync(projectRoot, { recursive: true, force: true })
     }
   })

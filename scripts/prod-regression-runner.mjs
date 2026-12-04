@@ -12,17 +12,21 @@ import { createInterface } from 'node:readline/promises'
 import puppeteer from 'puppeteer'
 import { paceScopedQaNavigation, prepareScopedQaSession } from './lib/scoped-qa-session.js'
 import { applyLocalAuditEnvToProcess } from './lib/audit-env.js'
+import { requireLighthouseOrigin } from './lib/lighthouse-prod-shared.mjs'
 import {
   getManualRunnerProtectedRoutes,
   getReleaseRouteContractOverview,
   validateReleaseRouteContract,
 } from './lib/release-route-contract.js'
 import {
+  buildLegacyPostProbeReport,
   buildRunnerPreflightChecks,
   buildRunnerPreflightSummary,
+  formatPostProbeError,
   renderSkippedChecks,
   writeRunnerPreflightArtifacts,
 } from './lib/prod-regression-report.js'
+import { getReportTargetOrigin } from './lib/validate-release.js'
 
 applyLocalAuditEnvToProcess()
 
@@ -131,7 +135,7 @@ momichan.com 生产深度回归 runner
   --help       显示帮助
 
 固定输入契约:
-  BASE_URL                默认 https://momichan.com
+  BASE_URL                默认 https://momichan.com；启用 Lighthouse 的深度回归仅接受 HTTP(S) 站点来源
   PRIMARY_USERNAME        必填
   PRIMARY_PASSWORD        必填
   SECONDARY_EMAIL_MODE    必须为 user-assisted
@@ -319,11 +323,12 @@ function createStrongPassword(label) {
 }
 
 function createState(config) {
+  const reportTarget = getReportTargetOrigin(config.baseUrl) ?? 'n/a'
   return {
     generatedAt: null,
     startedAt: new Date().toISOString(),
     finishedAt: null,
-    baseUrl: config.baseUrl,
+    baseUrl: reportTarget,
     artifactDir: config.artifactDir,
     checks: [],
     issues: [],
@@ -352,7 +357,7 @@ function createState(config) {
       resetPasswordMasked: null,
     },
     config: {
-      baseUrl: config.baseUrl,
+      baseUrl: reportTarget,
       artifactDir: config.artifactDir,
       qaPrefix: config.qaPrefix,
       primaryUsernameMasked: maskIdentifier(config.primaryUsername),
@@ -540,7 +545,7 @@ function collectLegacyPostResidualsFromPayload(payload, sourceTable) {
   return entries
 }
 
-async function probeJson(url, label) {
+async function probeJson(url) {
   try {
     const response = await fetch(url, {
       headers: buildApiHeaders(),
@@ -558,19 +563,17 @@ async function probeJson(url, label) {
       ok: response.ok,
       status: response.status,
       payload,
-      error: response.ok ? null : `${label} 请求失败: ${response.status} ${response.statusText}`,
     }
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       status: null,
       payload: null,
-      error: `${label} 请求异常: ${error instanceof Error ? error.message : String(error)}`,
     }
   }
 }
 
-async function probeText(url, label) {
+async function probeText(url) {
   try {
     const response = await fetch(url, {
       headers: buildApiHeaders('text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5'),
@@ -582,14 +585,12 @@ async function probeText(url, label) {
       ok: response.ok,
       status: response.status,
       body: text,
-      error: response.ok ? null : `${label} 请求失败: ${response.status} ${response.statusText}`,
     }
-  } catch (error) {
+  } catch {
     return {
       ok: false,
       status: null,
       body: '',
-      error: `${label} 请求异常: ${error instanceof Error ? error.message : String(error)}`,
     }
   }
 }
@@ -670,11 +671,11 @@ async function discoverProductionEntities(baseUrl) {
   const schedulesListUrl = new URL('/api/v1/schedules?limit=5', baseUrl).toString()
 
   const [homeProbe, discussionProbe, postsProbe, authorsProbe, schedulesProbe] = await Promise.all([
-    probeJson(homeUrl, 'home API'),
-    probeJson(discussionListUrl, 'discussions API'),
-    probeJson(postsListUrl, 'posts API'),
-    probeJson(authorsListUrl, 'authors API'),
-    probeJson(schedulesListUrl, 'schedules API'),
+    probeJson(homeUrl),
+    probeJson(discussionListUrl),
+    probeJson(postsListUrl),
+    probeJson(authorsListUrl),
+    probeJson(schedulesListUrl),
   ])
 
   const homePayload = homeProbe.ok ? homeProbe.payload : null
@@ -707,10 +708,7 @@ async function discoverProductionEntities(baseUrl) {
         continue
       }
       const detailPath = `/post/${postId}`
-      const detailProbe = await probeJson(
-        new URL(`/api/v1/posts/${postId}`, baseUrl).toString(),
-        'post detail API'
-      )
+      const detailProbe = await probeJson(new URL(`/api/v1/posts/${postId}`, baseUrl).toString())
       if (detailProbe.ok) {
         selectedPost = {
           id: postId,
@@ -723,7 +721,7 @@ async function discoverProductionEntities(baseUrl) {
         id: postId,
         path: detailPath,
         status: detailProbe.status,
-        error: detailProbe.error,
+        error: formatPostProbeError(detailProbe),
       })
     }
   }
@@ -792,12 +790,10 @@ async function discoverProductionEntities(baseUrl) {
   for (const term of uniqueNonEmptyStrings(rawSearchTerms)) {
     const [postSearchProbe, authorSearchProbe] = await Promise.all([
       probeJson(
-        new URL(`/api/v1/search/posts?q=${encodeURIComponent(term)}&limit=5`, baseUrl).toString(),
-        'search posts API'
+        new URL(`/api/v1/search/posts?q=${encodeURIComponent(term)}&limit=5`, baseUrl).toString()
       ),
       probeJson(
-        new URL(`/api/v1/search/authors?q=${encodeURIComponent(term)}&limit=5`, baseUrl).toString(),
-        'search authors API'
+        new URL(`/api/v1/search/authors?q=${encodeURIComponent(term)}&limit=5`, baseUrl).toString()
       ),
     ])
     const hasPostResults = extractItems(postSearchProbe.payload).length > 0
@@ -845,7 +841,7 @@ async function runLegacyPostDetailAudit(state, config, discovered) {
 
   const summary = {
     generatedAt: new Date().toISOString(),
-    baseUrl: config.baseUrl,
+    baseUrl: getReportTargetOrigin(config.baseUrl) ?? 'n/a',
     inputFile: inputFile || null,
     snapshotSummary: inputPayload.stats,
     totals: {
@@ -862,11 +858,11 @@ async function runLegacyPostDetailAudit(state, config, discovered) {
   const sampleRows = []
   for (const entry of selectedPosts) {
     const uuid = entry.uuid
-    const pageUrl = new URL(`/post/${uuid}`, config.baseUrl).toString()
-    const apiUrl = new URL(`/api/v1/posts/${uuid}`, config.baseUrl).toString()
+    const pageUrl = new URL(`/post/${uuid}`, config.baseUrl)
+    const apiUrl = new URL(`/api/v1/posts/${uuid}`, config.baseUrl)
     const [pageProbe, apiProbe] = await Promise.all([
-      probeText(pageUrl, 'legacy post page'),
-      probeJson(apiUrl, 'legacy post detail API'),
+      probeText(pageUrl.href),
+      probeJson(apiUrl.href),
     ])
 
     let statusLabel = 'page+api-ok'
@@ -909,19 +905,21 @@ async function runLegacyPostDetailAudit(state, config, discovered) {
       if (statusLabel === 'page+api-ok') bucket.page200Api200 += 1
     }
 
+    const pageReport = buildLegacyPostProbeReport(pageUrl, pageProbe)
+    const apiReport = buildLegacyPostProbeReport(apiUrl, apiProbe)
     sampleRows.push({
       uuid,
       source: sourceCategories,
       source_attribution: attributedSources,
-      page_url: pageUrl,
-      api_url: apiUrl,
+      page_url: pageReport.url,
+      api_url: apiReport.url,
       page_status: pageProbe.status,
       api_status: apiProbe.status,
       page_ok: pageProbe.ok,
       api_ok: apiProbe.ok,
       status: statusLabel,
-      page_error: pageProbe.error,
-      api_error: apiProbe.error,
+      page_error: pageReport.error,
+      api_error: apiReport.error,
     })
   }
 
@@ -933,7 +931,7 @@ async function runLegacyPostDetailAudit(state, config, discovered) {
     [
       '# UUIDv7 Legacy Post Residual Blocker',
       '',
-      `- Base URL: ${config.baseUrl}`,
+      `- Base URL: ${summary.baseUrl}`,
       `- Input file: ${inputFile || 'none'}`,
       `- Legacy post residuals: ${summary.totals.legacyPosts}`,
       `- Residual blockers: ${summary.totals.residualBlockers}`,
@@ -3547,7 +3545,12 @@ function finalizeState(state) {
 
 function buildConfig(options) {
   const timestamp = formatTimestamp()
-  const baseUrl = normalizeBaseUrl(process.env.BASE_URL ?? DEFAULT_BASE_URL)
+  const skipLighthouse = String(process.env[SKIP_LIGHTHOUSE_ENV] ?? '').toLowerCase() === 'true'
+  const rawBaseUrl = process.env.BASE_URL ?? DEFAULT_BASE_URL
+  const baseUrl =
+    options.preflight || options.legacyPostAuditOnly || skipLighthouse
+      ? normalizeBaseUrl(rawBaseUrl)
+      : requireLighthouseOrigin(rawBaseUrl, 'BASE_URL')
   const primaryUsername = (process.env.PRIMARY_USERNAME ?? '').trim()
   const primaryPassword = process.env.PRIMARY_PASSWORD ?? ''
   const secondaryEmailMode = (
@@ -3555,7 +3558,6 @@ function buildConfig(options) {
   ).trim()
   const qaPrefix = (process.env.QA_PREFIX ?? `qa-prod-${timestamp}`).trim()
   const artifactDir = toAbsoluteArtifactDir(process.env.ARTIFACT_DIR, timestamp)
-  const skipLighthouse = String(process.env[SKIP_LIGHTHOUSE_ENV] ?? '').toLowerCase() === 'true'
 
   return {
     baseUrl,
@@ -3659,7 +3661,7 @@ async function main() {
       [
         '# momichan.com legacy post residual blocker',
         '',
-        `- Base URL: ${config.baseUrl}`,
+        `- Base URL: ${state.baseUrl}`,
         `- Residual report: ${path.resolve('build', 'reports', 'uuidv7-prod-post-residuals', 'summary.json')}`,
         `- Input file: ${process.env.UUIDV7_LEGACY_POST_AUDIT_INPUT?.trim() || process.env.LEGACY_POST_AUDIT_INPUT?.trim() || 'none'}`,
       ].join('\n')
@@ -3708,7 +3710,7 @@ async function main() {
   })
 
   logNote(state, `Artifacts 将写入 ${config.artifactDir}`)
-  logNote(state, `BASE_URL=${config.baseUrl}`)
+  logNote(state, `BASE_URL=${state.baseUrl}`)
   logNote(state, `QA_PREFIX=${config.qaPrefix}`)
   if (config.skipLighthouse) {
     logNote(

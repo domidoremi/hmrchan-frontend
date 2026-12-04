@@ -13,11 +13,22 @@
  *
  *   # Run in another terminal
  *   bun run scripts/generate-screenshots.ts
+ *
+ * Mock mode needs Chrome 149+ and same-origin API URLs on an isolated preview
+ * server. The browser URL allowlist is not an OS-level network sandbox. Use
+ * SCREENSHOT_OUTPUT_DIR for staging; use SCREENSHOT_API_MODE=live only for the
+ * configured live API.
  */
 
 import puppeteer, { type Browser, type Viewport } from 'puppeteer'
+import sharp from 'sharp'
 import { existsSync, mkdirSync } from 'fs'
+import { writeFile } from 'node:fs/promises'
 import { resolve } from 'path'
+import manifest from '../public/manifest.json' with { type: 'json' }
+import { resolveAppearancePreset } from '../src/config/appearance.ts'
+import { matchesExpectedBrowserRoute } from './lib/browser-route-path.js'
+import { installScreenshotMock } from './lib/screenshot-mock.ts'
 
 // Constants
 const TIMEOUTS = {
@@ -38,6 +49,7 @@ interface ScreenshotConfig {
   viewport: Viewport
   description: string
   waitForSelector?: string
+  mockContentSelector?: string
   visualState?: VisualState
 }
 
@@ -57,10 +69,10 @@ interface VisualState {
 
 // Environment configuration with validation
 function getConfig(): GeneratorOptions {
-  const outputDir = process.env.SCREENSHOT_OUTPUT_DIR || 'public/screenshots'
-  const baseUrl = process.env.SCREENSHOT_BASE_URL || 'http://127.0.0.1:5173'
-  const waitAfterLoad = parseInt(process.env.SCREENSHOT_WAIT || '2000', 10)
-  const apiMode = process.env.SCREENSHOT_API_MODE === 'live' ? 'live' : 'mock'
+  const outputDir = process.env['SCREENSHOT_OUTPUT_DIR'] || 'public/screenshots'
+  const baseUrl = process.env['SCREENSHOT_BASE_URL'] || 'http://127.0.0.1:5173'
+  const waitAfterLoad = parseInt(process.env['SCREENSHOT_WAIT'] || '2000', 10)
+  const apiMode = process.env['SCREENSHOT_API_MODE'] === 'live' ? 'live' : 'mock'
   const screenshotConfigs = expandScreenshots(SCREENSHOTS)
 
   if (isNaN(waitAfterLoad) || waitAfterLoad < 0) {
@@ -90,28 +102,59 @@ function appendVariantSuffix(filename: string, suffix: string): string {
   return `${filename.slice(0, lastDotIndex)}--${suffix}${filename.slice(lastDotIndex)}`
 }
 
+function applyManifestScreenshotSizes(configs: ScreenshotConfig[]): ScreenshotConfig[] {
+  const bySource = new Map(configs.map((config) => [`/screenshots/${config.name}`, config]))
+
+  for (const { src, sizes, type } of manifest.screenshots) {
+    const config = bySource.get(src)
+    if (!config || type !== 'image/png') {
+      throw new Error(`Manifest screenshot ${src} (${type}) does not match a generated PNG`)
+    }
+
+    const dimensions = /^([1-9]\d*)x([1-9]\d*)$/.exec(sizes)
+    const width = Number(dimensions?.[1])
+    const height = Number(dimensions?.[2])
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) {
+      throw new Error(`Invalid manifest screenshot size for ${src}: ${sizes}`)
+    }
+
+    bySource.set(src, { ...config, viewport: { ...config.viewport, width, height } })
+  }
+
+  return [...bySource.values()]
+}
+
 function expandScreenshots(baseConfigs: ScreenshotConfig[]): ScreenshotConfig[] {
-  const presets = parseCsv(process.env.SCREENSHOT_PRESETS)
-  const colorModes = parseCsv(process.env.SCREENSHOT_COLOR_MODES) as Array<'light' | 'dark'>
-  const locale = process.env.SCREENSHOT_LOCALE || 'zh-CN'
+  const presets = parseCsv(process.env['SCREENSHOT_PRESETS'])
+  const colorModes = parseCsv(process.env['SCREENSHOT_COLOR_MODES'])
+  const locale = process.env['SCREENSHOT_LOCALE'] || 'zh-CN'
 
   const shouldExpand = presets.length > 0 || colorModes.length > 0
 
   if (!shouldExpand) {
-    return baseConfigs
+    return applyManifestScreenshotSizes(baseConfigs)
   }
 
-  const resolvedPresets = presets.length > 0 ? presets : ['minimal-editorial']
-  const resolvedColorModes = colorModes.length > 0 ? colorModes : ['light']
+  const resolvedPresets = (presets.length > 0 ? presets : ['minimal-editorial']).map((label) => {
+    const preset = resolveAppearancePreset(label)
+    if (!preset) throw new Error(`Unknown SCREENSHOT_PRESETS value: ${label}`)
+    return { label, preset }
+  })
+  const resolvedColorModes = (colorModes.length > 0 ? colorModes : ['light']).map((colorMode) => {
+    if (colorMode !== 'light' && colorMode !== 'dark') {
+      throw new Error(`Invalid SCREENSHOT_COLOR_MODES value: ${colorMode} (expected light or dark)`)
+    }
+    return colorMode
+  })
 
   return baseConfigs.flatMap((config) =>
-    resolvedPresets.flatMap((preset) =>
+    resolvedPresets.flatMap(({ label, preset }) =>
       resolvedColorModes.map((colorMode) => {
-        const suffix = [preset, colorMode].join('--')
+        const suffix = [label, colorMode].join('--')
         return {
           ...config,
           name: appendVariantSuffix(config.name, suffix),
-          description: `${config.description} [${preset} / ${colorMode}]`,
+          description: `${config.description} [${label} / ${colorMode}]`,
           visualState: {
             preset,
             colorMode,
@@ -124,32 +167,41 @@ function expandScreenshots(baseConfigs: ScreenshotConfig[]): ScreenshotConfig[] 
 }
 
 // Screenshot configurations
+const HOME_MOCK_CAPTURE_SELECTOR =
+  '[data-journal-page="home"]:not(:has(.home-resource-state, .journal-browse-state)) :is(.cover-story, .idol-feature-story):not([inert]) h2 [data-open]'
+const EXPLORE_CAPTURE_SELECTOR =
+  '[data-journal-page="explore"]:not(:has(.journal-browse-state)) :is(.post-card[data-post], .archive-result-row[data-post])'
+
 const SCREENSHOTS: ScreenshotConfig[] = [
   {
     name: 'home-mobile.png',
     url: '/',
     viewport: { width: 390, height: 844 }, // iPhone 12 Pro
     description: 'Home - Mobile',
+    waitForSelector: '[data-journal-page="home"] :is(.editorial-home, .archive-home)',
+    mockContentSelector: HOME_MOCK_CAPTURE_SELECTOR,
   },
   {
     name: 'home-desktop.png',
     url: '/',
     viewport: { width: 1440, height: 960 },
     description: 'Home - Desktop',
+    waitForSelector: '[data-journal-page="home"] :is(.editorial-home, .archive-home)',
+    mockContentSelector: HOME_MOCK_CAPTURE_SELECTOR,
   },
   {
     name: 'explore-mobile.png',
     url: '/explore',
     viewport: { width: 390, height: 844 },
     description: 'Explore - Mobile',
-    waitForSelector: '.explore-editorial-grid',
+    waitForSelector: EXPLORE_CAPTURE_SELECTOR,
   },
   {
     name: 'explore-desktop.png',
     url: '/explore',
     viewport: { width: 1440, height: 960 },
     description: 'Explore - Desktop',
-    waitForSelector: '.explore-editorial-grid',
+    waitForSelector: EXPLORE_CAPTURE_SELECTOR,
   },
   {
     name: 'search-desktop.png',
@@ -157,20 +209,26 @@ const SCREENSHOTS: ScreenshotConfig[] = [
     viewport: { width: 1440, height: 960 },
     description: 'Search - Desktop',
     waitForSelector: '.search-page',
+    mockContentSelector: '.search-results .posts-masonry__item .post-card[data-post-id]',
   },
   {
     name: 'community-desktop.png',
     url: '/community',
     viewport: { width: 1440, height: 960 },
     description: 'Community - Desktop',
-    waitForSelector: '.community-page',
+    waitForSelector:
+      '[data-journal-page="community"] :is(.editorial-community, .archive-community)',
+    mockContentSelector:
+      '[data-journal-page="community"]:not(:has(.journal-state)) :is(.editorial-discussion h3 [data-discussion], .forum-thread)',
   },
   {
     name: 'schedule-desktop.png',
     url: '/schedule',
     viewport: { width: 1440, height: 960 },
     description: 'Schedule - Desktop',
-    waitForSelector: '.schedule-page',
+    waitForSelector: '[data-journal-page="schedule"] :is(.editorial-schedule, .archive-schedule)',
+    mockContentSelector:
+      '[data-journal-page="schedule"]:not(:has(.journal-state)) :is(.ledger-event, .calendar-inspector-event) [data-event]',
   },
   {
     name: 'login-desktop.png',
@@ -178,23 +236,30 @@ const SCREENSHOTS: ScreenshotConfig[] = [
     viewport: { width: 1440, height: 960 },
     description: 'Login - Desktop',
     waitForSelector: '.auth-page--login',
+    mockContentSelector: '.auth-page--login form.auth-form #login-identifier',
   },
 ]
 
 /**
  * Check if development server is running
  */
-async function checkServer(baseUrl: string): Promise<boolean> {
+async function checkServer(
+  baseUrl: string,
+  apiMode: GeneratorOptions['apiMode'] = 'mock'
+): Promise<boolean> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), TIMEOUTS.SERVER_CHECK)
+
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUTS.SERVER_CHECK)
-
-    const response = await fetch(baseUrl, { signal: controller.signal })
-    clearTimeout(timeoutId)
-
+    const response = await fetch(baseUrl, {
+      signal: controller.signal,
+      redirect: apiMode === 'mock' ? 'error' : 'follow',
+    })
     return response.ok
   } catch {
     return false
+  } finally {
+    clearTimeout(timeoutId)
   }
 }
 
@@ -205,71 +270,13 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/**
- * Generate mock post data for screenshots
- */
-function generateMockPosts(count: number) {
-  const tags = ['籾山ひめり', '高嶺のなでしこ', '舞台', '日常', '应援', '直播', '照片', '回忆']
-  const platforms = ['official', 'x', 'instagram', 'youtube']
-  const media = [
-    '/snapshot-media/home/hero-spotlight-f2e0f8f6-0434-4e37-874e-bb9b506585bf.webp',
-    '/snapshot-media/home/story-1-90c52c15-ab0a-473d-8981-f2420a91fdc1.webp',
-    '/snapshot-media/home/featured-2-5acfcb8e-235b-4c81-91cc-7711b043005a.webp',
-    '/snapshot-media/home/story-0-403aefeb-e9e2-4f16-884d-1875ee34916f.webp',
-    '/snapshot-media/home/featured-1-bb51c72a-fd3d-4439-b009-8db595568e36.webp',
-  ]
-
-  return Array.from({ length: count }, (_, i) => ({
-    id: `post-${i + 1}`,
-    title: `ひめり相册 · ${String(i + 1).padStart(2, '0')}`,
-    description: '舞台与日常里，值得一起收藏的一刻。',
-    media_url: media[i % media.length],
-    thumbnail_url: media[i % media.length],
-    media_type: 'image',
-    width: 800,
-    height: 1200,
-    file_size: 1024000,
-    tags: [tags[i % tags.length], tags[(i + 2) % tags.length]],
-    author: {
-      id: `author-${(i % 5) + 1}`,
-      name: ['ひめり相册', '舞台来信', 'なでしこ手帐', '粉色应援团', '周末放送'][i % 5],
-      avatar: media[(i + 1) % media.length],
-      post_count: 120 + i * 17,
-    },
-    platform: platforms[i % platforms.length],
-    platform_id: `${platforms[i % platforms.length]}_${i + 1}`,
-    view_count: 2400 + i * 317,
-    like_count: 240 + i * 29,
-    favorite_count: 90 + i * 13,
-    comment_count: 12 + i * 3,
-    created_at: new Date(Date.UTC(2026, 6, 17, 12) - i * 3_600_000).toISOString(),
-    updated_at: new Date(Date.UTC(2026, 6, 17, 12)).toISOString(),
-  }))
-}
-
-/**
- * Generate mock author data for screenshots
- */
-function generateMockAuthors(count: number) {
-  const names = ['ひめり相册', '舞台来信', 'なでしこ手帐', '粉色应援团', '周末放送']
-  const avatars = [
-    '/snapshot-media/home/hero-spotlight-f2e0f8f6-0434-4e37-874e-bb9b506585bf.webp',
-    '/snapshot-media/home/story-1-90c52c15-ab0a-473d-8981-f2420a91fdc1.webp',
-    '/snapshot-media/home/story-0-403aefeb-e9e2-4f16-884d-1875ee34916f.webp',
-    '/snapshot-media/home/featured-2-5acfcb8e-235b-4c81-91cc-7711b043005a.webp',
-    '/snapshot-media/home/featured-1-bb51c72a-fd3d-4439-b009-8db595568e36.webp',
-  ]
-
-  return Array.from({ length: count }, (_, i) => ({
-    id: `author-${i + 1}`,
-    name: names[i % names.length],
-    avatar: avatars[i % avatars.length],
-    bio: '记录籾山ひめり与高嶺のなでしこ的舞台、日常和应援回忆。',
-    post_count: 120 + i * 17,
-    follower_count: 880 + i * 213,
-    following_count: 32 + i * 7,
-    created_at: new Date(Date.UTC(2025, 6, 17) + i * 86_400_000).toISOString(),
-  }))
+function assertScreenshotLocation(actual: string, expected: URL): void {
+  if (
+    new URL(actual).origin !== expected.origin ||
+    !matchesExpectedBrowserRoute(actual, expected.href)
+  ) {
+    throw new Error(`Expected screenshot route ${expected.href}, got ${actual}`)
+  }
 }
 
 /**
@@ -283,15 +290,16 @@ async function generateScreenshot(
 ): Promise<void> {
   const { name, url, viewport, description, waitForSelector } = config
   const outputPath = resolve(options.outputDir, name)
+  const targetUrl = new URL(`${options.baseUrl.replace(/\/+$/, '')}${url}`)
 
   console.log(`📸 Generating: ${description} (attempt ${attempt}/${RETRY_CONFIG.MAX_ATTEMPTS})`)
-  console.log(`   URL: ${options.baseUrl}${url}`)
+  console.log(`   URL: ${targetUrl.href}`)
   console.log(`   Size: ${viewport.width}x${viewport.height}`)
 
   const page = await browser.newPage()
 
   try {
-    await page.setViewport(viewport)
+    await page.setViewport({ ...viewport, deviceScaleFactor: 1 })
 
     if (config.visualState) {
       await page.evaluateOnNewDocument((visualState: VisualState) => {
@@ -329,55 +337,21 @@ async function generateScreenshot(
     }
 
     if (options.apiMode === 'mock') {
-      await page.setRequestInterception(true)
-      page.on('request', (request) => {
-        const url = request.url()
-
-        if (!url.includes('/api/v1/')) {
-          request.continue()
-          return
-        }
-
-        if (url.includes('/posts')) {
-          request.respond({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              items: generateMockPosts(12),
-              next_cursor: null,
-              has_more: false,
-            }),
-          })
-        } else if (url.includes('/authors')) {
-          request.respond({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              items: generateMockAuthors(8),
-              next_cursor: null,
-              has_more: false,
-            }),
-          })
-        } else {
-          request.respond({
-            status: 503,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              detail: 'Screenshot mode uses tracked public snapshots for this surface.',
-            }),
-          })
-        }
-      })
+      await installScreenshotMock(page, targetUrl.origin)
     }
 
-    await page.goto(`${options.baseUrl}${url}`, {
+    const response = await page.goto(targetUrl.href, {
       waitUntil: 'networkidle2',
       timeout: TIMEOUTS.PAGE_LOAD,
     })
+    if (!response?.ok()) {
+      const status = response ? `HTTP ${response.status()}` : 'no response'
+      throw new Error(`Expected a successful document at ${targetUrl.href}, got ${status}`)
+    }
+    assertScreenshotLocation(page.url(), targetUrl)
 
-    // Wait for specific selector if provided
     if (waitForSelector) {
-      await page.waitForSelector(waitForSelector, { timeout: TIMEOUTS.PAGE_LOAD })
+      await page.waitForSelector(waitForSelector, { visible: true, timeout: TIMEOUTS.PAGE_LOAD })
     }
 
     if (config.visualState) {
@@ -399,51 +373,63 @@ async function generateScreenshot(
     // Wait for animations and content to settle
     await sleep(options.waitAfterLoad)
 
+    if (options.apiMode === 'mock') {
+      const selector = config.mockContentSelector ?? waitForSelector
+      if (selector)
+        await page.waitForSelector(selector, { visible: true, timeout: TIMEOUTS.PAGE_LOAD })
+    }
+
     // The Vite-only Vue DevTools launcher is not part of the product UI.
     await page.evaluate(() => {
       document.getElementById('__vue-devtools-container__')?.remove()
     })
 
-    await page.screenshot({
-      path: outputPath,
-      fullPage: false,
-    })
+    assertScreenshotLocation(page.url(), targetUrl)
+    const bytes = await page.screenshot({ type: 'png', fullPage: false })
+    const image = sharp(bytes)
+    const { format, width, height } = await image.metadata()
+    if (format !== 'png' || width !== viewport.width || height !== viewport.height) {
+      throw new Error(
+        `Expected png ${viewport.width}x${viewport.height}, got ${format} ${width}x${height}`
+      )
+    }
+    // Header metadata can be valid even when the pixel data is truncated.
+    await image.raw().toBuffer()
+    await writeFile(outputPath, bytes)
 
     console.log(`✅ Saved: ${name}\n`)
+    return
   } catch (err) {
     const error = err as Error
     console.error(`❌ Failed to generate ${name}: ${error.message}`)
 
-    if (attempt < RETRY_CONFIG.MAX_ATTEMPTS) {
-      console.log(`🔄 Retrying in ${RETRY_CONFIG.DELAY_MS}ms...\n`)
-      await sleep(RETRY_CONFIG.DELAY_MS * attempt) // Exponential backoff
-      await page.close()
-      return generateScreenshot(browser, config, options, attempt + 1)
+    if (attempt >= RETRY_CONFIG.MAX_ATTEMPTS) {
+      throw error
     }
-
-    console.log('')
-    throw error
   } finally {
     await page.close().catch((error) => {
       console.warn(`Warning: Failed to close page: ${error.message}`)
     })
   }
+
+  const delay = RETRY_CONFIG.DELAY_MS * attempt
+  console.log(`🔄 Retrying in ${delay}ms...\n`)
+  await sleep(delay)
+  return generateScreenshot(browser, config, options, attempt + 1)
 }
 
 /**
  * Initialize browser instance
  */
-async function initBrowser(): Promise<Browser> {
+async function initBrowser(options: GeneratorOptions): Promise<Browser> {
   console.log('🚀 Launching browser...')
 
+  const executablePath = process.env['PUPPETEER_EXECUTABLE_PATH']
   const browser = await puppeteer.launch({
     headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage', // Prevent memory issues
-    ],
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+    args: ['--disable-dev-shm-usage'],
+    ...(options.apiMode === 'mock' ? { allowlist: [`${new URL(options.baseUrl).origin}/*`] } : {}),
+    ...(executablePath ? { executablePath } : {}),
   })
 
   console.log('✅ Browser launched\n')
@@ -472,7 +458,7 @@ async function main(): Promise<void> {
 
   // Check server availability
   console.log('🔍 Checking development server...')
-  const serverRunning = await checkServer(config.baseUrl)
+  const serverRunning = await checkServer(config.baseUrl, config.apiMode)
 
   if (!serverRunning) {
     throw new Error(
@@ -487,7 +473,7 @@ async function main(): Promise<void> {
 
   ensureOutputDir(config.outputDir)
 
-  const browser = await initBrowser()
+  const browser = await initBrowser(config)
 
   const results = {
     success: 0,
@@ -545,4 +531,4 @@ if (import.meta.main) {
   })
 }
 
-export { generateScreenshot, checkServer, type ScreenshotConfig, type GeneratorOptions }
+export { generateScreenshot, checkServer, getConfig, type ScreenshotConfig, type GeneratorOptions }

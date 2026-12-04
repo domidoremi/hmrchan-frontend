@@ -17,7 +17,7 @@ MomiChan 是面向籾山ひめり粉丝的内容社区，汇集动态、写真�
 
 ## 本地开发
 
-使用 Node.js 26.13.1 和 Bun 1.4.4，版本配置见 [`mise.toml`](mise.toml)。
+使用 Node.js 26.14.0 和 Bun 1.4.5，版本配置见 [`mise.toml`](mise.toml)。
 
 ```bash
 git clone --branch main https://github.com/domidoremi/hmrchan-frontend.git
@@ -42,6 +42,14 @@ bun run dev
 | `bun run test:unit`   | 单元测试         |
 | `bun run build`       | 构建至 `dist/`   |
 | `bun run preview`     | 本地预览构建产物 |
+
+API、Gateway 和旧上传代理直接透传响应流，SSE 与媒体无需等待响应结束。上游连接失败时，仅 `GET` / `HEAD` 自动回退；写请求返回失败，浏览器也不会在 nonce 重放错误后重新提交。写入结果不明确时，应先核对服务端状态。旧 `/discussions/:id` 通知链接会跳转至 `/community/discussions/:id`，保留查询参数和锚点。
+
+在依赖已准备好的环境中，可单独运行这些回归测试（不启动服务）：
+
+```bash
+node node_modules/vitest/vitest.mjs run --maxWorkers=1 src/edge/__tests__/proxyResponse.spec.ts src/edge/__tests__/internalApiGatewayWorker.spec.ts functions/api/__tests__/proxy.spec.ts src/api/__tests__/client.spec.ts src/router/__tests__/routeSecurityPolicy.spec.ts
+```
 
 ## 文档
 

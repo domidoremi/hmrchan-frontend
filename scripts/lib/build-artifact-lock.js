@@ -5,10 +5,15 @@ const DEFAULT_LOCK_ROOT = path.resolve('.codex-temp', 'build-locks')
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_POLL_MS = 250
 
+/** @param {number} ms */
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/**
+ * @param {string} lockDir
+ * @param {number} staleAfterMs
+ */
 async function removeStaleLock(lockDir, staleAfterMs) {
   try {
     const info = await stat(lockDir)
@@ -21,6 +26,13 @@ async function removeStaleLock(lockDir, staleAfterMs) {
   }
 }
 
+/**
+ * @template T
+ * @param {string} name
+ * @param {() => T} task
+ * @param {{ lockRoot?: string, timeoutMs?: number, pollMs?: number, staleAfterMs?: number, onWait?: () => void }} [options]
+ * @returns {Promise<Awaited<T>>}
+ */
 export async function withBuildArtifactLock(
   name,
   task,

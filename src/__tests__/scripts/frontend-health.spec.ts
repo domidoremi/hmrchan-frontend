@@ -85,6 +85,31 @@ describe('frontend health filtering', () => {
     expect(shouldIgnoreRequestIssue('http://127.0.0.1:4174/api/posts', false, options)).toBe(true)
   })
 
+  it.each([503, 530])('keeps a cross-origin API console error with status %s', (status) => {
+    const options = {
+      allowLocalPreviewApiNoise: true,
+      baseOrigin: 'http://127.0.0.1:4174',
+    }
+    const url = 'https://health-fixture.example/api/posts'
+    const message = `Failed to load resource: ${status}`
+
+    expect(shouldIgnoreRequestIssue(url, false, options)).toBe(false)
+    expect(shouldIgnoreConsoleError(message, false, url, options)).toBe(false)
+    expect(shouldIgnoreConsoleError(`${message} ${url}`, false, url, options)).toBe(false)
+  })
+
+  it('still ignores an observed same-origin preview API error unless collecting API errors', () => {
+    const options = {
+      allowLocalPreviewApiNoise: true,
+      baseOrigin: 'http://127.0.0.1:4174',
+    }
+    const url = `${options.baseOrigin}/api/posts`
+    const message = 'Failed to load resource: 503'
+
+    expect(shouldIgnoreConsoleError(message, false, url, options)).toBe(true)
+    expect(shouldIgnoreConsoleError(message, true, url, options)).toBe(false)
+  })
+
   it('classifies local preview upstream and client-report failures as environment blockers', () => {
     const options = {
       allowLocalPreviewApiNoise: true,

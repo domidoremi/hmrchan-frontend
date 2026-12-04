@@ -53,6 +53,7 @@ const AUTH_ROUTE_PATHS = new Set([
   '/reset-password',
   '/verify-email',
   '/auth/callback',
+  '/auth/passkeys/recovery',
 ])
 
 export const MEDIA_CACHE_CONFIG = {
@@ -97,7 +98,10 @@ export function normalizePathname(pathname: string): string {
 }
 
 export function isAuthRoutePath(pathname: string): boolean {
-  return AUTH_ROUTE_PATHS.has(normalizePathname(pathname))
+  const normalizedPath = normalizePathname(pathname)
+  return (
+    AUTH_ROUTE_PATHS.has(normalizedPath) || normalizedPath.startsWith('/auth/passkeys/recovery/')
+  )
 }
 
 export function shouldHandleRequest(url: URL): boolean {

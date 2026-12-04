@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildLegacyPostProbeReport,
   buildRunnerPreflightChecks,
   buildRunnerPreflightMarkdownSummary,
   buildRunnerPreflightSummary,
@@ -8,6 +9,31 @@ import {
 } from '../../../scripts/lib/prod-regression-report.js'
 
 describe('prod regression report helpers', () => {
+  it('keeps post paths and probe status without publishing URL extras or raw errors', () => {
+    const url = new URL(
+      'https://release.invalid:4181/post/fixture?grant=fixture-query#fixture-hash'
+    )
+    url.username = 'fixture-user'
+    const runtimeUrl = url.href
+    const probe = { ok: false, status: null, error: `fixture-raw-error ${runtimeUrl}` }
+    const publicUrl = 'https://release.invalid:4181/post/fixture'
+
+    expect(buildLegacyPostProbeReport(url, probe)).toEqual({
+      url: publicUrl,
+      error: 'Request failed before receiving an HTTP status.',
+    })
+    expect(buildLegacyPostProbeReport(url, { ...probe, status: 503 })).toEqual({
+      url: publicUrl,
+      error: 'HTTP 503',
+    })
+    expect(buildLegacyPostProbeReport(url, { ok: true, status: 200 })).toEqual({
+      url: publicUrl,
+      error: null,
+    })
+    expect(buildLegacyPostProbeReport(new URL('file:///fixture-private'), probe).url).toBeNull()
+    expect(url.href).toBe(runtimeUrl)
+  })
+
   it('groups skipped checks by classification', () => {
     const lines = renderSkippedChecks([
       {
@@ -68,9 +94,11 @@ describe('prod regression report helpers', () => {
   })
 
   it('renders preflight markdown with route coverage and failed checks', () => {
+    const baseUrl = new URL('https://release.invalid:8443/fixture-path?fixture-query#fixture-hash')
+    baseUrl.username = 'fixture-identity'
     const summary = buildRunnerPreflightSummary({
       config: {
-        baseUrl: 'https://momichan.com',
+        baseUrl: baseUrl.href,
         artifactDir: 'G:/tmp/prod-regression',
         headless: false,
       },
@@ -102,6 +130,9 @@ describe('prod regression report helpers', () => {
     const markdown = buildRunnerPreflightMarkdownSummary(summary)
 
     expect(summary.status).toBe('failed')
+    expect(summary.baseUrl).toBe('https://release.invalid:8443')
+    expect(markdown).toContain('Base URL: https://release.invalid:8443')
+    expect(`${JSON.stringify(summary)}\n${markdown}`).not.toContain('fixture-')
     expect(markdown).toContain('状态: failed')
     expect(markdown).toContain('shared route contract | failed | contract-drift')
     expect(markdown).toContain('profile accessible')

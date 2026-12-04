@@ -30,18 +30,17 @@ function toRouteTargets(): PrerenderRouteTarget[] {
 }
 
 export function staticPrerenderPlugin(): Plugin {
-  let outDir = 'dist'
+  let outputDir: string
 
   return {
     name: 'vite-plugin-static-prerender',
     apply: 'build',
 
     configResolved(config) {
-      outDir = config.build.outDir || 'dist'
+      outputDir = resolve(config.root, config.build.outDir)
     },
 
     writeBundle() {
-      const outputDir = resolve(process.cwd(), outDir)
       const indexPath = resolve(outputDir, 'index.html')
 
       if (!existsSync(indexPath)) {

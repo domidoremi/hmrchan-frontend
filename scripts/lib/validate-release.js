@@ -189,6 +189,11 @@ function findUnresolvedSelectedStage(stages) {
   )
 }
 
+export function getReportTargetOrigin(value) {
+  const url = URL.parse(value ?? '')
+  return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.origin : null
+}
+
 export function buildValidationSummary({ mode, artifactDir, git, targets, changeSummary, stages }) {
   const failedStage = findFailedStage(stages)
   const unexpectedSkip = findUnexpectedSkip(stages)
@@ -227,14 +232,19 @@ export function buildValidationSummary({ mode, artifactDir, git, targets, change
     status,
     artifactDir,
     git,
-    targets,
+    targets: {
+      baseUrl: getReportTargetOrigin(targets.baseUrl),
+      controlledBaseUrl: getReportTargetOrigin(targets.controlledBaseUrl),
+    },
     changeSummary,
     stageCount: stages.length,
     selectedStageCount: selectedStages.length,
     completedStageCount: completedStages.length,
     blockingStageId: blockingStage?.id ?? null,
     blockingReason,
-    stages,
+    stages: stages.map((stage) =>
+      stage.target == null ? stage : { ...stage, target: getReportTargetOrigin(stage.target) }
+    ),
   }
 }
 

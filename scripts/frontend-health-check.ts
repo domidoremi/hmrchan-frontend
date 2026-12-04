@@ -46,6 +46,7 @@ import {
   ensureLocalAuditSmokeAccount,
   shouldEnsureLocalAuditSmokeAccount,
 } from './lib/local-audit-smoke-account.js'
+import { getReportTargetOrigin } from './lib/validate-release.js'
 
 applyLocalAuditEnvToProcess()
 
@@ -1601,13 +1602,14 @@ async function main() {
 
     const reachable = await isBaseUrlReachable(BASE_URL)
     if (!reachable) {
+      const origin = getReportTargetOrigin(BASE_URL) ?? '(unknown origin)'
       if (!AUTO_START) {
         throw new Error(
-          `Cannot reach ${BASE_URL}. Start a local server or set FRONTEND_HEALTH_AUTOSTART=true.`
+          `Cannot reach ${origin}. Start a local server or set FRONTEND_HEALTH_AUTOSTART=true.`
         )
       }
 
-      console.log(`⚠️ Base URL unavailable: ${BASE_URL}`)
+      console.log(`⚠️ Base URL unavailable: ${origin}`)
       console.log('🏗️ Building project for preview-based health check...')
       await withBuildArtifactLock(
         'vite-dist-build',
@@ -2024,7 +2026,7 @@ async function main() {
     const issueCount = results.reduce((sum, item) => sum + item.issues.length, 0)
     const summary: FrontendHealthSummary = {
       artifactDir: ARTIFACT_DIR,
-      baseUrl: effectiveBaseUrl,
+      baseUrl: getReportTargetOrigin(effectiveBaseUrl) ?? '(unknown origin)',
       authRequired: AUTH_REQUIRED,
       authLoginPresent: Boolean(AUTH_LOGIN),
       authPasswordPresent: Boolean(AUTH_PASSWORD),
@@ -2045,7 +2047,7 @@ async function main() {
     await writeHealthArtifacts(summary)
 
     console.log('\n=== Frontend Health Report ===')
-    console.log(`Base URL: ${effectiveBaseUrl}`)
+    console.log(`Base URL: ${summary.baseUrl}`)
     console.log(`Scanned: ${results.length} route-viewport combinations`)
     console.log(`Issues: ${issueCount}`)
     console.log(`Artifacts: ${ARTIFACT_DIR}\n`)
@@ -2075,7 +2077,7 @@ async function main() {
     const issueCount = results.reduce((sum, item) => sum + item.issues.length, 0)
     await writeHealthArtifacts({
       artifactDir: ARTIFACT_DIR,
-      baseUrl: effectiveBaseUrl,
+      baseUrl: getReportTargetOrigin(effectiveBaseUrl) ?? '(unknown origin)',
       authRequired: AUTH_REQUIRED,
       authLoginPresent: Boolean(AUTH_LOGIN),
       authPasswordPresent: Boolean(AUTH_PASSWORD),
