@@ -28,6 +28,60 @@ import {
 import type { FetchEventLike } from './types'
 
 const mediaAccessWriteBuffer = new Map<string, number>()
+const untrustedContentCaches = new Set<string>()
+
+function distrustContentCache(name: string): void {
+  if (name === CACHE_NAMES.posts || name === CACHE_NAMES.api) {
+    // Invalidation failures must not expose old content again during this worker's lifetime.
+    untrustedContentCaches.add(name)
+  }
+}
+
+function isRuntimeCacheTrusted(name: string): boolean {
+  return !untrustedContentCaches.has(name)
+}
+
+async function openRuntimeCache(name: string): Promise<Cache | null> {
+  try {
+    return await caches.open(name)
+  } catch (error) {
+    distrustContentCache(name)
+    swWarn('[SW] Cache unavailable:', name, error)
+    return null
+  }
+}
+
+async function matchRuntimeCache(
+  cache: Cache | null,
+  request: RequestInfo,
+  cacheName?: string
+): Promise<Response | undefined> {
+  if (cacheName && !isRuntimeCacheTrusted(cacheName)) return undefined
+  try {
+    const response = await cache?.match(request)
+    return cacheName && !isRuntimeCacheTrusted(cacheName) ? undefined : response
+  } catch (error) {
+    swWarn('[SW] Cache lookup failed:', request, error)
+    return undefined
+  }
+}
+
+async function deleteRuntimeCache(
+  cache: Cache | null,
+  request: RequestInfo,
+  cacheName: string
+): Promise<void> {
+  if (!cache) {
+    distrustContentCache(cacheName)
+    return
+  }
+  try {
+    await cache.delete(request)
+  } catch (error) {
+    distrustContentCache(cacheName)
+    swWarn('[SW] Cache deletion failed:', request, error)
+  }
+}
 
 function cacheAge(response: Response): number {
   const timestamp = Date.parse(response.headers.get('X-Cached-At') ?? '')
@@ -132,16 +186,16 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
     // ignore
   }
 
-  const cache = await caches.open(CACHE_NAMES.static)
+  const cache = await openRuntimeCache(CACHE_NAMES.static)
   if (!authRoute) {
-    const cached = await cache.match('/index.html')
+    const cached = await matchRuntimeCache(cache, '/index.html')
     if (cached) return cached
   }
 
   // The standalone offline page can reload while online; keep a real server error instead.
   if (serverError) return serverError
 
-  const offline = await cache.match(OFFLINE_FALLBACK)
+  const offline = await matchRuntimeCache(cache, OFFLINE_FALLBACK)
   if (offline) return offline
 
   return new Response(authRoute ? 'Authentication page unavailable offline' : 'Offline', {
@@ -160,11 +214,11 @@ export async function networkOnly(request: Request): Promise<Response> {
     swWarn('[SW] Network-only request failed:', request.url, error)
 
     if (request.mode === 'navigate' || request.destination === 'document' || acceptsHtml(request)) {
-      const cache = await caches.open(CACHE_NAMES.static)
-      const cachedIndex = await cache.match('/index.html')
+      const cache = await openRuntimeCache(CACHE_NAMES.static)
+      const cachedIndex = await matchRuntimeCache(cache, '/index.html')
       if (cachedIndex) return cachedIndex
 
-      const offline = await cache.match(OFFLINE_FALLBACK)
+      const offline = await matchRuntimeCache(cache, OFFLINE_FALLBACK)
       if (offline) return offline
     }
 
@@ -179,8 +233,8 @@ function isCacheableStaticResponse(response: Response | undefined): response is 
 }
 
 export async function cacheFirst(request: Request, cacheName: string): Promise<Response> {
-  const cache = await caches.open(cacheName)
-  const cached = await cache.match(request)
+  const cache = await openRuntimeCache(cacheName)
+  const cached = await matchRuntimeCache(cache, request)
 
   if (isCacheableStaticResponse(cached)) {
     return cached
@@ -188,8 +242,12 @@ export async function cacheFirst(request: Request, cacheName: string): Promise<R
 
   try {
     const response = await fetch(request)
-    if (isCacheableStaticResponse(response)) {
-      await cache.put(request, withCacheTimestamp(response.clone()))
+    if (cache && isCacheableStaticResponse(response)) {
+      try {
+        await cache.put(request, withCacheTimestamp(response.clone()))
+      } catch (error) {
+        swWarn('[SW] Static cache update failed:', request.url, error)
+      }
     }
     return response
   } catch (error) {
@@ -217,11 +275,11 @@ export async function cacheFirstMedia(
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.media)
-  let cached = await cache.match(request)
+  const cache = await openRuntimeCache(CACHE_NAMES.media)
+  let cached = await matchRuntimeCache(cache, request)
 
   if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= MEDIA_CACHE_CONFIG.maxAge)) {
-    await cache.delete(request)
+    await deleteRuntimeCache(cache, request, CACHE_NAMES.media)
     cached = undefined
   }
 
@@ -243,9 +301,9 @@ export async function cacheFirstMedia(
       isCacheableResponse(response) &&
       (!requireImageResponse || contentType.startsWith('image/'))
 
-    if (canCache) {
+    if (cache && canCache) {
       try {
-        await manageMediaCache(request, response.clone())
+        await manageMediaCache(cache, request, response.clone())
       } catch (error) {
         swWarn('[SW] Media cache metadata update failed:', request.url, error)
       }
@@ -272,15 +330,15 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.posts)
+  const cache = await openRuntimeCache(CACHE_NAMES.posts)
   const url = new URL(request.url)
   const normalizedRequest = new Request(`${url.origin}${url.pathname}${url.search}`, {
     method: request.method,
     headers: request.headers,
   })
-  let cached = await cache.match(normalizedRequest)
+  let cached = await matchRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
   if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= POST_CACHE_CONFIG.maxAge)) {
-    await cache.delete(normalizedRequest)
+    await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
     cached = undefined
   }
 
@@ -291,12 +349,12 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
       })
 
       try {
-        if (isCacheableResponse(response)) {
+        if (cache && isRuntimeCacheTrusted(CACHE_NAMES.posts) && isCacheableResponse(response)) {
           await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
-          await managePostCache()
+          await managePostCache(cache)
         } else if (invalidatesCachedResponse(response)) {
           cached = undefined
-          await cache.delete(normalizedRequest)
+          await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
         }
       } catch (error) {
         swWarn('[SW] Post cache update failed:', request.url, error)
@@ -309,7 +367,11 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     }
   }
 
-  if (cached && cacheAge(cached) < POST_CACHE_CONFIG.staleWhileRevalidate) {
+  if (
+    cached &&
+    isRuntimeCacheTrusted(CACHE_NAMES.posts) &&
+    cacheAge(cached) < POST_CACHE_CONFIG.staleWhileRevalidate
+  ) {
     return cached
   }
 
@@ -317,7 +379,7 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
   if (networkResponse) {
     return networkResponse
   }
-  if (cached) {
+  if (cached && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
     return addCacheHeader(cached, true)
   }
 
@@ -337,7 +399,7 @@ export async function networkFirstApi(request: Request): Promise<Response> {
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.api)
+  const cache = await openRuntimeCache(CACHE_NAMES.api)
 
   try {
     const response = await fetch(request, {
@@ -345,10 +407,10 @@ export async function networkFirstApi(request: Request): Promise<Response> {
     })
 
     try {
-      if (isCacheableResponse(response)) {
+      if (cache && isRuntimeCacheTrusted(CACHE_NAMES.api) && isCacheableResponse(response)) {
         await cache.put(request, withCacheTimestamp(response.clone()))
       } else if (invalidatesCachedResponse(response)) {
-        await cache.delete(request)
+        await deleteRuntimeCache(cache, request, CACHE_NAMES.api)
       }
     } catch (error) {
       swWarn('[SW] API cache update failed:', request.url, error)
@@ -356,8 +418,13 @@ export async function networkFirstApi(request: Request): Promise<Response> {
 
     return response
   } catch {
-    const cached = await cache.match(request)
-    if (cached && isCacheableResponse(cached) && cacheAge(cached) < POST_CACHE_CONFIG.maxAge) {
+    const cached = await matchRuntimeCache(cache, request, CACHE_NAMES.api)
+    if (
+      cached &&
+      isRuntimeCacheTrusted(CACHE_NAMES.api) &&
+      isCacheableResponse(cached) &&
+      cacheAge(cached) < POST_CACHE_CONFIG.maxAge
+    ) {
       const headers = new Headers(cached.headers)
       headers.set('X-From-Cache', 'true')
       return new Response(cached.body, {
@@ -367,7 +434,7 @@ export async function networkFirstApi(request: Request): Promise<Response> {
       })
     }
 
-    if (cached) await cache.delete(request)
+    if (cached) await deleteRuntimeCache(cache, request, CACHE_NAMES.api)
 
     return new Response(JSON.stringify({ error: 'Offline' }), {
       status: 503,
@@ -439,8 +506,7 @@ async function cacheStaticAsset(cache: Cache, asset: string): Promise<void> {
   await cache.put(asset, response.clone())
 }
 
-async function managePostCache(): Promise<void> {
-  const cache = await caches.open(CACHE_NAMES.posts)
+async function managePostCache(cache: Cache): Promise<void> {
   const keys = await cache.keys()
 
   if (keys.length <= POST_CACHE_CONFIG.maxItems) {
@@ -452,8 +518,7 @@ async function managePostCache(): Promise<void> {
   swLog(`[SW] Post cache cleanup: removed ${toDelete.length} items`)
 }
 
-async function manageMediaCache(request: Request, response: Response): Promise<void> {
-  const cache = await caches.open(CACHE_NAMES.media)
+async function manageMediaCache(cache: Cache, request: Request, response: Response): Promise<void> {
   const size = await getResponseSize(response)
   const now = Date.now()
 
