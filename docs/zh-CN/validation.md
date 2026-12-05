@@ -40,17 +40,80 @@ GitHub Actions 仅对 `main` 的推送及合并请求执行检查，矩阵分别
 
 根应用与 `apps/next` 的实际目录各通过 Service Worker 策略 83/83、导航 23/23、runtime 5/5，共 3 个文件、111/111 项。API 容量实现为 100 项、24 小时离线窗口，完整写入 / 清理及失效共用当前 Worker 的维护队列；回归包含并发容量、held lookup 后失效 / 刷新、维护失败与完整查询 / Vary 键。成功维护建立条目上限；存储失败时隔离当前 Worker 的 API 命名空间，不提供跨 Worker 事务或持久隔离标记。
 
-两应用各自的 `bun audit --json` 均退出 0 且返回 `{}`，各 43 个直接依赖与 manifest、锁文件、实际安装一致，普通和可选依赖边未发现缺失。Node `26.14.0` 与 Bun `1.4.5` 满足现有约束；本轮四份 manifest / 锁文件哈希未变。证据位于 `output/validation/20261205-optimization/targeted-final/` 与 `dependency-final/`，保持不跟踪。
+迁入阶段、安全依赖更新前，两应用各自的 `bun audit --json` 均退出 0 且返回 `{}`，各 43 个直接依赖与当时 manifest、锁文件、实际安装一致，普通和可选依赖边未发现缺失。Node `26.14.0` 与 Bun `1.4.5` 满足约束；该阶段四份 manifest / 锁文件哈希未变。历史证据位于 `output/validation/20261205-optimization/targeted-final/` 与 `dependency-final/`，保持不跟踪；后续公告阻断及安全更新另记，旧扫描不代表当前依赖状态。
 
-根应用 `final-main-approved` 的 `prepush-full` 整次退出 0，contract 自检和 10 项静态命令均通过。369 个测试文件全通过，3,086 项通过、1 项既有条件跳过，单元耗时 370.51 秒。构建、安全与预算通过：JS 1.76 MiB、CSS 732.4 KiB、图片 1.91 MiB，首页初始资源 6 / 8。原沙箱 `final-main` 因 `clean.spec.ts:90` 创建 external junction 夹具出现 `EPERM` 而失败，仍保留失败状态；获准环境完成了整次重跑，没有修改产品清理逻辑或跳过断言。完整回执位于 `output/validation/20261205-optimization/final-main-approved/summary.json`。
+迁入阶段，根应用 `final-main-approved` 的 `prepush-full` 整次退出 0，contract 自检和 10 项静态命令均通过。369 个测试文件全通过，3,086 项通过、1 项既有条件跳过，单元耗时 370.51 秒。构建、安全与预算通过：JS 1.76 MiB、CSS 732.4 KiB、图片 1.91 MiB，首页初始资源 6 / 8。原沙箱 `final-main` 因 `clean.spec.ts:90` 创建 external junction 夹具出现 `EPERM` 而失败，仍保留失败状态；获准环境完成了整次重跑，没有修改产品清理逻辑或跳过断言。完整回执位于 `output/validation/20261205-optimization/final-main-approved/summary.json`。
 
-摄影版 `final-next-approved` 的 `prepush-full` 也整次退出 0，contract 自检和 10 项静态命令均通过。364 个测试文件全通过，3,024 项通过、2 项既有条件跳过，单元耗时 346.13 秒。构建、安全与预算通过：JS 1.73 MiB、CSS 759.4 KiB、图片 1.85 MiB，首页初始资源 6 / 8。回执位于 `apps/next/output/validation/20261205-optimization/final-next-approved/summary.json`。两应用的跳过均来自各自 journal 参数化用例的既有 archive 条件：根应用 gallery URL 1 项、摄影版 list URL 和图库方向键 2 项均在 archive 运行、在 editorial 跳过；没有用新增跳过代替回归验证。
+迁入阶段，摄影版 `final-next-approved` 的 `prepush-full` 也整次退出 0，contract 自检和 10 项静态命令均通过。364 个测试文件全通过，3,024 项通过、2 项既有条件跳过，单元耗时 346.13 秒。构建、安全与预算通过：JS 1.73 MiB、CSS 759.4 KiB、图片 1.85 MiB，首页初始资源 6 / 8。回执位于 `apps/next/output/validation/20261205-optimization/final-next-approved/summary.json`。两应用的跳过均来自各自 journal 参数化用例的既有 archive 条件：根应用 gallery URL 1 项、摄影版 list URL 和图库方向键 2 项均在 archive 运行、在 editorial 跳过；没有用新增跳过代替回归验证。
 
 容量实现已提交为 `dbb4dcc2318b7d17f76fc8f8c410263c649fa34a`。两个完整 runner 当时记录的 HEAD 均为前置提交 `0474d66116c7cb82bdb0da74a726ad4a90900558`，容量六个文件尚未提交；`api-cap-source-inputs.json`、`api-cap-inputs-recheck.json` 与 `api-cap-committed-inputs.json` 记录的 SHA-256 确认被测工作区字节与容量提交的六份原始 blob 一致，证据位于根应用 `output/validation/20261205-optimization/`。这些是提交前工作区的完整运行，不是干净提交上的运行。
 
 Next 实际开发应用另以 Chromium / Puppeteer、全新浏览器上下文及公开合成数据完成 16/16 场景，耗时 23.132 秒，覆盖搜索、历史导航、存储 getter 拒绝后的详情直达及 SPA 换帖、摄影图库 / 筛选 / 索引 / 灯箱与移动入口。77 个 fixture 请求中没有未知 API 或拦截错误，Puppeteer pageerror、初始与最终 cookie 均为 0。3 条 auth POST 因非 GET 请求规则被阻断，另 1 条 console 来自主动注入的存储拒绝，均逐条分类。16 张截图齐全，图库、第二张灯箱、移动菜单与搜索截图已视觉复核。终端另记录 1 条 Vite 转发的 ResizeObserver 提示，保留待查，不将 pageerror 为 0 写成没有浏览器诊断。证据位于 `output/validation/20261205-optimization/browser-next/runs/2026-12-04T23-25-32-266Z/evidence.json` 与 `browser-next/final-run-terminal.log`。
 
-浏览器仅访问回环开发应用，外部 HTTP 与所有非 GET 请求均被阻断，不覆盖真实 API、登录账号、生产站点或 SW 生命周期。迁入后的两个完整本地 runner 已分别通过；最终 main 推送与双应用远端 CI 尚待实际回执。以上本地结果不计为 `candidate` / `production` 发布验收通过。
+浏览器仅访问回环开发应用，外部 HTTP 与所有非 GET 请求均被阻断，不覆盖真实 API、登录账号、生产站点或 SW 生命周期。迁入阶段两个完整本地 runner 曾分别通过；后续提交、main 推送和各轮 CI 结果见下节。以上本地结果与静态 CI 均不替代 `candidate` / `production` 发布验收。
+
+## 2026-12-05 迁入后 CI 与后续更新
+
+| 运行与源码                                                                                                                                              | 实际结果                                                                                                                                                                                                                      | 边界                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 迁入后 [47451642908](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47451642908)，`b417c70699e63eebb751fe83b48a5b60fd2c5966`               | failure；根应用完整通过：369 文件、3,084 passed / 3 skipped，单元 183.89 秒；Next 失败                                                                                                                                        | Next 的 364 文件在 setup 转换阶段受阻，断言未开始，不是 364 项行为断言失败                                                                                                               |
+| 配置修复后 [47500055925](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47500055925)，`16d4b779823761fc5ed02e95d70b8f43698df10a`           | failure；attempt 1、push/main，记录更新于 `2026-12-05T08:37:49Z`；两应用冻结安装成功，独立 audit 均 exit 1                                                                                                                    | 两应用 `prepush-full` 均 skipped，没有本轮测试、构建或预算结果                                                                                                                           |
+| 后续更新 [47509274412](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47509274412)，`7494d39b86632bb3df3b4720be2df047e10c5a35`             | completed failure；attempt 1、push/main，记录更新于 `2026-12-05T10:29:28Z`；两应用冻结安装与独立 audit 成功，root 完整门禁成功：371 文件，3,112 passed / 3 skipped / 3,115 total，单元 184.25 秒                              | Next setup 已通过，五个 Functions 测试文件在转换阶段失败；361 文件通过，2,946 passed / 3 skipped / 2,949 total，单元 185.64 秒；单元之后的命令未执行                                     |
+| Functions 配置修复后 [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668)，`6df64f389330a843d0edfe7783339ac1006559fb` | completed / success；push/main，创建于 `2026-12-05T11:49:50Z`；Static(main) `145662971032` 与 Static(next) `145662971202` 均 success，两端 frozen install、独立 bun audit、prepush-full 及 artifact upload steps 全部 success | root 371 文件全通过，3,122 passed / 3 skipped / 3,125 total，单元 186.17 秒；Next 366 文件全通过，3,061 passed / 3 skipped / 3,064 total，单元 221.93 秒；静态 CI 不替代浏览器或生产验收 |
+
+Next setup 原先未纳入本应用引用的 TypeScript 项目；干净嵌套安装中解析向上触及父配置，无法加载 `@tsconfig/node26/tsconfig.json`。`16d4b779` 在两应用 `tsconfig.vitest.json` 纳入 `vitest.setup.ts`，并加入使用实际 Vite 转换器的嵌套配置隔离回归。第二轮 CI 在 audit 处停止，未执行修复后的完整 runner。首轮远端证据位于 `output/validation/20261205-optimization/remote/47451642908/main/` 与 `next/`，第二轮位于 `output/migration/ci-tsconfig-isolation/ci-47500055925/`。
+
+第三轮 `47509274412` 中 setup 已成功转换；剩余五个 Functions 测试文件报告 `TSCONFIG_ERROR`，无法加载父配置的 `@tsconfig/node26/tsconfig.json`，这些 suite 的行为断言尚未开始。这与首轮 364 文件受 setup 阻断的范围不同；下方后续修复的定向、本地完整及新 CI 结果分别登记，不改写该次失败。该轮 artifacts 保存于 `output/migration/ci-tsconfig-isolation/ci-47509274412/artifacts/`；Next 的格式、类型及严格 lint 已通过，unit exit 1，之后的复杂度、文本与前端模式审计、构建、安全及预算未执行，不沿用本地 v3 结果填补。
+
+Functions 测试虽已被 Vitest 发现，却未归入应用引用的 TypeScript 项目；最近的生产 `functions/tsconfig.json` 排除了测试，自动配置发现因而能越过子应用解析父级 Node 配置。两应用将 `functions/**/__tests__/**/*.ts` 纳入各自 `tsconfig.vitest.json`，并将现有配置隔离回归扩展为 11 项：1 项 setup、5 项曾失败的 Functions spec 和 5 项生产源码。每项使用新建临时父子目录、真实配置和源码，仅向子应用复制 Node preset，断言父目录没有 `node_modules`，通过公开 `transformWithOxc` 的 `tsconfig: true` 自动发现配置，检查生成代码标记及精确的 `tsconfigFilePaths`。
+
+真实 red 每端均为 5 failed / 6 passed / 11 total、无跳过，五项失败准确复现缺失父级 `@tsconfig/node26/tsconfig.json` 的 `TSCONFIG_ERROR`，setup 与五项生产源码检查通过。修复后每端六个实际测试文件共 116 passed / 116 total、无失败、跳过或 todo：隔离回归 11、middleware 9、sitemap 3、telemetry 4、API proxy 84、uploads proxy 5。JSON 的 suite 计数 12 不代表 12 个文件。五个 Functions spec 的精确 owner 为子应用 Vitest 配置；生产 `_middleware.ts`、`sitemap.xml.ts`、`_shared/telemetry.ts`、`api/[[path]].ts` 与 `uploads/[[path]].ts` 的 owner 仍为子应用 Functions 配置。四份 red / green JSON 位于 `output/migration/ci-tsconfig-isolation/functions-followup/`。
+
+生产 Functions 保留 ES2022 / `@cloudflare/workers-types` 环境，排除 `__tests__`、spec 和 test，未加入 DOM、Node 或 Vitest 类型。自动转换不执行源码的导入图，也不执行 TypeScript 类型检查；所选六文件的运行行为另由 green 测试记录证明。Vitest 仍为 `typecheck.enabled: false`，本轮 include 修复及后续完整门禁均不表示测试项目已通过类型检查。
+
+新 CI `47516452668` 的 artifacts 位于 `output/migration/ci-tsconfig-isolation/functions-followup/ci-47516452668/artifacts/`；root 子目录为 `web-validation-main-47516452668-1/20261205-115013/`，Next 为 `web-validation-next-47516452668-1/20261205-115011/`。两份 summary 均为 `prepush-full` / passed，记录 `main` 与修复提交 `6df64f389330a843d0edfe7783339ac1006559fb`；选中的 contract 自检和 local-static 共 2/2 阶段完成，各十项命令均 passed / exit 0。browser、controlled 与 production 阶段未选择、skipped，不算发布通过；summary 没有独立输入指纹或 dirty 字段，空 `changedFiles` 不用于证明工作区干净。该次 unit 命令包装耗时分别为 186,578ms、222,388ms，区别于上表 Vitest duration；各三项 skipped 是测试用例数，不是文件数，不沿用本地跳过数解释本轮。
+
+本轮远端日志确认 root 的三项 skip 分布为 `JournalPageBrowseIntegration.spec.ts`、`root-app-boundary.spec.ts`、`auth-surface.spec.ts` 各一项；Next 为 journal 两项、auth-surface 一项。日志只给出文件级 skip 数，未列逐项名称。当前源码中 journal 的 root gallery URL、Next list URL 和图库方向键均为仅 archive 运行的条件，与该分布一致；auth-surface 唯一 skip gate 是 `rg --version` 状态 0 探针，支持探针未成功，不能从未记录的 status / errno 断言 rg 未安装。root-app-boundary 的同类 rg gate 是与现有证据一致的解释，但该文件另有 Bun gate，缺少逐例日志和探针值，不能唯一锁定其跳过用例。
+
+该次 CI frozen install 分别报告 root 606、Next 618 packages installed；独立 `bun audit` 分别检查 657、659 个包，均无漏洞。CI 自身预算输出均 passed：root / Next JS 1.76 / 1.74 MiB、CSS 732.4 / 759.4 KiB、images 1.91 / 1.85 MiB；两端最大 chunk / CSS 均 166.4 KiB、最大 JS 均 139.4 KiB，首页初始资源均 6。共同预算为 JS 1.86 MiB、CSS 933.6 KiB、images 2.82 MiB、最大 JS 249.9 KiB、最大 CSS 375.0 KiB、首页初始资源 8，最大 chunk 整体项无预算。以上数值来自本轮日志和 command artifacts，不从旧本地回执补入，也不从显示精度反推原始字节或产品性能收益。
+
+第二轮 audit 各对 vue-i18n、@intlify/core-base、@intlify/shared 11.4.19 报告一条 moderate，三条包记录对应同一 [GHSA-786j-gfwp-vhm5](https://github.com/intlify/vue-i18n/security/advisories/GHSA-786j-gfwp-vhm5)。v11 影响范围为 `>=11.1.10 <11.4.22`，最低修复版为 11.4.22。不从早先 `{}` 与后续失败推断公告 feed 传播过程；静态审阅未证实项目满足完整服务端可利用条件，也不等于证明生产完全不受影响。
+
+两应用以 exact pin 升级 vue-i18n 至 11.4.22，同步更新四个 intlify 包；Vue / compiler-sfc 仍分别为 root `3.5.47`、Next `3.6.0-rc.18`。锁文件删除旧嵌套 source-map 记录，活动 owner 解析确认 message-compiler 均复用本应用顶层传递依赖 source-map-js 1.3.0；Next 旧嵌套 1.2.2 已可逆隔离并独立复核。没有新增 source-map 直接依赖或放宽 override，冻结安装本身不能证明活动残留消失。审阅见 `output/migration/ci-tsconfig-isolation/i18n-dependency-review.md`。Next RC 不在 vue-i18n 官方 peer `^3.0.0` 的默认 semver 预发布匹配范围内；安装与解析通过不等于严格 peer 满足或运行兼容验收。
+
+更新后的两应用独立 `bun audit --json` 均 exit 0、返回 `{}`，证据为 `output/migration/ci-tsconfig-isolation/dependency-v3/audit-main.json` 与 `audit-next.json`。Bun 1.4.5 冻结安装分别报告 root `731 installs across 778 packages`、Next `763 installs across 790 packages`，均 `no changes`；对应 `frozen-main` / `frozen-next` 的 stdout 与 stderr 保存在同目录。这是本次安装检查数，不是直接依赖数，也不否认此前安全更新改动了 manifest / lockfile；新独立审计不能由 `audit:repo` 或迁入阶段旧扫描替代。两次安装后十输入 raw / LF SHA 仍与 v3 清单一致。
+
+P1-07 使用既有 optional local / session helper 隔离两种播放器偏好存储。每应用 27 项 composable 加 6 项 helper，真实 red 各 9 failed / 24 passed，green 各 33 passed、无失败或跳过；九项 red 均是预期行为断言失败，四份 JSON 位于 `output/migration/preferences-storage-isolation/`。默认值、键、共享 ref、公开 API、单个 deep watcher、local 排除 brightness 与 reset 同步 remove / 后续 tick 写回规则保持原样；`JSON.stringify` 异常仍按既有外层失败处理，没有真实浏览器存储或 HMR 验收结论。
+
+| 完整本地轮次      | 实际结果                                                                                                    | 后续阶段                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| v1 两应用         | 严格 lint 因 spec 的 `vitest/no-conditional-expect` 失败                                                    | unit / build 未执行；后续以无条件比较完整 remove 调用列表加强断言，旧失败保留                                   |
+| v2 root           | passed；371 文件，3,114 passed / 1 skipped / 3,115 total，单元 849.24 秒                                    | 构建、安全与预算通过                                                                                            |
+| v2 Next           | failed；366 文件中 365 passed / 1 failed；3,051 passed / 1 failed / 2 skipped / 3,054 total，单元 856.07 秒 | 唯一失败为 retired facade 源码扫描超过 10,000ms，报告 11,029ms（root 同项 9,781ms）；后续构建、安全与预算未执行 |
+| v3 root           | passed；371 文件，3,114 passed / 1 skipped / 3,115 total，单元 396.42 秒                                    | contract 与全部 10 项静态命令、构建、安全及预算通过                                                             |
+| v3 Next           | passed；366 文件，3,052 passed / 2 skipped / 3,054 total，单元 324.30 秒                                    | contract 与全部 10 项静态命令、构建、安全及预算通过                                                             |
+| Functions v1 root | passed；371 文件，3,124 passed / 1 skipped / 3,125 total，单元 199.95 秒                                    | contract 自检和全部 10 项静态命令 passed / exit 0，含 app / 生产 Functions / worker 类型、构建、安全及预算      |
+| Functions v1 Next | passed；366 文件，3,062 passed / 2 skipped / 3,064 total，单元 213.63 秒                                    | contract 自检和全部 10 项静态命令 passed / exit 0，含 app / 生产 Functions / worker 类型、构建、安全及预算      |
+
+v3 root 预算显示值与 v2 相同：JS 1.76 MiB / 1.86 MiB、CSS 732.4 KiB / 933.6 KiB、images 1.91 MiB / 2.82 MiB、最大 JS 139.4 KiB / 249.9 KiB、最大 CSS 166.4 KiB / 375.0 KiB；v3 Next 为 JS 1.74 MiB、CSS 759.4 KiB、images 1.85 MiB、最大 JS 139.4 KiB、最大 CSS 166.4 KiB。两应用首页初始资源均为 6 / 8，预算全部通过；迁入旧 Next JS 1.73 MiB 保留历史归属。v3 自身完整证据分别位于 `output/validation/20261205-optimization/security-preferences-main-v3/` 与 `apps/next/output/validation/20261205-optimization/security-preferences-next-v3/`，不能复用 v2 日志作为新证据。
+
+Functions v1 的两应用 `prepush-full` 均为 passed，独立证据分别位于 `output/validation/20261205-optimization/functions-tsconfig-main-v1/` 与 `apps/next/output/validation/20261205-optimization/functions-tsconfig-next-v1/`。每端格式、类型、严格 lint、单元、复杂度、文本及前端模式审计、构建、构建安全、包体预算十项命令均实际执行并通过；类型链为 `type-check:app && type-check:functions && type-check:worker`，生产 Functions 和 worker 均执行原生 `tsc`，整链 exit 0，应用无诊断。该链不检查 `tsconfig.vitest.json`；构建安全通过也不等同于新一次独立 `bun audit`。
+
+本轮 unit 命令包装耗时分别为 root 200,615ms、Next 214,521ms，区别于上表 Vitest duration；Next 命令自 `2026-12-05T11:22:42.229Z` 至 `2026-12-05T11:26:16.750Z`。11 项隔离回归文件整组耗时 root 220ms、Next 163ms，不能写成单个转换 case 或产品性能收益。本轮实际包体显示值为 root / Next JS 1.76 / 1.74 MiB、CSS 732.4 / 759.4 KiB、images 1.91 / 1.85 MiB，两端最大 chunk / CSS 166.4 KiB、最大 JS 139.4 KiB，首页初始资源均 6。共同预算为 JS 1.86 MiB、CSS 933.6 KiB、images 2.82 MiB、最大 JS 249.9 KiB、最大 CSS 375.0 KiB、首页初始资源 8，均通过；没有根据格式化值推算原始字节数。
+
+v2 summary 均记录前置 HEAD `16d4b779823761fc5ed02e95d70b8f43698df10a` 加八份未提交输入，由 `output/migration/ci-tsconfig-isolation/security-preferences-v2-inputs.json` 登记；v3 同样记录 HEAD 16d4 加十份未提交输入，由同目录 `security-preferences-v3-inputs.json`、`security-preferences-v3-recheck-ordinal.json` 登记。两次早期辅助 recheck 的 BOM 文化比较误报已由最终逐码元检测纠正，旧记录保留，未发现输入漂移。提交后 `security-preferences-v3-committed-inputs.json` 确认十文件的 raw / LF 预期值、工作区与最终提交 blob 全匹配，最终 HEAD 为 `7494d39b86632bb3df3b4720be2df047e10c5a35`、`main`、tracked clean。这建立了提交归属，原 full 仍是提交前工作区运行。
+
+Functions v1 两份 summary 均记录分支 `main`、HEAD `7494d39b86632bb3df3b4720be2df047e10c5a35`；对应运行的七份未提交 tracked 输入由 `functions-followup/inputs-v1.json` 在 `2026-12-05T20:17:12.1249664+09:00` 登记。其七个 dirtyPaths 为四份配置 / 回归修复及三份正式文档；九文件 raw / LF 快照额外包含两份未修改的生产 Functions 配置，不是九份修改。后续 `committed-inputs-v1.json` 将九份测试输入均对账为一致，并确认四份修复及两份生产配置共六份提交 blob 与 LF 输入匹配；三份文档未纳入修复提交，blob 字段为 null，不能写成九份文件均已提交。此映射建立修复输入归属，原 full 仍是提交前工作区运行。
+
+扫描调整后的获准串行定向两应用 `auth-bootstrap` 文件各 19/19 通过。同目录 `scan-targeted-main-approved.json` 与 Next `apps/next/output/migration/ci-tsconfig-isolation/scan-targeted-next-approved.json` 中，单个扫描 case 的 `assertionResults.duration` 分别为 472.7423ms、3377.9529ms；root v3 stdout 的 281ms 是另一轮整个 19 项文件耗时，Next v3 保留的 400 行 tail 没有该文件 timing。不同运行及统计范围不用于推断端到端或产品性能收益。
+
+首轮远端 root 的三项 skip 与本地一项分开登记：journal gallery URL 在 archive 执行、editorial 跳过；auth-surface 的真实 rg 用例未满足 `rg --version` 状态 0；root-app-boundary 另有一项条件跳过，同一 rg 条件是现有证据支持的解释，但文件还含 Bun 条件，默认日志未直接打印该项名称。探测未保留 errno，不能断言工具未安装或 `ENOENT`；fallback 通过不证明真实 rg 路径执行。后续各轮按自身回执核对。
+
+三逻辑提交及各自提交 hook 均完成并通过：`58d15c727afc2c6935e374581124308cbbd2a6b8`（fix(deps)：安全依赖）、`0c4e532a5c508ead41d1270660874d0d1da4b431`（fix(player)：偏好隔离）、`7494d39b86632bb3df3b4720be2df047e10c5a35`（perf(test)：减少双应用源码扫描的重复文件查询）。`pull --rebase` 无改动，push exit 0，origin main 从 `16d4b779` 更新至 `7494d39b`。两端 pre-push contract 与全部 7 项静态 / 聚焦命令通过，证据为 root `output/validation/20261205-192419/`、Next `apps/next/output/validation/20261205-192442/`；hook 不等同于全量单测或构建，当前远端完整状态以本节 CI 行为准。
+
+四文件 Functions 修复提交为 `6df64f389330a843d0edfe7783339ac1006559fb`，提交 hook 通过。`git pull --rebase --autostash` 的 autostash `038502d8` 已恢复，main 已是最新，恢复后九输入 raw / LF 均一致；push exit 0，origin main 从 `7494d39b` 更新至 `6df64f38`。两端 pre-push contract 及各七项静态 / 聚焦命令通过，证据为 `output/validation/20261205-204858/` 与 `apps/next/output/validation/20261205-204923/`。该 hook 不运行完整单元套件或构建；新远端状态以 `47516452668` 独立登记，旧 CI 的失败继续保留。
+
+P1-06 仍只有 84 个 Bun 受控样本和 12 组生命周期原型。首次真实 SW harness 因 `Socket ECONNRESET` 退出 1，没有 results，初次终端日志保留。harness 静态修订已完成，其后两次请求提升权限的重跑均在 CreateProcess 前因自动审批等待超时未启动，属于审批超时而非风险拒绝，没有新 run / results。没有真实 SW 浏览器成功结论，产品实施和未知长度流边界仍未完成。P1-08 后续定向浏览器运行也两次因审批等待超时而未执行，ResizeObserver 根因与修复仍未确定，不盲目重复重试。以上本地结果、提交、推送与静态 CI 不替代真实 API、账号、部署根目录或 `candidate` / `production` 验收。
 
 ## 2026-12-04 本地核验
 
@@ -58,7 +121,7 @@ Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结�
 
 构建与未用代码审计的回退测试各自清除并恢复 `VITE_CLIENT_CONTRACT_VERSION`。在父进程显式设置该变量时复测，两份测试文件共 6 项通过；应用的环境优先级未改动。
 
-构建工具配置 `tsconfig.node.json` 补齐实际导入后通过严格类型检查。完整 `tsconfig.vitest.json` 仍退出 `2`；在同一源码上对照升级前的 `package.json` 和 `bun.lock`，升级前后均为 277 条诊断，归一化工作路径后诊断一致。这是现有测试类型债务，与运行测试及应用类型检查分开，不计为通过。
+构建工具配置 `tsconfig.node.json` 补齐实际导入后通过严格类型检查。完整 `tsconfig.vitest.json` 当时仍退出 `2`；在同一源码上对照升级前的 `package.json` 和 `bun.lock`，升级前后均为 277 条诊断，归一化工作路径后诊断一致。这是 2026-12-04 的既有测试类型债务，与运行测试及应用类型检查分开，不计为通过。后续 Functions include 修复未启用 Vitest 的 `typecheck.enabled`，也未将该债务改记为通过或应用类型错误的豁免。
 
 ## 结果状态
 

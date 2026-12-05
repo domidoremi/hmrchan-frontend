@@ -8,30 +8,50 @@
 
 `hmrchan-frontend` 与 `hmrchan-frontend-next` 原来是同一 Git 仓库的两个 worktree，分别位于 `main` 和 `next`。Next 是 Vue / Vite 的产品变体名称。现在两个应用都在 `main` 维护：阅读版位于仓库根目录，摄影版位于 `apps/next`。两者保留独立依赖、锁文件、构建与验证结果，不能把单个应用通过记为两站通过。
 
-本轮实施、提交与推送仅在 `main` 进行，不创建其他分支。原 `next` 工作树与分支引用保持只读，作为迁入对照；后续摄影版改动在 `main` 的 `apps/next` 完成。实际迁入、双应用本地完整门禁与固定公开数据的浏览器核验已完成；P0 的最终 main 推送与双应用远端 CI 仍待回执，部署根目录另行核实。
+本轮实施、提交与推送仅在 `main` 进行，不创建其他分支。原 `next` 工作树与分支引用保持只读，作为迁入对照；后续摄影版改动在 `main` 的 `apps/next` 完成。迁入阶段双应用本地完整门禁和公开合成数据浏览器核验已有回执。安全依赖、P1-07 与扫描回归更新已提交并推送；其后 Next 五个 Functions 测试文件的配置归属修复已完成两应用本地完整门禁，并以 `6df64f38` 提交、推送。新 CI [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668) 已 completed / success，两应用冻结安装、独立 audit 与完整静态门禁均通过；旧 CI 失败及部署根目录未核实的边界保留。
 
 ## 当前证据与状态
 
 | 检查项                 | 本轮已知结果                                                                                                                                                                                            | 状态与边界                                                                                                                                                        |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 完整本地门禁           | 根应用 `final-main-approved`：369 个文件全通过，3,086 项通过、1 项既有条件跳过，单元 370.51 秒；摄影版 `final-next-approved`：364 个文件全通过，3,024 项通过、2 项既有条件跳过，单元 346.13 秒          | 两次完整 `prepush-full` 均退出 0，contract 自检及各 10 项静态命令通过；不包含浏览器发布阶段或生产验收                                                             |
+| 迁入阶段完整本地门禁   | 根应用 `final-main-approved`：369 个文件全通过，3,086 项通过、1 项既有条件跳过，单元 370.51 秒；摄影版 `final-next-approved`：364 个文件全通过，3,024 项通过、2 项既有条件跳过，单元 346.13 秒          | 两次完整 `prepush-full` 均退出 0，contract 自检及各 10 项静态命令通过；这是后续安全、偏好与扫描更新前的历史回执，不包含浏览器发布或生产验收                       |
 | 开发服务器配置集成测试 | `src/__tests__/scripts/dev-server-guard.spec.ts` 加载完整 `resolveConfig`，冷启动与全量负载下约 18 秒，超过默认 10 秒；后续单跑约 4 秒                                                                  | 已限定该集成用例使用 Node 环境与 30 秒超时；保留实际配置加载断言                                                                                                  |
 | 清理命令夹具           | `final-main` 在 `clean.spec.ts:90` 创建 external junction 夹具时遭遇 `EPERM`；该轮 368 个文件通过、1 个失败，3,085 项通过、1 项失败、1 项跳过                                                           | 未修改清理产品代码或跳过断言；获准环境 `final-main-approved` 完整通过，原失败证据保留                                                                             |
-| 依赖公告扫描           | 迁入后的根应用与 `apps/next` 各自执行 `bun audit --json`，均退出 0 且返回 `{}`；各 43 个直接依赖与各自 manifest、锁文件、实际安装一致，普通与可选依赖边未发现缺失                                       | Node `26.14.0` 与 Bun `1.4.5` 满足约束；本轮四份 manifest / 锁文件哈希未变，没有进行额外升级；公告结果不替代运行时安全验证                                        |
-| 冻结安装               | `bun install --frozen-lockfile` 检查 778 个包、732 个安装项，无变更                                                                                                                                     | 沙箱临时目录访问失败后在获准环境重跑通过；manifest 与锁文件未修改                                                                                                 |
+| 迁入阶段依赖公告扫描   | 迁入阶段根应用与 `apps/next` 各自执行 `bun audit --json`，均退出 0 且返回 `{}`；各 43 个直接依赖与当时 manifest、锁文件、实际安装一致，普通与可选依赖边未发现缺失                                       | Node `26.14.0` 与 Bun `1.4.5` 满足约束；该阶段四份 manifest / 锁文件哈希未变；后续公告阻断及 11.4.22 安全更新另记，旧扫描不代表当前依赖状态                       |
+| 迁入阶段根应用冻结安装 | `bun install --frozen-lockfile` 检查 778 个包、732 个安装项，无变更                                                                                                                                     | 沙箱临时目录访问失败后在获准环境重跑通过；该次安装未修改 manifest 与锁文件，不代表后续安全更新没有改动                                                            |
 | 根应用浏览器基线       | 独立 Chromium 与固定公开数据完成 7 项搜索、历史导航及详情存储故障场景，均通过；没有未捕获页面异常                                                                                                       | 本机缺少 ego-browser，使用项目 Puppeteer；控制台有预期存储异常与夹具缩略图失败，不代表生产验收                                                                    |
 | Next 迁入后浏览器      | 实际 `apps/next` 开发应用完成 16/16 个场景，23.132 秒；77 个 fixture 请求，未知 API、拦截错误、Puppeteer pageerror 和起止 cookie 均为 0；16 张截图已保存，图库、灯箱及移动菜单 / 搜索截图已视觉复核     | 回环公开合成数据；外部请求与所有非 GET 请求被阻断；3 条 auth POST 阻断与 1 条存储注入 console 均有分类，终端另保留 1 条 Vite 转发的 ResizeObserver 提示；根因待查 |
-| 构建与资源预算         | 两应用最终完整 runner 的构建、安全及预算通过；根应用 JS 1.76 MiB、CSS 732.4 KiB、图片 1.91 MiB；摄影版 JS 1.73 MiB、CSS 759.4 KiB、图片 1.85 MiB                                                        | 两应用最大 JS 均为 139.4 KiB、最大 CSS 均为 166.4 KiB，首页初始资源均为 6 / 8；复杂度、文本与前端模式审计分别通过                                                 |
+| 迁入阶段构建与资源预算 | 迁入阶段两应用完整 runner 的构建、安全及预算通过；根应用 JS 1.76 MiB、CSS 732.4 KiB、图片 1.91 MiB；摄影版 JS 1.73 MiB、CSS 759.4 KiB、图片 1.85 MiB                                                    | 两应用最大 JS 均为 139.4 KiB、最大 CSS 均为 166.4 KiB，首页初始资源均为 6 / 8；复杂度、文本与前端模式审计分别通过；当前大小另记                                   |
 | 早期完整 runner        | `full-02` 中 368 个文件、3,054 项单元通过，1 项条件跳过，随后被文档措辞审计阻断；`full-03` 在 600 秒单元总时限处中止，未报告断言失败                                                                    | 两轮历史结果仍为失败；迁入后两个应用各有独立、完整通过的回执，没有拼接局部结果                                                                                    |
-| 远端根应用基线         | [Actions 47433016060](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47433016060) 在 `6c3d71f849e2711dbc9805f6fd6dbc63c15c2722` 完成并成功，冻结安装、`bun audit` 与 `prepush-full` 均通过 | 该提交早于 Next 迁入，证明根应用基线；最终双应用 CI 待执行                                                                                                        |
+| 远端根应用基线         | [Actions 47433016060](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47433016060) 在 `6c3d71f849e2711dbc9805f6fd6dbc63c15c2722` 完成并成功，冻结安装、`bun audit` 与 `prepush-full` 均通过 | 该提交早于 Next 迁入，只证明根应用历史基线；迁入后失败及当前结果分别登记                                                                                          |
 | 迁入入口与依赖隔离     | `apps/next` 冻结安装通过，616 个安装项且锁文件未变；迁入边界回归 19/19 通过；两应用各 43 个直接依赖与各自锁文件及实际安装版本一致                                                                       | 根应用 Vue / compiler-sfc 为 `3.5.47`，Next 为 `3.6.0-rc.18`；实际 Node 解析与对象身份确认各应用独立，完整门禁另有各自回执                                        |
-| 迁入后定向回归         | Next 实际入口 9 个文件、122/122 项通过；根应用 auth / 应用边界 2 个文件、8/8 项通过，相关严格 lint 与格式检查通过                                                                                       | 两应用完整本地 runner 与 Next 浏览器结果另行登记；迁入后的双应用远端 CI 待执行                                                                                    |
+| 迁入阶段定向回归       | Next 实际入口 9 个文件、122/122 项通过；根应用 auth / 应用边界 2 个文件、8/8 项通过，相关严格 lint 与格式检查通过                                                                                       | 两应用历史完整本地 runner 与 Next 浏览器结果另行登记；后续更新须有自身的完整回执                                                                                  |
 | API 容量与失效回归     | 根应用和 `apps/next` 实际目录分别通过策略 83/83、导航 23/23、runtime 5/5，共各 3 个文件、111/111 项，并分别纳入完整通过的单元门禁                                                                       | 包括串行与并发 150 次写入、队列交错、held lookup、限制响应失效及查询 / Vary 键语义；开发模式浏览器不验证 SW 生命周期                                              |
 | 技术栈                 | 2026-12-04 已完成 Node 26.14.0、Bun 1.4.5、Vue 3.5.47、Vite 8.4.1、Vitest 5.1.2 等升级                                                                                                                  | 沿用现有兼容关系，按具体问题决定后续升级；不以追逐新版本作为优化指标                                                                                              |
 
-上述本地基线证据保存在 `output/validation/20261205-optimization/` 的 `full-02`、`full-03`、`completion` 与 `browser` 目录，不随源码提交。迁入后依赖声明、锁文件和实际 Node 解析核验保存在 `output/migration/integration-tooling/post-import-review/isolation-verification.json`。迁入后的依赖公告扫描与一致性复核保存在 `output/validation/20261205-optimization/dependency-final/`；API 容量实际目录定向日志位于 `targeted-final/main-api-cap.log` 与 `targeted-final/next-api-cap.log`。Next 浏览器最终证据位于同一验证根目录下的 `browser-next/runs/2026-12-04T23-25-32-266Z/evidence.json`，Vite 提示保留于 `browser-next/final-run-terminal.log`。浏览器结果不覆盖真实 API、登录账号、生产站点或 SW 生命周期。迁入后根应用完整通过的证据位于 `final-main-approved/summary.json`；摄影版位于 `apps/next/output/validation/20261205-optimization/final-next-approved/summary.json`。沙箱根应用夹具失败保留于 `final-main/summary.json`。测试数量会随回归用例增加而变化。[2026-12-04 核验](validation.md#2026-12-04-本地核验)是历史记录，不能代替迁入后的结果。初次基线日志未落盘，不提供不存在的日志链接；局部补验与前轮通过不能拼接为完整 runner 通过。
+后续更新按自身输入和运行登记；完整数量、预算与失败原因见[验证记录](validation.md#2026-12-05-迁入后-ci-与后续更新)。
 
-两应用的既有条件跳过均位于各自 `JournalPageBrowseIntegration.spec.ts` 的 `it.runIf(edition === 'archive')`。文件对 editorial 与 archive 两版参数化执行：根应用的 gallery URL 回归在 archive 运行、在 editorial 跳过，共 1 项；摄影版的显式 list URL 与图库方向键两项回归在 archive 运行、在 editorial 跳过，共 2 项。两次最终完整运行均未报告其他跳过；迁入工具针对可选本机工具的条件执行仍须随每次实际结果核对。
+| 当前轮次               | 已确认结果                                                                                                                                                                                                                                                                                                                                          | 状态与边界                                                                                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 两次历史远端失败       | 迁入 `b417c706` 的 [47451642908](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47451642908) 根应用通过、Next setup 转换失败；修复 `16d4b779` 的 [47500055925](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47500055925) 两应用冻结安装成功、独立 audit 失败                                                            | 首轮 Next 断言未开始；第二轮两应用 `prepush-full` 均 skipped，不能据此登记双应用通过                                                                                               |
+| 安全依赖与 P1-07       | 两应用 exact `vue-i18n` 升至最低修复版 11.4.22；存储隔离定向真实 red 各 9 failed / 24 passed，green 各 33 passed；新独立 audit 均 `{}` / exit 0                                                                                                                                                                                                     | Bun 1.4.5 冻结安装 root 检查 731 installs / 778 packages，Next 检查 763 installs / 790 packages，均 `no changes`；Next RC peer 边界见 P2-03                                        |
+| v3 完整本地门禁        | root 371 文件，3,114 passed / 1 skipped / 3,115 total，单元 396.42 秒；Next 366 文件，3,052 passed / 2 skipped / 3,054 total，单元 324.30 秒；两应用 contract 及 10 项静态命令、构建、安全与预算均通过                                                                                                                                              | v3 root JS 1.76 MiB、Next JS 1.74 MiB；保留 v1 lint 失败及 v2 Next 扫描 timeout；原 full 为 HEAD 16d4 加十份未提交输入，提交后 raw / LF 与最终 blob 全匹配                         |
+| 三提交与 main 推送     | `58d15c72` fix(deps)、`0c4e532a` fix(player)、`7494d39b` perf(test) 的提交 hook 均通过；`pull --rebase` 无改动，push exit 0，远端 main 从 `16d4b779` 更新至 `7494d39b`                                                                                                                                                                              | 两端 pre-push contract 及各 7 项静态 / 聚焦命令通过；该 hook 不执行全量单测或构建                                                                                                  |
+| 安全更新历史 CI        | [47509274412](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47509274412) 对应 `7494d39b86632bb3df3b4720be2df047e10c5a35`，completed failure；两 job 的 frozen install 和独立 audit 成功，root 完整门禁成功（371 文件、3,112 passed / 3 skipped，单元 184.25 秒）                                                                      | Next setup 已通过，五个 Functions 测试文件因父 tsconfig 解析失败在断言前受阻；361 文件通过，2,946 passed / 3 skipped，单元 185.64 秒；单元之后的命令未执行，不能登记该轮双应用通过 |
+| Functions 定向修复     | 两应用镜像纳入 `functions/**/__tests__/**/*.ts`；真实自动转换 red 每端 5 failed / 6 passed，green 六文件各 116 passed，无失败或跳过                                                                                                                                                                                                                 | 五项测试归属各自 Vitest 配置，五份生产源码仍归属本地 Functions 配置；Vitest 类型检查仍未启用                                                                                       |
+| Functions 完整本地门禁 | root 371 文件，3,124 passed / 1 skipped / 3,125 total，单元 199.95 秒；Next 366 文件，3,062 passed / 2 skipped / 3,064 total，单元 213.63 秒                                                                                                                                                                                                        | 两应用 contract 自检、10 项静态命令及 app / 生产 Functions / worker 类型检查通过；本地 full 为 HEAD 7494 加七份未提交 tracked 输入                                                 |
+| Functions 提交与推送   | 四文件修复 `6df64f389330a843d0edfe7783339ac1006559fb` 的提交 hook 通过；autostash `038502d8` 恢复，main 已是最新；push exit 0，origin main 从 `7494d39b` 更新至 `6df64f38`                                                                                                                                                                          | 九输入 raw / LF 一致，四份修改及两份生产配置共六 blob 匹配；恢复后九输入一致；两端 pre-push contract 及各 7 项命令通过                                                             |
+| 当前双应用远端 CI      | [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668)，push/main，SHA `6df64f389330a843d0edfe7783339ac1006559fb`，创建于 `2026-12-05T11:49:50Z`，completed / success；root 371 文件，3,122 passed / 3 skipped / 3,125 total，单元 186.17 秒；Next 366 文件，3,061 passed / 3 skipped / 3,064 total，单元 221.93 秒 | Static(main) `145662971032` 与 Static(next) `145662971202` 均 success；两端 frozen install、独立 bun audit、prepush-full 及 artifact upload 全部 success；不替代浏览器或生产验收   |
+
+上述本地基线证据保存在 `output/validation/20261205-optimization/` 的 `full-02`、`full-03`、`completion` 与 `browser` 目录，不随源码提交。迁入后依赖声明、锁文件和实际 Node 解析核验保存在 `output/migration/integration-tooling/post-import-review/isolation-verification.json`。迁入阶段的依赖公告扫描与一致性复核保存在 `output/validation/20261205-optimization/dependency-final/`；API 容量实际目录定向日志位于 `targeted-final/main-api-cap.log` 与 `targeted-final/next-api-cap.log`。Next 浏览器最终证据位于同一验证根目录下的 `browser-next/runs/2026-12-04T23-25-32-266Z/evidence.json`，Vite 提示保留于 `browser-next/final-run-terminal.log`。浏览器结果不覆盖真实 API、登录账号、生产站点或 SW 生命周期。迁入阶段根应用完整通过的证据位于 `final-main-approved/summary.json`；摄影版位于 `apps/next/output/validation/20261205-optimization/final-next-approved/summary.json`。沙箱根应用夹具失败保留于 `final-main/summary.json`。测试数量会随回归用例增加而变化。[2026-12-04 核验](validation.md#2026-12-04-本地核验)是历史记录，不能代替迁入后的结果。初次基线日志未落盘，不提供不存在的日志链接；局部补验与前轮通过不能拼接为完整 runner 通过。
+
+新依赖审计、冻结安装、活动解析及 v3 十输入归属证据位于 `output/migration/ci-tsconfig-isolation/`；P1-07 red / green JSON 位于 `output/migration/preferences-storage-isolation/`。两应用 v3 完整证据分别位于根应用的 `output/validation/20261205-optimization/security-preferences-main-v3/` 和 Next 的 `apps/next/output/validation/20261205-optimization/security-preferences-next-v3/`；该轮 pre-push hook 证据为 `output/validation/20261205-192419/` 与 `apps/next/output/validation/20261205-192442/`。
+
+Functions 后续修复的 red / green、`inputs-v1.json` 与 `committed-inputs-v1.json` 位于 `output/migration/ci-tsconfig-isolation/functions-followup/`；完整本地回执为 `output/validation/20261205-optimization/functions-tsconfig-main-v1/` 与 `apps/next/output/validation/20261205-optimization/functions-tsconfig-next-v1/`。本轮 pre-push hook 证据为 `output/validation/20261205-204858/` 与 `apps/next/output/validation/20261205-204923/`；hook 不执行完整单元套件或构建，不能替代完整 runner。
+
+新 CI 独立证据位于 `output/migration/ci-tsconfig-isolation/functions-followup/ci-47516452668/`。两应用各十项静态命令均 passed / exit 0；root / Next 独立 audit 分别检查 657 / 659 个包，均无漏洞。该次预算 JS 分别 1.76 / 1.74 MiB，CSS 732.4 / 759.4 KiB，images 1.91 / 1.85 MiB，两端最大 JS 139.4 KiB、最大 CSS 166.4 KiB、首页初始资源 6 / 8，均通过。CI summary 对应修复 SHA，仅 contract 与 local-static 被选择并完成，browser / controlled / production 未执行；没有用空 changedFiles 推断干净工作区，也没有将静态通过计为发布或产品性能验收。
+
+上述迁入阶段两次本地完整运行的既有条件跳过均位于各自 `JournalPageBrowseIntegration.spec.ts` 的 `it.runIf(edition === 'archive')`。文件对 editorial 与 archive 两版参数化执行：根应用的 gallery URL 回归在 archive 运行、在 editorial 跳过，共 1 项；摄影版的显式 list URL 与图库方向键两项回归在 archive 运行、在 editorial 跳过，共 2 项。这两次历史完整运行均未报告其他跳过。首轮远端根应用另有工具条件跳过，不能沿用本地的单项说明；各轮须按自身回执核对，具体边界见验证记录。
 
 迁入前，原 Next 代码的只读类型检查通过，覆盖 app、Functions 与 Worker。10 个定向文件首次运行 86/88 项通过：清理夹具的沙箱 `EPERM` 在获准环境复跑后 3/3 通过；开发服务器配置加载仍超过默认 10 秒超时，其余定向用例通过。main 搜索与历史服务的四文件补丁通过 Next 的 `git apply --check`。这些是迁入前的准备证据，不表示迁入后修复或完整验证已经完成。
 
@@ -43,7 +63,7 @@
 
 导入来源固定在 `next@3ec98e68f1d98f0440d3d62457ef734886cfc4af`，迁入提交为 `624ee141`。来源共 1,183 个已跟踪文件，迁入 1,153 个、排除 30 个，并新增 5 个迁入说明与工具文件。原始文件中 1,146 个逐字节保留，7 个包含嵌套目录工具边界适配或提交 hook 格式化；261 个样式或 Vue 文件与 86 个 public 文件全部原样保留。来源、排除原因、适配和初次迁入后的 1,158 个文件哈希记录于 [`apps/next/.migration/import-manifest.json`](../../apps/next/.migration/import-manifest.json)。该清单描述初次迁入状态，后续可靠性修改由独立 Git 提交追踪。
 
-新入口冻结安装与 19 项迁入边界回归已经通过。实际 Node 解析检查确认 Vue、compiler-sfc、Vite、Vitest、TypeScript API、原生类型检查 CLI、Vue 插件、ESLint 和 Prettier 均来自各应用自己的 `node_modules`；Vue 插件与显式编译器也分别使用本应用实例。CI 仅监听 `main`，分别在根目录和 `apps/next` 运行；提交与推送 hook 按应用执行，根检查排除嵌套目录后由 Next 检查补齐。迁入后的两个应用已分别完整通过 `prepush-full`，Next 开发应用浏览器 16/16 场景也有独立回执。最终 main 推送与双应用远端 CI 待回执；这些本地结果不表示线上部署入口已切换。
+新入口冻结安装与 19 项迁入边界回归已经通过。实际 Node 解析检查确认 Vue、compiler-sfc、Vite、Vitest、TypeScript API、原生类型检查 CLI、Vue 插件、ESLint 和 Prettier 均来自各应用自己的 `node_modules`；Vue 插件与显式编译器也分别使用本应用实例。CI 仅监听 `main`，分别在根目录和 `apps/next` 运行；提交与推送 hook 按应用执行，根检查排除嵌套目录后由 Next 检查补齐。迁入阶段两个应用分别完整通过本地 `prepush-full`，Next 开发应用浏览器 16/16 场景另有回执。三次历史远端失败保留；Functions 配置归属修复已通过两应用本地完整门禁并推送 `6df64f38`，新 CI 双应用完整门禁成功，线上部署入口尚未核实。
 
 可验证指标与退出标准：
 
@@ -55,7 +75,7 @@
 
 ## P1：本轮可靠性修复
 
-以下问题已有代码依据与复现。根应用早期修复已推送至 `6c3d71f8`，对应远端完整基线通过；Next 适配与两应用 API 容量实现已落入 `main` 的实际应用目录，定向与最终完整本地结果分别登记；迁入后的 main 推送与双应用远端 CI 尚待完成。
+以下问题已有代码依据与复现。根应用早期修复 `6c3d71f8` 的远端历史基线通过；Next 适配与两应用 API 容量实现已落入 `main` 的实际应用目录，各有定向及完整本地回执。安全、P1-07 与扫描更新已完成两应用 v3 完整本地门禁；后续 Functions 配置归属修复也已完成两应用独立完整本地门禁，并提交、推送 `6df64f38`。旧 CI 的 Next 转换失败保留，新 CI 的两应用冻结安装、独立 audit 与完整静态门禁均已成功。
 
 ### P1-01：缓存故障时保持网络请求可用
 
@@ -109,11 +129,11 @@
 
 退出标准是 runner 的所有必需阶段通过，且两个初始基线失败均在完整执行中获得明确结果。任何尚未消除的环境失败、超时或跳过都单独登记，不能以局部复跑代替完整通过。现有条件跳过须说明原因，不新增跳过掩盖回归。文档净化由 `bun run audit:docs` 验证。
 
-迁入后根应用已在获准环境完整通过，包含 contract 自检、10 项静态命令、369 个文件的 3,086 项通过与 1 项既有条件跳过。摄影版同样完整通过，包含 contract 自检、10 项静态命令、364 个文件的 3,024 项通过与 2 项既有条件跳过。此项的本地完整执行标准已满足；提交后仍须确认双应用远端 CI。原沙箱 `final-main` 的 junction 夹具 `EPERM` 仍记为失败，不能改写为通过。
+迁入阶段根应用在获准环境完整通过，包含 contract 自检、10 项静态命令、369 个文件的 3,086 项通过与 1 项既有条件跳过；摄影版同样完整通过，364 个文件的 3,024 项通过与 2 项既有条件跳过。这是当时源码的历史回执。安全、偏好与扫描更新的两应用 v3 完整本地门禁均通过；`7494d39b` 的远端 root 完整门禁成功、Next 五个 Functions 测试文件转换受阻仍是历史结果。其后 Functions 修复的两应用完整本地门禁通过，修复已推送 `6df64f38`，新 CI 两应用独立完整静态门禁成功。原沙箱 `final-main` 的 junction 夹具 `EPERM` 仍记为失败。
 
 容量实现已提交为 `dbb4dcc2318b7d17f76fc8f8c410263c649fa34a`。两个完整 runner 当时记录的 HEAD 均为前置提交 `0474d66116c7cb82bdb0da74a726ad4a90900558`，容量六个文件尚未提交；`api-cap-source-inputs.json`、`api-cap-inputs-recheck.json` 与 `api-cap-committed-inputs.json` 记录的 SHA-256 确认被测工作区字节与容量提交的六份原始 blob 一致，证据位于根应用 `output/validation/20261205-optimization/`。这些是提交前工作区的完整运行，不是干净提交上的运行。
 
-完整测试配置的既有类型债务单独跟踪：2026-12-04 在升级前后均观测到 `tsconfig.vitest.json` 的 277 条诊断；这不是应用类型错误的豁免，也不应误写为该配置检查已经通过。
+完整测试配置的既有类型债务单独跟踪：2026-12-04 在升级前后均观测到 `tsconfig.vitest.json` 的 277 条诊断；这不是应用类型错误的豁免，也不应误写为该配置检查已经通过。本轮 Functions 修复保留 `typecheck.enabled: false`，自动转换的配置 owner 回归和 app / 生产 Functions / worker 类型门禁通过均不表示 Vitest 测试项目已通过类型检查。
 
 ## P1：缓存容量与后续响应路径
 
@@ -135,19 +155,25 @@
 
 只读调查已经完成：两个应用实际策略的 84 个 Bun 受控样本确认存储维护等待进入响应交付路径，12 组生命周期原型断言通过，报告位于未跟踪的 `output/migration/media-response-path/REVIEW.md`。实验使用注入延迟、Cache / IDB / FetchEvent 替身，不是实际设备、Chromium 存储或 LCP 测量，未修改产品实现。非排队 slot 原型只限制并发维护数量，单个未知长度流的字节与时间上限仍未完成，不能据此宣称资源已全面有界。
 
-后续先完成 P1-07 的窄范围偏好存储隔离，再用固定媒体、相同浏览器与节流条件开展真实 SW 生命周期原型，记录响应交付时间、缓存维护完成时间和传输字节。若将维护移至后台，须同步登记 `FetchEvent.waitUntil` 或等效受管理的生命周期保活，并控制失败和资源占用；保留两应用既有流路由差异和无长度代理媒体的离线能力。
+P1-07 已实施并通过两应用完整本地门禁。真实 SW 生命周期原型的首次 harness 运行因 `Socket ECONNRESET` 退出 1，没有生成 results，初次终端证据保留。harness 的静态修订已完成；其后两次 `require_escalated` 重跑请求均在 CreateProcess 之前因自动审批等待超时而未启动，并非风险拒绝，没有新 run 或 results，尚无真实 SW 浏览器通过或性能结论。后续使用固定媒体、相同浏览器与节流条件，记录响应交付时间、缓存维护完成时间和传输字节。若将维护移至后台，须同步登记 `FetchEvent.waitUntil` 或等效受管理的生命周期保活，并控制失败和资源占用；保留两应用既有流路由差异和无长度代理媒体的离线能力。
 
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 
 ### P1-07：隔离播放器偏好的两种可选存储
 
-[`useVideoSettings.ts`](../../src/composables/useVideoSettings.ts) 及摄影版对应模块在同一个 `try` 中读取 localStorage 偏好与 sessionStorage 亮度；sessionStorage 读取失败会连带丢弃已经读到的持久偏好，localStorage 不可用也会提前结束亮度读取。写入同样共用一次失败路径。该项已登记，尚未修改实现。
+[`useVideoSettings.ts`](../../src/composables/useVideoSettings.ts) 及摄影版对应模块原先在同一失败路径读取和保存 localStorage 偏好与 sessionStorage 亮度。现已分别使用既有 optional local / session helper；一种存储的 getter、读取、写入或清理受限时，可用一侧继续处理自身字段，当前内存设置继续可用。
+
+每应用 27 项 composable 加 6 项 helper 回归，实际 red 各 9 failed / 24 passed，green 各 33 passed，九项 red 均是预期行为断言失败。现有默认值、键名、共享 ref、公开 API、单个 deep watcher、local 排除 brightness 以及 reset 的同步 remove / 后续 tick 写回规则保持原样；`JSON.stringify` 自身异常仍按既有外层失败处理。
+
+首次完整 runner 均因 spec 的 `vitest/no-conditional-expect` 在 lint 停止，unit / build 未执行；改为无条件比较完整 remove 调用列表后断言得到加强。v2 root 完整通过，Next 的唯一失败是 retired facade 源码扫描超时，随后构建未执行；旧失败保留。扫描调整后定向两应用各 19/19 通过，v3 两应用完整本地门禁通过。偏好隔离以 `0c4e532a` 提交并随 `7494d39b` 成功推送，提交及推送 hook 均通过；该轮远端 root 完整门禁成功，Next Functions 转换失败保留。后续 Functions 修复已通过两应用本地完整门禁并推送 `6df64f38`，新 CI 双应用完整静态门禁成功，未声明真实浏览器存储或 HMR 验收。
 
 退出标准是分别处理两种存储的 getter、读取、写入和清理失败：一种存储受限时，另一种仍可读取和保存自身字段，当前页面内设置继续可用；正常存储下保留现有持久偏好和会话亮度规则。两应用分别补对应回归，再纳入完整门禁。
 
 ### P1-08：定位 ResizeObserver 提示的触发路径
 
 Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开发服务器终端记录 1 条由 Vite 转发的 `ResizeObserver loop completed with undelivered notifications`。该提示与 pageerror 分开登记，仍是待查现象。先固定页面、视口、数据与操作顺序，记录提示、布局变化及页面错误，再判断是否存在可复现的产品问题。当前没有根因结论，也没有修复或性能收益回执。
+
+后续定向调查的实际浏览器运行两次因审批等待超时而未执行；没有新的调查结果或通过结论，不重复发起相同的未执行调查来替代证据。
 
 退出标准是得到稳定复现与明确调用路径后再实施对应修复，验证相关布局和交互；不能通过扩大日志过滤、忽略页面错误或删除断言来登记通过。浏览器 smoke 的 harness 修正及其重跑结果另行记录。
 
@@ -182,7 +208,11 @@ Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开�
 
 退出标准包括冻结安装、声明与安装版本一致、`bun audit`、完整 `prepush-full`，以及升级影响到的真实构建或运行路径验证。Vue 与 compiler-sfc、Vitest 与覆盖率插件保持配对；TypeScript JavaScript API 与原生 CLI 的现有兼容安排须在工具链真正支持后再调整。移除 override 之前，验证父依赖已经接受修复版本，不能只删除配置。
 
-Next 使用独立的 Vue RC 测试线。迁入后的冻结安装、依赖解析核验和完整本地门禁已经分别通过；迁入前只读审阅不能代替这些实际执行证据，远端 CI 仍须对应最终提交。
+配置修复 `16d4b779` 的两应用 CI 因 [GHSA-786j-gfwp-vhm5](https://github.com/intlify/vue-i18n/security/advisories/GHSA-786j-gfwp-vhm5) 阻断：vue-i18n、@intlify/core-base、@intlify/shared 11.4.19 的三条 moderate 包记录对应同一公告，v11 影响范围为 `>=11.1.10 <11.4.22`。两应用以 exact pin 升至最低修复版 11.4.22，同步更新四个 intlify 包，提交为 `58d15c72`。更新后的独立 audit 均 `{}` / exit 0，冻结安装和两应用 v3 完整本地门禁均通过。
+
+锁文件删除旧嵌套 source-map 记录；活动解析确认 message-compiler 复用各自应用顶层传递依赖 source-map-js 1.3.0，Next 旧嵌套 1.2.2 已可逆隔离并独立复核。没有新增 source-map 直接依赖或放宽 override，冻结安装本身不能单独证明活动残留消失。细节见验证记录及 `output/migration/ci-tsconfig-isolation/i18n-dependency-review.md`。
+
+Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，本次未更改配对。vue-i18n 官方 peer `^3.0.0` 在默认 semver 下不包含 Next 预发布版本，不能表述为严格匹配；安装、解析和 audit 也不替代运行兼容性验证。当前两应用 Functions 修复后的完整本地门禁已通过并推送 `6df64f38`，新远端 CI 双应用完整静态门禁成功；旧远端 Next 配置失败保留，新静态结果不扩大为 RC 运行兼容验收。
 
 ## 每轮推进与结果记录
 
@@ -192,4 +222,4 @@ Next 使用独立的 Vue RC 测试线。迁入后的冻结安装、依赖解析�
 4. 通过现有提交和推送 hook 后推送 `main`。记录提交标识、推送结果与相对证据位置；未完成的项目保持待处理，不提前勾选。
 5. 部署后的受控与生产检查仍遵循 [candidate / production 合同](validation.md)，本地门禁与推送不等同于发布验收。
 
-根应用 `6c3d71f8` 已推送且远端基线成功；实际 Next 迁入与两个应用的最终完整本地门禁已完成，Next 开发应用浏览器 16/16 场景通过并保留 ResizeObserver 待查提示。迁入阶段最终提交、main 推送与双应用远端 CI 仍待实际回执。P1-05 已实施，两应用各 111/111 项实际定向回归及各自完整门禁均通过。P1-06 已有受控调查和生命周期原型，产品实施、未知长度流边界及真实 SW 测量仍未完成；下一轮优先 P1-07 偏好存储隔离，再推进真实 SW 原型，P1-08 ResizeObserver 定位单独跟踪。当前没有本轮产品性能收益回执。路线图的完成标准是每项拥有实际回执，不以计划、历史通过或另一个应用的结果代替。
+当前推进到 `6df64f38`：安全依赖、P1-07、源码扫描及 Functions 测试配置归属修复已分别提交并推送；Functions 修复的两应用独立完整本地门禁通过，新 CI [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668) 已 completed / success，两端冻结安装、独立 audit 与完整静态门禁均成功。`7494d39b` 的旧 CI 仍记录 root 完整通过、Next 五个 Functions 测试转换失败及后续构建未执行。迁入阶段浏览器 16/16 和 P1-05 两应用各 111/111 的既有回执保留，各轮失败不被后续通过覆盖。P1-06 的产品实施、未知长度流边界及真实 SW 测量仍未完成；首次 `ECONNRESET` 保留，harness 静态修订后两次重跑均因自动审批等待超时未启动，没有新结果。P1-08 两次定向调查未执行，根因与修复未确定，不盲目重试。当前没有本轮产品性能收益或发布验收回执，完成状态按对应输入和实际执行证据判断。
