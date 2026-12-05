@@ -115,6 +115,27 @@ Functions v1 两份 summary 均记录分支 `main`、HEAD `7494d39b86632bb3df3b4
 
 P1-06 仍只有 84 个 Bun 受控样本和 12 组生命周期原型。首次真实 SW harness 因 `Socket ECONNRESET` 退出 1，没有 results，初次终端日志保留。harness 静态修订已完成，其后两次请求提升权限的重跑均在 CreateProcess 前因自动审批等待超时未启动，属于审批超时而非风险拒绝，没有新 run / results。没有真实 SW 浏览器成功结论，产品实施和未知长度流边界仍未完成。P1-08 后续定向浏览器运行也两次因审批等待超时而未执行，ResizeObserver 根因与修复仍未确定，不盲目重复重试。以上本地结果、提交、推送与静态 CI 不替代真实 API、账号、部署根目录或 `candidate` / `production` 验收。
 
+## 2026-12-05 P2-01 详情文档格式化边界
+
+root 与 `apps/next` 各将八个既有纯函数原样提取到本地 `src/edge/detailDocumentFormatting.ts`。身份核对及独立静态审查通过：声明只增加 `export`，resolver 其余源码与两端品牌、图片和 preload 差异保留。resolver 分别由 1,272 / 1,292 降至 1,199 / 1,219 行，各减少 73 行；新模块各 82 行，对应 `maxLines` 从 1,300 收紧至 1,199 / 1,219，其他预算不变。两端各 43 项定向测试通过（35 格式化 + 8 resolver，含完整 UTC 时间窗断言），类型、无修复 ESLint、格式与复杂度检查通过。
+
+| 本地验证              | 实际结果与范围                                                                                                                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| root full v1          | 372 文件中 2 失败；3,160 测试中 12 failed / 3,147 passed / 1 skipped。一项 junction `EPERM`、十一项路径列表为空；后十一项根因未唯一确认。unit 失败后复杂度 / build 等未执行。                                                      |
+| root full v2-approved | 372 文件通过，3,159 passed / 1 skipped；contract 与全部十项静态命令通过，包含构建、安全及预算。使用原 fixture 输入；重跑成功不证明已定位或修复 v1 根因。                                                                           |
+| Next full v1-approved | unit 达到 10 分钟上限。246 条文件完成记录不是最终 suite 统计；fixture 的 38 项中有两项失败，无完整汇总，复杂度 / build 等未执行。                                                                                                  |
+| Next fixture 定向诊断 | 1 failed / 37 passed；唯一失败为 middleware 集成项达到 10 秒超时，与 full 的两项失败分别归因。                                                                                                                                     |
+| fixture 独立修复      | `3d100377` 仅调整两份测试文件，每端三项 Vite 集成的局部超时为 30 秒，hook 通过。两端 focused 各 38 passed，无修复 ESLint / Prettier 通过；提交前后 raw hash 不变。                                                                 |
+| Next full v2-approved | passed / exit 0；367 文件通过，3,097 passed / 2 skipped / 3,099 total；contract 与全部十项静态命令通过，包含构建、安全及预算。每条静态命令的 20 分钟时限来自 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000` 环境覆盖，未改默认值。 |
+
+root full 证据为 `output/validation/20261205-detail-formatting-main-v1/`、`output/validation/20261205-detail-formatting-main-v2-approved/`；Next 为 `apps/next/output/validation/20261205-detail-formatting-next-v1-approved/`、`apps/next/output/validation/20261205-detail-formatting-next-v2-approved/`。Next 定向诊断为同目录 `20261205-detail-formatting-next-fixture-diagnostic-v1.json`；fixture 修复定向证据分别为 `output/validation/20261205-vite-fixture-timeouts-main-v1.json` 和 Next 对应的 `20261205-vite-fixture-timeouts-next-v1.json`。Next v2 本轮预算显示值为 JS 1.74 MiB、CSS 759.4 KiB、images 1.85 MiB、最大 JS 139.4 KiB、最大 CSS 166.4 KiB，首页初始资源 6 / 8，均通过；不从显示精度反推原始字节或性能收益。
+
+输入及身份记录位于 `output/migration/detail-formatting-extraction/`。`inputs-before-v1.json` / `inputs-after-v1.json` 记录原 HEAD `9804a33` 上十个 P2 dirty 文件及 28 份选定输入，前后登记哈希一致；`inputs-before-v2.json` / `inputs-after-v2.json` 以 fixture 提交 `3d100377` 为基线，十个 P2 dirty 文件保持原样，30 份唯一选定输入包含两份 fixture，前后哈希及 fingerprint 一致。身份与独立审查见 `extraction-identity-v1.json`、`REVIEW-P2-01.md`。root 未重复新 fixture 输入下的本地 full，其证据为原 fixture full 加新 fixture focused；不登记为新 HEAD full 通过。
+
+P2 十文件已独立提交为 `43801e47903b5e8c661be716ca065df1893aa87f`，两端提交 hook 通过。紧接提交、文档改动前的 clean `main` 上，`committed-inputs-v2.json` 记录 mapper passed：前置提交为 `3d100377`，30 份唯一选定输入的工作区及提交 blob 核对通过。该回执建立输入归属，full 仍是在各自前置 HEAD 加未提交 P2 文件的工作区运行；30 份快照不等于 30 份本轮提交。推送及针对最终提交的两端完整 CI 待执行，旧 Functions CI 不代替本轮验证。
+
+本轮仅推进维护边界，不登记 P2-01 整项完成或产品性能收益；两个 resolver 的软线例外继续保留。应用 / 生产 Functions / worker 类型检查与 Vitest 测试项目类型检查分开，既有类型债、RC peer、P1-06 / P1-08、浏览器及生产验收边界保持原记录；构建安全也不等同于新一次独立依赖 audit。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

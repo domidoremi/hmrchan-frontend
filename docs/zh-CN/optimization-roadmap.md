@@ -185,6 +185,10 @@ Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开�
 
 每次仅选择一个有现有调用关系的边界，保留对应路由、交互与取消回归。退出标准是目标文件的实测行数下降、对应 `maxLines` 同步收紧、复杂度检查通过，且不新增超过软限制 1,000 行的提取文件；不能只移动代码后提高预算。逐步消除登记例外，不要求一次重写整页。
 
+本轮以 `43801e47` 十文件提交推进详情文档纯格式化边界：两应用各原样提取八函数到本地 `detailDocumentFormatting.ts`，resolver 由 1,272 / 1,292 降至 1,199 / 1,219 行，各减少 73 行，对应预算收紧。身份核对、独立静态审查、两端各 43 项定向测试及类型 / ESLint / 格式 / 复杂度检查通过；两端提交 hook 通过，30 份选定输入的提交后 blob 对账通过。fixture 集成测试局部超时另以 `3d100377` 两文件提交，两端各 38 项 focused 通过。完整验证按[验证记录](validation.md)分别归因：root 使用原 fixture 输入 full 加新 fixture focused，Next 新输入 full 全部通过；历史失败及后续未执行阶段保留。推送与最终提交的两端完整 CI 待执行，不登记 P2-01 整项完成或性能收益，resolver 软线例外继续保留。
+
+下一可靠性候选为详情标签查表：静态审阅发现三处普通对象查表可读取 `constructor` / `__proto__` 等继承属性，置顶讨论后续字符串操作可能使 resolver 退回通用详情文档。尚无执行复现或修复回执；待本次提取收尾后，先针对真实文档输出验证 red / green，再保留已知、普通未知和空值标签语义实施最小修复。依据为 `output/migration/detail-label-lookup/REVIEW.md` 与 `PLAN.md`，与本次原样提取分开。
+
 ### P2-02：在当前包体上限内建立可比较的性能基线
 
 现有 [`bundle-budget.json`](../../scripts/config/bundle-budget.json) 的上限如下，优化时不为通过检查而放宽：
@@ -222,4 +226,6 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 4. 通过现有提交和推送 hook 后推送 `main`。记录提交标识、推送结果与相对证据位置；未完成的项目保持待处理，不提前勾选。
 5. 部署后的受控与生产检查仍遵循 [candidate / production 合同](validation.md)，本地门禁与推送不等同于发布验收。
 
-当前推进到 `6df64f38`：安全依赖、P1-07、源码扫描及 Functions 测试配置归属修复已分别提交并推送；Functions 修复的两应用独立完整本地门禁通过，新 CI [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668) 已 completed / success，两端冻结安装、独立 audit 与完整静态门禁均成功。`7494d39b` 的旧 CI 仍记录 root 完整通过、Next 五个 Functions 测试转换失败及后续构建未执行。迁入阶段浏览器 16/16 和 P1-05 两应用各 111/111 的既有回执保留，各轮失败不被后续通过覆盖。P1-06 的产品实施、未知长度流边界及真实 SW 测量仍未完成；首次 `ECONNRESET` 保留，harness 静态修订后两次重跑均因自动审批等待超时未启动，没有新结果。P1-08 两次定向调查未执行，根因与修复未确定，不盲目重试。当前没有本轮产品性能收益或发布验收回执，完成状态按对应输入和实际执行证据判断。
+Functions 修复阶段源码提交为 `6df64f38`：安全依赖、P1-07、源码扫描及 Functions 测试配置归属修复已分别提交并推送；Functions 修复的两应用独立完整本地门禁通过，新 CI [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668) 已 completed / success，两端冻结安装、独立 audit 与完整静态门禁均成功。`7494d39b` 的旧 CI 仍记录 root 完整通过、Next 五个 Functions 测试转换失败及后续构建未执行。迁入阶段浏览器 16/16 和 P1-05 两应用各 111/111 的既有回执保留，各轮失败不被后续通过覆盖。P1-06 的产品实施、未知长度流边界及真实 SW 测量仍未完成；首次 `ECONNRESET` 保留，harness 静态修订后两次重跑均因自动审批等待超时未启动，没有新结果。P1-08 两次定向调查未执行，根因与修复未确定，不盲目重试。当前没有本轮产品性能收益或发布验收回执，完成状态按对应输入和实际执行证据判断。
+
+当前 P2 详情格式化提取已提交为 `43801e47`，输入 / blob 对账完成；fixture 超时修复已独立提交。root 原 fixture full 加新 fixture focused、Next 新输入 full 的结果已分别登记，推送及最终提交的两端完整 CI 待执行。
