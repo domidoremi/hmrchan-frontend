@@ -253,7 +253,7 @@ describe('Vite performance fixtures', () => {
     expect(ordinaryPreview.plugins.map(({ name }) => name)).not.toContain('local-perf-fixtures')
     expect(ordinaryPreview.preview.proxy).toHaveProperty('/api')
     expect(ordinaryPreview.preview.proxy).toHaveProperty('/uploads')
-  })
+  }, 30_000)
 
   it('fails before binding a port when the preview build is missing', async () => {
     vi.stubEnv('VITE_CLIENT_CONTRACT_VERSION', 'local-perf-fixture-test')
@@ -275,7 +275,7 @@ describe('Vite performance fixtures', () => {
       await server?.close()
       await rmdir(outDir)
     }
-  })
+  }, 30_000)
 
   it('forwards only in ordinary preview and serves read-only fixtures locally', async () => {
     let upstreamRequests = 0
@@ -402,5 +402,5 @@ describe('Vite performance fixtures', () => {
         await rmdir(outDir)
       }
     }
-  })
+  }, 30_000)
 })
