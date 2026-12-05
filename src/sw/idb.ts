@@ -75,30 +75,59 @@ export function idbGet<T = unknown>(store: string, key: IDBValidKey): Promise<T 
   })
 }
 
-export function idbPut(store: string, value: unknown): Promise<void> {
-  return new Promise((resolve, reject) => {
-    openDatabase()
-      .then((db) => {
-        const tx = db.transaction(store, 'readwrite')
-        const request = tx.objectStore(store).put(value)
-        request.onsuccess = () => resolve()
-        request.onerror = () => reject(request.error)
-      })
-      .catch(reject)
+function idbWrite<T>(
+  store: string,
+  enqueue: (objectStore: IDBObjectStore) => IDBRequest<T>
+): Promise<void> {
+  return openDatabase().then((db) => {
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite')
+      let failure: { reason: unknown } | undefined
+      const rememberFailure = (reason: unknown) => {
+        failure ??= { reason }
+      }
+
+      // Request events can precede rollback; only transaction terminal events settle the write.
+      tx.oncomplete = () => {
+        if (failure) reject(failure.reason)
+        else resolve()
+      }
+      tx.onabort = () => {
+        reject(
+          failure
+            ? failure.reason
+            : (tx.error ?? new DOMException('IndexedDB write transaction aborted', 'AbortError'))
+        )
+      }
+      tx.onerror = () => {
+        if (tx.error) rememberFailure(tx.error)
+      }
+
+      try {
+        const request = enqueue(tx.objectStore(store))
+        request.onerror = () => {
+          rememberFailure(
+            request.error ?? new DOMException('IndexedDB write request failed', 'UnknownError')
+          )
+        }
+      } catch (error) {
+        rememberFailure(error)
+        try {
+          tx.abort()
+        } catch {
+          // Even a failed abort attempt must wait for the actual transaction terminal event.
+        }
+      }
+    })
   })
 }
 
+export function idbPut(store: string, value: unknown): Promise<void> {
+  return idbWrite(store, (objectStore) => objectStore.put(value))
+}
+
 export function idbDelete(store: string, key: IDBValidKey): Promise<void> {
-  return new Promise((resolve, reject) => {
-    openDatabase()
-      .then((db) => {
-        const tx = db.transaction(store, 'readwrite')
-        const request = tx.objectStore(store).delete(key)
-        request.onsuccess = () => resolve()
-        request.onerror = () => reject(request.error)
-      })
-      .catch(reject)
-  })
+  return idbWrite(store, (objectStore) => objectStore.delete(key))
 }
 
 export function idbGetAll<T = unknown>(store: string): Promise<T[]> {
