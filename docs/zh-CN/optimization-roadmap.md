@@ -185,9 +185,9 @@ Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开�
 
 每次仅选择一个有现有调用关系的边界，保留对应路由、交互与取消回归。退出标准是目标文件的实测行数下降、对应 `maxLines` 同步收紧、复杂度检查通过，且不新增超过软限制 1,000 行的提取文件；不能只移动代码后提高预算。逐步消除登记例外，不要求一次重写整页。
 
-本轮以 `43801e47` 十文件提交推进详情文档纯格式化边界：两应用各原样提取八函数到本地 `detailDocumentFormatting.ts`，resolver 由 1,272 / 1,292 降至 1,199 / 1,219 行，各减少 73 行，对应预算收紧。身份核对、独立静态审查、两端各 43 项定向测试及类型 / ESLint / 格式 / 复杂度检查通过；两端提交 hook 通过，30 份选定输入的提交后 blob 对账通过。fixture 集成测试局部超时另以 `3d100377` 两文件提交，两端各 38 项 focused 通过。完整验证按[验证记录](validation.md)分别归因：root 使用原 fixture 输入 full 加新 fixture focused，Next 新输入 full 全部通过；历史失败及后续未执行阶段保留。推送与最终提交的两端完整 CI 待执行，不登记 P2-01 整项完成或性能收益，resolver 软线例外继续保留。
+本轮以 `43801e47` 十文件提交推进详情文档纯格式化边界：两应用各原样提取八函数到本地 `detailDocumentFormatting.ts`，resolver 由 1,272 / 1,292 降至 1,199 / 1,219 行，各减少 73 行，对应预算收紧。身份核对、独立静态审查、两端各 43 项定向测试及类型 / ESLint / 格式 / 复杂度检查通过；两端提交 hook 通过，30 份选定输入的提交后 blob 对账通过。fixture 集成测试局部超时另以 `3d100377` 两文件提交，两端各 38 项 focused 通过。完整验证按[验证记录](validation.md)分别归因：root 使用原 fixture 输入 full 加新 fixture focused，Next 新输入 full 全部通过；历史失败及后续未执行阶段保留。以上提交已随 `10663d73` 推送 `main`，该 SHA 的两端完整 CI 成功；不登记 P2-01 整项完成或性能收益，resolver 软线例外继续保留。
 
-详情标签查表已独立修复为 `50c34b49`：真实 red 确认 `constructor`（含空白及混合大小写）和 `__proto__` 将继承函数 / 对象带入标签，置顶讨论进一步退回 HTTP 200 的通用详情文档。两端各在三个查表点增加 `Object.hasOwn`，保留已知、普通未知与空标签语义，代码与回归共四文件。red 两端各 8 failed / 8 passed；修复后各 51 / 51 focused 通过，覆盖真实文档及序列化 JSON-LD。root 本轮 full 通过 372 文件、3,167 passed / 1 skipped / 3,168 total；Next 通过 367 文件、3,105 passed / 2 skipped / 3,107 total；两端 contract、十项静态命令与预算均通过。前置 `e2ffdbff` 加四个 dirty 文件的 30 份选定输入前后核对一致，提交后快照 / 工作区 / blob 对账通过，提交 hook 通过。证据见 `output/migration/detail-label-lookup/` 及[验证记录](validation.md)；推送与最终双应用 CI 待执行，不扩大为 P2-01 整项完成或产品性能收益。
+详情标签查表已独立修复为 `50c34b49`：真实 red 确认 `constructor`（含空白及混合大小写）和 `__proto__` 将继承函数 / 对象带入标签，置顶讨论进一步退回 HTTP 200 的通用详情文档。两端各在三个查表点增加 `Object.hasOwn`，保留已知、普通未知与空标签语义，代码与回归共四文件。red 两端各 8 failed / 8 passed；修复后各 51 / 51 focused 通过，覆盖真实文档及序列化 JSON-LD。root 本轮 full 通过 372 文件、3,167 passed / 1 skipped / 3,168 total；Next 通过 367 文件、3,105 passed / 2 skipped / 3,107 total；两端 contract、十项静态命令与预算均通过。前置 `e2ffdbff` 加四个 dirty 文件的 30 份选定输入前后核对一致，提交后快照 / 工作区 / blob 对账通过，提交 hook 通过。正常推送以 `10663d73` 到达 `origin/main`，两端推送 hook 均通过；该 SHA 的 CI [47539207440](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47539207440) 双应用冻结安装、独立 audit 与完整静态门禁成功。证据见 `output/migration/detail-label-lookup/` 及[验证记录](validation.md)，不扩大为 P2-01 整项完成或产品性能收益。
 
 下一可靠性候选为 API 错误消息映射：静态审查发现普通对象 exact lookup 同样能读取继承属性，存在跳过标准 HTTP 400 文案回退的异常路径。两端 handler 回归候选已在 ignored 目录准备，尚未应用或执行。先经真实 handler 建立 red / green，断言标准文案、status、code、details、rawMessage 和静默 toast，再仅对 exact lookup 增加自有属性判断；不据 identity i18n mock 推定完整客户端的 `status: 0` 或 UI 复现。计划见 `output/migration/error-message-lookup/CANDIDATE-PLAN.md`。
 
@@ -230,6 +230,6 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 Functions 修复阶段源码提交为 `6df64f38`：安全依赖、P1-07、源码扫描及 Functions 测试配置归属修复已分别提交并推送；Functions 修复的两应用独立完整本地门禁通过，新 CI [47516452668](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47516452668) 已 completed / success，两端冻结安装、独立 audit 与完整静态门禁均成功。`7494d39b` 的旧 CI 仍记录 root 完整通过、Next 五个 Functions 测试转换失败及后续构建未执行。迁入阶段浏览器 16/16 和 P1-05 两应用各 111/111 的既有回执保留，各轮失败不被后续通过覆盖。P1-06 的产品实施、未知长度流边界及真实 SW 测量仍未完成；首次 `ECONNRESET` 保留，harness 静态修订后两次重跑均因自动审批等待超时未启动，没有新结果。P1-08 两次定向调查未执行，根因与修复未确定，不盲目重试。当前没有本轮产品性能收益或发布验收回执，完成状态按对应输入和实际执行证据判断。
 
-当前 P2 详情格式化提取已提交为 `43801e47`，输入 / blob 对账完成；fixture 超时修复已独立提交。root 原 fixture full 加新 fixture focused、Next 新输入 full 的结果已分别登记，推送及最终提交的两端完整 CI 待执行。
+当前 P2 详情格式化提取已提交为 `43801e47`，输入 / blob 对账完成；fixture 超时修复已独立提交。root 原 fixture full 加新 fixture focused、Next 新输入 full 的结果已分别登记；以上提交已随 `10663d73` 推送，最终 SHA 的两端完整 CI 成功。
 
-详情标签修复 `50c34b49` 已通过两端各 51 项 focused、两端本轮完整静态门禁及提交输入对账，提交 hook 通过；推送与双应用 CI 待执行。此前 root 推送 hook 的文本风格失败已以 `e2ffdbff` 修复，两次后续推送请求审批超时未启动，按[验证记录](validation.md)保留归属。下一项错误消息映射仍只有静态审查与候选；本轮没有新增浏览器或发布验收结果。
+详情标签修复 `50c34b49` 已通过两端各 51 项 focused、两端本轮完整静态门禁及提交输入对账，提交与推送 hook 通过；已随 `10663d73` 推送，两端新 CI 成功。此前 root 推送 hook 的文本风格失败已以 `e2ffdbff` 修复，两次后续推送请求审批超时未启动，按[验证记录](validation.md)保留归属。下一项错误消息映射仍只有静态审查与候选；本轮没有新增浏览器或发布验收结果。

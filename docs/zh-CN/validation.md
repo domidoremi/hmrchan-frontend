@@ -132,7 +132,7 @@ root full 证据为 `output/validation/20261205-detail-formatting-main-v1/`、`o
 
 输入及身份记录位于 `output/migration/detail-formatting-extraction/`。`inputs-before-v1.json` / `inputs-after-v1.json` 记录原 HEAD `9804a33` 上十个 P2 dirty 文件及 28 份选定输入，前后登记哈希一致；`inputs-before-v2.json` / `inputs-after-v2.json` 以 fixture 提交 `3d100377` 为基线，十个 P2 dirty 文件保持原样，30 份唯一选定输入包含两份 fixture，前后哈希及 fingerprint 一致。身份与独立审查见 `extraction-identity-v1.json`、`REVIEW-P2-01.md`。root 未重复新 fixture 输入下的本地 full，其证据为原 fixture full 加新 fixture focused；不登记为新 HEAD full 通过。
 
-P2 十文件已独立提交为 `43801e47903b5e8c661be716ca065df1893aa87f`，两端提交 hook 通过。紧接提交、文档改动前的 clean `main` 上，`committed-inputs-v2.json` 记录 mapper passed：前置提交为 `3d100377`，30 份唯一选定输入的工作区及提交 blob 核对通过。该回执建立输入归属，full 仍是在各自前置 HEAD 加未提交 P2 文件的工作区运行；30 份快照不等于 30 份本轮提交。推送及针对最终提交的两端完整 CI 待执行，旧 Functions CI 不代替本轮验证。
+P2 十文件已独立提交为 `43801e47903b5e8c661be716ca065df1893aa87f`，两端提交 hook 通过。紧接提交、文档改动前的 clean `main` 上，`committed-inputs-v2.json` 记录 mapper passed：前置提交为 `3d100377`，30 份唯一选定输入的工作区及提交 blob 核对通过。该回执建立输入归属，full 仍是在各自前置 HEAD 加未提交 P2 文件的工作区运行；30 份快照不等于 30 份本轮提交。该提取与 fixture 提交已随 `10663d73` 推送 `main`，该 SHA 的双应用完整 CI 通过，详见下方详情标签修复的推送记录；旧 Functions CI 不代替本轮验证。
 
 本轮仅推进维护边界，不登记 P2-01 整项完成或产品性能收益；两个 resolver 的软线例外继续保留。应用 / 生产 Functions / worker 类型检查与 Vitest 测试项目类型检查分开，既有类型债、RC peer、P1-06 / P1-08、浏览器及生产验收边界保持原记录；构建安全也不等同于新一次独立依赖 audit。
 
@@ -153,11 +153,13 @@ red / green 证据位于 `output/migration/detail-label-lookup/red-v1/`、`green
 
 `inputs-before-20261206-label-v1.json` / `inputs-after-20261206-label-v1.json` 在 `main` 的前置 HEAD `e2ffdbffa30ff411b2dca85c5e169323bdc47906` 上记录四个未提交修复文件及 30 份唯一选定输入，前后 raw / LF 哈希及 fingerprint 一致。这是选定输入范围，不是完整执行依赖闭包。full 摘要中的 HEAD 标识前置提交，不能将未提交修复算作该提交内容。
 
-修复独立提交为 `50c34b49f0b3b6bc29a600b584440161e6e31484`，两端提交 hook 通过。紧接提交、文档改动前的 clean `main` 上，`committed-inputs-20261206-label-v1.json` 核对恰四个提交路径及全部 30 份选定输入的快照、工作区 raw / LF 和提交 blob LF，结果 passed。该映射建立输入归属，不将提交前 full 改记为提交后重跑。推送及最终提交的双应用 CI 待执行。
+修复独立提交为 `50c34b49f0b3b6bc29a600b584440161e6e31484`，两端提交 hook 通过。紧接提交、文档改动前的 clean `main` 上，`committed-inputs-20261206-label-v1.json` 核对恰四个提交路径及全部 30 份选定输入的快照、工作区 raw / LF 和提交 blob LF，结果 passed。该映射建立输入归属，不将提交前 full 改记为提交后重跑。
+
+`git pull --rebase` 无新变更；正常 `git push` exit 0，将 `origin/main` 从 `9804a33a` 更新至 `10663d732eb1cfe77b242aedf877d849b3dfe5d6`，两端推送 hook 的合同自检与七条命令全部 passed / exit 0。回执为 `output/validation/20261206-005636/`、`apps/next/output/validation/20261206-005710/` 及 `output/migration/detail-label-lookup/push-label-v1-command.json`。该 SHA 的 CI [47539207440](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47539207440) attempt 1 为 completed / success；两端冻结安装、独立 `bun audit` 与完整 `prepush-full` 步骤均成功。已核对下载产物中的同一 SHA、合同自检与十条静态命令，均 passed / exit 0。Linux CI 的 root 为 372 文件、3,165 passed / 3 skipped / 3,168 total，Next 为 367 文件、3,104 passed / 3 skipped / 3,107 total；这些计数与 Windows 本地分别记录。CI 证据位于 `output/migration/detail-label-lookup/ci-47539207440-attempt1/`，安全投影为同目录上级的 `ci-main-47539207440-safe-readout.json` 与 `ci-next-47539207440-safe-readout.json`。
 
 此前 P2 阶段首次推送被 root hook 的文本风格检查阻止，Next hook 未执行，证据保留于 `output/validation/20261205-232749/`；路线图措辞以 `e2ffdbff` 修正并通过定向检查及提交 hook。后两次推送请求在 CreateProcess 前因自动审批等待超时未启动，属于审批超时，不是测试失败或风险拒绝。本轮 Next full 的首次请求也在启动前审批超时，随后实际启动的一次完整运行通过。
 
-本轮 full 与此前 P2 提取 / fixture 验证分开归因，既有失败不改记。浏览器、受控站点与生产阶段未选中；既有 Vitest 类型债、Next RC peer 及 P1-06 / P1-08 边界保持原记录。本轮没有执行冻结安装或独立依赖 audit，构建安全不代替它们。
+本轮本地 full 与此前 P2 提取 / fixture 验证分开归因，既有失败不改记。浏览器、受控站点与生产阶段未选中；既有 Vitest 类型债、Next RC peer 及 P1-06 / P1-08 边界保持原记录。本轮本地 full 没有执行冻结安装或独立依赖 audit，构建安全不代替它们；上述 CI 已独立执行两项检查并通过。
 
 ## 2026-12-04 本地核验
 
