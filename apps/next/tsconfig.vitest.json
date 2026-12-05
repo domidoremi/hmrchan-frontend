@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.app.json",
   "include": [
+    "vitest.setup.ts",
     "src/**/__tests__/*",
     "src/**/*.spec.ts",
     "src/**/*.test.ts",
