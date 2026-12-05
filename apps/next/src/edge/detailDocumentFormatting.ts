@@ -17,7 +17,8 @@ export function formatPlatform(platform: string): string {
     story: 'Story',
   }
 
-  return map[value.toLowerCase()] ?? value
+  const key = value.toLowerCase()
+  return (Object.hasOwn(map, key) ? map[key] : undefined) ?? value
 }
 
 export function formatDiscussionCategory(category: string): string {
@@ -29,7 +30,10 @@ export function formatDiscussionCategory(category: string): string {
     feedback: 'Feedback',
   }
 
-  return map[value] ?? (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Discussion')
+  return (
+    (Object.hasOwn(map, value) ? map[value] : undefined) ??
+    (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Discussion')
+  )
 }
 
 export function formatScheduleCategory(category: string): string {
@@ -41,7 +45,10 @@ export function formatScheduleCategory(category: string): string {
     other: 'Other',
   }
 
-  return map[value] ?? (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Event')
+  return (
+    (Object.hasOwn(map, value) ? map[value] : undefined) ??
+    (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Event')
+  )
 }
 
 export function formatMetric(value: number | null): string | null {

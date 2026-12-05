@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveHtmlDocumentWithEdgeData } from '@/edge/detailDocumentResolver'
+import { resolveStructuredDataPayload } from '@/edge/htmlDocument'
 
 const BACKEND_ORIGIN = 'https://backend.test'
 const SAMPLE_POST_ID = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
@@ -14,234 +15,276 @@ describe('resolveHtmlDocumentWithEdgeData', () => {
     vi.unstubAllGlobals()
   })
 
-  it('hydrates post detail documents with upstream summary data', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            data: {
-              id: SAMPLE_POST_ID,
-              platform: 'youtube',
-              title: 'Himeri Spring Stage Performance',
-              description: 'A special stage performance with behind-the-scenes notes.',
-              content:
-                'A special stage performance with behind-the-scenes notes and fan-call timing details.',
-              thumbnail_url: 'https://cdn.example.com/post-1.jpg',
-              author_id: SAMPLE_AUTHOR_ID,
-              author_name: 'Momiyama Himeri',
-              tags: ['stage'],
-              like_count: 1200,
-              view_count: 54000,
-              comment_count: 230,
-              media_count: 3,
-              media_files: [
-                {
-                  id: 'media-1',
-                  file_type: 'image',
-                },
-              ],
-              published_at: '2026-03-14T12:34:56Z',
-              author_other_posts: [
-                {
-                  id: SAMPLE_RELATED_POST_ID,
-                  title: 'Encore behind-the-scenes clips',
-                },
-              ],
-            },
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
-        )
-      )
-    )
-
-    const config = await resolveHtmlDocumentWithEdgeData(
-      new URL(`https://momichan.com/post/${SAMPLE_POST_ID}`),
-      { API_BASE_URL: BACKEND_ORIGIN }
-    )
-
-    expect(config.status).toBe(200)
-    expect(config.title).toBe('Himeri Spring Stage Performance · MomiChan')
-    expect(config.description).toContain('Momiyama Himeri')
-    expect(config.shellEyebrow).toBe('#stage · Momiyama Himeri')
-    expect(config.shellBody).toContain('fan-call timing details')
-    expect(config.shellSummary).toContain('Published 2026-03-14 on YouTube.')
-    expect(config.shellStats.some((stat) => stat.label === 'Views' && stat.value === '54K')).toBe(
-      true
-    )
-    expect(config.shellLinks.some((link) => link.href === `/author/${SAMPLE_AUTHOR_ID}`)).toBe(true)
-    expect(config.ogImage).toBe('/api/v1/media/media-1/stream')
-    expect(config.preloadImages?.[0]).toMatchObject({
-      href: '/api/v1/media/media-1/stream',
-      fetchPriority: 'high',
-    })
-    expect(config.preloadImages?.[0]?.srcset).toBeUndefined()
-    expect(config.structuredData[0]).toMatchObject({
-      '@type': 'SocialMediaPosting',
-    })
-  })
-
-  it('hydrates author detail documents with upstream profile data', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            data: {
-              id: SAMPLE_AUTHOR_ID,
-              username: 'momichan',
-              display_name: 'MomiChan',
-              bio: 'Public creator profile with updates, schedules, and recent posts.',
-              avatar_url: 'https://cdn.example.com/author-1.jpg',
-              platform: 'instagram',
-              is_verified: true,
-              follower_count: 45800,
-              post_count: 321,
-              recent_posts: [
-                {
-                  id: SAMPLE_RELATED_POST_ID,
-                  title: 'Weekly update digest',
-                },
-              ],
-            },
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
-        )
-      )
-    )
-
-    const config = await resolveHtmlDocumentWithEdgeData(
-      new URL(`https://momichan.com/author/${SAMPLE_AUTHOR_ID}`),
-      { API_BASE_URL: BACKEND_ORIGIN }
-    )
-
-    expect(config.status).toBe(200)
-    expect(config.title).toBe('MomiChan (@momichan) · MomiChan')
-    expect(config.description).toContain('Public creator profile')
-    expect(config.shellEyebrow).toContain('Verified creator')
-    expect(config.shellBody).toContain('recent posts')
-    expect(config.shellSummary.some((item) => item.includes('45.8K followers'))).toBe(true)
-    expect(config.shellLinks.some((link) => link.href === `/post/${SAMPLE_RELATED_POST_ID}`)).toBe(
-      true
-    )
-    expect(config.ogImage).toBe('https://cdn.example.com/author-1.jpg')
-    expect(config.structuredData.some((entry) => entry['@type'] === 'ProfilePage')).toBe(true)
-  })
-
-  it('hydrates discussion detail documents with edge summary data and canonical route normalization', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            data: {
-              id: SAMPLE_DISCUSSION_ID,
-              title: 'Should the homepage motion be reduced further?',
-              content:
-                'I would cut the remaining large parallax shifts and keep only hierarchy and reveal timing.',
-              category: 'feedback',
-              author: {
-                id: SAMPLE_USER_ID,
-                username: 'editor_momo',
-                avatar_url: 'https://cdn.example.com/editor-momo.jpg',
+  it.each([
+    ['youtube', 'YouTube'],
+    [' \tCoNsTrUcToR\n', 'CoNsTrUcToR'],
+    ['__proto__', '__proto__'],
+  ] as const)(
+    'hydrates post detail documents with upstream summary data for platform %j',
+    async (platform, expectedLabel) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                id: SAMPLE_POST_ID,
+                platform,
+                title: 'Himeri Spring Stage Performance',
+                description: 'A special stage performance with behind-the-scenes notes.',
+                content:
+                  'A special stage performance with behind-the-scenes notes and fan-call timing details.',
+                thumbnail_url: 'https://cdn.example.com/post-1.jpg',
+                author_id: SAMPLE_AUTHOR_ID,
+                author_name: 'Momiyama Himeri',
+                tags: ['stage'],
+                like_count: 1200,
+                view_count: 54000,
+                comment_count: 230,
+                media_count: 3,
+                media_files: [
+                  {
+                    id: 'media-1',
+                    file_type: 'image',
+                  },
+                ],
+                published_at: '2026-03-14T12:34:56Z',
+                author_other_posts: [
+                  {
+                    id: SAMPLE_RELATED_POST_ID,
+                    title: 'Encore behind-the-scenes clips',
+                  },
+                ],
               },
-              referenced_post: {
-                id: SAMPLE_REFERENCED_POST_ID,
-                title: 'Homepage motion study',
-                thumbnail_url: 'https://cdn.example.com/discussion-ref.jpg',
-              },
-              tags: ['motion', 'homepage'],
-              view_count: 2870,
-              likes_count: 194,
-              comments_count: 16,
-              is_pinned: true,
-              created_at: '2026-03-10T10:00:00Z',
-              updated_at: '2026-03-15T09:30:00Z',
-            },
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }
+          )
         )
       )
-    )
 
-    const config = await resolveHtmlDocumentWithEdgeData(
-      new URL(`https://momichan.com/discussion/${SAMPLE_DISCUSSION_ID}`),
-      { API_BASE_URL: BACKEND_ORIGIN }
-    )
+      const config = await resolveHtmlDocumentWithEdgeData(
+        new URL(`https://momichan.com/post/${SAMPLE_POST_ID}`),
+        { API_BASE_URL: BACKEND_ORIGIN }
+      )
 
-    expect(config.status).toBe(200)
-    expect(config.title).toBe('Should the homepage motion be reduced further? · MomiChan')
-    expect(config.canonicalPath).toBe(`/community/discussions/${SAMPLE_DISCUSSION_ID}`)
-    expect(config.shellEyebrow).toBe('Pinned discussion · Feedback')
-    expect(config.shellSummary.some((item) => item.includes('2.9K views'))).toBe(true)
-    expect(
-      config.shellLinks.some((link) => link.href === `/post/${SAMPLE_REFERENCED_POST_ID}`)
-    ).toBe(true)
-    expect(config.ogImage).toBe('https://cdn.example.com/discussion-ref.jpg')
-    expect(config.structuredData[0]).toMatchObject({
-      '@type': 'DiscussionForumPosting',
-    })
-  })
+      expect(config.status).toBe(200)
+      expect(config.title).toBe('Himeri Spring Stage Performance · MomiChan')
+      expect(config.description).toContain('Momiyama Himeri')
+      expect(config.shellEyebrow).toBe('#stage · Momiyama Himeri')
+      expect(config.shellBody).toContain('fan-call timing details')
+      expect(config.shellSummary).toContain(`Published 2026-03-14 on ${expectedLabel}.`)
+      expect(config.description.startsWith(`Momiyama Himeri · ${expectedLabel} · `)).toBe(true)
+      expect(config.shellStats).toContainEqual({ label: 'Platform', value: expectedLabel })
+      expect(config.shellStats.some((stat) => stat.label === 'Views' && stat.value === '54K')).toBe(
+        true
+      )
+      expect(config.shellLinks.some((link) => link.href === `/author/${SAMPLE_AUTHOR_ID}`)).toBe(
+        true
+      )
+      expect(config.ogImage).toBe('/api/v1/media/media-1/stream')
+      expect(config.preloadImages?.[0]).toMatchObject({
+        href: '/api/v1/media/media-1/stream',
+        fetchPriority: 'high',
+      })
+      expect(config.preloadImages?.[0]?.srcset).toBeUndefined()
+      expect(JSON.parse(resolveStructuredDataPayload(config) ?? 'null')).toMatchObject({
+        '@type': 'SocialMediaPosting',
+        articleSection: expectedLabel,
+      })
+    }
+  )
 
-  it('hydrates schedule detail documents with event semantics', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            data: {
-              id: 'schedule-1',
-              title: 'Editorial live room',
-              description:
-                'A public session about reducing homepage motion while preserving hierarchy.',
-              category: 'live',
-              start_date: '2026-03-20T11:00:00Z',
-              end_date: '2026-03-20T12:15:00Z',
-              is_all_day: false,
-              venue: 'Momi Live Room',
-              venue_address: 'Online stream',
-              ticket_url: 'https://example.com/tickets/schedule-1',
-              author: {
+  it.each([
+    ['instagram', 'Instagram'],
+    [' \tCoNsTrUcToR\n', 'CoNsTrUcToR'],
+    ['__proto__', '__proto__'],
+  ] as const)(
+    'hydrates author detail documents with upstream profile data for platform %j',
+    async (platform, expectedLabel) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
                 id: SAMPLE_AUTHOR_ID,
-                display_name: 'Kana',
-                avatar_url: 'https://cdn.example.com/kana.jpg',
+                username: 'momichan',
+                display_name: 'MomiChan',
+                bio: 'Public creator profile with updates, schedules, and recent posts.',
+                avatar_url: 'https://cdn.example.com/author-1.jpg',
+                platform,
+                is_verified: true,
+                follower_count: 45800,
+                post_count: 321,
+                recent_posts: [
+                  {
+                    id: SAMPLE_RELATED_POST_ID,
+                    title: 'Weekly update digest',
+                  },
+                ],
               },
-              source_url: 'https://example.com/events/schedule-1',
-              is_published: true,
-            },
-          }),
-          {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }
+          )
         )
       )
-    )
 
-    const config = await resolveHtmlDocumentWithEdgeData(
-      new URL('https://momichan.com/schedule/schedule-1'),
-      { API_BASE_URL: BACKEND_ORIGIN }
-    )
+      const config = await resolveHtmlDocumentWithEdgeData(
+        new URL(`https://momichan.com/author/${SAMPLE_AUTHOR_ID}`),
+        { API_BASE_URL: BACKEND_ORIGIN }
+      )
 
-    expect(config.status).toBe(200)
-    expect(config.title).toBe('Editorial live room · MomiChan')
-    expect(config.shellEyebrow).toContain('Live')
-    expect(config.shellSummary).toContain('2026-03-20 11:00 UTC to 2026-03-20 12:15 UTC')
-    expect(config.shellSummary.some((item) => item.includes('Ticket link'))).toBe(true)
-    expect(config.shellLinks.some((link) => link.href === `/author/${SAMPLE_AUTHOR_ID}`)).toBe(true)
-    expect(config.structuredData[0]).toMatchObject({
-      '@type': 'Event',
-    })
-  })
+      expect(config.status).toBe(200)
+      expect(config.title).toBe('MomiChan (@momichan) · MomiChan')
+      expect(config.description).toContain('Public creator profile')
+      expect(config.shellEyebrow).toBe(`Verified creator · ${expectedLabel}`)
+      expect(config.shellStats).toContainEqual({ label: 'Platform', value: expectedLabel })
+      expect(config.shellBody).toContain('recent posts')
+      expect(config.shellSummary.some((item) => item.includes('45.8K followers'))).toBe(true)
+      expect(
+        config.shellLinks.some((link) => link.href === `/post/${SAMPLE_RELATED_POST_ID}`)
+      ).toBe(true)
+      expect(config.ogImage).toBe('https://cdn.example.com/author-1.jpg')
+      expect(config.structuredData.some((entry) => entry['@type'] === 'ProfilePage')).toBe(true)
+    }
+  )
+
+  it.each([
+    ['feedback', 'Feedback', 'Pinned feedback discussion.'],
+    [' \tCoNsTrUcToR\n', 'Constructor', 'Pinned constructor discussion.'],
+    ['__proto__', '__proto__', 'Pinned __proto__ discussion.'],
+  ] as const)(
+    'hydrates discussion detail documents with edge summary data and canonical route normalization for category %j',
+    async (category, expectedLabel, expectedPinnedSummary) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                id: SAMPLE_DISCUSSION_ID,
+                title: 'Should the homepage motion be reduced further?',
+                content:
+                  'I would cut the remaining large parallax shifts and keep only hierarchy and reveal timing.',
+                category,
+                author: {
+                  id: SAMPLE_USER_ID,
+                  username: 'editor_momo',
+                  avatar_url: 'https://cdn.example.com/editor-momo.jpg',
+                },
+                referenced_post: {
+                  id: SAMPLE_REFERENCED_POST_ID,
+                  title: 'Homepage motion study',
+                  thumbnail_url: 'https://cdn.example.com/discussion-ref.jpg',
+                },
+                tags: ['motion', 'homepage'],
+                view_count: 2870,
+                likes_count: 194,
+                comments_count: 16,
+                is_pinned: true,
+                created_at: '2026-03-10T10:00:00Z',
+                updated_at: '2026-03-15T09:30:00Z',
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }
+          )
+        )
+      )
+
+      const config = await resolveHtmlDocumentWithEdgeData(
+        new URL(`https://momichan.com/discussion/${SAMPLE_DISCUSSION_ID}`),
+        { API_BASE_URL: BACKEND_ORIGIN }
+      )
+
+      expect(config.status).toBe(200)
+      expect(config.title).toBe('Should the homepage motion be reduced further? · MomiChan')
+      expect(config.canonicalPath).toBe(`/community/discussions/${SAMPLE_DISCUSSION_ID}`)
+      expect(config.shellEyebrow).toBe(`Pinned discussion · ${expectedLabel}`)
+      expect(config.shellSummary).toContain(expectedPinnedSummary)
+      expect(config.shellStats).toContainEqual({ label: 'Category', value: expectedLabel })
+      expect(config.shellSummary.some((item) => item.includes('2.9K views'))).toBe(true)
+      expect(
+        config.shellLinks.some((link) => link.href === `/post/${SAMPLE_REFERENCED_POST_ID}`)
+      ).toBe(true)
+      expect(config.ogImage).toBe('https://cdn.example.com/discussion-ref.jpg')
+      expect(JSON.parse(resolveStructuredDataPayload(config) ?? 'null')).toMatchObject({
+        '@type': 'DiscussionForumPosting',
+        articleSection: expectedLabel,
+      })
+    }
+  )
+
+  it.each([
+    ['live', 'Live'],
+    [' \tCoNsTrUcToR\n', 'Constructor'],
+    ['__proto__', '__proto__'],
+  ] as const)(
+    'hydrates schedule detail documents with event semantics for category %j',
+    async (category, expectedLabel) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                id: 'schedule-1',
+                title: 'Editorial live room',
+                description:
+                  'A public session about reducing homepage motion while preserving hierarchy.',
+                category,
+                start_date: '2026-03-20T11:00:00Z',
+                end_date: '2026-03-20T12:15:00Z',
+                is_all_day: false,
+                venue: 'Momi Live Room',
+                venue_address: 'Online stream',
+                ticket_url: 'https://example.com/tickets/schedule-1',
+                author: {
+                  id: SAMPLE_AUTHOR_ID,
+                  display_name: 'Kana',
+                  avatar_url: 'https://cdn.example.com/kana.jpg',
+                },
+                source_url: 'https://example.com/events/schedule-1',
+                is_published: true,
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }
+          )
+        )
+      )
+
+      const config = await resolveHtmlDocumentWithEdgeData(
+        new URL('https://momichan.com/schedule/schedule-1'),
+        { API_BASE_URL: BACKEND_ORIGIN }
+      )
+
+      expect(config.status).toBe(200)
+      expect(config.title).toBe('Editorial live room · MomiChan')
+      expect(config.shellEyebrow.startsWith(`${expectedLabel} · `)).toBe(true)
+      expect(config.description.startsWith(`${expectedLabel} · `)).toBe(true)
+      expect(config.shellStats).toContainEqual({ label: 'Category', value: expectedLabel })
+      expect(config.shellSummary).toContain('2026-03-20 11:00 UTC to 2026-03-20 12:15 UTC')
+      expect(config.shellSummary.some((item) => item.includes('Ticket link'))).toBe(true)
+      expect(config.shellLinks.some((link) => link.href === `/author/${SAMPLE_AUTHOR_ID}`)).toBe(
+        true
+      )
+      expect(JSON.parse(resolveStructuredDataPayload(config) ?? 'null')).toMatchObject({
+        '@type': 'Event',
+        description: expect.stringContaining(`${expectedLabel} · `),
+      })
+    }
+  )
 
   it('returns a not found contract when upstream detail is missing', async () => {
     vi.stubGlobal(
