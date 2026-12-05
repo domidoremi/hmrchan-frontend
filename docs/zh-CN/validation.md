@@ -113,7 +113,7 @@ Functions v1 两份 summary 均记录分支 `main`、HEAD `7494d39b86632bb3df3b4
 
 四文件 Functions 修复提交为 `6df64f389330a843d0edfe7783339ac1006559fb`，提交 hook 通过。`git pull --rebase --autostash` 的 autostash `038502d8` 已恢复，main 已是最新，恢复后九输入 raw / LF 均一致；push exit 0，origin main 从 `7494d39b` 更新至 `6df64f38`。两端 pre-push contract 及各七项静态 / 聚焦命令通过，证据为 `output/validation/20261205-204858/` 与 `apps/next/output/validation/20261205-204923/`。该 hook 不运行完整单元套件或构建；新远端状态以 `47516452668` 独立登记，旧 CI 的失败继续保留。
 
-P1-06 仍只有 84 个 Bun 受控样本和 12 组生命周期原型。首次真实 SW harness 因 `Socket ECONNRESET` 退出 1，没有 results，初次终端日志保留。harness 静态修订已完成，其后两次请求提升权限的重跑均在 CreateProcess 前因自动审批等待超时未启动，属于审批超时而非风险拒绝，没有新 run / results。没有真实 SW 浏览器成功结论，产品实施和未知长度流边界仍未完成。P1-08 后续定向浏览器运行也两次因审批等待超时而未执行，ResizeObserver 根因与修复仍未确定，不盲目重复重试。以上本地结果、提交、推送与静态 CI 不替代真实 API、账号、部署根目录或 `candidate` / `production` 验收。
+截至该历史阶段，P1-06 证据为 84 个 Bun 受控样本和 12 组生命周期原型。首次真实 SW harness 因 `Socket ECONNRESET` 退出 1，没有 results，初次终端日志保留。harness 静态修订已完成，其后两次请求提升权限的重跑均在 CreateProcess 前因自动审批等待超时未启动，属于审批超时而非风险拒绝，没有新 run / results。该阶段没有真实 SW 浏览器成功结论；后续 hit-touch 接线与工作区验证见[媒体缓存命中更新](#2026-12-06-媒体缓存命中访问时间后台更新preliminary)，未知长度 miss 与真实 SW 测量仍未完成。P1-08 后续定向浏览器运行也两次因审批等待超时而未执行，ResizeObserver 根因与修复仍未确定，不盲目重复重试。以上本地结果、提交、推送与静态 CI 不替代真实 API、账号、部署根目录或 `candidate` / `production` 验收。
 
 ## 2026-12-05 P2-01 详情文档格式化边界
 
@@ -160,6 +160,81 @@ red / green 证据位于 `output/migration/detail-label-lookup/red-v1/`、`green
 此前 P2 阶段首次推送被 root hook 的文本风格检查阻止，Next hook 未执行，证据保留于 `output/validation/20261205-232749/`；路线图措辞以 `e2ffdbff` 修正并通过定向检查及提交 hook。后两次推送请求在 CreateProcess 前因自动审批等待超时未启动，属于审批超时，不是测试失败或风险拒绝。本轮 Next full 的首次请求也在启动前审批超时，随后实际启动的一次完整运行通过。
 
 本轮本地 full 与此前 P2 提取 / fixture 验证分开归因，既有失败不改记。浏览器、受控站点与生产阶段未选中；既有 Vitest 类型债、Next RC peer 及 P1-06 / P1-08 边界保持原记录。本轮本地 full 没有执行冻结安装或独立依赖 audit，构建安全不代替它们；上述 CI 已独立执行两项检查并通过。
+
+## 2026-12-06 API 错误消息继承属性查表修复（preliminary）
+
+两端真实 handler 的 red 确认：HTTP 400 的 detail-object 消息为 `__proto__` 或 `  CoNsTrUcToR  ` 时，普通对象 exact lookup 会读到继承对象或函数，经 identity 翻译 mock 后进入 ApiError message，跳过标准 `error.badRequest` 文案回退，status 仍为 400。两端各仅将 exact lookup 的 truthy guard 改为 `Object.hasOwn`，保留归一化、已知 exact、substring、普通未知消息及状态 fallback；源码与回归共四文件。
+
+| 本轮验证                 | 实际结果与范围                                                                                                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 实际 red                 | 两端各 exit 1：各一份物理 spec，7 passed / 2 failed / 9 total，无跳过。失败仅为两个继承属性参数例，首次失败均为 message 对象匹配；后续翻译与 toast 断言在这些失败例中未执行。                                   |
+| 修复后 green             | 两端各 exit 0：各一份物理 spec，9 passed / 9 total，无失败或跳过。参数例检查 ApiError 类型、status、code、message、reason / rawMessage、一次预期翻译及静默 toast，并保留其余四项既有用例。                      |
+| root full preliminary v1 | failed / exit 1。contract 通过；format、type-check、strict lint 通过，第四条命令 test:unit 失败，后六条未执行。370 文件通过 / 2 文件失败 / 372 文件 total；3,159 passed / 12 failed / 1 skipped / 3,172 total。 |
+| root full preliminary v2 | passed / exit 0。contract 与全部十条静态命令通过，372 文件全部通过；3,171 passed / 1 skipped / 3,172 total。                                                                                                    |
+| Next full preliminary v1 | passed / exit 0。contract 与全部十条静态命令通过，367 文件全部通过；3,109 passed / 2 skipped / 3,111 total。                                                                                                    |
+
+root v1 的一个失败发生在 clean 外部 junction 夹具创建，错误为 symlink `EPERM`；另 11 项为 Vitest 配置归属断言，实际 `tsconfigFilePaths` 为 `[]`，预期为单元素数组。这 11 项的根因未确立，v2 通过不改变 v1 的失败记录。v1 的 unit 命令耗时 625,505 ms，退出码为 1、signal 为 null，低于 1,200,000 ms 时限，没有 timeout 终态。
+
+focused 通过 Node 直接调用 `scripts/run-vitest.mjs`，不是完整 `test:unit` package script。证据位于 `output/migration/error-message-lookup/preliminary-red-v1/`、`preliminary-green-v1/`；full 外层回执、快照与安全投影位于同目录的 `full-preliminary-v1/main/`、`full-preliminary-v2/main/`、`full-preliminary-v1/next/`。root runner 产物为 `output/validation/20261206-error-message-main-preliminary-v1/` 与 `20261206-error-message-main-preliminary-v2/`，Next 为 `apps/next/output/validation/20261206-error-message-next-preliminary-v1/`。
+
+通过的两端 full 均包含合同自检与十条静态命令：格式、类型、严格 lint、单测、复杂度、文本审计、前端模式审计、构建、构建安全及包体预算。通过 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000` 为每条静态命令设置 20 分钟时限，未改默认值，也不是整个 runner 的总时限。预算显示 root / Next 的 JS 为 1.76 / 1.74 MiB、CSS 为 732.4 / 759.4 KiB、images 为 1.91 / 1.85 MiB；两端最大 JS 均 139.4 KiB、最大 CSS 均 166.4 KiB、首页初始资源均 6 / 8，全部通过。不从显示值推定精确字节或性能收益。
+
+focused 回执覆盖七份选定源码、spec 与文档。full 在 `main` 的前置 HEAD `10663d732eb1cfe77b242aedf877d849b3dfe5d6` 上记录三份 staged 文档与四份 unstaged 源码/spec；每轮保存 45 份选定输入，即三份文档与两应用各 21 份输入。三次 full 的前后字节数、raw / CRLF 转 LF 哈希及 Git 窗口均一致；快照逐项复算匹配。这是 preliminary 工作区运行，选定输入不是完整执行依赖闭包；原 index-empty capture / mapper 未执行，没有 clean-commit full 或提交 blob 归属结论。
+
+两个通过的 full 已独立核对实际 summary、十份底层命令回执、完整末尾单测汇总及 45 份快照，未发现不一致。报告位于 `output/migration/error-message-lookup/MAIN-FULL-PASS-REVIEW-v2.md` 与 `NEXT-FULL-PASS-REVIEW-v1.md`；v1 失败报告继续保留。
+
+本节与路线图本次更新发生在 full 之后，不属于上述 full 当时的文档输入。三份文档另通过定向 Prettier 检查、仓库 text-style 审计与 `git diff --check HEAD`，这些检查不改记为新的 full。
+
+本轮最初两次 Git 提交请求均在 CreateProcess 前因自动审批等待超时而未启动，当时没有提交、提交 hook、推送或对应 CI 回执。这是审批超时，与历史 P2 推送请求分开归因，不是测试失败或风险拒绝。用户随后明确授权继续重试提交并推送；历史文档已独立提交为 `b1f11291`，API 四文件修复已提交为 `96a1d7d7`，正常提交 hook 均通过。推送与对应 CI 待实际结果另行登记。
+
+identity i18n 与 toast spy 将 focused 证据限定在 handler 边界，不构成真实 vue-i18n、完整 client、status 0、UI、HTTP 500 或 prototype pollution 复现。full 未执行冻结安装、独立依赖 audit、浏览器、受控站点或生产阶段；构建安全不替代公告扫描，应用类型门禁不表示 Vitest 测试项目类型检查通过。既有类型债、Next RC peer 及 P1-06 / P1-08 边界保留，本轮没有产品性能或发布验收结果。
+
+## 2026-12-06 媒体缓存命中访问时间后台更新（preliminary）
+
+两端真实 `handleFetch` 路由至 `cacheFirstMedia` 时，在媒体策略首次 await 前同步登记 lifetime。成功后，命中路径交付 `cache.match` 提供的同一个 Response，访问时间更新由每个 Worker 一个后台 slot 执行。busy 时跳过可选 touch，不排队、不调用 helper，也不推进五秒 throttle；slot 仅在真实 helper settle 后释放，没有 timer 或超时 race。跳过不重放、不自行推进 lastAccess；同一记录没有其他成功更新时，旧值继续参与淘汰排序。容量 1 尚无性能调优结论。无 hook 或同步登记抛错时保留原 awaited touch，不受该 slot 限制。
+
+旧实现 focused red 为 main 5 passed / 12 failed / 17 total、Next 2 passed / 9 failed / 11 total，均 exit 1。多数首先失败于 waitUntil 次数；两个 busy 用例首先显示 IDB 挂起时响应未交付，main 另两项首先缺少 lifetime，首败后的断言不算已执行。应用四份生产候选后，green-v1 分别 17/17、11/11，均 exit 0。首次定向 lint 的两处 prefer-const 经合并声明赋值修复，断言不变；随后定向 ESLint、六文件 Prettier 通过。最终四文件 SW regression green-v2 为 main 128/128、Next 122/122，均 exit 0、无跳过。
+
+回归使用真实 handler / strategy / runtime 及 mock IDB、Cache Storage、fetch、SW globals，覆盖 held get / put、同 Response 与完整正文、slot busy / 无队列 / 重试、立即和迟到拒绝恢复及对应未处理拒绝断言、两种 awaited fallback、miss 原等待链和 stream 路由差异。
+
+| full 运行                         | 已确认结果                                                                                                                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| main preliminary-v1，旧 61 项     | failed / exit 1。合同、format、type-check、lint 通过，第四条 unit 失败，后六条未执行。373 文件：371 passed / 2 failed；3,189 测试：3,176 passed / 12 failed / 1 skipped。                               |
+| main preliminary-v2，旧 61 项     | passed / exit 0。合同和十条静态命令通过，373 文件全通过；3,189 测试：3,188 passed / 1 skipped。                                                                                                         |
+| Next preliminary-v1，旧 61 项快照 | incomplete。运行句柄消失，无外层终态回执或 summary；仅合同 details issues=0、format 与 type-check 的 passed 收据可证。退出码、终止原因、后续命令及本轮输入 / Git 前后一致未知。                         |
+| Next preliminary-v2，旧 61 项     | failed / exit 1，signal=null、spawnError=null。合同、format、type-check、lint 通过，unit 一个测试超时，后六条未执行。368 文件：367 passed / 1 failed；3,122 测试：3,119 passed / 1 failed / 2 skipped。 |
+| Next preliminary-v3，新 63 项     | passed / exit 0，signal=null、spawnError=null。合同 issues=0，十条静态命令全部通过。368 文件全通过；3,122 测试：3,120 passed / 2 skipped。                                                              |
+| main preliminary-v3，新 63 项     | passed / exit 0，signal=null、spawnError=null。合同 issues=0，十条静态命令全部通过。373 文件全通过；3,189 测试：3,188 passed / 1 skipped。                                                              |
+
+main v1 的 clean 用例在产品清理命令前创建 external junction 夹具时收到 `EPERM`；另 11 项配置隔离用例路径数组为 `[]`，根因未确立，不能并归 junction 或沙箱错误。unit 为 425,804ms、exit 1、signal null，未触发单命令上限。main v2 在放宽沙箱限制后完成，旧失败保留。
+
+Next v2 唯一失败为 `auth bootstrap helpers > does not reference the retired public passwordless options facade`，直接错误为 `Test timed out in 10000ms`，用例耗时 15,946ms。unit 回执 1,064,147ms、exit 1、signal null、timedOut=false，20 分钟命令上限未触发。证据只确立该单例超时，未确立 retired facade 引用违规或硬件、系统负载、沙箱等更深原因。复杂度、text-style、frontend-patterns、build、build security、bundle budget 六条未执行，Next v2 没有这些通过结果或 bundle 数值。
+
+v2 退出后，两端仅给该全源码扫描集成用例设置独立 `30_000` 时限，并补说明、格式化；`src/functions/scripts` 范围、扩展名过滤、`expect(offenders).toEqual([])` 和既有 withFileTypes 遍历不变。全局 testTimeout / hookTimeout 仍为 10,000ms，生产逻辑未因此调整。递归读取源码的扫描使用单独预算，不代表已确立硬件或负载根因。两端随后 `scan/green-v1` 各单独运行该文件，均 19/19 passed、0 failed、0 skipped，exit 0、signal=null、spawnError=null；该定向结果与下述 full v3 分别归属。
+
+main v2 的 Vitest duration 为 308.32 秒、unit 回执为 309,163ms，口径不同，均不作产品性能比较。其 JS / CSS / images 显示值为 1.76 MiB / 732.4 KiB / 1.91 MiB，最大 JS 139.4 KiB、最大 CSS 166.4 KiB，首页初始资源 6 / 8，预算通过，仅归属旧输入。main v2 的 1 skipped、Next v2 的 2 skipped 由各自汇总确证；条件源码相容但保存的 unit tail 不含相关文件行，不能逐例归属，也不从另一端借预算或通过结论。
+
+两端 preliminary-v3 各自完成合同与十条静态命令：格式、类型、严格 lint、单元测试、复杂度、text-style、frontend-patterns、构建、构建安全及包体预算。7 个阶段中选中并完成合同与 local-static 两个阶段；hook、浏览器、受控站点和生产阶段未选中。两端均由独立审查逐项核对 63 份快照的字节数、raw / LF SHA-256、before / after、审查时当前输入、安全投影、阶段文件、十份回执及保存尾部；输入和 Git 运行窗口一致。63 项由两应用各 30 项与三文档组成，仅证明选定输入，不是完整依赖闭包。
+
+| preliminary-v3 指标     | main                            | Next                            |
+| ----------------------- | ------------------------------- | ------------------------------- |
+| unit 回执 / Vitest 时长 | 491,256ms / 486.23s             | 573,292ms / 571.68s             |
+| 外层整轮耗时            | 661,875ms                       | 726,506ms                       |
+| JS / CSS / images       | 1.76 MiB / 732.4 KiB / 1.91 MiB | 1.74 MiB / 759.4 KiB / 1.85 MiB |
+| 最大 JS / 最大 CSS      | 139.4 KiB / 166.4 KiB           | 139.4 KiB / 166.4 KiB           |
+| 首页初始资源            | 6 / 8                           | 6 / 8                           |
+
+两端本轮预算分别通过；显示尺寸为回执舍入值，不反推精确字节。时长分别对应 unit 命令、Vitest 与外层整轮，不登记为产品延迟收益。main v3 的 1 skipped 与 Next v3 的 2 skipped 仅按各自终端汇总确证，保存尾部缺少相关文件行，条件源码也不在所选快照中，不逐例归因或沿用历史说明。
+
+旧 wrapper 的 focused / regression / full 选择 61 项：三份文档及每应用 29 项，不含两端 auth-bootstrap spec。Next v2 未保存失败 spec 原样输入，当前调整后源码不能补成历史快照。新 `run-verification-v2.mjs` 为 scan / full v3 加入这两份 spec，共 63 项。两端 scan 收据各有 63 项相同的 before / after 记录，inputsUnchanged / gitUnchanged=true。已完成旧运行只按各自 61 项终态记录归属；Next v1 仅有起始快照，不能套用结束对账，更不能把旧 full 追认为 63 项验证。
+
+外层收据与快照位于 `output/migration/media-hit-touch/{focused,regression,scan,full}/{main,next}/`；full 内层为 `output/validation/20261206-media-hit-touch-main-preliminary-vN/`、`apps/next/output/validation/20261206-media-hit-touch-next-preliminary-vN/`。静态命令仍传入 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，不改 runner 默认值；这是逐命令 20 分钟，不是整轮总时限或恢复方案。历史独立审查保留于 `MAIN-FULL-REVIEW-v1.md`、`MAIN-FULL-PASS-REVIEW-v2.md`、`NEXT-INCOMPLETE-REVIEW-v1.md`、`NEXT-FULL-REVIEW-v2.md`；v3 独立审查为 `MAIN-FULL-REVIEW-v3.md` 与 `NEXT-FULL-REVIEW-v3.md`，均位于同一媒体证据目录。
+
+本轮 full 是前置 `main` HEAD `10663d73` 加当时未提交修改的 preliminary 工作区验证。61 / 63 项不是完整依赖闭包、clean-commit full 或提交 blob 证明；后续文档格式 / 文本检查单独归属，不回写 full 输入。旧错误消息 full 保持自身归属。前节[错误消息修复](#2026-12-06-api-错误消息继承属性查表修复preliminary)的历史审批结果保留。
+
+获准重试后，SW 六文件独立提交为 `586bbc5f`，扫描测试两文件独立提交为 `db19b446`，正常提交 hook 均通过。拆分期间 hook 曾额外纳入文档；未推送提交经修订，文档先逐字节备份、临时隔离，再原样恢复，最终 SW 提交仅含六个预期路径。本次提交登记后的三文档格式与文本检查单独保存于 `output/migration/media-hit-touch/docs/final-v3/`；最终提交 blob 对账、推送与新 CI 回执保存在 `output/migration/media-hit-touch/git-resume-20261206-v1/`，按实际执行结果判定，不据目录存在推定成功。此处不预先登记推送或 CI 通过。
+
+本轮只改 hit-touch，miss 的正文读取、大小计算、cache.put、metadata / limits 等待链及 main image-stream / Next video-stream 差异保持原样。旧 awaited 响应 promise 已保活，缺少单独媒体 waitUntil 不直接登记为旧生命周期缺陷。IDB helper 按 request success / error 结算，不证明 transaction complete 或 durable commit。所用 full 未执行冻结安装、独立依赖 audit、浏览器、站点或生产阶段；build security 不替代公告扫描，应用类型门禁不代表 Vitest 测试项目类型检查。没有新增设备时延、真实 SW 或发布验收结果，P1-06 整项和未知长度 miss 仍未完成，既有原型不重复计为本轮产品验证。
 
 ## 2026-12-04 本地核验
 
