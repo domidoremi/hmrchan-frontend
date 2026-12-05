@@ -18,9 +18,9 @@
       "reason": "Playback constants, subtitle selection helpers, progress percent, seek target, keyboard seek, volume input normalization, VTT fallback normalization, and active cue HTML extraction were extracted into the video player model; remaining controls workflow can be split in a later pass."
     },
     "src/edge/detailDocumentResolver.ts": {
-      "maxLines": 1300,
+      "maxLines": 1219,
       "refactorQueued": false,
-      "reason": "Existing edge rendering contract; requires an explicit note before further growth."
+      "reason": "Eight pure document formatters were extracted into detailDocumentFormatting; request, route, branding and media/preload orchestration remain in the resolver at the measured ceiling."
     },
     "src/views/HomePage.vue": {
       "maxLines": 3129,

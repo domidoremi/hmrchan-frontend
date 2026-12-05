@@ -235,6 +235,7 @@ describe('resolveHtmlDocumentWithEdgeData', () => {
     expect(config.status).toBe(200)
     expect(config.title).toBe('Editorial live room · MomiChan')
     expect(config.shellEyebrow).toContain('Live')
+    expect(config.shellSummary).toContain('2026-03-20 11:00 UTC to 2026-03-20 12:15 UTC')
     expect(config.shellSummary.some((item) => item.includes('Ticket link'))).toBe(true)
     expect(config.shellLinks.some((link) => link.href === `/author/${SAMPLE_AUTHOR_ID}`)).toBe(true)
     expect(config.structuredData[0]).toMatchObject({

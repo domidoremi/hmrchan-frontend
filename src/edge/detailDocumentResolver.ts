@@ -17,6 +17,16 @@ import {
   type UpstreamRuntimeEnv,
 } from './upstream'
 import * as internalApiGateway from './internalApiGateway'
+import {
+  formatDiscussionCategory,
+  formatDuration,
+  formatIsoDate,
+  formatIsoDateTime,
+  formatMetric,
+  formatPlatform,
+  formatScheduleCategory,
+  normalizeText,
+} from './detailDocumentFormatting'
 
 export type EdgeRuntimeEnv = UpstreamRuntimeEnv & internalApiGateway.InternalApiGatewayRuntimeEnv
 
@@ -143,10 +153,6 @@ type EdgeScheduleDetail = {
   updated_at?: string | null
 }
 
-function normalizeText(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
-}
-
 function normalizeIdentifier(value: unknown): string {
   if (value === null || value === undefined) return ''
   return String(value).trim()
@@ -177,85 +183,6 @@ function unwrapApiPayload<T>(payload: unknown): T {
     return (payload as { data: T }).data
   }
   return payload as T
-}
-
-function formatPlatform(platform: string): string {
-  const value = normalizeText(platform)
-  if (!value) return 'Public post'
-
-  const map: Record<string, string> = {
-    youtube: 'YouTube',
-    twitter: 'X',
-    x: 'X',
-    instagram: 'Instagram',
-    tiktok: 'TikTok',
-    bilibili: 'Bilibili',
-    text: 'Text',
-    story: 'Story',
-  }
-
-  return map[value.toLowerCase()] ?? value
-}
-
-function formatDiscussionCategory(category: string): string {
-  const value = normalizeText(category).toLowerCase()
-  const map: Record<string, string> = {
-    general: 'General',
-    question: 'Question',
-    sharing: 'Sharing',
-    feedback: 'Feedback',
-  }
-
-  return map[value] ?? (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Discussion')
-}
-
-function formatScheduleCategory(category: string): string {
-  const value = normalizeText(category).toLowerCase()
-  const map: Record<string, string> = {
-    live: 'Live',
-    media: 'Media',
-    birth: 'Birthday',
-    other: 'Other',
-  }
-
-  return map[value] ?? (value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : 'Event')
-}
-
-function formatMetric(value: number | null): string | null {
-  if (value === null || value < 0) return null
-  if (value >= 1000000) return `${(value / 1000000).toFixed(1).replace(/\.0$/, '')}M`
-  if (value >= 1000) return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}K`
-  return String(value)
-}
-
-function formatIsoDate(value: string | null | undefined): string | null {
-  const normalized = normalizeText(value)
-  if (!normalized) return null
-  const parsed = new Date(normalized)
-  if (Number.isNaN(parsed.getTime())) return null
-  return parsed.toISOString().slice(0, 10)
-}
-
-function formatIsoDateTime(value: string | null | undefined): string | null {
-  const normalized = normalizeText(value)
-  if (!normalized) return null
-  const parsed = new Date(normalized)
-  if (Number.isNaN(parsed.getTime())) return null
-  const iso = parsed.toISOString()
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
-}
-
-function formatDuration(value: number | null): string | null {
-  if (value === null || value <= 0) return null
-  const hours = Math.floor(value / 3600)
-  const minutes = Math.floor((value % 3600) / 60)
-  const seconds = Math.floor(value % 60)
-  const parts = [
-    hours > 0 ? `${hours}h` : '',
-    minutes > 0 ? `${minutes}m` : '',
-    hours === 0 && seconds > 0 ? `${seconds}s` : '',
-  ].filter(Boolean)
-  return parts.join(' ') || `${Math.round(value)}s`
 }
 
 function hasContent(value: unknown): boolean {
