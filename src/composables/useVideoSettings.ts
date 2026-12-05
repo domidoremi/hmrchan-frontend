@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue'
 import { safeJsonParse } from '@/utils/security'
+import { optionalLocalStorage, optionalSessionStorage } from '@/utils/optionalStorage'
 
 export type SubtitleShadowPreset = 'none' | 'outline' | 'drop-shadow' | 'raised'
 export type SubtitleAlign = 'left' | 'center' | 'right'
@@ -53,11 +54,9 @@ const defaultSettings: VideoSettings = {
 
 function loadSettings(): VideoSettings {
   try {
-    if (typeof localStorage === 'undefined') return { ...defaultSettings }
-    const stored = localStorage.getItem(STORAGE_KEY)
+    const stored = optionalLocalStorage.getItem(STORAGE_KEY)
     const parsed = stored ? safeJsonParse<Partial<VideoSettings>>(stored) : null
-    const sessionBrightness =
-      typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(BRIGHTNESS_SESSION_KEY) : null
+    const sessionBrightness = optionalSessionStorage.getItem(BRIGHTNESS_SESSION_KEY)
     const brightness = sessionBrightness !== null ? Number(sessionBrightness) : Number.NaN
 
     return {
@@ -74,8 +73,8 @@ function loadSettings(): VideoSettings {
 function saveSettings(settings: VideoSettings) {
   try {
     const { brightness, ...rest } = settings
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(rest))
-    sessionStorage.setItem(BRIGHTNESS_SESSION_KEY, String(brightness))
+    optionalLocalStorage.setItem(STORAGE_KEY, JSON.stringify(rest))
+    optionalSessionStorage.setItem(BRIGHTNESS_SESSION_KEY, String(brightness))
   } catch (error) {
     console.error('Failed to save video settings:', error)
   }
@@ -152,11 +151,7 @@ export function useVideoSettings() {
 
   function resetSettings() {
     settings.value = { ...defaultSettings }
-    try {
-      sessionStorage.removeItem(BRIGHTNESS_SESSION_KEY)
-    } catch (error) {
-      console.error('Failed to reset brightness settings:', error)
-    }
+    optionalSessionStorage.removeItem(BRIGHTNESS_SESSION_KEY)
   }
 
   return {

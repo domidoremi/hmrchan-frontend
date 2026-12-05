@@ -1,0 +1,277 @@
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const SETTINGS_KEY = 'video-player-settings'
+const BRIGHTNESS_KEY = 'video-player-brightness'
+const localPreferences = {
+  volume: 0.2,
+  muted: true,
+  playbackRate: 1.25,
+  loop: true,
+  subtitleLanguage: 'ja',
+  subtitleOffset: 2,
+  subtitleFontSize: 1.5,
+  subtitleColor: '#aabbcc',
+  subtitleBgColor: '#112233',
+  subtitleBgOpacity: 0.3,
+  subtitleShadow: 'outline',
+  subtitleAlign: 'left',
+}
+const resetPreferences = {
+  volume: 0.5,
+  muted: false,
+  playbackRate: 1,
+  loop: false,
+  subtitleLanguage: null,
+  subtitleOffset: 0,
+  subtitleFontSize: 1,
+  subtitleColor: '#ffffff',
+  subtitleBgColor: '#000000',
+  subtitleBgOpacity: 0.75,
+  subtitleShadow: 'none',
+  subtitleAlign: 'center',
+}
+
+function createStorage() {
+  const values = new Map<string, string>()
+  const storage = {
+    get length() {
+      return values.size
+    },
+    clear: vi.fn(() => values.clear()),
+    key: vi.fn((index: number) => [...values.keys()][index] ?? null),
+    getItem: vi.fn((key: string) => values.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => {
+      values.set(key, value)
+    }),
+    removeItem: vi.fn((key: string) => {
+      values.delete(key)
+    }),
+  } satisfies Storage
+  return { values, storage }
+}
+
+function denyGetter(kind: 'localStorage' | 'sessionStorage') {
+  vi.spyOn(window, kind, 'get').mockImplementation(() => {
+    throw new DOMException('Storage denied', 'SecurityError')
+  })
+}
+
+function quotaExceeded() {
+  throw new DOMException('Quota exhausted', 'QuotaExceededError')
+}
+
+async function loadVideoSettings() {
+  const { useVideoSettings } = await import('../useVideoSettings')
+  return useVideoSettings()
+}
+
+describe('video settings optional persistence', () => {
+  let local: ReturnType<typeof createStorage>
+  let session: ReturnType<typeof createStorage>
+
+  beforeEach(() => {
+    vi.resetModules()
+    local = createStorage()
+    session = createStorage()
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue(local.storage)
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue(session.storage)
+  })
+
+  afterEach(async () => {
+    await nextTick()
+    vi.restoreAllMocks()
+  })
+
+  it.each(['getter', 'read'] as const)(
+    'preserves local preferences and later edits when the session %s fails',
+    async (failure) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify(localPreferences))
+      if (failure === 'getter') {
+        denyGetter('sessionStorage')
+      } else {
+        session.storage.getItem.mockImplementation(() => {
+          throw new Error('Session read failed')
+        })
+      }
+
+      const state = await loadVideoSettings()
+      expect(state.settings.value).toEqual({ ...localPreferences, brightness: 1 })
+      state.setSubtitleLanguage('en')
+      await nextTick()
+
+      const saved = JSON.parse(local.values.get(SETTINGS_KEY) ?? 'null')
+      expect(saved).toEqual({ ...localPreferences, subtitleLanguage: 'en' })
+      expect(saved).not.toHaveProperty('brightness')
+    }
+  )
+
+  it.each(['getter', 'read', 'missing'] as const)(
+    'restores session brightness when local storage is unavailable through %s',
+    async (failure) => {
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+      if (failure === 'getter') {
+        denyGetter('localStorage')
+      } else if (failure === 'read') {
+        local.storage.getItem.mockImplementation(() => {
+          throw new Error('Local read failed')
+        })
+      } else {
+        vi.spyOn(window, 'localStorage', 'get').mockReturnValue(undefined as unknown as Storage)
+      }
+
+      const state = await loadVideoSettings()
+      expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 0.35 })
+      expect(session.storage.getItem).toHaveBeenCalledWith(BRIGHTNESS_KEY)
+    }
+  )
+
+  it.each(['getter', 'quota'] as const)(
+    'saves session brightness and keeps memory edits when the local %s fails',
+    async (failure) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify(localPreferences))
+      const state = await loadVideoSettings()
+      if (failure === 'getter') {
+        denyGetter('localStorage')
+      } else {
+        local.storage.setItem.mockImplementation(quotaExceeded)
+      }
+
+      state.setBrightness(0.42)
+      state.setVolume(0.23)
+      await nextTick()
+
+      expect(state.settings.value).toEqual({ ...localPreferences, volume: 0.23, brightness: 0.42 })
+      expect(session.values.get(BRIGHTNESS_KEY)).toBe('0.42')
+      expect(session.storage.setItem).toHaveBeenCalledWith(BRIGHTNESS_KEY, '0.42')
+      expect(JSON.parse(local.values.get(SETTINGS_KEY) ?? 'null')).toEqual(localPreferences)
+    }
+  )
+
+  it.each(['getter', 'quota'] as const)(
+    'saves local preferences when the session %s fails',
+    async (failure) => {
+      session.values.set(BRIGHTNESS_KEY, '0.4')
+      const state = await loadVideoSettings()
+      if (failure === 'getter') {
+        denyGetter('sessionStorage')
+      } else {
+        session.storage.setItem.mockImplementation(quotaExceeded)
+      }
+
+      state.setVolume(0.23)
+      state.setBrightness(0.42)
+      await nextTick()
+
+      const saved = JSON.parse(local.values.get(SETTINGS_KEY) ?? 'null')
+      expect(saved).toEqual({ ...resetPreferences, volume: 0.23 })
+      expect(saved).not.toHaveProperty('brightness')
+      expect(state.settings.value).toEqual({ ...resetPreferences, volume: 0.23, brightness: 0.42 })
+      expect(session.values.get(BRIGHTNESS_KEY)).toBe('0.4')
+    }
+  )
+
+  it.each([
+    ['0.4', 0.4],
+    ['-0.2', -0.2],
+    ['1.4', 1.4],
+    ['', 0],
+    ['  ', 0],
+  ] as const)(
+    'keeps the existing finite session brightness conversion for %j',
+    async (raw, expected) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, brightness: 0.8 }))
+      session.values.set(BRIGHTNESS_KEY, raw)
+
+      const state = await loadVideoSettings()
+      expect(state.settings.value).toEqual({ ...localPreferences, brightness: expected })
+    }
+  )
+
+  it.each([null, 'invalid', 'NaN', 'Infinity', '-Infinity'])(
+    'uses default brightness instead of legacy local brightness for session value %j',
+    async (raw) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, brightness: 0.8 }))
+      if (raw !== null) session.values.set(BRIGHTNESS_KEY, raw)
+
+      const state = await loadVideoSettings()
+      expect(state.settings.value).toEqual({ ...localPreferences, brightness: 1 })
+    }
+  )
+
+  it('restores session brightness even when persisted local JSON is malformed', async () => {
+    local.values.set(SETTINGS_KEY, '{')
+    session.values.set(BRIGHTNESS_KEY, '0.35')
+
+    const state = await loadVideoSettings()
+    expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 0.35 })
+  })
+
+  it('uses the existing defaults when neither store has saved preferences', async () => {
+    const state = await loadVideoSettings()
+    expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 1 })
+    expect(local.storage.getItem).toHaveBeenCalledWith(SETTINGS_KEY)
+    expect(session.storage.getItem).toHaveBeenCalledWith(BRIGHTNESS_KEY)
+  })
+
+  it('keeps local preferences and default brightness when session storage is missing', async () => {
+    local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, brightness: 0.8 }))
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue(undefined as unknown as Storage)
+
+    const state = await loadVideoSettings()
+    expect(state.settings.value).toEqual({ ...localPreferences, brightness: 1 })
+  })
+
+  it.each(['available', 'getter', 'remove'] as const)(
+    'resets the shared settings when session cleanup is %s',
+    async (failure) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify(localPreferences))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+      const state = await loadVideoSettings()
+      const other = await loadVideoSettings()
+      expect(other.settings).toBe(state.settings)
+      if (failure === 'getter') {
+        denyGetter('sessionStorage')
+      } else if (failure === 'remove') {
+        session.storage.removeItem.mockImplementation(() => {
+          throw new Error('Session cleanup failed')
+        })
+      }
+
+      expect(() => state.resetSettings()).not.toThrow()
+      expect(other.settings.value).toEqual({ ...resetPreferences, brightness: 1 })
+      expect(session.storage.removeItem.mock.calls).toEqual(
+        failure === 'getter' ? [] : [[BRIGHTNESS_KEY]]
+      )
+      expect(session.values.get(BRIGHTNESS_KEY)).toBe(failure === 'available' ? undefined : '0.35')
+      await nextTick()
+
+      const saved = JSON.parse(local.values.get(SETTINGS_KEY) ?? 'null')
+      expect(saved).toEqual(resetPreferences)
+      expect(saved).not.toHaveProperty('brightness')
+      expect(session.values.get(BRIGHTNESS_KEY)).toBe(failure === 'getter' ? '0.35' : '1')
+    }
+  )
+
+  it.each(['getter', 'quota'] as const)(
+    'persists reset session brightness when the local %s fails',
+    async (failure) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify(localPreferences))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+      const state = await loadVideoSettings()
+      if (failure === 'getter') {
+        denyGetter('localStorage')
+      } else {
+        local.storage.setItem.mockImplementation(quotaExceeded)
+      }
+
+      expect(() => state.resetSettings()).not.toThrow()
+      expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 1 })
+      expect(session.values.has(BRIGHTNESS_KEY)).toBe(false)
+      await nextTick()
+
+      expect(session.values.get(BRIGHTNESS_KEY)).toBe('1')
+      expect(JSON.parse(local.values.get(SETTINGS_KEY) ?? 'null')).toEqual(localPreferences)
+    }
+  )
+})
