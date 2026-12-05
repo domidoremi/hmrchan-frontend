@@ -29,6 +29,7 @@ import {
 import type { FetchEventLike } from './types'
 
 const mediaAccessWriteBuffer = new Map<string, number>()
+let mediaAccessUpdatePending = false
 const untrustedContentCaches = new Set<string>()
 let apiCacheMutationQueue: Promise<void> = Promise.resolve()
 
@@ -285,7 +286,50 @@ export async function cacheFirst(request: Request, cacheName: string): Promise<R
   }
 }
 
-export async function cacheFirstMedia(request: Request): Promise<Response> {
+export async function cacheFirstMedia(
+  request: Request,
+  options: { waitUntil?: FetchEventLike['waitUntil'] } = {}
+): Promise<Response> {
+  let finishLifetime = () => {}
+  let registered = false
+  if (options.waitUntil) {
+    const lifetime = new Promise<void>((resolve) => {
+      finishLifetime = resolve
+    })
+    try {
+      options.waitUntil(lifetime)
+      registered = true
+    } catch {
+      finishLifetime()
+    }
+  }
+
+  let accessUpdate: Promise<void> | undefined
+  const scheduleAccessUpdate = registered
+    ? (update: () => Promise<void>) => {
+        // One background touch per worker; busy hits skip this optional LRU update.
+        if (mediaAccessUpdatePending) return
+        mediaAccessUpdatePending = true
+        const release = () => {
+          mediaAccessUpdatePending = false
+        }
+        accessUpdate = Promise.resolve().then(update).then(release, release)
+      }
+    : undefined
+
+  try {
+    return await cacheFirstMediaResponse(request, scheduleAccessUpdate)
+  } finally {
+    // Keep the fetch event alive through the actual admitted helper settlement.
+    if (accessUpdate) void accessUpdate.then(finishLifetime, finishLifetime)
+    else finishLifetime()
+  }
+}
+
+async function cacheFirstMediaResponse(
+  request: Request,
+  scheduleAccessUpdate?: (update: () => Promise<void>) => void
+): Promise<Response> {
   if (request.method !== 'GET') {
     return fetch(request)
   }
@@ -299,10 +343,14 @@ export async function cacheFirstMedia(request: Request): Promise<Response> {
   }
 
   if (cached) {
-    try {
-      await updateMediaAccessTime(request.url)
-    } catch (error) {
-      swWarn('[SW] Media access metadata update failed:', request.url, error)
+    if (scheduleAccessUpdate) {
+      scheduleAccessUpdate(() => updateMediaAccessTime(request.url))
+    } else {
+      try {
+        await updateMediaAccessTime(request.url)
+      } catch (error) {
+        swWarn('[SW] Media access metadata update failed:', request.url, error)
+      }
     }
     return cached
   }

@@ -38,9 +38,13 @@ export function handleFetch(event: FetchEventLike): void {
   } else if (isVideoStreamRequest(url)) {
     event.respondWith(fetch(request))
   } else if (isAvatarRequest(url)) {
-    event.respondWith(cacheFirstMedia(request))
+    event.respondWith(
+      cacheFirstMedia(request, { waitUntil: (lifetime) => event.waitUntil(lifetime) })
+    )
   } else if (isMediaRequest(url)) {
-    event.respondWith(cacheFirstMedia(request))
+    event.respondWith(
+      cacheFirstMedia(request, { waitUntil: (lifetime) => event.waitUntil(lifetime) })
+    )
   } else if (isPostDetailRequest(url)) {
     event.respondWith(staleWhileRevalidatePost(request))
   } else if (isPostListRequest(url)) {
