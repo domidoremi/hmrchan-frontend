@@ -236,6 +236,36 @@ main v2 的 Vitest duration 为 308.32 秒、unit 回执为 309,163ms，口径�
 
 本轮只改 hit-touch，miss 的正文读取、大小计算、cache.put、metadata / limits 等待链及 main image-stream / Next video-stream 差异保持原样。旧 awaited 响应 promise 已保活，缺少单独媒体 waitUntil 不直接登记为旧生命周期缺陷。IDB helper 按 request success / error 结算，不证明 transaction complete 或 durable commit。所用 full 未执行冻结安装、独立依赖 audit、浏览器、站点或生产阶段；build security 不替代公告扫描，应用类型门禁不代表 Vitest 测试项目类型检查。没有新增设备时延、真实 SW 或发布验收结果，P1-06 整项和未知长度 miss 仍未完成，既有原型不重复计为本轮产品验证。
 
+## 2026-12-06 IndexedDB 写事务终态结算（preliminary）
+
+上一轮媒体 hit-touch 交付已完成：历史文档 `b1f11291`、API 修复 `96a1d7d7`、SW 更新 `586bbc5f`、扫描测试 `db19b446` 与最终文档 `f1569401` 已通过正常提交、推送 hook，推送到 `main`；远端 SHA 为 `f156940194b6d4820fc8ac3f3c29618781a0b72b`，与本地一致。[CI 47570464909](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47570464909) 两应用均 completed / success，冻结安装、独立 `bun audit`、合同与十条静态命令通过。CI main 为 373 文件、3,186 passed / 3 skipped / 3,189 total；Next 为 368 文件、3,119 passed / 3 skipped / 3,122 total。该结果归属上一轮输入，不沿用本地 preliminary-v3 的 skipped 数，也不构成浏览器、产品性能或发布验收。
+
+本轮两端 `idbPut` / `idbDelete` 共用局部 `idbWrite`，已创建的写事务仅在 `complete` / `abort` 后结算。request success 不结算；request error 与 transaction error 记录首错，不调用 `preventDefault()`。`complete` 在没有记录错误时 resolve，否则 reject；`abort` 按首错、`tx.error`、兜底 `AbortError` 取拒绝原因。错误使用 `{ reason: unknown }` 包装，保留同步 `throw undefined`。事件处理器先于 objectStore 获取和请求入队安装；入队同步抛错后记录错误并尝试 abort，即使 abort 抛错仍等待真实终态。开库或创建事务失败立即 reject。公开 helper API 不变。
+
+每端新增 29 项：put / delete 各 13 项，以及 3 项真实 `handleFetch → strategies → idbGet/idbPut` 集成测试。旧实现 red 各为 4 passed / 25 failed / 29 total，exit 1，25 项均为断言失败，没有 timeout 或环境失败。修复后六文件 SW regression green-v1 为 main 159/159、Next 153/153，均 exit 0、无跳过；新增 29 项名称集与 red 一致且全部执行。六文件为 `idbWrite.spec.ts`、`idb.spec.ts`、`fetch.spec.ts`、`strategies.spec.ts`、`runtime.spec.ts`、`navigation-redirect.spec.ts`。两端定向 ESLint 通过；新 spec 的首次格式问题经 Prettier 修正，随后格式检查通过。
+
+集成测试控制连接、Cache Storage 与网络，确认缓存 Response 先交付，request success / error 后 lifetime 仍 pending，busy 时不启动新事务，也不推进该 URL 的五秒 throttle；事务 complete / abort 后才释放 slot，后续请求重新获得执行机会。mock 事件测试不等同于浏览器原生 IDB 或真实 SW 生命周期验收。`complete` 也不表示强制磁盘 durable commit。
+
+| full 运行           | 已确认结果                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| main preliminary-v1 | failed / exit 1。合同、format、type-check、lint 通过；第四条 unit 失败，后六条未执行。374 文件：373 passed / 1 failed；3,218 测试：3,216 passed / 1 failed / 1 skipped。 |
+| Next preliminary-v1 | passed / exit 0。合同与十条静态命令通过，369 文件全通过；3,151 测试：3,149 passed / 2 skipped。unit 回执 930,430ms。                                                     |
+| main preliminary-v2 | passed / exit 0。合同与十条静态命令通过，374 文件全通过；3,218 测试：3,217 passed / 1 skipped。unit 回执 892,054ms。保持源码、配置、断言及各级时限，串行重跑。           |
+
+main v1 唯一失败为 `dev-server-guard.spec.ts:39` 的 `allows Vite to select the next available default port`：`await resolveConfig({}, 'serve')` 超过该用例独立 30 秒时限。unit 回执 950,873ms，未触发 20 分钟命令上限。根因未确立，不归因为硬件、负载或沙箱。失败记录保留；随后保持源码、配置、断言和时限，串行执行 main v2，所选 30 项已按终态核对。上述 skipped 仅按各自汇总登记，不逐例归因。
+
+本轮 wrapper 为 `output/migration/idb-write-terminal/run-check.mjs`，外层证据位于 `output/migration/idb-write-terminal/{focused,regression,full}/{main,next}/{red-v1,green-v1,preliminary-vN}/`；full 内层分别为 `output/validation/20261206-idb-write-main-preliminary-vN/` 与 `apps/next/output/validation/20261206-idb-write-next-preliminary-vN/`。每轮选两应用各 15 项，共 30 项，保存原样快照、before / after 字节数与 raw / LF SHA-256。red / green 四轮的 120 份快照已独立复算匹配，审查见 `output/migration/idb-write-terminal/RED-GREEN-REVIEW.md`。main v1、main v2 和 Next v1 的 before / after 均一致，且与 green 的所选 30 项相同；独立审查分别为 `MAIN-FULL-FAILED-REVIEW-v1.md`、`MAIN-FULL-REVIEW-v2.md` 和 `NEXT-FULL-REVIEW-v1.md`，均位于同一证据根目录。30 项不是完整执行依赖闭包，本 wrapper 没有独立 Git 窗口快照，不构成 clean-commit full 或提交 blob 证明。
+
+full 仍传入 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，即逐命令 20 分钟，runner 默认值未改。十条静态命令为格式、类型、严格 lint、单测、复杂度、text-style、frontend-patterns、构建、构建安全与包体预算；失败后未运行的命令不登记通过。本轮 full 未执行冻结安装、独立 audit、浏览器、受控站点或生产阶段。上一轮 CI 的冻结安装和 audit 保持自身归属；build security 不替代公告扫描。
+
+独立 bounded-tap 原型已启动 Chrome/157.0.8103.50，但 SW 注册收到 `unknown error occurred when fetching the script`，结果为 0 cases / 0 passed / 0 failed、success=false、exit 1，未执行 12 场景。runId 为 `16915c82-d056-4904-8d32-395842663775`；证据为 `output/migration/media-response-path/tap-prototype/browser/results.json` 与 `terminal-20261206-await-executable.log`。结果记录 5 项 cleanupIssues，browser.close 与所拥有子进程退出未确认，临时 profile 已保留，精确路径记录于本地 results；fixture / proxy listener、socket、forwarded 与 timer 已清理为 0。该失败不构成产品原型接线依据。此前 `ECONNRESET` 和两次审批等待超时未启动的记录继续保留。
+
+修复仅覆盖已启动的 put / delete 写事务。`idbGet`、`idbGetAll`、`getMediaMetaStats` 仍按 request 结算，`enforceMediaLimits` 自有事务与 `clearAllCaches` 的 Promise.all fail-fast 行为未改。未知长度 miss 仍等待正文读取、大小计算、Cache.put、metadata 与 limits；main image-stream / Next video-stream 差异保留。P1-06 整项、真实 SW 与性能测量仍 open，没有本轮产品性能或发布验收结论。
+
+四文件源码与测试提交为 `8528eedfa623bab885272c43a43e9564b2522096`，两应用正常提交 hook 通过。随后在干净 main、文档修改前执行 `map-source-commit.mjs`；`source-commit-attribution-v1.json` 确认该提交恰含四个路径，四份成功回执的 30 项快照、当前 raw / LF 与提交 blob LF 均匹配。该归属检查不将提交前 full 改记为提交后重跑。
+
+三份文档在 full 后更新，最终格式与 text-style 检查单独保存于 `output/migration/idb-write-terminal/docs/final-v2/`，差异检查另行执行 `git diff --check`；它们不回填 full 输入。推送、远端 SHA 与新 CI 的实际结果由 `output/migration/idb-write-terminal/delivery-v1/delivery-receipt.json` 记录，与本地验证分开归属。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
