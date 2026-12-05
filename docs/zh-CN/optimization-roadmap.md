@@ -187,7 +187,7 @@ Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开�
 
 本轮以 `43801e47` 十文件提交推进详情文档纯格式化边界：两应用各原样提取八函数到本地 `detailDocumentFormatting.ts`，resolver 由 1,272 / 1,292 降至 1,199 / 1,219 行，各减少 73 行，对应预算收紧。身份核对、独立静态审查、两端各 43 项定向测试及类型 / ESLint / 格式 / 复杂度检查通过；两端提交 hook 通过，30 份选定输入的提交后 blob 对账通过。fixture 集成测试局部超时另以 `3d100377` 两文件提交，两端各 38 项 focused 通过。完整验证按[验证记录](validation.md)分别归因：root 使用原 fixture 输入 full 加新 fixture focused，Next 新输入 full 全部通过；历史失败及后续未执行阶段保留。推送与最终提交的两端完整 CI 待执行，不登记 P2-01 整项完成或性能收益，resolver 软线例外继续保留。
 
-下一可靠性候选为详情标签查表：静态审阅发现三处普通对象查表可读取 `constructor` / `__proto__` 等继承属性，置顶讨论后续字符串操作可能使 resolver 退回通用详情文档。尚无执行复现或修复回执；待本次提取收尾后，先针对真实文档输出验证 red / green，再保留已知、普通未知和空值标签语义实施最小修复。依据为 `output/migration/detail-label-lookup/REVIEW.md` 与 `PLAN.md`，与本次原样提取分开。
+下一可靠性候选为详情标签查表：静态审阅发现三处普通对象查表可读取 `constructor` / `__proto__` 等继承属性，置顶讨论的后续字符串调用存在退回通用详情文档的异常路径。尚无执行复现或修复回执；待本次提取收尾后，先针对真实文档输出验证 red / green，再保留已知、普通未知和空值标签语义实施最小修复。依据为 `output/migration/detail-label-lookup/REVIEW.md` 与 `PLAN.md`，与本次原样提取分开。
 
 ### P2-02：在当前包体上限内建立可比较的性能基线
 
