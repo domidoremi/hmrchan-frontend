@@ -283,7 +283,7 @@ export async function handleErrorResponse(
 
   function resolveServerMessage(message: string): string | undefined {
     const lower = message.toLowerCase().trim()
-    if (serverMessageMap[lower]) return serverMessageMap[lower]
+    if (Object.hasOwn(serverMessageMap, lower)) return serverMessageMap[lower]
 
     for (const [pattern, key] of Object.entries(serverMessageMap)) {
       if (lower.includes(pattern)) return key
