@@ -14,6 +14,7 @@
     "functions/_middleware.ts",
     "functions/api/[[path]].ts",
     "functions/api/mediaCachePolicy.ts",
+    "functions/**/__tests__/**/*.ts",
     "scripts/audit/*.ts",
     "scripts/generate-screenshots.ts",
     "scripts/lib/dev-proxy-safety.ts",
