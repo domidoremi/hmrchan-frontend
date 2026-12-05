@@ -613,17 +613,22 @@ describe('auth bootstrap helpers', () => {
     expect(buildAuthBootstrapProbeSummary(result)).not.toContain('probe-client-secret')
   })
 
-  it('does not reference the retired public passwordless options facade', () => {
-    const legacyPublicPath = ['/api/v1/auth', 'passwordless', 'options'].join('/')
-    const offenders = ['src', 'functions', 'scripts']
-      .map((path) => join(repoRoot, path))
-      .flatMap(listFiles)
-      .filter((path) => /\.(?:ts|tsx|vue|js|mjs|cjs)$/.test(path))
-      .flatMap((path) => {
-        const content = readFileSync(path, 'utf8')
-        return content.includes(legacyPublicPath) ? [relative(repoRoot, path)] : []
-      })
+  it(
+    'does not reference the retired public passwordless options facade',
+    () => {
+      const legacyPublicPath = ['/api/v1/auth', 'passwordless', 'options'].join('/')
+      const offenders = ['src', 'functions', 'scripts']
+        .map((path) => join(repoRoot, path))
+        .flatMap(listFiles)
+        .filter((path) => /\.(?:ts|tsx|vue|js|mjs|cjs)$/.test(path))
+        .flatMap((path) => {
+          const content = readFileSync(path, 'utf8')
+          return content.includes(legacyPublicPath) ? [relative(repoRoot, path)] : []
+        })
 
-    expect(offenders).toEqual([])
-  })
+      expect(offenders).toEqual([])
+    },
+    // Scanning all application sources can exceed the default under full-suite load.
+    30_000
+  )
 })
