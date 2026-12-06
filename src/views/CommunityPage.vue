@@ -628,6 +628,7 @@ async function fetchHotTopics() {
         limit: 6,
       }
     )
+    if (controller.signal.aborted || requestToken !== hotTopicsRequestToken) return
     hotTopics.value =
       cachedTopics ??
       getFallbackHotTopics(6).map((topic) => ({
@@ -741,6 +742,7 @@ async function searchDiscussions(
         next_cursor?: string | null
         has_more: boolean
       }>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, snapshotKey)
+      if (signal?.aborted || token !== searchRequestToken) return false
       const fallbackRes = searchFallbackDiscussionsCursor(q, {
         limit: 20,
         cursor: requestCursor,

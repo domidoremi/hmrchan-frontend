@@ -1,0 +1,373 @@
+import { flushPromises, shallowMount } from '@vue/test-utils'
+import { ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { communityService } from '@/api/communityService'
+import type { discussionService, Discussion } from '@/api/discussionService'
+import {
+  getFallbackHotTopics,
+  searchFallbackDiscussionsCursor,
+} from '@/fallbacks/communityFallback'
+import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import CommunityPage from '../CommunityPage.vue'
+
+const services = vi.hoisted(() => ({
+  trending: vi.fn<typeof communityService.getTrending>(),
+  search: vi.fn<typeof discussionService.search>(),
+}))
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/api', () => ({
+  communityService: { getTrending: services.trending },
+  discussionService: { search: services.search },
+  ApiError: class MockApiError extends Error {},
+}))
+vi.mock('@/stores', () => ({
+  useAuthStore: () => ({ isAuthenticated: ref(false) }),
+  useDiscussionsStore: () => ({
+    items: [],
+    isLoading: false,
+    error: null,
+    total: 0,
+    hasMore: false,
+    source: 'live',
+    fetchDiscussions: vi.fn().mockResolvedValue(true),
+    loadMore: vi.fn().mockResolvedValue(true),
+  }),
+}))
+vi.mock('@/utils/cache', () => ({
+  getPublicSnapshot: vi.fn(),
+  setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/fallbacks/communityFallback', () => ({
+  getFallbackHotTopics: vi.fn(),
+  searchFallbackDiscussionsCursor: vi.fn(),
+}))
+vi.mock('@/fallbacks/publicPageFallback', () => ({
+  isServiceUnavailableError: () => true,
+}))
+vi.mock('@/composables/useInfiniteScroll', () => ({ useInfiniteScroll: vi.fn() }))
+vi.mock('@/components/community/DiscussionComposer.vue', () => ({
+  default: { template: '<div />' },
+}))
+vi.mock('@/components/community/ReferencedPostPreview.vue', () => ({
+  default: { template: '<div />' },
+}))
+
+type HotTopicCard = {
+  id: string
+  title: string
+  commentsCount: number
+  platformLabel: string
+  route: string
+}
+
+type CommunityState = {
+  hotTopics: HotTopicCard[]
+  hotTopicsSource: string
+  hotTopicsError: string | null
+  isLoadingHot: boolean
+  searchResults: Discussion[]
+  searchSource: string
+  searchNextCursor: string | null
+  searchHasMore: boolean
+  searchError: string | null
+  isSearching: boolean
+  isSearchingMore: boolean
+}
+
+const wrappers: ReturnType<typeof shallowMount<typeof CommunityPage>>[] = []
+
+function discussion(id: string): Discussion {
+  return {
+    id,
+    title: `Discussion ${id}`,
+    content: `Content ${id}`,
+    category: 'general',
+    author: { id: 'author-1', username: 'Author' },
+    tags: [],
+    view_count: 0,
+    likes_count: 0,
+    comments_count: 1,
+    created_at: '2026-12-01T00:00:00Z',
+  }
+}
+
+function hotTopic(id: string): HotTopicCard {
+  return {
+    id,
+    title: `Topic ${id}`,
+    commentsCount: 2,
+    platformLabel: 'fixture',
+    route: `/post/${id}`,
+  }
+}
+
+const oldSearchPage = {
+  items: [discussion('old-cached')],
+  next_cursor: 'old-cursor',
+  has_more: true,
+}
+const currentSearchPage = {
+  items: [discussion('current-live')],
+  next_cursor: 'current-cursor',
+  has_more: true,
+}
+
+async function mountCommunity() {
+  const wrapper = shallowMount(CommunityPage, {
+    global: {
+      mocks: { $t: (key: string) => key },
+      stubs: {
+        PageHeroShell: {
+          template: '<div><slot name="heading" /><slot name="actions" /><slot /></div>',
+        },
+        PageToolbar: { template: '<div><slot /></div>' },
+        ControlButton: {
+          emits: ['click'],
+          template: '<button @click="$emit(\'click\')"><slot /></button>',
+        },
+        LoadMoreSection: {
+          emits: ['load-more'],
+          template: '<button class="load-more" @click="$emit(\'load-more\')">More</button>',
+        },
+      },
+    },
+  })
+  wrappers.push(wrapper)
+  await flushPromises()
+  return { wrapper, state: wrapper.vm as unknown as CommunityState }
+}
+
+async function query(wrapper: (typeof wrappers)[number], value: string) {
+  await wrapper.get('input[type="search"]').setValue(value)
+  await vi.advanceTimersByTimeAsync(350)
+  await flushPromises()
+}
+
+async function requestHotTopics(wrapper: (typeof wrappers)[number]) {
+  const button = wrapper
+    .findAll('.community-tabs button')
+    .find((item) => item.text() === 'community.hotTopics')
+  expect(button).toBeDefined()
+  await button!.trigger('click')
+  await flushPromises()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  services.trending.mockReset().mockResolvedValue({ items: [], next_cursor: null, has_more: false })
+  services.search.mockReset().mockResolvedValue(currentSearchPage)
+  vi.mocked(getPublicSnapshot).mockReset().mockResolvedValue(undefined)
+  vi.mocked(setPublicSnapshot).mockClear()
+  vi.mocked(getFallbackHotTopics)
+    .mockReset()
+    .mockReturnValue([discussion('hot-fallback')])
+  vi.mocked(searchFallbackDiscussionsCursor)
+    .mockReset()
+    .mockReturnValue({ items: [discussion('search-fallback')], next_cursor: null, has_more: false })
+})
+
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.useRealTimers()
+})
+
+describe('CommunityPage snapshot request ownership', () => {
+  it.each([true, false])('accepts the current hot-topic snapshot (cached: %s)', async (cached) => {
+    services.trending.mockRejectedValueOnce(new Error('Unavailable'))
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cached ? [hotTopic('cached')] : undefined)
+    const { wrapper, state } = await mountCommunity()
+
+    expect(state.hotTopics.map((topic) => topic.id)).toEqual([cached ? 'cached' : 'hot-fallback'])
+    expect(state.hotTopicsSource).toBe(cached ? 'cached' : 'fallback')
+    expect(state.isLoadingHot).toBe(false)
+    expect(wrapper.text()).toContain(cached ? 'Topic cached' : 'Discussion hot-fallback')
+  })
+
+  it.each([true, false])(
+    'keeps newer live hot topics after an older snapshot (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<HotTopicCard[] | undefined>()
+      services.trending.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+      const { wrapper, state } = await mountCommunity()
+      expect(getPublicSnapshot).toHaveBeenCalledWith('community/hot-topics', { limit: 6 })
+      expect(state.isLoadingHot).toBe(true)
+
+      services.trending.mockResolvedValueOnce({
+        items: [
+          { post_id: 'new-live', title: 'Current topic', comment_count: 3, platform: 'live' },
+        ],
+        next_cursor: null,
+        has_more: false,
+      })
+      await requestHotTopics(wrapper)
+      expect(state.hotTopics[0]?.id).toBe('new-live')
+      expect(services.trending.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+
+      snapshot.resolve(cached ? [hotTopic('old-cached')] : undefined)
+      await flushPromises()
+
+      expect(state.hotTopics.map((topic) => topic.id)).toEqual(['new-live'])
+      expect(state.hotTopicsSource).toBe('live')
+      expect(state.hotTopicsError).toBeNull()
+      expect(state.isLoadingHot).toBe(false)
+      expect(wrapper.text()).toContain('Current topic')
+      expect(wrapper.text()).not.toContain('old-cached')
+      expect(getFallbackHotTopics).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'does not publish hot topics after unmount (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<HotTopicCard[] | undefined>()
+      services.trending.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+      const { wrapper, state } = await mountCommunity()
+      expect(getPublicSnapshot).toHaveBeenCalledTimes(1)
+      const topics = state.hotTopics
+
+      wrapper.unmount()
+      expect(services.trending.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      snapshot.resolve(cached ? [hotTopic('old-cached')] : undefined)
+      await flushPromises()
+
+      expect(state.hotTopics).toBe(topics)
+      expect(state.hotTopicsSource).toBe('live')
+      expect(state.isLoadingHot).toBe(false)
+      expect(getFallbackHotTopics).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])('accepts the current search snapshot (cached: %s)', async (cached) => {
+    services.search.mockRejectedValueOnce(new Error('Unavailable'))
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cached ? oldSearchPage : undefined)
+    const { wrapper, state } = await mountCommunity()
+    await query(wrapper, 'first')
+
+    expect(state.searchResults.map((item) => item.id)).toEqual([
+      cached ? 'old-cached' : 'search-fallback',
+    ])
+    expect(state.searchSource).toBe(cached ? 'cached' : 'fallback')
+    expect(state.searchHasMore).toBe(cached)
+    expect(state.isSearching).toBe(false)
+    expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual([
+      cached ? 'Discussion old-cached' : 'Discussion search-fallback',
+    ])
+  })
+
+  it.each([true, false])(
+    'keeps the newer search after an older snapshot (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<typeof oldSearchPage | undefined>()
+      services.search.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+      const { wrapper, state } = await mountCommunity()
+      await query(wrapper, 'first')
+      expect(getPublicSnapshot).toHaveBeenCalledWith('community/search', {
+        q: 'first',
+        cursor: null,
+        limit: 20,
+      })
+      expect(state.isSearching).toBe(true)
+
+      await query(wrapper, 'second')
+      expect(services.search.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      snapshot.resolve(cached ? oldSearchPage : undefined)
+      await flushPromises()
+
+      expect(state.searchResults.map((item) => item.id)).toEqual(['current-live'])
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBe('current-cursor')
+      expect(state.searchHasMore).toBe(true)
+      expect(state.searchError).toBeNull()
+      expect(state.isSearching).toBe(false)
+      expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual([
+        'Discussion current-live',
+      ])
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'ignores a pending pagination snapshot after a new query (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<typeof oldSearchPage | undefined>()
+      const { wrapper, state } = await mountCommunity()
+      await query(wrapper, 'first')
+      services.search.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+
+      await wrapper.get('.load-more').trigger('click')
+      await flushPromises()
+      expect(services.search.mock.calls[1]?.[2]).toBeUndefined()
+      expect(getPublicSnapshot).toHaveBeenCalledWith('community/search', {
+        q: 'first',
+        cursor: 'current-cursor',
+        limit: 20,
+      })
+      expect(state.isSearchingMore).toBe(true)
+
+      await query(wrapper, 'second')
+      snapshot.resolve(cached ? oldSearchPage : undefined)
+      await flushPromises()
+
+      expect(state.searchResults.map((item) => item.id)).toEqual(['current-live'])
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBe('current-cursor')
+      expect(state.searchHasMore).toBe(true)
+      expect(state.isSearchingMore).toBe(false)
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'keeps cleared search state after an older snapshot (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<typeof oldSearchPage | undefined>()
+      services.search.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+      const { wrapper, state } = await mountCommunity()
+      await query(wrapper, 'first')
+      expect(getPublicSnapshot).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('input[type="search"]').setValue('')
+      snapshot.resolve(cached ? oldSearchPage : undefined)
+      await flushPromises()
+
+      expect(state.searchResults).toEqual([])
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBeNull()
+      expect(state.searchHasMore).toBe(false)
+      expect(state.isSearching).toBe(false)
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'does not publish search results after unmount (cached: %s)',
+    async (cached) => {
+      const snapshot = Promise.withResolvers<typeof oldSearchPage | undefined>()
+      services.search.mockRejectedValueOnce(new Error('Unavailable'))
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+      const { wrapper, state } = await mountCommunity()
+      await query(wrapper, 'first')
+      expect(getPublicSnapshot).toHaveBeenCalledTimes(1)
+      const results = state.searchResults
+
+      wrapper.unmount()
+      expect(services.search.mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      snapshot.resolve(cached ? oldSearchPage : undefined)
+      await flushPromises()
+
+      expect(state.searchResults).toBe(results)
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBeNull()
+      expect(state.searchHasMore).toBe(false)
+      expect(state.isSearching).toBe(false)
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+})
