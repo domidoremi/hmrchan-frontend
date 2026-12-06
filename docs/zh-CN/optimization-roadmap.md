@@ -217,6 +217,16 @@ Next 最终浏览器 16/16 场景通过，Puppeteer pageerror 为 0；同次开�
 
 退出标准是得到稳定复现与明确调用路径后再实施对应修复，验证相关布局和交互；不能通过扩大日志过滤、忽略页面错误或删除断言来登记通过。浏览器 smoke 的 harness 修正及其重跑结果另行记录。
 
+### P1-09：拒绝异步快照返回后的过期页面请求
+
+日程和作者目录的 API 请求已检查取消信号与请求标识，但服务不可用后读取公共快照会再次让出执行。旧快照在切月、离页或新请求之后返回时，原实现仍会覆盖当前内容、分页或来源状态。两端现于快照读取后再次检查请求有效性；日程缓存写入后也检查再选择日期。作者目录将 live 卡片、游标和来源同步更新，再执行可选缓存写入，防止慢写入留下不完整分页状态。
+
+同一规则覆盖保留的 `CommunityPage` 热门与搜索组件，以及 discussions store 的列表、详情和评论方法。当前 `/community` 首页加载 `JournalPage`，并未挂载 `CommunityPage`；其回归属于保留组件测试。`/schedule` 也加载 `JournalPage`，`SchedulePage` 经 `/schedule/:id` 挂载并执行 calendar 请求；本批日程回归验证该组件的请求逻辑，不覆盖 Journal 日历列表。讨论详情路由调用 store 的 detail 方法，列表仅由保留组件调用，评论 store 方法未接入当前 `DiscussionCommentList`，三者的验证范围分别登记。
+
+定向验证中，两端日程各 25/25；作者相关 Main 16/16、Next 22/22；Community 组件各 18/18；discussions store 各 13/13。新增回归先在旧实现上复现，修复后通过。退出标准是这些回归和双端完整静态门禁通过、正常提交并推送 `main`，最终 SHA 的双端 CI 成功；实际结果见[快照竞态验证](validation.md#2026-12-07-异步公共快照请求竞态)。本项不登记全部异步竞态清零；播放器取消手势仍作为后续独立问题处理。
+
+本批 Main full-v1 的 unit 超时保留为 failed，后六项未执行；正常权限下按原命令、断言与时限重跑的 Main full-v2，以及 Next full-v1，均合同与十条静态命令完整通过。Main 为 383 文件、3,418 passed / 1 skipped / 3,419 total，Next 为 377 文件、3,328 passed / 2 skipped / 3,330 total。16 份源码与测试哈希保持一致，文档后补检查单独登记；这些是前置 `e79fe1b2` 加工作区输入的本地验证。正常 hooks、提交推送与最终 SHA CI 以 `output/migration/snapshot-races/20261207/delivery-receipt.json` 的实际结果登记，不扩大为浏览器、性能或发布验收。
+
 ## P2：维护成本、包体与依赖兼容性
 
 ### P2-01：按已有复杂度预算拆分有明确边界的模块

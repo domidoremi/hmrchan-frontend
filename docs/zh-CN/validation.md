@@ -616,6 +616,37 @@ v6 通过真实 `<img>` / `<video>` 保留原四类媒体的在线、缓存和�
 
 两次 full 使用上述前置 HEAD 与本批工作区工具 / 测试，运行期间补充文档，工具源码未改；不将其记为最终文档或已提交 SHA 的验证。单测保留既有负例日志与 Vue / router 等警告。后补文档另行检查；本地完整静态模式不含浏览器、冻结安装、独立依赖审计、受控部署或生产验收。正常 hooks、提交与推送，以及最终 SHA CI 按 `output/migration/sw-browser/20261206/delivery-receipt.json` 的实际结果另行登记。此入口补充真实生产 SW 生命周期与离线 shell 证据，不替代完整 UI、实际 API、账号、受控部署、生产或设备性能验收；P1-06 整项仍开放。
 
+## 2026-12-07 异步公共快照请求竞态
+
+前置提交为 `e79fe1b2ad37799c3a627c411f388e82eb37ee6b`。两端日程、作者目录、保留的 Community 组件与 discussions store 在公共快照读取后再次检查取消信号和请求标识。日程慢写快照后不再替新请求选择日期；作者目录在缓存写入前同步提交卡片、游标及来源，写入完成后拒绝过期请求继续写公共快照。Main 与 Next 的既有分页差异保留。
+
+| 范围              | 修复前有效 red，每端 | 修复后定向结果                                          |
+| ----------------- | -------------------- | ------------------------------------------------------- |
+| 日程              | 5 failed / 20 passed | Main、Next 各 25/25                                     |
+| 作者生命周期      | 6 failed / 3 passed  | 新增各 9/9；含既有作者与详情测试 Main 16/16、Next 22/22 |
+| Community 组件    | 12 failed / 6 passed | 各 18/18，含既有 Styles 2 项                            |
+| discussions store | 7 failed / 6 passed  | 各 13/13                                                |
+
+日程通过真实 memory router 切换月份，断言旧快照不能覆盖新事件、错误、日期或当前 skeleton；skeleton 同时取决于事件数量，不单独代表内部 loading 值。作者使用真实 KeepAlive 的停用与重新激活，验证离页后返回及慢缓存写入时的正常分页。Community 通过组件 DOM 搜索、清空及加载更多操作验证旧请求，其中分页无 signal 的场景单独检查 token。store 回归覆盖列表及评论 append 被 reset 替代、详情请求替代和独立的外部 abort。
+
+作者和讨论详情有当前路由入口，讨论详情调用 store 的 detail 方法。`/schedule` 当前加载 `JournalPage`；`SchedulePage` 经 `/schedule/:id` 挂载并执行 calendar 请求，新增测试为该组件建立 memory-router 列表映射，不验证当前 Journal 日历列表整条路由。`/community` 首页也加载 `JournalPage`，本批 `CommunityPage` 仅是保留组件回归；store list 只由该组件调用。当前 `DiscussionCommentList` 直接调用 service，未使用本批 store comments 方法；后者是 store 契约测试，不是已确认的当前评论 UI 故障。
+
+有效失败证据分别为 `output/migration/snapshot-races/20261207/` 下的 `schedule-*-red-v2`、两应用各自的 `authors/red-v3`、`community-red-v1` 与 `discussions/{main,next}/red-v1`。修复后分别保留 green 与静态检查回执。作者最早 red 含缺失 observer 的 fixture 错误，日程首次 red 的慢写控制也曾需修正路由；这些历史结果保留，以最终无此 fixture 错误的 red 记录上述失败数。Community green 后仅格式化 spec，最终字节由后续完整单测覆盖。
+
+完整本地门禁使用上述前置 HEAD 与本批工作区输入，两端合同自检均通过，实际结果分别登记：
+
+| 轮次         | 完整静态结果 | 单元结果                                             | 单元命令耗时 |
+| ------------ | ------------ | ---------------------------------------------------- | ------------ |
+| Main full-v1 | failed       | 600,000 ms 时限触发超时，无最终单元汇总              | 605,032 ms   |
+| Main full-v2 | passed       | 383 文件通过，3,418 passed / 1 skipped / 3,419 total | 335,017 ms   |
+| Next full-v1 | passed       | 377 文件通过，3,328 passed / 2 skipped / 3,330 total | 324,233 ms   |
+
+Main v1 的 format、type-check 与 lint 通过，unit 回执 `timedOut=true`，后六项未执行；原失败保留。Main v2 在正常权限下按原命令、断言与时限重跑，合同和十条静态命令全部通过，完整静态阶段 409,894 ms；Next v1 同样完整通过，静态阶段 388,344 ms。两次成功均包括构建、安全与包体预算，不将各次局部结果拼接。回执分别位于根应用 `output/validation/20261207-snapshot-races/main-full-{v1,v2}/` 与摄影版 `apps/next/output/validation/20261207-snapshot-races/next-full-v1/`。
+
+16 份源码与测试的 SHA256 在完整验证后与 `output/migration/snapshot-races/20261207/delivery-inputs.json` 一致；后补文档另做格式、脱敏及文本风格检查。这些 full 属于提交前工作区验证，不冒充最终提交 SHA 的 CI。首次日程提交因沙箱内 MSYS `NtCreateDirectoryObject` 权限错误而未进入 hooks，原日志保留；正常权限下原 hooks 重试成功。正常 hooks、分批提交推送与最终 SHA CI 以该目录 `delivery-receipt.json` 的实际结果登记。
+
+以上是单元、组件与本地静态门禁，未执行本批真实浏览器、实际 API 或部署验收，也不含冻结安装或独立依赖审计；不据此登记性能收益或所有异步请求均无竞态。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

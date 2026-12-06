@@ -599,6 +599,37 @@ Both complexity and bundle budgets passed. JS measured Main 1.76/1.86MiB and Nex
 
 Both full runs used the stated base HEAD and worktree tool/test changes. Documentation was extended during those runs while tool source stayed unchanged; these are not checks of final documentation or a committed SHA. Unit suites retain existing negative-case logs and Vue/router warnings. Later documentation has separate checks. Local full static mode excludes browsers, frozen installation, independent dependency audit, controlled deployment, and production acceptance. Normal hooks, commits/push, and final-SHA CI are recorded by actual outcome in `output/migration/sw-browser/20261206/delivery-receipt.json`. This entry supplements real production SW lifecycle and offline-shell evidence; full UI, real API/accounts, controlled deployment, production, and device-performance acceptance remain outside its scope. P1-06 remains open.
 
+## 2026-12-07 Asynchronous Public Snapshot Request Races
+
+The base commit is `e79fe1b2ad37799c3a627c411f388e82eb37ee6b`. Both applications recheck cancellation and request identity after public snapshot reads in schedule, authors, the retained Community component, and the discussions store. Schedule also checks after snapshot writes before selecting a date. Authors commit live cards, cursor, and source together before optional cache persistence, then reject superseded work before continuing to write a public snapshot. Existing Main and Next pagination differences remain.
+
+| Scope               | Valid pre-fix red, per app | Focused green                                                                               |
+| ------------------- | -------------------------- | ------------------------------------------------------------------------------------------- |
+| Schedule            | 5 failed / 20 passed       | 25/25 per app                                                                               |
+| Authors lifecycle   | 6 failed / 3 passed        | New lifecycle 9/9 per app; existing author/detail coverage included: Main 16/16, Next 22/22 |
+| Community component | 12 failed / 6 passed       | 18/18 per app, including two existing Styles cases                                          |
+| Discussions store   | 7 failed / 6 passed        | 13/13 per app                                                                               |
+
+Schedule uses real memory-router navigation, authors use actual KeepAlive deactivation/reactivation, and Community uses component DOM actions. Store cases distinguish external cancellation from request-token replacement. Schedule skeleton assertions also depend on event count; they do not directly prove its internal loading flag.
+
+Authors and discussion detail have current route entries; discussion detail calls the store detail method. The `/schedule` index renders `JournalPage`; `SchedulePage` mounts through `/schedule/:id` and still runs its calendar request. Its new tests provide a memory-router list mapping for that component, without validating the current Journal calendar route. The `/community` index also renders `JournalPage`, so the retained `CommunityPage` tests do not validate that current route. Only the retained component calls the store list method. The current `DiscussionCommentList` calls the service directly; the store comments tests cover its contract rather than an established current UI defect.
+
+Evidence is under `output/migration/snapshot-races/20261207/`: `schedule-*-red-v2`, each application's own `authors/red-v3`, `community-red-v1`, and `discussions/{main,next}/red-v1`, with separate green and static artifacts. Earlier authors observer-fixture errors and the first schedule slow-write control correction are retained; the table uses the later valid red runs. Community specs were formatted after green, with final bytes covered by subsequent full units.
+
+Local full gates used the stated base HEAD and this batch's worktree inputs. Contract self-tests passed in all three runs:
+
+| Run          | Full static result | Unit result                                              | Unit command duration |
+| ------------ | ------------------ | -------------------------------------------------------- | --------------------- |
+| Main full-v1 | failed             | Reached the 600,000 ms timeout; no final unit summary    | 605,032 ms            |
+| Main full-v2 | passed             | 383 files passed; 3,418 passed / 1 skipped / 3,419 total | 335,017 ms            |
+| Next full-v1 | passed             | 377 files passed; 3,328 passed / 2 skipped / 3,330 total | 324,233 ms            |
+
+Main v1 passed format, type-check, and lint, then recorded `timedOut=true` for unit; the remaining six commands did not run. That failure is retained. Main v2 reran the original command, assertions, and timeout outside the sandbox and passed the contract and all ten static commands in 409,894 ms. Next v1 also passed the full stage, in 388,344 ms. Both successful runs include build, security, and bundle budgets; partial runs are not combined into a full pass. Receipts are in root `output/validation/20261207-snapshot-races/main-full-{v1,v2}/` and `apps/next/output/validation/20261207-snapshot-races/next-full-v1/`.
+
+All 16 source/test SHA256 values matched `output/migration/snapshot-races/20261207/delivery-inputs.json` after full validation. Later documentation has separate formatting, sanitization, and text-style checks. These are pre-commit worktree checks rather than CI for a final commit SHA. The first schedule commit failed before hooks because sandboxed MSYS could not call `NtCreateDirectoryObject`; its log is retained, and a retry outside the sandbox passed the original hooks. Actual normal hooks, split commits/push, and final-SHA CI are recorded in that directory's `delivery-receipt.json`.
+
+This batch covers controlled unit/component interleavings and local static gates. It excludes real-browser, live-API, deployment, frozen-install, independent dependency-audit, and performance acceptance. It does not establish that all asynchronous request races are resolved.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
