@@ -643,9 +643,31 @@ v6 通过真实 `<img>` / `<video>` 保留原四类媒体的在线、缓存和�
 
 Main v1 的 format、type-check 与 lint 通过，unit 回执 `timedOut=true`，后六项未执行；原失败保留。Main v2 在正常权限下按原命令、断言与时限重跑，合同和十条静态命令全部通过，完整静态阶段 409,894 ms；Next v1 同样完整通过，静态阶段 388,344 ms。两次成功均包括构建、安全与包体预算，不将各次局部结果拼接。回执分别位于根应用 `output/validation/20261207-snapshot-races/main-full-{v1,v2}/` 与摄影版 `apps/next/output/validation/20261207-snapshot-races/next-full-v1/`。
 
-16 份源码与测试的 SHA256 在完整验证后与 `output/migration/snapshot-races/20261207/delivery-inputs.json` 一致；后补文档另做格式、脱敏及文本风格检查。这些 full 属于提交前工作区验证，不冒充最终提交 SHA 的 CI。首次日程提交因沙箱内 MSYS `NtCreateDirectoryObject` 权限错误而未进入 hooks，原日志保留；正常权限下原 hooks 重试成功。正常 hooks、分批提交推送与最终 SHA CI 以该目录 `delivery-receipt.json` 的实际结果登记。
+16 份源码与测试的 SHA256 在完整验证后与 `output/migration/snapshot-races/20261207/delivery-inputs.json` 一致；后补文档另做格式、脱敏及文本风格检查。这些 full 属于提交前工作区验证，不冒充最终提交 SHA 的 CI。首次日程提交因沙箱内 MSYS `NtCreateDirectoryObject` 权限错误而未进入 hooks，原日志保留；正常权限下原 hooks 重试成功。
+
+本批六笔提交已通过正常提交和推送 hooks，并推送至 `main@a6edb98b1fcf7962b429da4b5cba34ddb973330e`；交付时工作区干净，本地、tracking 与独立远端 main 一致。[CI 47677593740](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47677593740) 已 completed / success，两应用各自冻结安装、独立 audit 与完整 `prepush-full` 成功。实际提交、命令、CI job / step 与清理回执位于该目录 `delivery-receipt.json`。查询额外 artifacts 时遇到公共 IP API 限流，未下载重复副本；这不改变已保存的 run / job 终态。
 
 以上是单元、组件与本地静态门禁，未执行本批真实浏览器、实际 API 或部署验收，也不含冻结安装或独立依赖审计；不据此登记性能收益或所有异步请求均无竞态。
+
+## 2026-12-07 播放器取消手势
+
+本批基于 `main@a6edb98b1fcf7962b429da4b5cba34ddb973330e`，分别修改根应用和 `apps/next` 的 `useVideoGestures.ts`，新增各自的 composable 回归。原实现将 `pointercancel` / `touchcancel` 按正常松开处理，并在第二次按下时立即识别双击；取消接触会误切换播放、污染后续点击，第二次接触尚未完成也会提前全屏。
+
+现在仅在正常松开时结算单击或双击，取消与超过拖动阈值会切断双击关联。取消第二次接触仍保留第一次已完成单击的原定计时；取消前后两个独立合法单击各自结算。容器替换和卸载会移除旧监听、清除全部待处理计时器并重置接触状态。公开回调、延迟和拖动调节规则保留。
+
+两端各 30 项新回归在旧实现上为 14 failed / 16 passed，均为行为断言失败；修复后与现有播放器 29 项一起，各 59/59 通过。覆盖 Pointer 与 Touch 回退的取消、取消后点击、首次单击保留、三个拖动方向、控件排除、容器替换和卸载。Touch 回退测试真正删除 `PointerEvent` 属性并在 finally 恢复；这组受控 DOM 测试不代替浏览器的原生输入验证。证据位于各应用自身的 `output/migration/video-gesture-cancel/20261207/`，保留 red / green 日志与退出码。
+
+独立 Chromium run `ad202a6c-cd93-479f-b36e-d7e771358891` 两端各 5/5、success=true、exit 0，使用各应用本地 Vue / compiler 配对（3.5.47 与 3.6.0-rc.18）及 Vite `write:false` 构建真实 `VideoPlayer`、click-outside 和 i18n。固定 WebM 由闭合本机 fixture 提供，原生媒体与全屏方法通过观察 wrapper 原样调用。单击真实播放、双击全屏、原生触摸取消、取消后一次合法点击、首次单击加第二次取消均通过。后三项各实际观察到一次 `isTrusted=true` 的 `pointercancel` 和 `touchcancel`，且产品取消监听确实收到该事件。
+
+Chrome 为 `157.0.8103.50`。每个场景从无用户激活的全新页面开始，观察读取使用 CDP `Runtime.evaluate` 的 `userGesture:false`，未启用绕过全屏激活的参数。双击断言第二次按下时未全屏，原生请求在第二次可信 `pointerup` 产品监听返回前同步调用，Promise fulfilled，且 `document.fullscreenElement` 确为播放器。两端 2,134 / 2,135 项实际 transformed 输入的前后哈希一致，六份冻结源码 / spec 也一致；这不等于完整应用或构建工具依赖闭包。运行时异常与成功轮清理问题均为 0，自有浏览器退出后 profile 已删除、fixture 资源归零。完整证据在根应用上述目录的 `browser-ad202a6c-cd93-479f-b36e-d7e771358891/`。
+
+首次沙箱 run `38e2275b-a51d-4474-ac69-a6dd1434f785` 两端构建成功，但 Chrome 启动 `TargetCloseError`，未执行场景；原失败及后续独立清理回执保留。Main full-v1 的合同、格式和完整类型通过，随后注释语言检查拒绝新增中文注释，unit / build 及后续命令未执行，整体仍 failed。两端实现和新 spec 的对应注释已改为英文，行为与断言未变；后续完整门禁、正常 hooks、分批提交推送和最终 SHA CI 按本批 `delivery-receipt.json` 的实际结果登记。
+
+随后串行执行的 Main full-v2 与 Next full-v1 均完整 passed / exit 0，合同与各十项静态命令通过。Main 为 384 文件、3,448 passed / 1 skipped / 3,449 total，单元命令 340,589 ms；Next 为 378 文件、3,358 passed / 2 skipped / 3,360 total，单元命令 316,707 ms。既有条件跳过保留；两端严格类型、lint、复杂度、文案、前端模式、构建安全与包体预算通过，未放宽门禁。前后 27 项选定源码、测试、配置和文档输入哈希一致，见 `full-window-v3.json` 与 `full-window-v3-after.json`；这不是完整依赖闭包。结果文档后补检查单独记录，完整门禁未对后补文档重新执行。
+
+完整回执分别在根应用 `output/validation/20261207-video-gesture-cancel/main-full-v2/` 与摄影版 `apps/next/output/validation/20261207-video-gesture-cancel/next-full-v1/`。首轮失败 profile 经精确 run marker 的正常权限进程查询确认为零占用后清除，附 `cleanup-followup.json`；四份原始失败报告与退出码哈希未变。提交、推送、最终 SHA CI 与本轮构建缓存清理继续按交付回执核对，保留历史失败和必要成功证据。
+
+该浏览器入口没有加载完整 router / bootstrap / SW，不访问真实 API，不覆盖 Touch 回退浏览器、其他浏览器、真实手机、完整页面布局、性能比较或生产验收。无 PointerEvent 环境的兼容 mouse 事件序列尚未验证，保留为后续独立候选。
 
 ## 2026-12-04 本地核验
 
