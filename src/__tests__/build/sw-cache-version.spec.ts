@@ -56,7 +56,7 @@ beforeEach(() => {
   output = { hash: '  abc1234\r\n', count: '  57\n' }
   nextFailure = undefined
   vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
-  // 兼容旧的 shell 实现，让修复前的失败落在行为断言上。
+  // Support the legacy shell implementation so pre-fix failures reach behavior assertions.
   processMocks.execSync.mockImplementation((command) => {
     if (!command.startsWith('git ')) throw new Error(`Unexpected command: ${command}`)
     return respond(queryFromArgs(command.slice(4)))
