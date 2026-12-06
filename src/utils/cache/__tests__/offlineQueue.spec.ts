@@ -8,10 +8,10 @@ vi.mock('../idb', () => ({
     OFFLINE_QUEUE: 'offline_queue',
   },
   idbSet: vi.fn(async (_store: string, value: Record<string, unknown>) => {
-    queueStore.set(String(value.id), structuredClone(value))
+    queueStore.set(String(value['id']), structuredClone(value))
   }),
   idbAddDurable: vi.fn(async (_store: string, value: Record<string, unknown>) => {
-    queueStore.set(String(value.id), structuredClone(value))
+    queueStore.set(String(value['id']), structuredClone(value))
   }),
   idbGet: vi.fn(async (_store: string, id: string) => structuredClone(queueStore.get(id) ?? null)),
   idbDelete: vi.fn(async (_store: string, id: string) => {

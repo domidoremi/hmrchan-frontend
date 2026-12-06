@@ -54,7 +54,7 @@ async function render() {
   await flushPromises()
 }
 describe('homepage document smoothing', () => {
-  it.each([
+  it.each<{ props: { smoothScroll?: boolean }; instances: number }>([
     { props: {}, instances: 1 },
     { props: { smoothScroll: false }, instances: 0 },
   ])(

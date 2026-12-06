@@ -4,6 +4,7 @@ import { toRaw } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { PostDetailResponse } from '@/api/postService'
+import { assertUuidV7String } from '@/types/publicId'
 import JournalPostCard from '../JournalPostCard.vue'
 import { favoriteModel, type JournalPost } from '../models'
 
@@ -38,8 +39,8 @@ const baseDetail: PostDetailResponse = {
   external_links: [],
 }
 const baseFavorite: FavoriteResponse = {
-  id: '01a1b5a5-0c10-7d5d-9ba8-39318248b251',
-  post_id: basePost.id,
+  id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b251'),
+  post_id: assertUuidV7String(basePost.id),
   created_at: baseDetail.created_at,
 }
 

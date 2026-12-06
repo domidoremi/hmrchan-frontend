@@ -143,11 +143,15 @@ describe('journal card copy', () => {
         text,
         textOrigin,
       })
-      expect(postCopyPresentation(fallback)).toEqual({
+      // These views retain the frozen objects, including the legacy explicit undefined field.
+      type CopyInputView = Omit<Parameters<typeof postCopyPresentation>[0], 'textOrigin'>
+      const fallbackInput: CopyInputView = fallback
+      const summaryInput: CopyInputView = summary
+      expect(postCopyPresentation(fallbackInput)).toEqual({
         showTextTitle: true,
         showImageExcerpt: true,
       })
-      expect(postCopyPresentation(summary)).toEqual({
+      expect(postCopyPresentation(summaryInput)).toEqual({
         showTextTitle: true,
         showImageExcerpt: true,
       })

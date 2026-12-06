@@ -99,6 +99,16 @@ function positions() {
   }))
 }
 
+function resizeEntry(target: Element): ResizeObserverEntry {
+  return {
+    target,
+    contentRect: target.getBoundingClientRect(),
+    contentBoxSize: [],
+    borderBoxSize: [],
+    devicePixelContentBoxSize: [],
+  }
+}
+
 describe('homepage measured masonry', () => {
   it('fills the shortest column using fractional card heights without waiting for a row', async () => {
     await render([
@@ -151,7 +161,7 @@ describe('homepage measured masonry', () => {
     expect(document.activeElement).toBe(button)
     expect(wrapper!.findAll('.post-card').map((card) => card.element)).toEqual(original)
     original[0]!.dataset['height'] = '600'
-    observer.callback!([{ target: original[0] } as ResizeObserverEntry])
+    observer.callback!([resizeEntry(original[0]!)])
     await flushPromises()
     expect(positions()[2]).toMatchObject({ start: 320, top: 520 })
   })
@@ -219,7 +229,7 @@ describe('homepage measured masonry', () => {
     const previous = grid.getAttribute('style')
     cards[0]!.element.dataset['height'] = '900'
     window.dispatchEvent(new Event('resize'))
-    observer.callback!([{ target: cards[0]!.element } as ResizeObserverEntry])
+    observer.callback!([resizeEntry(cards[0]!.element)])
     await flushPromises()
     expect(grid.getAttribute('style')).toBe(previous)
   })

@@ -55,7 +55,7 @@ afterEach(() => {
 })
 async function openMenu() {
   await wrapper.get('#trigger').trigger('click')
-  wrapper.get('nav a').element.focus()
+  wrapper.get<HTMLAnchorElement>('nav a').element.focus()
   expect(menu.menuOpen.value).toBe(true)
 }
 
@@ -71,7 +71,7 @@ describe('mobile directory', () => {
   })
   it('closes when focus leaves without stealing the destination focus', async () => {
     await openMenu()
-    wrapper.get('#content').element.focus()
+    wrapper.get<HTMLButtonElement>('#content').element.focus()
     await nextTick()
     expect(wrapper.find('nav').exists()).toBe(false)
     expect(document.activeElement?.id).toBe('content')

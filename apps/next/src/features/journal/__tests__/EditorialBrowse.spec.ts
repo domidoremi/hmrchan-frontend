@@ -17,7 +17,7 @@ describe('editorial view selection', () => {
       props: {
         posts: [],
         allPosts: [],
-        savedPosts: new Set(),
+        savedPosts: new Set<string>(),
         favorites: false,
         query: '',
         platform: 'all',

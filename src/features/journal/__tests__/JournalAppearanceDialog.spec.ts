@@ -65,7 +65,9 @@ describe('JournalAppearanceDialog', () => {
     expect(wrapper!.get('dialog').element.open).toBe(false)
   })
   it('requests removal immediately when the native close event is delivered later', async () => {
-    vi.mocked(HTMLDialogElement.prototype.close).mockImplementation(function () {
+    vi.mocked(HTMLDialogElement.prototype.close).mockImplementation(function (
+      this: HTMLDialogElement
+    ) {
       this.open = false
     })
     await wrapper!.get('footer button:last-child').trigger('click')

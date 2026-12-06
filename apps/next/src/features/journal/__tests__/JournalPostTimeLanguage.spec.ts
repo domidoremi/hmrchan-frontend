@@ -152,10 +152,20 @@ describe.each(surfaces)('$name time language', (surface) => {
     const original = structuredClone(post)
     const wrapper = surface.mount(post, i18n)
     wrappers.push(wrapper)
-    const boundPost = () =>
-      surface.name === 'Archive row' || surface.name === 'spatial cover'
-        ? wrapper.props('posts')[0]
-        : wrapper.props('post')
+    const boundPost = () => {
+      let bound: unknown
+      if (surface.name === 'Archive row' || surface.name === 'spatial cover') {
+        const posts: unknown = Reflect.get(wrapper.props(), 'posts')
+        if (!Array.isArray(posts)) throw new TypeError('Expected the mounted posts prop')
+        bound = posts[0]
+      } else {
+        bound = Reflect.get(wrapper.props(), 'post')
+      }
+      if (typeof bound !== 'object' || bound === null) {
+        throw new TypeError('Expected the mounted post object')
+      }
+      return bound
+    }
     const initialBoundPost = boundPost()
     expect(toRaw(initialBoundPost)).toBe(post)
     const time = wrapper.get(surface.time)

@@ -81,10 +81,11 @@ describe('recommendation playback', () => {
     const originalWidth = window.innerWidth
     vi.stubGlobal('innerWidth', 390)
     try {
+      const progress = ref(0)
       const chapter: ChapterContext = {
         enabled: ref(true),
         height: ref(700),
-        progress: ref(0),
+        progress,
         travel: ref(0),
         seek: vi.fn(),
       }
@@ -94,7 +95,7 @@ describe('recommendation playback', () => {
       playback.selectSheet('second')
       expect(playback.selectedId.value).toBe('second')
       expect(chapter.seek).not.toHaveBeenCalled()
-      chapter.progress.value = 1
+      progress.value = 1
       await nextTick()
       expect(playback.selectedId.value).toBe('second')
       vi.stubGlobal('innerWidth', 1440)

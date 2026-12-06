@@ -152,7 +152,7 @@ it('keeps the Next density from settings, selected record and exact reset values
   })
   wrappers.push(wrapper)
   expect(wrapper.find('.density-toggle').exists()).toBe(false)
-  const selected = wrapper.get('[data-select-post="first"]')
+  const selected = wrapper.get<HTMLButtonElement>('[data-select-post="first"]')
   selected.element.focus()
   i18n.global.locale.value = 'ja'
   await nextTick()

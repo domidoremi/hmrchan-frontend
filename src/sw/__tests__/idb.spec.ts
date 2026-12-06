@@ -23,8 +23,8 @@ describe('service worker IndexedDB schema', () => {
       close: vi.fn(),
       onversionchange: null as (() => void) | null,
     }
-    request.result = database
-    ;(request.onsuccess as () => void)()
+    request['result'] = database
+    ;(request['onsuccess'] as () => void)()
     await expect(firstOpen).resolves.toBe(database)
 
     database.onversionchange?.()

@@ -45,7 +45,7 @@ describe('archive keyboard navigation', () => {
       props: {
         posts,
         allPosts: posts,
-        savedPosts: new Set(),
+        savedPosts: new Set<string>(),
         platform: 'all',
         sort: 'latest',
         layout: 'list',

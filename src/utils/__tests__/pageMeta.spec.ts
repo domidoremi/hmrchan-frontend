@@ -168,7 +168,7 @@ describe('pageMeta', () => {
     expect(document.querySelector('script[data-prerender-structured-data="true"]')).not.toBeNull()
 
     const duplicate = document.createElement('script')
-    duplicate.dataset.prerenderStructuredData = 'true'
+    duplicate.dataset['prerenderStructuredData'] = 'true'
     document.head.appendChild(duplicate)
     applyPageMeta({ canonicalPath: '/missing-page' })
 

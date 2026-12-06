@@ -17,6 +17,10 @@ vi.mock('@/utils/modernAPIs', () => ({
 
 vi.mock('../editions/useHomeScroll', () => ({ scrollHomeTo: vi.fn() }))
 
+function notifyResize() {
+  resizeObserver.callback?.()
+}
+
 afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -55,12 +59,12 @@ describe('Chapter anchors during image layout', () => {
     try {
       expect(scrollHomeTo).toHaveBeenLastCalledWith(220, true)
       rect.mockReturnValue({ top: 320 } as DOMRect)
-      resizeObserver.callback?.()
+      notifyResize()
       expect(scrollHomeTo).toHaveBeenLastCalledWith(340, true)
       window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
       expect(resizeObserver.disconnect).toHaveBeenCalledOnce()
       rect.mockReturnValue({ top: 500 } as DOMRect)
-      resizeObserver.callback?.()
+      notifyResize()
       expect(scrollHomeTo).toHaveBeenCalledTimes(2)
     } finally {
       stop()
