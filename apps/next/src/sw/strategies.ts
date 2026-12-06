@@ -3,6 +3,7 @@ import {
   CACHE_NAMES,
   ESSENTIAL_STATIC_ASSETS,
   MEDIA_CACHE_CONFIG,
+  MEDIA_CACHE_TAP_LIMITS,
   OFFLINE_FALLBACK,
   POST_CACHE_CONFIG,
   STATIC_ASSETS,
@@ -18,8 +19,10 @@ import {
 } from './runtime'
 import { MEDIA_META_STORE, idbDelete, idbGet, idbGetAll, idbPut, type MediaMetaRecord } from './idb'
 import { enforceMediaLimits } from './mediaCacheLimits'
+import { createMediaCacheTap } from './mediaCacheTap'
 import type { FetchEventLike } from './types'
 
+const mediaCacheTap = createMediaCacheTap(MEDIA_CACHE_TAP_LIMITS)
 const mediaAccessWriteBuffer = new Map<string, number>()
 let mediaAccessUpdatePending = false
 const untrustedContentCaches = new Set<string>()
@@ -296,7 +299,7 @@ export async function cacheFirstMedia(
     }
   }
 
-  let accessUpdate: Promise<void> | undefined
+  let maintenance: Promise<void> | undefined
   const scheduleAccessUpdate = registered
     ? (update: () => Promise<void>) => {
         // One background touch per worker; busy hits skip this optional LRU update.
@@ -305,22 +308,37 @@ export async function cacheFirstMedia(
         const release = () => {
           mediaAccessUpdatePending = false
         }
-        accessUpdate = Promise.resolve().then(update).then(release, release)
+        maintenance = Promise.resolve().then(update).then(release, release)
+      }
+    : undefined
+
+  const scheduleCacheWrite = registered
+    ? (cache: Cache, response: Response) => {
+        const tap = mediaCacheTap.tryCache(response, async (candidate, size) => {
+          try {
+            await manageMediaCache(cache, request, candidate, size)
+          } catch (error) {
+            swWarn('[SW] Media cache metadata update failed:', request.url, error)
+          }
+        })
+        maintenance = tap.completion
+        return tap.response
       }
     : undefined
 
   try {
-    return await cacheFirstMediaResponse(request, scheduleAccessUpdate)
+    return await cacheFirstMediaResponse(request, scheduleAccessUpdate, scheduleCacheWrite)
   } finally {
     // Keep the fetch event alive through the actual admitted helper settlement.
-    if (accessUpdate) void accessUpdate.then(finishLifetime, finishLifetime)
+    if (maintenance) void maintenance.then(finishLifetime, finishLifetime)
     else finishLifetime()
   }
 }
 
 async function cacheFirstMediaResponse(
   request: Request,
-  scheduleAccessUpdate?: (update: () => Promise<void>) => void
+  scheduleAccessUpdate?: (update: () => Promise<void>) => void,
+  scheduleCacheWrite?: (cache: Cache, response: Response) => Response
 ): Promise<Response> {
   if (request.method !== 'GET') {
     return fetch(request)
@@ -351,6 +369,7 @@ async function cacheFirstMediaResponse(
     const response = await fetch(request)
 
     if (cache && response.ok && response.status === 200 && isCacheableResponse(response)) {
+      if (scheduleCacheWrite) return scheduleCacheWrite(cache, response)
       try {
         await manageMediaCache(cache, request, response.clone())
       } catch (error) {
@@ -568,8 +587,13 @@ async function managePostCache(cache: Cache): Promise<void> {
   swLog(`[SW] Post cache cleanup: removed ${toDelete.length} items`)
 }
 
-async function manageMediaCache(cache: Cache, request: Request, response: Response): Promise<void> {
-  const size = await getResponseSize(response)
+async function manageMediaCache(
+  cache: Cache,
+  request: Request,
+  response: Response,
+  measuredSize?: number
+): Promise<void> {
+  const size = measuredSize ?? (await getResponseSize(response))
   const now = Date.now()
 
   await cache.put(request, withCacheTimestamp(response))
@@ -586,9 +610,9 @@ async function manageMediaCache(cache: Cache, request: Request, response: Respon
 async function getResponseSize(response: Response): Promise<number> {
   try {
     const contentLength = response.headers.get('content-length')
-    if (contentLength) {
+    if (contentLength !== null && /^(?:0|[1-9]\d*)$/.test(contentLength)) {
       const parsed = Number(contentLength)
-      if (!Number.isNaN(parsed) && parsed > 0) return parsed
+      if (Number.isSafeInteger(parsed)) return parsed
     }
 
     return (await response.clone().blob()).size || 0

@@ -62,6 +62,13 @@ export const MEDIA_CACHE_CONFIG = {
   maxSize: 200 * 1024 * 1024,
 }
 
+// Bound the optional client-driven copy independently of the total media cache.
+export const MEDIA_CACHE_TAP_LIMITS = {
+  maxBytes: 16 * 1024 * 1024,
+  maxChunks: 256,
+  collectTimeoutMs: 15_000,
+}
+
 export const API_CACHE_CONFIG = {
   maxAge: 24 * 60 * 60 * 1000,
   maxItems: 100,

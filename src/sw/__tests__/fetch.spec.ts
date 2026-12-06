@@ -54,10 +54,12 @@ async function nextTurn(): Promise<void> {
 function createFetchEvent(request: Request, registrationError?: Error) {
   const result = Promise.withResolvers<Response>()
   const lifetimes: Observation<unknown>[] = []
+  const lifetimePromises: Promise<unknown>[] = []
   const waitUntil = vi.fn(function (this: FetchEventLike, promise: Promise<unknown>) {
     if (this !== event) throw new TypeError('waitUntil lost its event receiver')
     if (registrationError) throw registrationError
     lifetimes.push(observe(promise))
+    lifetimePromises.push(promise)
   })
   const respondWith = vi.fn((value: Response | Promise<Response>) => result.resolve(value))
   const event = {
@@ -66,7 +68,14 @@ function createFetchEvent(request: Request, registrationError?: Error) {
     waitUntil,
     respondWith,
   } as unknown as FetchEventLike
-  return { event, waitUntil, respondWith, lifetimes, response: observe(result.promise) }
+  return {
+    event,
+    waitUntil,
+    respondWith,
+    lifetimes,
+    lifetimePromises,
+    response: observe(result.promise),
+  }
 }
 
 function cachedMedia(body = 'cached-media'): Response {
@@ -354,44 +363,77 @@ describe('fetch media cache hit lifetime', () => {
     }
   })
 
-  it('keeps a cache miss waiting for cache put, metadata, and limits', async () => {
+  it('delivers a miss before persistence and keeps its slot through put, metadata, and limits', async () => {
     const { handleFetch } = await import('../fetch')
     const request = new Request(`${origin}media/miss.webp`)
     const network = new Response('fresh', {
-      headers: { 'Content-Type': 'image/webp', 'Content-Length': '5' },
+      headers: { 'Content-Type': 'image/webp', 'Content-Length': '5', 'X-Source': 'kept' },
     })
     const cacheGate = Promise.withResolvers<void>()
     const metadataGate = Promise.withResolvers<void>()
     const limitsGate = Promise.withResolvers<{ count: number; totalSize: number }>()
-    fetchMock.mockResolvedValue(network)
+    fetchMock.mockResolvedValueOnce(network)
     cache.put.mockReturnValue(cacheGate.promise)
     idbMocks.idbPut.mockReturnValue(metadataGate.promise)
     idbMocks.getMediaMetaStats.mockReturnValue(limitsGate.promise)
     const captured = createFetchEvent(request)
+    let busySequence = 0
+
+    async function checkBusy() {
+      const busyNetwork = new Response('busy')
+      const reader = vi.spyOn(busyNetwork.body!, 'getReader')
+      const clone = vi.spyOn(busyNetwork, 'clone')
+      fetchMock.mockResolvedValueOnce(busyNetwork)
+      const busy = createFetchEvent(new Request(`${origin}media/busy-${busySequence++}.webp`))
+      handleFetch(busy.event)
+      await nextTurn()
+      expect(busy.response.value).toBe(busyNetwork)
+      expect(busy.lifetimes[0]?.status).toBe('fulfilled')
+      expect(reader).not.toHaveBeenCalled()
+      expect(clone).not.toHaveBeenCalled()
+      expect(cache.put).toHaveBeenCalledTimes(1)
+    }
 
     try {
       handleFetch(captured.event)
       expect(captured.waitUntil).toHaveBeenCalledTimes(1)
       expect(captured.respondWith).toHaveBeenCalledTimes(1)
       await nextTurn()
+      expect(captured.response.status).toBe('fulfilled')
+      expect(captured.response.value?.headers.get('X-Source')).toBe('kept')
+      expect(cache.put).not.toHaveBeenCalled()
+      expect(captured.lifetimes[0]?.status).toBe('pending')
+      expect(await captured.response.value?.text()).toBe('fresh')
+      await nextTurn()
       expect(cache.put).toHaveBeenCalledWith(request, expect.any(Response))
       expect(idbMocks.idbPut).not.toHaveBeenCalled()
-      expect(captured.response.status).toBe('pending')
-      expect(captured.lifetimes[0]?.status).toBe('pending')
+      await checkBusy()
       cacheGate.resolve()
       await nextTurn()
-      expect(idbMocks.idbPut).toHaveBeenCalledTimes(1)
-      expect(captured.response.status).toBe('pending')
+      expect(idbMocks.idbPut).toHaveBeenCalledWith(
+        'media-meta',
+        expect.objectContaining({ url: request.url, size: 5 })
+      )
+      expect(captured.lifetimes[0]?.status).toBe('pending')
+      await checkBusy()
       metadataGate.resolve()
       await nextTurn()
       expect(idbMocks.getMediaMetaStats).toHaveBeenCalledTimes(1)
-      expect(captured.response.status).toBe('pending')
+      expect(captured.lifetimes[0]?.status).toBe('pending')
+      await checkBusy()
       limitsGate.resolve({ count: 0, totalSize: 0 })
       await nextTurn()
-      expect(captured.response.value).toBe(network)
-      expect(await network.text()).toBe('fresh')
       expect(captured.lifetimes[0]?.status).toBe('fulfilled')
       expect(idbMocks.idbGet).not.toHaveBeenCalled()
+
+      fetchMock.mockResolvedValueOnce(new Response('retry'))
+      const retry = createFetchEvent(new Request(`${origin}media/retry.webp`))
+      handleFetch(retry.event)
+      await nextTurn()
+      expect(await retry.response.value?.text()).toBe('retry')
+      await nextTurn()
+      expect(cache.put).toHaveBeenCalledTimes(2)
+      expect(retry.lifetimes[0]?.status).toBe('fulfilled')
     } finally {
       cacheGate.resolve()
       metadataGate.resolve()
@@ -399,6 +441,122 @@ describe('fetch media cache hit lifetime', () => {
       await nextTurn()
     }
   })
+
+  it('delivers the first unknown-length bytes before EOF and caches the complete body for offline use', async () => {
+    const { handleFetch } = await import('../fetch')
+    const request = new Request(`${origin}media/unknown.webp`)
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const source = new ReadableStream<Uint8Array>(
+      {
+        start(value) {
+          controller = value
+        },
+      },
+      { highWaterMark: 0 }
+    )
+    const network = new Response(source, { headers: { 'Content-Type': 'image/webp' } })
+    const clone = vi.spyOn(network, 'clone')
+    let stored: Response | undefined
+    cache.put.mockImplementation(async (_request: Request, response: Response) => {
+      stored = new Response(await response.arrayBuffer(), { headers: response.headers })
+    })
+    fetchMock.mockResolvedValueOnce(network)
+    const captured = createFetchEvent(request)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    try {
+      handleFetch(captured.event)
+      expect(captured.waitUntil).toHaveBeenCalledTimes(1)
+      await nextTurn()
+      expect(captured.response.status).toBe('fulfilled')
+      expect(cache.put).not.toHaveBeenCalled()
+      reader = captured.response.value!.body!.getReader()
+      const first = observe(reader.read())
+      controller.enqueue(new Uint8Array([1, 2]))
+      await nextTurn()
+      expect(first.value).toEqual({ done: false, value: new Uint8Array([1, 2]) })
+      expect(captured.lifetimes[0]?.status).toBe('pending')
+      expect(cache.put).not.toHaveBeenCalled()
+      controller.enqueue(new Uint8Array([3, 4, 5]))
+      controller.close()
+      expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([3, 4, 5]) })
+      expect((await reader.read()).done).toBe(true)
+      await Promise.all(captured.lifetimePromises)
+      await nextTurn()
+      expect(captured.lifetimes[0]?.status).toBe('fulfilled')
+      expect(clone).not.toHaveBeenCalled()
+      expect(idbMocks.idbPut).toHaveBeenCalledWith(
+        'media-meta',
+        expect.objectContaining({ url: request.url, size: 5 })
+      )
+      expect(stored?.headers.get('X-Cached-At')).toBeTruthy()
+      cache.match.mockImplementation(async () => stored?.clone())
+      fetchMock.mockRejectedValue(new Error('offline'))
+      const offline = createFetchEvent(request)
+      handleFetch(offline.event)
+      await nextTurn()
+      expect(new Uint8Array(await offline.response.value!.arrayBuffer())).toEqual(
+        new Uint8Array([1, 2, 3, 4, 5])
+      )
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      try {
+        controller.close()
+      } catch {
+        /* The source may already be closed. */
+      }
+      await reader?.cancel()
+      reader?.releaseLock()
+      await nextTurn()
+    }
+  })
+
+  it.each(['missing hook', 'registration throws'] as const)(
+    'keeps the awaited miss fallback with %s',
+    async (mode) => {
+      const { cacheFirstMedia } = await import('../strategies')
+      const network = new Response('fresh', { headers: { 'Content-Length': '5' } })
+      const put = Promise.withResolvers<void>()
+      const metadata = Promise.withResolvers<void>()
+      const limits = Promise.withResolvers<{ count: number; totalSize: number }>()
+      fetchMock.mockResolvedValueOnce(network)
+      cache.put.mockReturnValue(put.promise)
+      idbMocks.idbPut.mockReturnValue(metadata.promise)
+      idbMocks.getMediaMetaStats.mockReturnValue(limits.promise)
+      const waitUntil =
+        mode === 'missing hook'
+          ? undefined
+          : () => {
+              throw new Error('registration closed')
+            }
+      try {
+        const response = observe(
+          cacheFirstMedia(
+            new Request(`${origin}media/fallback.webp`),
+            waitUntil ? { waitUntil } : {}
+          )
+        )
+        await nextTurn()
+        expect(response.status).toBe('pending')
+        put.resolve()
+        await nextTurn()
+        expect(response.status).toBe('pending')
+        expect(idbMocks.idbPut).toHaveBeenCalledTimes(1)
+        metadata.resolve()
+        await nextTurn()
+        expect(response.status).toBe('pending')
+        expect(idbMocks.getMediaMetaStats).toHaveBeenCalledTimes(1)
+        limits.resolve({ count: 0, totalSize: 0 })
+        await nextTurn()
+        expect(response.value).toBe(network)
+        expect(await network.text()).toBe('fresh')
+      } finally {
+        put.resolve()
+        metadata.resolve()
+        limits.resolve({ count: 0, totalSize: 0 })
+        await nextTurn()
+      }
+    }
+  )
 
   it.each([
     ['avatar', `${origin}avatars/member`, '' as RequestDestination],

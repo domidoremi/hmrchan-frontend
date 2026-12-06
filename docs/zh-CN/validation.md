@@ -290,6 +290,56 @@ full 仍传入 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，即逐命令 20 
 
 2 秒是每次 Git 查询的 timeout 配置；同步 API 发出终止信号后仍等待子进程退出，不是绝对墙钟保证。mock `ETIMEDOUT` 仅验证配置和回退，不是原生 OS timeout 验证。本修复不声称解决历史或本轮 30 秒配置加载超时。跨目录探针只验证元数据接线：`loadEnv` 仍用 `process.cwd()`，SW plugin 仍用 `resolvedConfig.root`；继承的 Git 环境未清理，仍可影响目录归属。没有整个 Vite build 与 cwd 无关、产品性能、浏览器或生产验收结论。
 
+## 2026-12-06 媒体 miss 有界副本与维护终态（preliminary）
+
+本轮两端 `cacheFirstMedia` 的可缓存网络 miss 已接入客户端驱动 tap。真实 `handleFetch` 在策略第一次 await 前同步登记 `waitUntil` lifetime；登记成功后，响应交付不再等待完整正文或缓存持久化。未知长度正文由客户端消费驱动收集，已知长度响应也走同一 admission 边界。无 hook 或同步登记抛错时保留原 awaited `manageMediaCache` fallback；原 awaited 响应 promise 已保活，不将缺少独立 waitUntil 直接改记为旧生命周期缺陷。根图片 stream / Next 视频 stream 路由差异保留。
+
+每个 Worker 最多一个 tap，没有队列；busy 时直接返回原响应，不取得 reader 或保留额外正文。tap 的交付流设置 `highWaterMark: 0`，只有客户端需求才读取原流。两端 `MEDIA_CACHE_TAP_LIMITS` 为 16 MiB、256 块和从收集开始计算的 15 秒绝对截止；有效已知长度超过字节预算时直接绕过。每块仅复制对应 view 的精确字节；超出字节 / 块预算或达到截止时只放弃副本并结束该次可选收集，在线正文继续转发。客户端取消则放弃副本并将取消传给原 reader；流读取错误仍交付客户端。上述限制不是整个进程内存上限，收集截止也不是存储操作上限。
+
+仅 EOF 后构建缓存候选并开始持久化，依次等待 Cache.put、metadata 写事务、stats 只读事务和 limits 淘汰事务及其 Cache.delete。进入持久化后清除收集 timer，slot 与登记 lifetime 等待实际持久化结算，拒绝立即挂接处理；没有超时 race 或提前释放正在持久化的 slot。可选存储失败不会让已交付的在线正文失败。收集因预算或截止提前结束后可接纳下一次 tap，旧在线流仍可继续转发；客户端取消会传播至原 reader。单 slot 约束的是可选收集 / 持久化，不是所有在线流。
+
+tap 使用 `new Response` 重建交付响应与缓存候选，保留 status、statusText、headers 和转发正文；原 `type`、`url`、`redirected` 无法随构造器保留。这些元数据不宣称透明。原型的浏览器观察也不能代替产品调用方对这些属性的验收。
+
+两端 `getMediaMetaStats` 现在等待 readonly transaction 的 `complete` / `abort`，游标 EOF 或 error 不提前返回；错误仍降级为 `null`，但只在终态后降级。`enforceMediaLimits` 已提为各应用本地模块，事务监听先于 objectStore / index / cursor 操作安装；request / transaction error 只记录首错，不 `preventDefault()`。同步 setup 或 cursor handler 异常尝试 abort 后继续等真实终态，包含 abort 自身抛错与原错误为 `undefined` 的情况。开库或创建事务失败没有存活事务可等待，直接按既有错误路径结束。
+
+每个启动的 Cache.delete 都立即安装成功 / 失败处理，事务终态后继续等全部删除结算，避免首个拒绝导致其余删除尚在进行时提前返回。Cache.delete 的 `false` 与拒绝仍被容忍，metadata 仍先删、每轮最多尝试 50 次淘汰；不提供跨 IndexedDB / Cache Storage 原子性、孤儿修复或单轮必然降至限额的保证。`idbGet` / `idbGetAll` 与 `clearAllCaches` 的独立等待语义不属于本轮修改。
+
+| 检查                        | 当前草稿记录与边界                                                                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 旧 miss 定向 red            | 两端各 2 passed / 2 failed / 4 total；旧实现的交付 promise 在可读正文或 held 持久化条件下仍 pending。此失败记录保留。                            |
+| main 中间八文件回归         | 196 passed / 1 failed / 197 total。unknown-length 生命周期夹具仅等待 nextTurn，未等待真实 Blob 持久化需要的后续 turn；该轮保持失败。             |
+| 夹具修订后 main tap / fetch | 两文件 54/54 passed。夹具改为等待已登记 lifetime，产品收集截止、断言目标和持久化等待边界不因该失败放宽。此两文件结果不替代最终九文件或完整套件。 |
+| Next 中间八文件回归         | 191/191 passed；最终九文件结果独立登记。                                                                                                         |
+| 应用类型                    | 两端 app type-check 通过；不代表 Vitest 测试项目类型检查通过。                                                                                   |
+| 最终两端九文件回归          | main 231/231、Next 225/225，均通过；此定向结果不替代完整套件。                                                                                   |
+| 本轮 TypeScript ESLint      | 两端共 18 份 TypeScript 文件零警告通过。                                                                                                         |
+| Vitest 测试项目类型         | main exit 2、288 条诊断；Next exit 2、256 条诊断。再次筛查两端本轮各五份 SW 生产文件及四份测试文件均无匹配；整个测试项目仍未通过类型检查。       |
+| main 完整门禁 v1            | 沙箱内 exit 1；379 文件中 377 passed / 2 failed，3,302 passed / 12 failed / 1 skipped / 3,315 total。具体失败与独立重试见下文。                      |
+| main 完整门禁 v2            | 沙箱外 unit 为 379 文件通过、3,314 passed / 1 skipped / 3,315 total；后续 text-style 失败，完整门禁仍为 exit 1。                                  |
+| Next 完整门禁 v1            | 沙箱外 passed / exit 0；合同与全部十项静态命令通过，含构建、安全和预算。374 文件全部通过，3,246 passed / 2 skipped / 3,248 total；unit 385,360 ms。 |
+| 产品浏览器                  | v1 / v2 均 0 passed / 1 failed、success=false、cleanupIssues 0；v3 静态准备与语法检查完成，两次自动审批超时均未启动。                               |
+| 文档检查与交付              | 文档格式 / 文本检查、最终提交、推送、远端 SHA 与新 CI 回执待补。                                                                                 |
+
+上述 Vitest 类型检查按本轮实际环境登记；不与不同环境或版本的历史诊断数计算改善比例。生产应用类型检查通过和本轮文件无匹配，均不代表整个 Vitest 测试项目类型全绿。
+
+main 完整门禁 v1 的 unit 命令在 551,707 ms 后退出 1，没有触发逐命令 600,000 ms 超时。unit 的两份失败文件为 `clean.spec.ts` 与 `vitest-tsconfig-isolation.spec.ts`：前者在调用产品清理命令前创建目录联接时出现 `EPERM`；后者 11 项转换均已通过正文 marker 断言，但 `tsconfigFilePaths` 返回空数组。相关临时路径含沙箱目录标记。随后在沙箱外保持源码、wrapper、参数与断言原样重跑这两份文件，14/14 passed、exit 0。此结果支持沙箱环境关联，没有证明某个路径字符的单独因果。原失败在 `output/validation/20261206-media-cache-miss/main-v1/` 保留，独立重试记录在 `output/migration/media-cache-miss/focused/main-environment-retry-v1.{json,log}`。
+
+main 完整门禁 v2 在沙箱外执行，合同、format、应用 / Functions / Worker 类型检查、严格 lint、unit 与复杂度预算通过。unit 命令 exit 0、310,531 ms，379 文件全部通过，3,314 passed / 1 skipped / 3,315 total。随后 text-style 因本段文档的禁用措辞失败，完整门禁仍为 exit 1；patterns、build、security 与 bundle-budget 未执行，不将 unit 通过改记为完整门禁通过。回执在 `output/validation/20261206-media-cache-miss/main-v2/`；对应措辞已修订，后续检查另记。
+
+Next 完整门禁 v1 已在沙箱外完成，`prepush-full` passed / exit 0。合同与全部十项静态命令通过，包括 unit、build、security 与 bundle-budget；374 文件全部通过，3,246 passed / 2 skipped / 3,248 total。unit 命令耗时 385,360 ms，Vitest 报告 384.45 秒，完整静态阶段耗时 455,261 ms；这些是不同计时范围，不登记为整轮或产品延迟。回执位于 `apps/next/output/validation/20261206-media-cache-miss/next-v1/`，摘要生成于 `2026-12-06T04:27:47.519Z`。该轮选择并完成合同与完整本地静态两个阶段；浏览器、受控站点和生产阶段未选择、未执行，不补记 main 通过或产品验收。此次后续文档补录需独立检查，不追认为该轮已检查的输入。
+
+产品浏览器 v1 的 runId 为 `0d1aace4-48a7-4122-bbf4-5d69b87fca52`，结果位于 `output/migration/media-cache-miss/product-browser-v1/runs/0d1aace4-48a7-4122-bbf4-5d69b87fca52/results.json`。在线真实 img、Cache 中 93 字节正文的 SHA / metadata 与 waitUntil fulfilled 检查通过；离线没有新 FetchEvent，freshid / x-cached-at 断言失败，整轮 0 passed / 1 failed、success=false、cleanupIssues 0。同页媒体内存复用只是怀疑，尚非已证根因。
+
+产品浏览器 v2 的 runId 为 `16eff7d0-2aaa-41c5-a0a6-a33f40566681`，结果位于 `output/migration/media-cache-miss/product-browser-v2/runs/16eff7d0-2aaa-41c5-a0a6-a33f40566681/results.json`。在线导航后的全新 document / controller、同 Worker 与离线负对照检查通过，随后约 10.2 秒报 `Real image consumer timed out`，stack 位于 offline consume；缺少离线事件与 state 诊断，尚不能归因。整轮 0 passed / 1 failed、success=false、cleanupIssues 0，不能登记为产品验收通过。
+
+产品浏览器 v3 已在 `output/migration/media-cache-miss/product-browser-v3/` 完成静态准备与三份脚本语法检查，增加离线失败现场、真实 FetchEvent / waitUntil 状态和 native Cache / IDB 快照，不改变原消费者、断言或时限。两次沙箱外执行请求均因自动审批等待超时而未启动，没有新的 run 或浏览器结果。此未执行记录与 v1 / v2 的实际失败分别保留，不能登记为产品浏览器通过。
+
+原型与产品验证分开登记。首次 `Socket ECONNRESET`、两次审批等待超时未启动、注册失败 runId `16915c82-d056-4904-8d32-395842663775` 的零场景与 5 项 cleanupIssues 均保留。后续独立原型 browser-v2（`fcd0f4c4-e6a1-45ea-bda2-9252bfb9a6b7`）和 browser-v3（`7c528b0c-0716-47e0-b643-e1f0363f8d90`）各 12 项断言通过，但离线负例的 `respondWith` 拒绝产生未处理拒绝报告，整体均 success=false，不能只按断言数量登记成功。
+
+browser-v4 将该离线负例的 harness 处理改为返回 `Response.error()`，保留客户端离线 fetch 失败语义；runId `08310e1d-2da6-4ffd-95d7-9cba7e5732fd` 为 12/12、success=true，无未处理拒绝或 cleanupIssues。三轮结果位于 `output/migration/media-response-path/tap-prototype/browser-v{2,3,4}/results.json`；这是独立原型的真实浏览器回执，未导入两端产品策略，不建立产品真实 SW、产品性能或发布验收。产品 focused 证据另在 `output/migration/media-cache-miss/` 登记，不将原型通过改记为本轮产品浏览器通过。
+
+本段为本轮实现、定向结果和已有完整门禁终态的草稿。输入归属、后续完整门禁与交付按实际回执补齐；产品浏览器 v3 尚未执行，历史各轮 full / CI 与本轮结果分开归因。没有新增设备时延或性能收益结论，P1-06 整项、受控站点与生产验收仍未完成。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
