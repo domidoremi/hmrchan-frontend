@@ -185,6 +185,10 @@ main 独立补充执行 text-style、frontend-patterns、build、build-security 
 
 媒体 miss 三笔提交已正常推送至 `452d9c0ebb5499635505bda9305202362fa76c41`，对应 [CI 47612374778](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47612374778) 双应用冻结安装、独立 audit 与完整 `prepush-full` 成功。后续原样执行 product-browser-v3 的两次请求仍在自动审批等待时超时，进程未启动，没有新 run；记录为 `output/migration/media-cache-miss/product-browser-v3/start-attempts-20261206-continuation-v1.json`。静态审查保留离线 CDP API 混用、负对照计时与页面可见性三个待验证假说，未建立根因；CI 成功不关闭产品浏览器和性能验收。
 
+随后产品 browser-v3 已实际运行，runId `206a65dc-ed50-4b08-9aff-0b20e0734ff6` 为 0 passed / 1 failed / 0 cleanupIssues。首个普通 PNG 离线场景出现同 Worker 的新 FetchEvent，命中 200 缓存，真实图片 load、完整 93 字节及 2×2 尺寸均已记录，但 hidden 页面中的 `decode()` 在 10 秒内未结算；在线 hidden 页面曾成功 decode，不能直接认定后台节流为根因。browser-v4 仅在每次消费前切到前台并断言 visible，保留消费者、时限和全部断言；runId `3a815e11-6442-439e-b760-f7aa7b961ec3` 为 3 passed / 1 failed / 0 cleanupIssues。main 普通 PNG、main API stream 图片、Next 普通 WebM 的在线、缓存与离线场景通过。Next API stream 视频在线直连且无缓存 / metadata / lifetime，离线新 FetchEvent 按预期拒绝，但 Next Worker 另记录一条 `TypeError: Failed to fetch` 未处理拒绝，整轮仍失败。
+
+两次实际回执位于 `output/migration/media-cache-miss/product-browser-v{3,4}/runs/<runId>/results.json`。产品、观察 wrapper 与原生 SW Promise 的拒绝来源尚未分清；下一步保留原断言，增加 Promise 身份及 stack 诊断，再以真实视频运行独立原生 direct-fetch 对照。页面标记的 CDP Worker 错误未按 registration / source 过滤，不能把重复标签当作两个 Worker 均失败。此验证使用实际 fetch 依赖图和合成媒体，不覆盖完整应用安装 / precache、206 Range、其他浏览器或设备性能；前三项通过不关闭 P1-06。
+
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 
 ### P1-07：隔离播放器偏好的两种可选存储
@@ -254,7 +258,7 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 本地 main full v1 在逐命令 20 分钟处超时，v2 唯一失败为既有 `dev-server-guard` 完整配置加载超过独立 30 秒；两轮均 failed，unit 后六条命令未执行。Next full v1 合同与十条静态命令全部通过，371 文件、3,174 passed / 2 skipped / 3,176 total。34 项选定输入前后一致，不是完整依赖闭包。保留 main 失败，不为交付修改 loader、断言或时限；最终提交 SHA 的双应用完整 CI 成功后才接受本轮完整静态验证。详见[本轮验证](validation.md#2026-12-06-构建-git-元数据的执行边界与目录来源)。
 
-后续退出标准是正常 main 提交、推送及最终 SHA 的双应用完整 CI 核对；本地混合结果、推送 hook 和 CI 分别登记。逐查询 timeout 不是绝对墙钟保证，mock 不代替原生 OS 超时验证；历史配置加载超时根因、整个 Vite build 与 cwd 独立及产品性能收益均没有本轮结论。
+源码 `800efd2a`、文档 `ecdb2406` 与仅统一两端测试注释语言的 `dadfffeb` 已正常推送至 main。首次 push 被中文注释 lint 阻断，保留 exit 1；修订后正常 hooks 与 push 均通过，交付时本地、tracking 与独立远端 main 一致且工作区干净。最终 SHA `dadfffeb31056ae521735df9a0a12f8a63aa7a4e` 的 [CI 47597599129](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47597599129) 双应用冻结安装、独立 audit 与完整 `prepush-full` 成功，P2-04 的实施与静态交付完成。实际回执位于 `output/migration/build-git-metadata/delivery-v2/delivery-receipt.json`。本地混合结果、首次 push 失败与 CI 分别登记；逐查询 timeout 不是绝对墙钟保证，mock 不代替原生 OS 超时验证，历史配置加载超时根因、整个 Vite build 与 cwd 独立及产品性能收益仍没有结论。
 
 ### P2-05：按场景消除测试夹具类型债务
 
@@ -280,7 +284,15 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 声明复核还发现快照外链对非字符串平台与目标 ID 的隐式转换问题。新增两项防御回归后，每端真实 red 为 2 failed / 2 passed；两端 JS 增加字符串守卫后，green 各 4/4。27 文件定向首轮 main 为 213 passed / 11 failed，Next 为 206 passed / 11 failed，11 项均为 Oxc 配置路径返回空数组的断言失败；保留失败记录，同命令在正常权限下重跑 main 224/224、Next 217/217，均 exit 0、无跳过，未修改断言或超时。两端各 33 份代码文件的 ESLint 均零警告 / exit 0，包含两份 `.d.mts`；各 35 份代码及配置变更文件的格式检查 exit 0。证据位于各应用 `output/migration/vitest-type-debt/20261206-v5/`，详见[验证记录](validation.md#2026-12-06-脚本契约functions-与测试类型门禁)。
 
-P2-05 当前为本地完整测试类型清零、已接入门禁，定向回归通过，正常推送 hook 与最终提交 CI 仍为交付待验，整项保持未完成。未启用 Vitest 的 `typecheck.enabled`，未放宽严格选项或排除测试；本地类型与运行测试通过不替代发布验收。P1-06 的产品真实 SW、设备性能、受控站点与生产验证继续未完成。
+第五轮六笔提交已正常推送至 `bb4b5320cc59f7412425e5c4bd5dbfd4f0e7250b`，交付时本地、tracking 与独立远端 main 一致且工作区干净。[CI 47632074980](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47632074980) completed / success，两应用各自冻结安装、独立 audit 与完整 `prepush-full` 成功，正常推送 hook 也已通过；实际回执为 `output/migration/vitest-type-debt/20261206-v5/delivery-receipt.json`。P2-05 的完整测试类型清零与持续门禁目标已完成。未启用 Vitest 的 `typecheck.enabled`，未放宽严格选项或排除测试；P1-06 的产品真实 SW、设备性能、受控站点与生产验证继续未完成。
+
+### P2-06：按真实 CSS 作用域审计优先级例外
+
+两端 [`scripts/audit/css.ts`](../../scripts/audit/css.ts) 原先倒扫括号，将已闭合的 reduced-motion 媒体块误当作后续声明的祖先，并在注释、自定义属性及 at-rule 整行跳过时漏报 `!important`。本轮以保留源位置的词法扫描追踪实际父级块，按优先级标记所在位置判断；媒体逗号 / OR 的每一分支须保证 reduce，AND 至少一支保证，leading NOT 不直接豁免。注释、字符串、转义及括号内字面内容不改变块栈；字符串保留显著占位，避免把 `reduce "x"` 或 `! "x" important` 误读成有效语法。同一违规源行仍只报一次，Vue 多 style 块保留原行号，既有路径兼容例外保留。
+
+两应用公开 `cssAudit.run` 的第一组真实 red 各 12 passed / 14 failed，scope 修复后各 26/26；追加字符串边界后 red 各 27 passed / 2 failed，最终各 29/29。两端对应 ESLint 零警告、格式与完整测试项目类型检查均 exit 0。真实仓库审计仍 failed：main 782 → 784 errors、295 warnings 不变，Next 764 → 766 errors、292 warnings 不变；每端仅新增 `presentation-motion.css:156–157` 的两个 tilt 自定义属性优先级，没有删除既有问题。这是扫描漏报修复，不是样式债务清零。
+
+本批源码、回归与中文验证说明一并提交，路线及英文验证记录另行提交，实际正常推送与最终 SHA CI 以 `output/migration/css-scope/20261206/delivery-receipt.json` 登记。证据及精确差集位于两应用各自 `output/migration/css-scope/20261206/`，详见[CSS 验证](validation.md#2026-12-06-css-优先级例外的实际作用域)。后续样式治理先补 full → reduced 时清除内联 tilt 且排队指针帧不能复写的运行时回归，再处理新检出声明；不扩大媒体豁免或直接提高规则预算。
 
 ## 每轮推进与结果记录
 
