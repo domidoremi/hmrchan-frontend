@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
@@ -21,16 +21,11 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   storePostNavigationContext: vi.fn(),
   cachePostThumbnailPreview: vi.fn(),
-  isAuthenticated: null as unknown as { value: boolean; __v_isRef: true },
-  pageSize: null as unknown as { value: number; __v_isRef: true },
 }))
 
 const routeState = reactive(mocks.route)
-const authState = ref(false) as typeof mocks.isAuthenticated
-const pageSizeState = ref(20) as typeof mocks.pageSize
-
-mocks.isAuthenticated = authState
-mocks.pageSize = pageSizeState
+const authState = ref(false)
+const pageSizeState = ref(20)
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
@@ -52,14 +47,14 @@ vi.mock('vue-i18n', async () => {
 })
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: { isAuthenticated: { value: boolean; __v_isRef: true } }) => ({
+  storeToRefs: (store: { isAuthenticated: Ref<boolean> }) => ({
     isAuthenticated: store.isAuthenticated,
   }),
 }))
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    isAuthenticated: mocks.isAuthenticated,
+    isAuthenticated: authState,
   }),
   useToastStore: () => ({
     error: mocks.toastError,
@@ -96,7 +91,7 @@ vi.mock('@/api/historyService', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => mocks.pageSize,
+  usePreferredPageSize: () => pageSizeState,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -214,7 +209,7 @@ describe('useSearchPageState', () => {
     ['a repeated query', ['first', 'second']],
     ['a bare query', null],
   ])('opens discovery for %s and resumes search for a single term', async (_label, q) => {
-    mocks.isAuthenticated.value = true
+    authState.value = true
     routeState.query = { q }
     let state!: ReturnType<typeof useSearchPageState>
 
@@ -304,7 +299,7 @@ describe('useSearchPageState', () => {
   })
 
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
-    mocks.isAuthenticated.value = true
+    authState.value = true
     mocks.searchPosts.mockResolvedValue({
       items: [
         {
@@ -373,7 +368,7 @@ describe('useSearchPageState', () => {
   it('loads discover and history data for authenticated empty queries and supports history mutations', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
-    mocks.isAuthenticated.value = true
+    authState.value = true
     mocks.listPosts.mockResolvedValue({
       items: [{ id: 'discover-1', created_at: '2026-04-15T00:00:00Z' }],
       next_cursor: null,
@@ -433,7 +428,7 @@ describe('useSearchPageState', () => {
   it('surfaces discover, post, author, and history errors without crashing the state machine', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
-    mocks.isAuthenticated.value = true
+    authState.value = true
     mocks.listPosts.mockRejectedValue(new Error('discover failed'))
     mocks.getSearchHistory.mockRejectedValue(new Error('history failed'))
     mocks.getStats.mockRejectedValue(new Error('history failed'))
@@ -491,7 +486,7 @@ describe('useSearchPageState', () => {
   })
 
   it('re-runs searches when page size changes and refreshes discover/history when the query is empty', async () => {
-    mocks.isAuthenticated.value = true
+    authState.value = true
     let state!: ReturnType<typeof useSearchPageState>
 
     const wrapper = mount(
@@ -563,7 +558,7 @@ describe('useSearchPageState', () => {
   it('reacts to auth state changes, supports route helpers, and deduplicates load-more results', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
-    mocks.isAuthenticated.value = false
+    authState.value = false
 
     let state!: ReturnType<typeof useSearchPageState>
     const wrapper = mount(
@@ -643,7 +638,7 @@ describe('useSearchPageState', () => {
   })
 
   it('does not fetch insights for non-empty queries and resets query-driven state when the route clears', async () => {
-    mocks.isAuthenticated.value = true
+    authState.value = true
     let state!: ReturnType<typeof useSearchPageState>
 
     const wrapper = mount(
@@ -746,7 +741,7 @@ describe('useSearchPageState', () => {
     'discards private history that completes after %s',
     async (transition) => {
       routeState.query = {}
-      mocks.isAuthenticated.value = true
+      authState.value = true
       transitionAuthSessionScope('user-a')
       const history = deferred<{ items: Array<{ id: string; query: string }> }>()
       mocks.getSearchHistory.mockReturnValueOnce(history.promise)
@@ -775,7 +770,7 @@ describe('useSearchPageState', () => {
 
   it('refreshes history on an account change without an authentication boolean change', async () => {
     routeState.query = {}
-    mocks.isAuthenticated.value = true
+    authState.value = true
     transitionAuthSessionScope('user-a')
     const oldHistory = deferred<{ items: Array<{ id: string; query: string }> }>()
     mocks.getSearchHistory
@@ -802,7 +797,7 @@ describe('useSearchPageState', () => {
 
   it('keeps current history when an older page-size request fails', async () => {
     routeState.query = {}
-    mocks.isAuthenticated.value = true
+    authState.value = true
     const oldHistory = deferred<{ items: Array<{ id: string; query: string }> }>()
     mocks.getSearchHistory
       .mockReturnValueOnce(oldHistory.promise)
@@ -827,7 +822,7 @@ describe('useSearchPageState', () => {
     'ignores a failed history %s after logout',
     async (operation) => {
       routeState.query = {}
-      mocks.isAuthenticated.value = true
+      authState.value = true
       const pending = deferred<void>()
       const service = operation === 'delete' ? mocks.deleteSearchHistory : mocks.clearSearchHistory
       service.mockReturnValueOnce(pending.promise)
@@ -858,7 +853,7 @@ describe('useSearchPageState', () => {
 
   it('prevents an old clear operation from clearing the next account or releasing its busy state', async () => {
     routeState.query = {}
-    mocks.isAuthenticated.value = true
+    authState.value = true
     transitionAuthSessionScope('user-a')
     const oldClear = deferred<void>()
     const newClear = deferred<void>()
@@ -895,7 +890,7 @@ describe('useSearchPageState', () => {
 
   it('suppresses a clear success message when its refresh finishes after unmount', async () => {
     routeState.query = {}
-    mocks.isAuthenticated.value = true
+    authState.value = true
     const refresh = deferred<{ items: Array<{ id: string; query: string }> }>()
     mocks.getSearchHistory.mockResolvedValueOnce({ items: [] }).mockReturnValueOnce(refresh.promise)
     const { state, wrapper } = mountSearchState()

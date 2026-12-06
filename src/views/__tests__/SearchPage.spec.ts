@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { ref, type Ref } from 'vue'
+import { ref } from 'vue'
 
-type SearchState = ReturnType<typeof createSearchState>
+type SearchState = ReturnType<typeof createDefaultSearchState>
 
 const mocks = vi.hoisted(() => ({
   state: null as SearchState | null,
@@ -117,9 +117,9 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 import SearchPage from '../SearchPage.vue'
 
-function createSearchState(overrides: Partial<SearchState> = {}) {
+function createDefaultSearchState() {
   return {
-    query: ref('') as Ref<string>,
+    query: ref(''),
     activeTab: ref<'posts' | 'authors'>('posts'),
     isAuthenticated: ref(false),
     results: ref<Array<Record<string, unknown>>>([]),
@@ -158,8 +158,11 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
     clearSearchHistory: vi.fn(),
     getPostMemo: vi.fn((post: { id: string }) => [post.id]),
     getAuthorMemo: vi.fn((author: { id: string }) => [author.id]),
-    ...overrides,
   }
+}
+
+function createSearchState(overrides: Partial<SearchState> = {}): SearchState {
+  return { ...createDefaultSearchState(), ...overrides }
 }
 
 function mountSearchPage() {
