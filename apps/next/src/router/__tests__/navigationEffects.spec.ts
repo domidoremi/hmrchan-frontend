@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { scheduleService } from '@/api/scheduleService'
 import i18n, { ensureLocaleMessagesLoaded } from '@/i18n'
+import type en from '@/i18n/locales/en.json'
 import { applyPageMeta } from '@/utils/pageMeta'
 import SchedulePage from '@/views/SchedulePage.vue'
 import router from '../index'
@@ -66,7 +67,7 @@ it.each(['date query', 'locale', 'locale dictionary'] as const)(
     const originalHead = document.head.innerHTML
     const originalLanguage = document.documentElement.lang
     const originalLocale = i18n.global.locale.value
-    const english = i18n.global.getLocaleMessage('en')
+    const english = i18n.global.getLocaleMessage<typeof en>('en')
     const newScheduleLabel = 'Updated schedule label'
     let wrapper: { unmount(): void } | undefined
 
@@ -90,7 +91,7 @@ it.each(['date query', 'locale', 'locale dictionary'] as const)(
       wrapper = page
       await flushPromises()
       expect(page.get('h1').text()).toBe(event.title)
-      expect(router.currentRoute.value.query.date).toBe(date)
+      expect(router.currentRoute.value.query['date']).toBe(date)
 
       if (update === 'locale') {
         await ensureLocaleMessagesLoaded('ja')
@@ -107,7 +108,7 @@ it.each(['date query', 'locale', 'locale dictionary'] as const)(
       expect(i18n.global.t('nav.schedule')).toBe(
         update === 'locale dictionary'
           ? newScheduleLabel
-          : i18n.global.getLocaleMessage(i18n.global.locale.value).nav.schedule
+          : i18n.global.getLocaleMessage<typeof en>(i18n.global.locale.value).nav.schedule
       )
       expect(canonicalPath()).toBe(path)
       expect(getById).toHaveBeenCalledTimes(1)

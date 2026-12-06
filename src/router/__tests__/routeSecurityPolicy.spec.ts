@@ -49,6 +49,9 @@ describe('route security policy', () => {
       expect(
         shouldRejectInvalidContractResourceRoute({
           name: 'post-detail',
+          path: '/post/invalid',
+          query: {},
+          hash: '',
           params: { id: badId },
         })
       ).toBe(true)
@@ -57,6 +60,9 @@ describe('route security policy', () => {
     expect(
       shouldRejectInvalidContractResourceRoute({
         name: 'post-detail',
+        path: `/post/${VALID_CONTRACT_ID}`,
+        query: {},
+        hash: '',
         params: { id: VALID_CONTRACT_ID },
       })
     ).toBe(false)
@@ -64,6 +70,9 @@ describe('route security policy', () => {
     expect(
       shouldRejectInvalidContractResourceRoute({
         name: 'schedule-detail',
+        path: '/schedule/event-1',
+        query: {},
+        hash: '',
         params: { id: 'event-1' },
       })
     ).toBe(false)
@@ -77,6 +86,9 @@ describe('route security policy', () => {
     expect(
       shouldRejectInvalidContractResourceRoute({
         name: 'author-detail',
+        path: `/authors/${VALID_CONTRACT_ID}`,
+        query: {},
+        hash: '',
         params: { id: [VALID_CONTRACT_ID, 'ignored'] },
       })
     ).toBe(false)
@@ -222,7 +234,7 @@ describe('route security policy', () => {
       expect(typeof redirect).toBe('function')
       if (typeof redirect !== 'function') throw new Error('Legacy discussion redirect missing')
 
-      const canonicalRoute = router.resolve(redirect(legacyRoute))
+      const canonicalRoute = router.resolve(redirect(legacyRoute, router.currentRoute.value))
       expect(canonicalRoute.fullPath).toBe(
         `/community/discussions/${VALID_CONTRACT_ID}?from=inbox#reply-1`
       )
@@ -243,7 +255,7 @@ describe('route security policy', () => {
     await router.push('/post/42?from=guard')
 
     expect(router.currentRoute.value.name).toBe('not-found')
-    expect(router.currentRoute.value.params.pathMatch).toEqual(['post', '42'])
+    expect(router.currentRoute.value.params['pathMatch']).toEqual(['post', '42'])
     expect(router.currentRoute.value.query).toEqual({ from: 'guard' })
   })
 })

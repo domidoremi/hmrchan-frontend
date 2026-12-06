@@ -58,7 +58,7 @@ vi.mock('@/features/journal/JournalShell.vue', async () => {
     default: defineComponent({
       name: 'JournalShell',
       setup(_, { slots }) {
-        return () => h('main', { id: 'main-content' }, slots.default?.())
+        return () => h('main', { id: 'main-content' }, slots['default']?.())
       },
     }),
   }
@@ -71,7 +71,7 @@ vi.mock('@/components/ui/ErrorBoundary.vue', async () => {
       name: 'ErrorBoundary',
       emits: ['retry'],
       setup(_, { slots }) {
-        return () => slots.default?.()
+        return () => slots['default']?.()
       },
     }),
   }
@@ -431,7 +431,7 @@ describe('App route instance language changes', () => {
     expect(context.wrapper.get<HTMLTextAreaElement>('#route-draft').element.value).toBe(
       'matched route draft'
     )
-    expect(context.router.currentRoute.value.params.id).toBe('two')
+    expect(context.router.currentRoute.value.params['id']).toBe('two')
     expect(page.request).toHaveBeenCalledTimes(1)
     expect(page.aborts).not.toHaveBeenCalled()
   })

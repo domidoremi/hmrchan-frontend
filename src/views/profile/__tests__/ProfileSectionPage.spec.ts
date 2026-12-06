@@ -3,18 +3,21 @@ import { describe, expect, it, vi } from 'vitest'
 import ProfileSectionPage from '../ProfileSectionPage.vue'
 import { profileSections } from '@/config/profileSections'
 
-const routedSections = profileSections.filter((section) =>
-  [
-    'favorites',
-    'comments',
-    'likes',
-    'comment-favorites',
-    'history',
-    'reports',
-    'followers',
-    'following',
-    'blocked',
-  ].includes(section.id)
+type RoutedProfileSectionId = InstanceType<typeof ProfileSectionPage>['$props']['sectionId']
+const routedSectionIds = [
+  'favorites',
+  'comments',
+  'likes',
+  'comment-favorites',
+  'history',
+  'reports',
+  'followers',
+  'following',
+  'blocked',
+] as const satisfies readonly RoutedProfileSectionId[]
+const routedSections = profileSections.filter(
+  (section): section is typeof section & { id: RoutedProfileSectionId } =>
+    routedSectionIds.some((id) => id === section.id)
 )
 
 vi.mock('vue-i18n', () => ({
