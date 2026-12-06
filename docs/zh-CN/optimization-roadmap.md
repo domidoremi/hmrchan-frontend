@@ -270,7 +270,11 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 第三轮覆盖两应用各 17 份设备、收藏、平台 API、路由与国际化 spec。UUID 夹具经过真实领域校验，组件与 toast mock 引用公开类型，idle / ViewTransition mock 对齐原生接口；延迟 resolver 用属性容器表示。路由坏 ID、九个 profile 场景、字典延迟加载及收藏显式 undefined / 恶意 getter 均保留，非法 feedback 只在测试输入处作局部类型过渡。两端各 142/142 项通过、无跳过或 todo，相关 ESLint 零警告与格式检查通过。完整测试类型仍失败：main 191 → 138、Next 182 → 129；按完整多行诊断多重集每端消除 53 条、无新增，所选 spec 无剩余诊断，其他诊断完全相同。本轮不涉及生产、配置或依赖修改；证据位于各应用 `output/migration/vitest-type-debt/20261206-v3/`，详见[验证记录](validation.md#2026-12-06-设备收藏平台与路由测试类型修复)。
 
-退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。当前已完成三轮分批夹具修复，不启用 `typecheck.enabled`，不登记整个类型项目通过；第三轮提交、推送与最终 SHA CI 按独立交付回执登记。
+第三轮四笔提交已推送至 `80431b7d6aeec62ed23a75925e7f2c4568041b4c`，远端 main 核对一致，交付时工作区干净。[CI 47622738329](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47622738329) 双应用冻结安装、独立 audit 与完整 `prepush-full` 成功，实际 hook、输入归属和 CI 结果见该轮 `delivery-receipt.json`。
+
+第四轮覆盖 main 43 份、Next 38 份认证、组件、journal 与离线 spec，以及两端 `vitest.setup.ts`。mock、DOM、ref 与 observer 夹具对齐真实契约，保留显式 undefined / null 输入、原对象引用、全部断言和异步顺序；setup 用 `Buffer.isEncoding` 收窄解码参数。main 417/417、Next 364/364 项通过，无跳过或 todo，相关 ESLint 零警告与格式检查通过。前后均使用各自全新隔离的类型缓存，完整测试类型仍失败：main 138 → 75、Next 129 → 75，分别消除 63 / 54 条，其中各含 setup 的 1 条；无新增，所选范围零诊断，其他完整多行诊断相同。实际 spec 文件及逐条测试结果已与清单核对；证据位于各应用 `output/migration/vitest-type-debt/20261206-v4/`，详见[验证记录](validation.md#2026-12-06-认证组件journal-与离线测试类型修复)。
+
+退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。当前已完成四轮分批夹具修复，剩余两端各 75 条集中于 Functions、审计脚本和脚本测试声明；不启用 `typecheck.enabled`，不登记整个类型项目通过。第四轮提交、正常推送 hook、远端 SHA 与最终 CI 按独立 `delivery-receipt.json` 的实际结果登记。
 
 ## 每轮推进与结果记录
 

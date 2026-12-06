@@ -407,6 +407,30 @@ main 独立补充检查回执为 `output/validation/20261206-media-cache-miss/ma
 
 完整 Vitest 类型项目仍失败，strict、include、exclude 与 `typecheck.enabled` 未调整。本轮本地执行上述定向检查，未重跑本地 `prepush-full`；正常提交和推送 hook、提交输入归属、远端 SHA 与最终双应用 CI 按 `output/migration/vitest-type-debt/20261206-v3/delivery-receipt.json` 的实际结果另行登记。没有新增产品浏览器、设备性能、受控站点或生产验收；P2-05 与 P1-06 仍未完成。
 
+第三轮四笔提交已正常推送到 `80431b7d6aeec62ed23a75925e7f2c4568041b4c`，远端 main 核对一致，交付时工作区干净。[CI 47622738329](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47622738329) completed / success；Static(main) `145997250285` 与 Static(next) `145997250636` 各自冻结安装、独立 audit 和完整 `prepush-full` 成功。该结果不改记完整测试类型失败，也不构成产品浏览器或性能验收。
+
+## 2026-12-06 认证、组件、journal 与离线测试类型修复
+
+第四批 P2-05 修改 main 43 份、Next 38 份 spec，以及两端 `vitest.setup.ts`，没有生产代码、配置或依赖改动。认证 mock 对齐真实 user、signal、错误与 passkey 签名，延迟 resolver 保持在原 mock 内创建；组件测试使用实际控件 ID、原 ref 和 DOM 类型。journal 保留多语言切换前后的对象、节点与焦点身份断言，observer 夹具补齐原生字段，只读 ref 从同一可写源引用更新。两端产品差异、全部原断言、场景与异步顺序保留。
+
+PostCard 的 `description: null`、预览自身含 undefined 的缩略图、首页 `pointerY: undefined` 及 post-copy 的 `textOrigin: undefined` 均保留原运行时对象和值，仅使用局部 `Omit` 契约视图。settings 通过具名旧快照类型保留同一代理对象及显式 `appearancePreset = undefined`。setup 使用 `Buffer.isEncoding` 收窄字符串后调用 `Buffer.toString`；不可识别的编码使用默认解码。未新增 any、忽略指令或双重 unknown 断言。
+
+| 检查                               | main                                   | Next                                   |
+| ---------------------------------- | -------------------------------------- | -------------------------------------- |
+| 修改前完整测试类型检查（独立缓存） | exit 2，138 条诊断                     | exit 2，129 条诊断                     |
+| 修改后完整测试类型检查（独立缓存） | exit 2，75 条诊断                      | exit 2，75 条诊断                      |
+| 定向运行测试                       | 43 文件，417/417 passed，无跳过或 todo | 38 文件，364/364 passed，无跳过或 todo |
+| 所选 spec 与 setup ESLint / 格式   | 零警告 / 通过                          | 零警告 / 通过                          |
+| 诊断变化                           | 消除 63 条，含 setup 1 条；无新增      | 消除 54 条，含 setup 1 条；无新增      |
+
+最初沿用项目缓存的 before 检查均 exit 1，诊断数量仍为 138 / 129。随后保持所选输入不变，以不存在的独立 `tsBuildInfoFile` 取得表中冷基线，前后检查也分别使用新缓存。main 暖冷消息只有 `client-report` 的 category union 顺序不同，Next 原 log 哈希相同；该差异不计为修复收益。`baseline-cache-comparison-v1.json` 保留此对照，实际收益只比较冷前与冷后。
+
+证据位于各应用 `output/migration/vitest-type-debt/20261206-v4/`：原 `*-before.json`、`*-before-cold-v1.json`、`*-after-v1.json`、完整日志及定向 JSON。根目录 `diagnostic-comparison-v2.json` 以文件、TS 代码及完整多行消息作多重集比较，只忽略诊断头行列；拒绝漏记无定位 TS 报错，并核对前后清单、包版本、四种 after 命令和实际测试文件、每条测试结果。所选 spec 与 setup 无剩余诊断，其他诊断完全相同。main 50 项、Next 45 项所选输入的每次起止快照一致，所选配置、manifest、锁文件和 wrapper 前后相同；快照不构成完整依赖闭包，也不证明期间没有瞬态修改。
+
+首次文档检查的格式与脱敏通过，text-style 因一处禁用措辞 exit 1；失败保留于 `docs-checks-v1.json`，措辞已修订，后续检查使用独立回执。
+
+完整 Vitest 类型项目仍失败，strict、include、exclude 与 `typecheck.enabled` 未调整；剩余两端各 75 条为后续 Functions、审计脚本与脚本测试类型工作。本轮本地未重跑 `prepush-full`；正常提交和推送 hook、提交输入归属、远端 SHA 与最终双应用 CI 按该轮 `delivery-receipt.json` 的实际结果另行登记。没有新的产品浏览器、设备性能、受控站点或生产验收，P2-05 与 P1-06 仍未完成。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

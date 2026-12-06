@@ -412,6 +412,30 @@ Diagnostics are multisets of file path, TS code, and complete multiline message,
 
 The complete Vitest type projects still fail. Strictness, include, exclude, and `typecheck.enabled` remain unchanged. This round ran the local focused checks above without rerunning local `prepush-full`. Normal commit/push hooks, commit-input attribution, remote SHA, and final-SHA dual-application CI are recorded separately by actual outcome in `output/migration/vitest-type-debt/20261206-v3/delivery-receipt.json`. There is no new product-browser, device-performance, controlled-site, or production acceptance. P2-05 and P1-06 remain open.
 
+The third batch's four commits reached `main` at `80431b7d6aeec62ed23a75925e7f2c4568041b4c` through normal hooks. Remote main matched, and the worktree was clean at delivery. [CI 47622738329](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47622738329) completed successfully: Static(main) `145997250285` and Static(next) `145997250636` each passed frozen installation, independent audit, and complete `prepush-full`. This does not change the failed complete test-type results or establish product-browser or performance acceptance.
+
+## 2026-12-06 Auth, Component, Journal, and Offline Test Types
+
+The fourth P2-05 batch changes 43 main specs, 38 Next specs, and both `vitest.setup.ts` files without production, configuration, or dependency edits. Auth mocks follow the real user, signal, error, and passkey signatures; deferred resolvers are still created inside the original mock. Component tests use actual control IDs, the original refs, and DOM types. Journal tests retain object, node, and focus identity checks across locale changes; observer fixtures provide native fields, and readonly refs update through the same writable source. Existing product differences, assertions, scenarios, and asynchronous ordering remain.
+
+PostCard's `description: null`, the preview's own possibly undefined thumbnail, home `pointerY: undefined`, and post-copy `textOrigin: undefined` retain their original runtime objects and values through local `Omit` contract views. Settings uses a named legacy snapshot type while retaining the same proxy and explicit `appearancePreset = undefined`. Setup narrows strings with `Buffer.isEncoding` before `Buffer.toString`; unrecognized encodings use default decoding. No new any, suppression directives, or double unknown casts were added.
+
+| Check                                       | Main                                        | Next                                        |
+| ------------------------------------------- | ------------------------------------------- | ------------------------------------------- |
+| Full test-project types before, fresh cache | Exit 2, 138 diagnostics                     | Exit 2, 129 diagnostics                     |
+| Full test-project types after, fresh cache  | Exit 2, 75 diagnostics                      | Exit 2, 75 diagnostics                      |
+| Focused runtime tests                       | 43 files, 417/417 passed; no skips or todos | 38 files, 364/364 passed; no skips or todos |
+| Selected specs and setup ESLint / format    | Zero warnings / passed                      | Zero warnings / passed                      |
+| Diagnostic changes                          | 63 removed, including 1 setup; no additions | 54 removed, including 1 setup; no additions |
+
+The initial before checks reused project caches and both exited 1, still reporting 138 / 129 diagnostics. With selected inputs unchanged, the cold baselines above used previously nonexistent independent `tsBuildInfoFile` paths; final checks used separate new paths. Main's warm/cold messages differ only in the `client-report` category union order; Next's original logs have identical hashes. That difference is not counted as a fix. `baseline-cache-comparison-v1.json` preserves the comparison; improvements use only cold before and cold after.
+
+Each application stores the original `*-before.json`, `*-before-cold-v1.json`, `*-after-v1.json`, full logs, and focused JSON under `output/migration/vitest-type-debt/20261206-v4/`. Root `diagnostic-comparison-v2.json` compares multisets of file path, TS code, and complete multiline message, ignoring only diagnostic-header line and column. It rejects unlocated TS errors and verifies unchanged manifests and package versions, the four expected after commands, actual spec files, and every test result. Selected specs and setup have no remaining diagnostics; other diagnostics are identical. Main's 50 and Next's 45 selected inputs match each run's start/end snapshots, and selected configurations, manifests, lockfiles, and wrapper match across the edits. These selections are not a complete dependency closure; endpoint snapshots do not rule out transient edits.
+
+The initial document checks passed formatting and sanitization; text-style exited 1 for one prohibited phrase. `docs-checks-v1.json` retains that failure. The phrase was corrected, and later checks use separate receipts.
+
+The complete Vitest type projects still fail. Strictness, include, exclude, and `typecheck.enabled` remain unchanged. The remaining 75 diagnostics per application concern Functions, audit scripts, and script tests. This round did not rerun local `prepush-full`; normal commit/push hooks, committed-input attribution, remote SHA, and final-SHA dual-application CI are recorded by actual outcome in this batch's `delivery-receipt.json`. There is no new product-browser, device-performance, controlled-site, or production acceptance. P2-05 and P1-06 remain open.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
