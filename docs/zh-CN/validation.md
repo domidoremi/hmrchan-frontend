@@ -286,7 +286,9 @@ full 仍传入 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，即逐命令 20 
 | main full preliminary-v2 | failed / exit 1。合同与前三条静态命令通过，unit 718,740ms、exit 1，未触发命令上限；376 文件中 375 passed / 1 failed，3,241 passed / 1 failed / 1 skipped / 3,243 total。唯一失败为 `dev-server-guard.spec.ts:39` 的 `resolveConfig({}, 'serve')` 超过独立 30 秒；后六条命令未执行。 |
 | Next full preliminary-v1 | passed / exit 0。合同与十条静态命令、构建、安全及预算全部通过；371 文件全通过，3,174 passed / 2 skipped / 3,176 total。unit 回执 581,176ms，Vitest duration 578.08 秒，二者口径不同。                                                                                               |
 
-本轮不登记本地双应用 full 通过，不再为该 30 秒配置加载失败盲目重跑或修改既有 loader、断言及超时。main 原因仍待调查；后续以最终提交 SHA 对应的双应用 CI 完整门禁验收，CI 未成功前不登记本轮完整静态验收通过。提交、推送与 CI 实际结果分别记录于 `output/migration/build-git-metadata/delivery-v1/`，推送 hook 的窄测不能替代完整套件。
+本地双应用 full 并非全部通过，不再为该 30 秒配置加载失败盲目重跑或修改既有 loader、断言及超时，main 原因仍待调查。源码提交为 `800efd2aa5de42e28b744fd16733c6d35f7a1862`，文档为 `ecdb2406f2a5bf762ad27438e77cc850bec9d822`。首次 push 因两端 `sw-cache-version.spec.ts:59` 的中文注释被 main 严格 lint 阻断，exit 1，证据保留在 `output/migration/build-git-metadata/delivery-v1/`。仅翻译这两处注释后形成最终提交 `dadfffeb31056ae521735df9a0a12f8a63aa7a4e`，正常 hooks 与 push 均通过，当时本地、tracking 与独立远端 main 一致且工作区干净。
+
+该最终 SHA 的 [CI 47597599129](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47597599129) completed / success；两端冻结安装、独立 audit、合同与十条完整静态命令均成功。下载的 Linux main 回执为 376 文件、3,240 passed / 3 skipped / 3,243 total，Next 为 371 文件、3,173 passed / 3 skipped / 3,176 total；两端 `sw-cache-version` 15 项、`build-hash` 10 项和 `dev-server-guard` 6 项明确通过。最终证据位于 `output/migration/build-git-metadata/delivery-v2/` 的 `delivery-receipt.json`、`ci-run.json` 与 `final-git-state.json`。P2-04 实施与静态交付已完成，不改记本地 main 失败，也不扩大为原生 OS 超时、整个 Vite build 的 cwd 独立、产品性能或生产验收。
 
 证据位于 `output/migration/build-git-metadata/`。本轮三次 full 的两应用共 34 项选定输入快照及 before / after 一致；较早 Node baseline 选 32 项。config-root 探针另记每子进程 5 项输入与运行时观察。选定输入不是完整执行依赖闭包，临时 cwd 的运行时记录不证明该目录当前仍存在；后改三文档单独检查，不回填 full 快照。本地 full 的逐命令 20 分钟 override 未改变 runner 默认值，也没有执行新的冻结安装、独立依赖 audit、浏览器或生产阶段。跳过只按各自汇总登记。
 
@@ -457,7 +459,46 @@ PostCard 的 `description: null`、预览自身含 undefined 的缩略图、首�
 
 首轮定向运行的两端 11 项失败均来自配置隔离回归，Oxc 的 `tsconfigFilePaths` 返回空数组，原始失败继续保留。随后在正常权限下执行同一命令，分别通过全部 224 / 217 项；没有修改断言、超时或减少所选 27 份测试文件，不据此断言首轮失败的环境根因。
 
-证据保留在各应用 `output/migration/vitest-type-debt/20261206-v5/` 的 `*-before-v1.json`、`*-after-v2.json`、`*-type-gate-negative-v1.json`、`*-snapshots-red-results.json`、`*-focused-v1.json`、`*-focused-v2-approved.json` 及对应测试 JSON 和日志，均不随源码提交。所选输入不是完整依赖闭包，起止快照不证明期间没有瞬态修改。P2-05 当前为本地完整测试类型清零、已接入门禁且定向回归通过，正常推送 hook 和最终提交 CI 仍为交付待验，整项未关闭。没有新增产品浏览器、设备性能、受控站点或生产验收；P1-06 继续未完成。
+证据保留在各应用 `output/migration/vitest-type-debt/20261206-v5/` 的 `*-before-v1.json`、`*-after-v2.json`、`*-type-gate-negative-v1.json`、`*-snapshots-red-results.json`、`*-focused-v1.json`、`*-focused-v2-approved.json` 及对应测试 JSON 和日志，均不随源码提交。所选输入不是完整依赖闭包，起止快照不证明期间没有瞬态修改。
+
+本轮六笔提交经正常提交与推送 hook 推送至 `bb4b5320cc59f7412425e5c4bd5dbfd4f0e7250b`。交付时本地、tracking 与独立远端 main 一致，工作区干净。[CI 47632074980](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47632074980) completed / success：Static(main) `146026687102` 与 Static(next) `146026687429` 各自冻结安装、独立 audit 与完整 `prepush-full` 均成功。交付回执为 `output/migration/vitest-type-debt/20261206-v5/delivery-receipt.json`，CI 原始读回为同目录 `ci-run-47632074980-final.json`。P2-05 完整测试类型清零与持续门禁目标已完成；该轮没有新增产品浏览器、设备性能、受控站点或生产验收，P1-06 继续未完成。
+
+## 2026-12-06 产品媒体浏览器 v3 与 v4
+
+两轮均实际执行项目内隔离 harness，使用 Chrome/157.0.8103.50、各自临时 profile、回环合成 PNG / WebM 与默认拒绝的外部代理。Worker 导入两端实际 `src/sw/fetch.ts` 依赖图，以真实 `<img>` / `<video>` 消费响应，并核对原生 Cache Storage、IndexedDB、同步 `waitUntil` 和同 Worker 的新 FetchEvent。它不覆盖完整应用安装 / precache 或产品 UI，也不建立真实设备性能、206 Range 或其他浏览器结论。
+
+| 运行                                       | 实际结果                                     | 失败与边界                                                                   |
+| ------------------------------------------ | -------------------------------------------- | ---------------------------------------------------------------------------- |
+| v3，`206a65dc-ed50-4b08-9aff-0b20e0734ff6` | 0 passed / 1 failed，exit 1，0 cleanupIssues | 首个 main 普通 PNG 的离线 `decode()` 超时，后续场景未执行                    |
+| v4，`3a815e11-6442-439e-b760-f7aa7b961ec3` | 3 passed / 1 failed，exit 1，0 cleanupIssues | Next API stream 视频离线出现一条 Worker 未处理拒绝，场景末尾的后续核对未执行 |
+
+v3 中，在线正文、93 字节 Cache SHA、metadata 大小与 lifetime 均通过。离线负对照约 2 ms 收到真实 `503 Offline`，未触发四秒 Abort；媒体出现 id=5 的新 FetchEvent，命中 200 缓存并保留精确 `X-Cached-At`。真实图片约 2 ms load、complete=true、尺寸 2×2，资源时序记录 93 字节；但 hidden 页面中的 decode promise 到 10,003.8 ms 仍 pending。没有媒体或负对照回源，离线期间仍见 Worker 脚本更新 GET，不能表述为整个浏览器零网络。在线同为 hidden 却成功 decode，页面可见性仍是待复核因素。
+
+v4 的 fixtures 与 Worker wrapper 没有改动，仅在每次消费前以有界 `bringToFront()` 切到前台、记录前后可见性并断言 visible。原 image.decode、10 秒消费者 / 12 秒外层 / 45 秒场景时限、两套离线 API 及所有断言保留。main 普通 PNG、main API stream 图片和 Next 普通 WebM 均完成在线与离线真实消费，缓存正文 SHA / metadata、waitUntil 和新 FetchEvent 核对通过。视频请求带 `Range: bytes=0-`，夹具有意返回完整 200，不能登记 206 处理通过。
+
+第四项 Next API stream 视频在线正常播放，Cache 与 metadata 为 null，没有 waitUntil，符合当前直连路径。离线真实视频报告 code=4 / decoded=false，新 FetchEvent id=10、destination=video、Range=bytes=0-；responseError 与 Next Worker 自身的一条未处理拒绝同在 `1796549789901`，均为 `TypeError: Failed to fetch`。原未处理拒绝断言保留并判失败，没有吞掉异常或改为 `Response.error()`。main Worker 自身的未处理拒绝数组为空；每页 CDP listener 没有按 registration / source 过滤，其 main / next 标签不能作为两个 Worker 均出错的证据。
+
+回执位于 `output/migration/media-cache-miss/product-browser-v3/runs/206a65dc-ed50-4b08-9aff-0b20e0734ff6/results.json` 与 `product-browser-v4/runs/3a815e11-6442-439e-b760-f7aa7b961ec3/results.json`。v1 / v2 的失败及此前审批等待未启动记录均保留；本轮不改记它们。v4 未处理拒绝尚不能归因于产品、观察 wrapper 或原生 SW / 浏览器内部 Promise。后续先记录 `event.promise` 身份、观察链标签及 reason stack，再用同浏览器、真实视频及原离线条件运行独立原生 `respondWith(fetch(request))` 对照。v5 尚未创建或运行；前三项通过和零清理问题不关闭 P1-06。
+
+## 2026-12-06 CSS 优先级例外的实际作用域
+
+本轮仅修改两应用各一份 `scripts/audit/css.ts` 和 `src/__tests__/scripts/css-audit.spec.ts`。旧倒扫将已闭合的 reduced-motion 块当作后续祖先，导致普通声明漏报；注释、自定义属性和 at-rule 整行跳过也会漏掉同行优先级。实现改为保留位置的词法扫描与真实父级栈，按标记位置判断例外，媒体条件保守判定 reduce，并保留路径兼容例外与每源行一条报告。其余 px、vh 和架构规则未调整。
+
+| 检查                       | main                           | Next                           |
+| -------------------------- | ------------------------------ | ------------------------------ |
+| 原实现 + scope 回归 red-v1 | 12 passed / 14 failed，exit 1  | 12 passed / 14 failed，exit 1  |
+| scope 修复 green-v1        | 26/26 passed，exit 0           | 26/26 passed，exit 0           |
+| 字符串边界 red-v2          | 27 passed / 2 failed，exit 1   | 27 passed / 2 failed，exit 1   |
+| 最终 green-v2              | 29/29 passed，exit 0           | 29/29 passed，exit 0           |
+| 两份代码 ESLint / 格式     | 零警告 / exit 0                | 零警告 / exit 0                |
+| 完整测试项目类型检查       | exit 0                         | exit 0                         |
+| 实际仓库 CSS 审计前后      | 782 → 784 errors，295 warnings | 764 → 766 errors，292 warnings |
+
+回归通过公开 `cssAudit.run` 断言完整结果，覆盖块闭合、嵌套与同一行出入，继承 scope、AND / OR / comma / NOT，大小写、多行头、注释、引号、转义、url 内部字面括号、优先级 token、自定义属性及 Vue 多 style 块原行号。第二组 red 确认字符串掩为空白会错误豁免 `reduce "x"` 并把 `! "x" important` 当作优先级；最终用字符串起始占位保留 token 存在，另覆盖引号内 `"reduce"`。每对红绿使用相同 spec，原有断言保留。
+
+真实仓库每端各新增且仅新增 `src/features/journal/styles/presentation-motion.css:156` 的 `--tilt-x: 0deg !important` 和 `:157` 的 `--tilt-y: 0deg !important`，没有删除问题。两项位于 `.site-body[data-motion='reduced'] [data-tilt]`，由此前自定义属性整行跳过造成漏报；它们不在 CSS reduced-motion 媒体块内。原有第 151–153 行报告不属本次新增。完整仓库 CSS 审计仍 failed；取证 runner exit 0 仅表示运行完成，不能登记样式审计通过。
+
+两应用各自 `output/migration/css-scope/20261206/` 保留 `*-red/green-tests-v1/v2.json`、`*-lint/format/types-v2.json`、`*-baseline-v1-audit.json`、`*-repository-v2-audit.json` 与 `final-v2-summary.json`。日志与源码哈希、红绿 spec 身份和最终 source snapshot 已复核；选定输入不构成完整依赖闭包。本轮未改应用样式、依赖或规则预算，也未重跑本地完整 `prepush-full`。正常提交、推送 hook 与最终 SHA 的完整 CI 按该目录 `delivery-receipt.json` 实际登记，定向结果与完整 CI 分别归属。后续新增 tilt 规则治理须验证动作切换时的内联清理和排队帧行为。
 
 ## 2026-12-04 本地核验
 

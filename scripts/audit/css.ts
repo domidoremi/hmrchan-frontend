@@ -104,31 +104,138 @@ function isVarDeclaration(line: string): boolean {
   return /^\s*--/.test(line)
 }
 
-function countOccurrences(source: string, token: string): number {
-  return source.split(token).length - 1
-}
+/** Mask literals without changing source positions or joining separated CSS tokens. */
+function maskCSSLiterals(css: string): string {
+  const characters: string[] = []
+  let quote = ''
+  let comment = false
 
-function isWithinReducedMotionBlock(lines: string[], currentIndex: number): boolean {
-  let braceBalance = 0
+  for (let i = 0; i < css.length; i++) {
+    const character = css.charAt(i)
+    const next = css.charAt(i + 1)
 
-  for (let i = currentIndex; i >= 0; i--) {
-    const line = lines[i]
-    if (line === undefined) continue
-    braceBalance += countOccurrences(line, '}')
-    braceBalance -= countOccurrences(line, '{')
-
-    if (/@media[^{]*prefers-reduced-motion\s*:\s*reduce/i.test(line)) {
-      return braceBalance <= 0
+    if (comment) {
+      if (character === '*' && next === '/') {
+        characters.push('  ')
+        i++
+        comment = false
+      } else {
+        characters.push(character === '\n' ? '\n' : ' ')
+      }
+    } else if (quote) {
+      characters.push(character === '\n' ? '\n' : ' ')
+      if (character === '\\' && next) {
+        characters.push(next === '\n' ? '\n' : ' ')
+        i++
+      } else if (character === quote) {
+        quote = ''
+      }
+    } else if (character === '/' && next === '*') {
+      characters.push('  ')
+      i++
+      comment = true
+    } else if (character === '"' || character === "'") {
+      // A string remains a significant token even when its contents are masked.
+      characters.push('_')
+      quote = character
+    } else if (character === '\\') {
+      // Identifier placeholders keep an escaped continuation attached to its token.
+      characters.push('_')
+      if (next) {
+        characters.push(next === '\n' ? '\n' : '_')
+        i++
+      }
+    } else {
+      characters.push(character)
     }
   }
 
-  return false
+  return characters.join('')
 }
 
-function isAllowedImportantLine(lines: string[], currentIndex: number, filePath: string): boolean {
-  if (isWithinReducedMotionBlock(lines, currentIndex)) return true
+/** Split only top-level media operators; malformed or empty branches are unknown. */
+function splitMediaCondition(condition: string, operator: 'and' | 'or'): string[] | undefined {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
 
-  return /third-party|vendor|compat/i.test(filePath)
+  for (const match of condition.matchAll(/\(|\)|,|\b(?:and|or)\b/gi)) {
+    const token = match[0].toLowerCase()
+    if (token === '(') depth++
+    else if (token === ')') depth--
+    else if (depth === 0 && (token === operator || (operator === 'or' && token === ','))) {
+      parts.push(condition.slice(start, match.index).trim())
+      start = match.index + token.length
+    }
+    if (depth < 0) return undefined
+  }
+
+  parts.push(condition.slice(start).trim())
+  return depth === 0 && parts.every(Boolean) ? parts : undefined
+}
+
+/** A conservative guarantee, rather than a full media-query evaluator. */
+function guaranteesReducedMotion(condition: string): boolean {
+  const query = condition.trim()
+  const alternatives = splitMediaCondition(query, 'or')
+  if (!alternatives) return false
+  if (alternatives.length > 1) return alternatives.every(guaranteesReducedMotion)
+  // In legacy media queries, a leading `not` negates the entire query.
+  if (/^not\b/i.test(query)) return false
+
+  const conjunctions = splitMediaCondition(query, 'and')
+  if (!conjunctions) return false
+  if (conjunctions.length > 1) return conjunctions.some(guaranteesReducedMotion)
+
+  if (query.startsWith('(') && query.endsWith(')')) {
+    return guaranteesReducedMotion(query.slice(1, -1))
+  }
+
+  return /^prefers-reduced-motion\s*:\s*reduce$/i.test(query)
+}
+
+/** Find priorities in their actual block scope, retaining one issue per source line. */
+function findUnapprovedImportantLines(css: string, filePath: string): Set<number> {
+  const lines = new Set<number>()
+  if (/third-party|vendor|compat/i.test(filePath)) return lines
+
+  const code = maskCSSLiterals(css)
+  const reducedMotionScopes: boolean[] = []
+  let groupingDepth = 0
+  let statementStart = 0
+  let line = 0
+
+  for (let i = 0; i < code.length; i++) {
+    const character = code.charAt(i)
+    if (character === '\n') line++
+
+    if (character === '(' || character === '[') groupingDepth++
+    else if (character === ')' || character === ']') groupingDepth = Math.max(0, groupingDepth - 1)
+    else if (groupingDepth === 0) {
+      if (character === '{') {
+        const header = code.slice(statementStart, i).trim()
+        const media = header.match(/^@media\b([\s\S]*)$/i)
+        reducedMotionScopes.push(
+          (reducedMotionScopes.at(-1) ?? false) ||
+            (media !== null && guaranteesReducedMotion(media[1] ?? ''))
+        )
+        statementStart = i + 1
+      } else if (character === '}') {
+        reducedMotionScopes.pop()
+        statementStart = i + 1
+      } else if (character === ';') {
+        statementStart = i + 1
+      } else if (
+        character === '!' &&
+        !reducedMotionScopes.at(-1) &&
+        /^!\s*important(?![\w\u0080-\uffff-])/i.test(code.slice(i))
+      ) {
+        lines.add(line)
+      }
+    }
+  }
+
+  return lines
 }
 
 /** Extract all px numeric values from a CSS line */
@@ -167,11 +274,10 @@ function hasModernViewportFallback(
 function analyzeCSS(css: string, filePath: string, lineOffset: number): AuditIssue[] {
   const issues: AuditIssue[] = []
   const lines = css.split('\n')
+  const unapprovedImportantLines = findUnapprovedImportantLines(css, filePath)
 
   for (const [i, line] of lines.entries()) {
-    if (isCommentLine(line) || isVarDeclaration(line) || isAtRuleLine(line)) continue
-
-    if (line.includes('!important') && !isAllowedImportantLine(lines, i, filePath)) {
+    if (unapprovedImportantLines.has(i)) {
       issues.push({
         severity: 'error',
         message: '!important used outside approved exceptions',
@@ -182,6 +288,8 @@ function analyzeCSS(css: string, filePath: string, lineOffset: number): AuditIss
           'Remove !important or confine it to reduced-motion, third-party overrides, or documented compatibility fallbacks',
       })
     }
+
+    if (isCommentLine(line) || isVarDeclaration(line) || isAtRuleLine(line)) continue
 
     for (const rule of CSS_RULES) {
       if (!rule.pattern.test(line)) continue
