@@ -387,6 +387,26 @@ main 独立补充检查回执为 `output/validation/20261206-media-cache-miss/ma
 
 完整 Vitest 类型项目仍失败，未调整 strict、include、exclude 或 `typecheck.enabled`。本轮本地执行上述定向检查，未重跑本地 `prepush-full`；正常提交、推送 hook、提交输入归属和最终 SHA 的双应用 CI，按 `output/migration/vitest-type-debt/20261206-v2/delivery-receipt.json` 的实际结果另行登记。没有新的产品浏览器、设备性能、受控站点或生产验收结果；P2-05 与 P1-06 仍未完成。
 
+第二轮四笔提交已正常推送到 `8e11c0ef80dcf7db450e7cbdc7b0fb1ecbe95554`，独立远端 main 核对一致，交付时工作区干净。[CI 47619084222](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47619084222) 已 completed / success：Static(main) `145985835175` 与 Static(next) `145985835288` 各自冻结安装、独立 audit 和完整 `prepush-full` 成功。这不改记完整测试类型失败，也不构成产品浏览器或性能验收。
+
+## 2026-12-06 设备、收藏、平台与路由测试类型修复
+
+第三批 P2-05 修改两应用各 17 份 spec，没有生产代码、配置或依赖改动。设备与收藏的合法 ID 经真实 `assertUuidV7String` 进入领域类型；设备组件使用 `Device`，journal 收藏工厂引用 `FavoriteResponse['post_id']`。原请求 URL / payload、幂等键、取消、晚到请求、账号切换、缓存恢复与会话隔离断言保留。feedback 每端三项显式 `{ skipErrorToast: undefined }` 及一处带恶意 getter 的对象均保留，仅在这些非法输入处从明确的 `UndefinedFeedbackInput` 向公开 feedback 类型局部过渡；未扩大生产接口或 invoke helper，getter 未被读取及旧服务调用参数数量的断言继续执行。
+
+平台 mock 使用原生 idle 回调签名、完整 `IdleDeadline` 和同步返回的 `ViewTransition`；全局替身配套恢复，延迟 resolver 改用属性容器，缺省 enabled 属性不传入。定时、取消、dispose、图片解码去重与 SW 更新动作的原有断言和时序保留。路由夹具补齐必需字段并提供 redirect 的 from 参数，保留 undefined / null / placeholder / 数组等坏 ID；Profile 从组件公开 props 收窄原有九个 section，未减少参数化场景。字典初始仍仅含 en，zh-CN / ja 延迟加载与替换场景保留；正则捕获缺失时明确抛错，动态属性改用索引访问。两端标题等既有产品差异保留。
+
+| 检查                        | main                                   | Next                                   |
+| --------------------------- | -------------------------------------- | -------------------------------------- |
+| 修改前完整测试类型检查      | exit 1，191 条诊断                     | exit 1，182 条诊断                     |
+| 修改后完整测试类型检查      | exit 2，138 条诊断                     | exit 2，129 条诊断                     |
+| 定向运行测试                | 17 文件，142/142 passed，无跳过或 todo | 17 文件，142/142 passed，无跳过或 todo |
+| 所选 spec ESLint / 格式检查 | 零警告 / 通过                          | 零警告 / 通过                          |
+| 诊断变化                    | 消除 53 条，无新增                     | 消除 53 条，无新增                     |
+
+完整多行诊断按文件、TS 错误代码和消息组成多重集，仅忽略诊断头行列位移。所选 spec 无剩余诊断，其他诊断多重集完全相同。证据位于各应用 `output/migration/vitest-type-debt/20261206-v3/`：`*-before.json`、`*-before-types.log`、`*-after-v1.json`、`*-after-v1-focused.json` 及各命令日志，根目录 `diagnostic-comparison-v1.json` 保存完整比较。两端均为 Node 26.14.0、TypeScript 6.0.3、vue-tsc 3.3.14、Vitest 5.1.2；Vue 分别为 main 3.5.47、Next 3.6.0-rc.18。每端 24 项所选输入在各次检查起止快照一致，所选配置、manifest、锁文件和 wrapper 前后相同；这些不是完整依赖闭包，起止快照也不证明期间没有瞬态修改。
+
+完整 Vitest 类型项目仍失败，strict、include、exclude 与 `typecheck.enabled` 未调整。本轮本地执行上述定向检查，未重跑本地 `prepush-full`；正常提交和推送 hook、提交输入归属、远端 SHA 与最终双应用 CI 按 `output/migration/vitest-type-debt/20261206-v3/delivery-receipt.json` 的实际结果另行登记。没有新增产品浏览器、设备性能、受控站点或生产验收；P2-05 与 P1-06 仍未完成。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

@@ -266,7 +266,11 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 第二轮修正首页、UI、journal 与详情的测试类型，实际修改 main 11 份、Next 9 份 spec；Next 未修改的图片策略 spec 也参与定向检查。main 143/143、Next 136/136 项通过，相关 ESLint 零警告与格式检查通过。完整测试类型仍失败：main 262 → 191、Next 230 → 182；按完整多行诊断多重集比较分别消除 71 / 48 条，无新增，选定 11 / 10 份 spec 无剩余诊断。根应用图片策略和详情测试迁移到当前无候选 URL / resolver 的公开接口，移除失效参数、重复政策断言及一条死调用断言；实际 URL、null、placeholder 与防御输入保留，Next 保留其 resolver 契约。证据位于各应用 `output/migration/vitest-type-debt/20261206-v2/`，详情见[验证记录](validation.md#2026-12-06-首页ui-与内容模型测试类型修复)。
 
-退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。当前已完成两组夹具修复，不启用 `typecheck.enabled`，不登记整个类型项目通过；第二轮提交、推送与最终 SHA CI 按独立交付回执登记。
+第二轮四笔提交已推送至 `8e11c0ef80dcf7db450e7cbdc7b0fb1ecbe95554`，交付时工作区干净且远端 main 一致。[CI 47619084222](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47619084222) 两端冻结安装、独立 audit 与完整 `prepush-full` 成功；实际命令与输入归属见该轮 `delivery-receipt.json`。
+
+第三轮覆盖两应用各 17 份设备、收藏、平台 API、路由与国际化 spec。UUID 夹具经过真实领域校验，组件与 toast mock 引用公开类型，idle / ViewTransition mock 对齐原生接口；延迟 resolver 用属性容器表示。路由坏 ID、九个 profile 场景、字典延迟加载及收藏显式 undefined / 恶意 getter 均保留，非法 feedback 只在测试输入处作局部类型过渡。两端各 142/142 项通过、无跳过或 todo，相关 ESLint 零警告与格式检查通过。完整测试类型仍失败：main 191 → 138、Next 182 → 129；按完整多行诊断多重集每端消除 53 条、无新增，所选 spec 无剩余诊断，其他诊断完全相同。本轮不涉及生产、配置或依赖修改；证据位于各应用 `output/migration/vitest-type-debt/20261206-v3/`，详见[验证记录](validation.md#2026-12-06-设备收藏平台与路由测试类型修复)。
+
+退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。当前已完成三轮分批夹具修复，不启用 `typecheck.enabled`，不登记整个类型项目通过；第三轮提交、推送与最终 SHA CI 按独立交付回执登记。
 
 ## 每轮推进与结果记录
 
