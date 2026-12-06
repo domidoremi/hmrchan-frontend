@@ -189,6 +189,12 @@ main 独立补充执行 text-style、frontend-patterns、build、build-security 
 
 两次实际回执位于 `output/migration/media-cache-miss/product-browser-v{3,4}/runs/<runId>/results.json`。产品、观察 wrapper 与原生 SW Promise 的拒绝来源尚未分清；下一步保留原断言，增加 Promise 身份及 stack 诊断，再以真实视频运行独立原生 direct-fetch 对照。页面标记的 CDP Worker 错误未按 registration / source 过滤，不能把重复标签当作两个 Worker 均失败。此验证使用实际 fetch 依赖图和合成媒体，不覆盖完整应用安装 / precache、206 Range、其他浏览器或设备性能；前三项通过不关闭 P1-06。
 
+后续产品 v5 仍为 3 passed / 1 failed、无 cleanup issue。Next stream 离线拒绝中的 Error 对象相同，但未处理 Promise 与已标记的响应、preload 或 observer Promise 不同，尚不能仅据此定位拒绝归属。独立原生 direct-fetch 和真实 Next handler 直连原生 FetchEvent 的对照均保留未处理 TypeError；读取 `handled` 后新增的 NetworkError 也不能解释原 TypeError。独立原生放行对照第二轮 1/1、清理成功，第一轮虽场景通过但浏览器关闭超时，整体失败记录保留；这些对照不直接确立浏览器缺陷或产品验收。
+
+本批将已匹配 stream 的不可缓存请求交还浏览器网络：Main 仅对无 Range / Authorization / Cookie 头的 GET 图片继续走既有缓存路径，任何上述头的存在（包括空值）、其他 method 或 destination 均同步返回；Next 对既有视频 stream 匹配全部同步返回。旁路不调用 `respondWith`、`fetch` 或 `waitUntil`，不进入 Cache Storage / IDB，不合成错误响应，也不抑制拒绝；真实网络失败由浏览器交付。两端原 URL 匹配和导航优先级保留，Main 可缓存图片的 MIME、失败和生命周期语义继续由原策略负责。
+
+同一组定向回归在旧实现上分别为 Main 34 passed / 14 failed、Next 19 passed / 8 failed，修复后为 48/48、27/27。最终九文件 SW 回归分别为 248/248、227/227，均 exit 0、无跳过；此前 v1 实际只匹配六文件的 188/188、167/167 单独保留。六份改动代码 / spec 的严格 ESLint 均通过，13 项选定输入前后哈希一致，但不构成完整依赖闭包。修改后产品 v6 首轮 `9edc5d11-ed92-40a0-996b-87d117ccff1f` 为 9/9；补充同步 `dispatchError` 拒绝断言后的独立第二轮 `4a5bf050-efd5-42e3-ab8e-4a0b0ae9c322` 同样 9/9、success=true、exit 0，无 cleanup issue、browserDiagnostics 或 nodeUnhandled，选定输入稳定。原四类媒体合同、Main 非图片 stream 原生旁路、独立脚本 206 / 416 与合成凭据合同通过，真实视频仍为完整 200 播放。两端完整 `prepush-full` 的合同与十条静态命令随后均通过，Main 为 380 文件、3,374 passed / 1 skipped，Next 为 375 文件、3,291 passed / 2 skipped，构建安全与包体预算均通过。证据与各轮诊断见[媒体 stream 原生网络旁路](validation.md#2026-12-06-媒体-stream-原生网络旁路)。本批提交、正常 hooks、推送与最终 SHA 的 CI 以 `output/migration/stream-pass-through/20261206/delivery-receipt.json` 的实际终态另行登记；P1-06 整项及设备性能测量仍开放。
+
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 
 ### P1-07：隔离播放器偏好的两种可选存储

@@ -525,6 +525,56 @@ Chromium 157.0.8103.50 使用两端真实 `motion.js` / `viewport-motion.js` 和
 
 这些本地完整运行基于 `26b30a6e5a02b34c0be2b5e8a1666219efe13dcf` 与本批七个工作区改动，四份 CSS / spec 的前后哈希相同；本段后补文档另行检查。正常提交和推送 hooks、最终 SHA CI 将以本批 `delivery-receipt.json` 的实际结果登记。定向测试、受控 DOM 与完整静态结果均不代表受控部署或生产验收；既有 CSS 债务和 P1-06 产品浏览器失败继续开放。
 
+## 2026-12-06 媒体 stream 原生网络旁路
+
+本批基于 `7cc1c6c4dd43b5380bf6b53b4de5e0eb3c4ade60`，修改两端 stream 分派和三份回归，共六份代码 / spec。Main 已匹配媒体 stream 时，仅无 Range / Authorization / Cookie 头的 GET 图片继续使用既有 `cacheFirstMedia`；其他请求同步返回，将处理交回浏览器。头是否存在决定旁路，空值及普通偏好 Cookie 也包含在内。Next 已匹配视频 stream 时全部同步返回。两端 URL 正则和导航优先级保留，Main 可缓存图片仍保留 MIME 限制、`allowPlaceholder: false`、`requireImageResponse: true` 及同步 lifetime 登记。
+
+旁路不调用 `respondWith`、`fetch`、`waitUntil` 或缓存 / IDB 路径，不取消拒绝事件，也不以 `Response.error()` 或合成 503 改变旁路结果。浏览器仍报告真实在线 / 离线网络结果。此前 `respondWith(fetch(request))` 的诊断按原结果保留，不能把直接放行的后续结果回填为旧实现通过。
+
+产品 v5 与独立对照均使用 Chromium 157.0.8103.50。产品 v5 run `1137d7d6-7153-4bca-a7e7-4815c5657abe` 为 3 passed / 1 failed、cleanupIssues 0、success=false、exit 1：Main 普通 PNG、Main API stream 图片、Next 普通 WebM 通过；Next stream 视频离线按预期失败，另有未处理 TypeError。该事件的 preload、响应和 observer Promise 分别标记为 53、54、55；未处理 Promise 为 56、无标签。响应拒绝与未处理拒绝引用同一 Error（`reasonDetail.id: 1`），但这不能确立两者 Promise 身份相同。Main Worker 自身未处理拒绝列表为空，重复 CDP 页面标签不代表两个 Worker 同时失败。
+
+以下独立对照各用独立 profile、origin、Worker 和 fixture，保留真实视频、可见页面、新 document、同 Worker、两种 CDP 离线 API、负对照及原时限。它们用于定位固定 Chromium 下的行为，不是修改后产品验收。
+
+| 对照与 runId                                                           | 实际结果与边界                                                                                                                                                                                             |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native-fetch-pure` / `595ca902-511f-490a-abbb-b2bb05c8da36`           | 0 passed / 1 failed，cleanup 0，exit 1。无产品导入、wrapper、response observer、preload 或 handled 读取，仅 `respondWith(fetch(event.request))`，probe / video 仍各有一个未处理 TypeError。                |
+| `native-fetch-late-handled` / `790f208f-1725-4955-b19c-ea7070b37f6c`   | 0 passed / 1 failed，cleanup 0，exit 1。原两个 TypeError 保留；读取 handled 后另增两个 NetworkError，只有新增拒绝与 handled Promise 匹配，不能据此解释原 TypeError。                                       |
+| `product-native-event` / `c0660661-6ce3-47e0-8d5c-700dd18e81f5`        | 0 cases，cleanup 1，success=false，exit 1。夹具 top-level await 被 Service Worker 禁止而注册失败，尚未执行产品场景。                                                                                       |
+| `product-native-event` / `124ca8bb-a2eb-440e-9e32-34c50a732326`        | 修复夹具后 0 passed / 1 failed，cleanup 0，exit 1。真实 Next handler 直接接原生 FetchEvent，无 wrapper / preload / handled / response observer，仍有一个未处理 TypeError；不能直接定性为浏览器缺陷。       |
+| `browser-native-pass-through` / `890e5c52-f4e7-49cb-8788-bf8d6d5682e6` | 1 passed / 0 failed，但 browser.close 超过 8 秒，cleanup 1、success=false、exit 1，整轮未通过。                                                                                                            |
+| `browser-native-pass-through` / `05fe4c42-1f5b-480e-b471-8fed7a4f9157` | 1 passed / 0 failed，cleanup 0、success=true、exit 0。监听器直接返回，第二监听器记录真实 `dispatchFellThrough`；在线完整 200 视频播放、离线网络 / 视频真实失败，Worker 无未处理拒绝，未写 SW cache / IDB。 |
+
+本批生产行为的静态验证如下。red 与 green 使用相同回归，均无 skip / todo；每条命令回执的 13 项选定输入 before / after 哈希一致，该选择不是完整依赖闭包。
+
+| 检查                                       | Main                          | Next                         |
+| ------------------------------------------ | ----------------------------- | ---------------------------- |
+| 定向 red v1：旧实现与新回归                | 34 passed / 14 failed，exit 1 | 19 passed / 8 failed，exit 1 |
+| 定向 green v1                              | 48/48，exit 0                 | 27/27，exit 0                |
+| SW regression v1：实际六文件               | 188/188，exit 0               | 167/167，exit 0              |
+| SW regression v2：实际九文件               | 248/248，exit 0               | 227/227，exit 0              |
+| 本批代码 / spec ESLint，`--max-warnings=0` | 四文件，exit 0                | 两文件，exit 0               |
+
+v1 命令列出的 `navigation.spec.ts`、`idbConnection.spec.ts` 和 `idbSchema.spec.ts` 路径不存在，所以实际只执行六文件；不把该轮记作九文件通过。v2 使用实际存在的 fetch、runtime、strategies、navigation-redirect、mediaCacheTap、mediaCacheLimits、idb、idbWrite 和 idbDurability 九份回归。
+
+定向报告和命令回执位于 `output/migration/stream-pass-through/20261206/` 及 `apps/next/output/migration/stream-pass-through/20261206/`，包括 `*-focused-red/green-v1.json`、对应 `*-tests-v1.json`、`*-sw-regression-v1/v2.json` 与 `*-lint-v1.json`。产品 v5 的原始结果在 `output/migration/media-cache-miss/product-browser-v5/runs/<runId>/results.json`；独立对照在同级 `product-browser-native-controls/runs/<runId>/results.json`，目录 README 说明夹具与操作边界。
+
+修改后产品 browser-v6 首轮 `9edc5d11-ed92-40a0-996b-87d117ccff1f` 为 9 passed / 0 failed，但旁路验收尚未排除 handler 同步抛错后第二监听器仍执行的情况。补充 `!record.dispatchError` 及最终 Worker 记录检查后，独立第二轮 `4a5bf050-efd5-42e3-ab8e-4a0b0ae9c322` 仍为 9 passed / 0 failed、cleanupIssues 0、browserDiagnostics / nodeUnhandled 均为空、选定源码输入前后稳定、success=true、exit 0。两轮原始结果分别保留在 `output/migration/media-cache-miss/product-browser-v6/runs/<runId>/results.json`，不回填首轮断言。
+
+v6 通过真实 `<img>` / `<video>` 保留原四类媒体的在线、缓存和离线合同，并补 Main 非图片 stream 视频在线播放与离线真实失败。可缓存媒体核对完整 Cache 字节 / 哈希、metadata、同步登记且 fulfilled 的 lifetime、新 document 与同 Worker；旁路由第二原生监听器证明同一 FetchEvent 真实传播，并要求零响应接管、零 lifetime、无缓存 / metadata、无同步分派错误或未处理拒绝。两种 stream 脚本请求独立核对 Range / If-Range / marker、206 状态、Content-Range / Content-Length 与正文哈希；Next 另核对 416 空正文及合成 Authorization、`credentials: include` / `omit` 的服务器所见 Cookie 差异。离线请求保留双 CDP 离线、负对照、新 FetchEvent、真实失败与无离线回源检查。
+
+两端随后各自执行完整 `prepush-full`，合同自检与十条静态命令均 passed / exit 0：格式、完整类型、严格 lint、完整单测、复杂度、text-style、frontend-patterns、生产构建、构建安全与包体预算。Main 为 380 文件、3,374 passed / 1 skipped / 3,375 total；Next 为 375 文件、3,291 passed / 2 skipped / 3,293 total。完整静态阶段分别耗时 563,590 / 548,472 ms；每条命令仍使用 600,000 ms 时限。回执为两应用各自的 `output/migration/stream-pass-through/20261206/*-full-v1.json`，详细产物为各自 `output/validation/20261206-stream-pass-through/{main,next}-full-v1/`。两轮均基于上述前置 HEAD 与九文件工作区修改，13 项选定输入及 Git 窗口前后一致；这不是完整依赖闭包或已提交 SHA 的验证。单测保留既有负例日志与 Vue / router 等警告，不声明零警告；完整检查后追加的文档另行执行格式、敏感信息与文本风格检查。
+
+| 包体指标       | Main 实测 / 预算  | Next 实测 / 预算  |
+| -------------- | ----------------- | ----------------- |
+| JS 总量        | 1.76 / 1.86 MiB   | 1.74 / 1.86 MiB   |
+| CSS 总量       | 732.4 / 933.6 KiB | 759.4 / 933.6 KiB |
+| 图片总量       | 1.91 / 2.82 MiB   | 1.85 / 2.82 MiB   |
+| 最大 JS chunk  | 139.4 / 249.9 KiB | 139.4 / 249.9 KiB |
+| 最大 CSS chunk | 166.4 / 375.0 KiB | 166.4 / 375.0 KiB |
+| 首页初始资源数 | 6 / 8             | 6 / 8             |
+
+206 / 416 是脚本 HTTP 合同，视频场景仍使用完整 200，不代表部分视频播放、跳转或 Range 缓存验收。原生存储观察会读取 IDB，不能据此声称产品零 IDB API 调用；不声称禁用 HTTP cache。完整静态模式未执行浏览器、受控站点或生产阶段，也不包含独立 `bun audit`；产品 v6 的浏览器结果独立归属。本批提交、正常提交 / 推送 hooks、远端 main 核对与最终 SHA 的 CI 以 `output/migration/stream-pass-through/20261206/delivery-receipt.json` 的实际终态另行登记。该受控浏览器验证不覆盖完整 UI、完整应用 install / precache、生产部署、其他浏览器或设备性能；P1-06 整项仍开放。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
