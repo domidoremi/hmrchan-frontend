@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { useToastStore } from '@/stores/toast'
 
 import { resetUpdateBlockersForTest, setUpdateBlockerActive } from '../app-update/updateBlockers'
 
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => {
       },
     },
     toastStore: {
-      info: vi.fn(() => 'toast-id'),
+      info: vi.fn<ReturnType<typeof useToastStore>['info']>(() => 'toast-id'),
       success: vi.fn(),
       removeToast: vi.fn(),
     },
@@ -49,7 +50,7 @@ interface MockWaitingWorker {
   postMessage: ReturnType<typeof vi.fn>
 }
 
-interface MockRegistration extends Partial<ServiceWorkerRegistration> {
+interface MockRegistration extends Partial<Omit<ServiceWorkerRegistration, 'waiting' | 'update'>> {
   waiting: MockWaitingWorker | null
   update: ReturnType<typeof vi.fn>
 }
@@ -372,13 +373,7 @@ describe('sw-update-checker', () => {
     })
     await flushMicrotasks()
 
-    const toastOptions = mocks.toastStore.info.mock.calls[0]?.[2] as
-      | {
-          action?: {
-            onClick: () => void
-          }
-        }
-      | undefined
+    const toastOptions = mocks.toastStore.info.mock.calls[0]?.[2]
     toastOptions?.action?.onClick()
     await flushMicrotasks()
 

@@ -24,36 +24,24 @@ describe('runWhenIdle', () => {
 
   afterEach(() => {
     vi.useRealTimers()
-    delete (window as Window & { requestIdleCallback?: unknown; cancelIdleCallback?: unknown })
-      .requestIdleCallback
-    delete (window as Window & { requestIdleCallback?: unknown; cancelIdleCallback?: unknown })
-      .cancelIdleCallback
+    vi.unstubAllGlobals()
   })
 
   it('cancels a scheduled requestIdleCallback task before it runs', () => {
-    const cancelIdleCallback = vi.fn()
-    let scheduledCallback: (() => void) | null = null
-
-    ;(
-      window as Window & {
-        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-        cancelIdleCallback?: (id: number) => void
-      }
-    ).requestIdleCallback = vi.fn((cb) => {
-      scheduledCallback = cb
+    const cancelIdleCallback = vi.fn<Window['cancelIdleCallback']>()
+    const scheduled: { callback?: IdleRequestCallback } = {}
+    const requestIdleCallback = vi.fn<Window['requestIdleCallback']>((cb) => {
+      scheduled.callback = cb
       return 7
     })
-    ;(
-      window as Window & {
-        cancelIdleCallback?: (id: number) => void
-      }
-    ).cancelIdleCallback = cancelIdleCallback
+    vi.stubGlobal('requestIdleCallback', requestIdleCallback)
+    vi.stubGlobal('cancelIdleCallback', cancelIdleCallback)
 
     const task = vi.fn()
     const cancel = runWhenIdle(task, 1200)
 
     cancel()
-    scheduledCallback?.()
+    scheduled.callback?.({ didTimeout: false, timeRemaining: () => 50 })
 
     expect(cancelIdleCallback).toHaveBeenCalledWith(7)
     expect(task).not.toHaveBeenCalled()
@@ -277,11 +265,11 @@ describe('warmDecodedImage', () => {
   })
 
   it('deduplicates in-flight warm requests for the same image url', async () => {
-    let resolveDecode: (() => void) | null = null
+    const pendingDecode: { resolve?: () => void } = {}
     const decode = vi.fn(
       () =>
         new Promise<void>((resolve) => {
-          resolveDecode = resolve
+          pendingDecode.resolve = resolve
         })
     )
 
@@ -306,7 +294,7 @@ describe('warmDecodedImage', () => {
     expect(first).toBe(second)
     expect(decode).toHaveBeenCalledTimes(1)
 
-    resolveDecode?.()
+    pendingDecode.resolve?.()
     await first
   })
 })
