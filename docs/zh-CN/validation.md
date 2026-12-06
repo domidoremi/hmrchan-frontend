@@ -365,6 +365,28 @@ main 独立补充检查回执为 `output/validation/20261206-media-cache-miss/ma
 
 本轮继续原样请求 product-browser-v3 两次，均因自动审批等待超时而未启动，记录于 `output/migration/media-cache-miss/product-browser-v3/start-attempts-20261206-continuation-v1.json`。没有新 runId 或浏览器通过结果。静态审查确认 Worker 与页面使用不同的离线 CDP API，负对照还需核对实际失败时机，页面可见性需现场观察；这些均未确立失败原因。P1-06、真实设备性能与产品验收继续保持未完成。
 
+搜索与评论三笔提交已正常推送到 `add7f485f5280dd1a4294e3d6d72c732f0f20391`，独立远端 main 核对一致，交付时工作区干净。[CI 47616425154](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47616425154) 已 completed / success：Static(main) `145977481917` 与 Static(next) `145977481602` 各自冻结安装、独立 audit 和完整 `prepush-full` 成功。此最终 SHA 的远端检查不改记本地完整测试类型失败，也不构成产品浏览器或性能验收。
+
+## 2026-12-06 首页、UI 与内容模型测试类型修复
+
+第二批 P2-05 实际修改 main 11 份、Next 9 份 spec，没有生产代码、配置或依赖改动。首页 mock 补充 DOM 类型、用属性容器捕获延迟回调，QuickNav 提供完整 observer / entry，帖子预览夹具用 `satisfies PostListItem` 补齐必需字段。UI 的挂载 helper 使用组件公开 props，播放 mock 使用原生媒体签名，Turnstile render 参数引用现有 Window API；该 API 自身仍是宽泛选项类型，既有 callback 断言未因此增强。journal 的原 UUIDv7 文本经真实校验函数进入领域类型，显式 undefined / null / 换行标签及空白 URL 等防御输入保留。
+
+根应用两个首页 srcset 用例现在直接调用真实零参数 API，分别验证 null / undefined；移除被 JavaScript 忽略的旧候选 URL 和各两条重复政策断言。详情的两组媒体用例也迁移当前公开 API，删除已失效的 resolver 参数和死 fixture，以及一条 `expect(calls).toEqual([])`；stream、fallback、null 和 placeholder 输出断言保留。相应用例准确改名。Next 的图片与详情 resolver 接口及原断言继续保留，没有为消除诊断扩大生产签名。
+
+| 检查                        | main                                   | Next                                   |
+| --------------------------- | -------------------------------------- | -------------------------------------- |
+| 修改前完整测试类型检查      | exit 1，262 条诊断                     | exit 1，230 条诊断                     |
+| 修改后完整测试类型检查      | exit 2，191 条诊断                     | exit 2，182 条诊断                     |
+| 定向运行测试                | 11 文件，143/143 passed，无跳过或 todo | 10 文件，136/136 passed，无跳过或 todo |
+| 所选 spec ESLint / 格式检查 | 零警告 / 通过                          | 零警告 / 通过                          |
+| 诊断变化                    | 消除 71 条，无新增                     | 消除 48 条，无新增                     |
+
+完整多行消息以文件、TS 错误代码及消息组成多重集，仅忽略诊断头的行列位移。其他诊断多重集完全相同，所选 spec 无剩余诊断。Next 未修改的 `homeImagePolicy.spec.ts` 仍参与上述定向测试、lint、格式与零诊断核对；Next 不存在 `models-copy.spec.ts`，未新增该文件。首次 Next 基线预检误列此文件，编译器未启动；单独保留 `next-before-start-failure.json`，修正清单后才采集表中实际基线。
+
+证据位于各应用 `output/migration/vitest-type-debt/20261206-v2/`：`*-before.json`、`*-before-types.log`、`*-after-v1.json`、`*-after-v1-focused.json` 及各命令日志；完整比较为根应用 `diagnostic-comparison-v1.json`。前后回执均记录 Node、TypeScript、vue-tsc、Vitest、Vue 实际版本。main 18 项、Next 17 项所选输入的各次检查起止快照一致，所选配置、manifest、锁文件与 wrapper 在修改前后相同；快照不证明期间没有瞬态修改，这些选择也不构成完整依赖闭包。
+
+完整 Vitest 类型项目仍失败，未调整 strict、include、exclude 或 `typecheck.enabled`。本轮本地执行上述定向检查，未重跑本地 `prepush-full`；正常提交、推送 hook、提交输入归属和最终 SHA 的双应用 CI，按 `output/migration/vitest-type-debt/20261206-v2/delivery-receipt.json` 的实际结果另行登记。没有新的产品浏览器、设备性能、受控站点或生产验收结果；P2-05 与 P1-06 仍未完成。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
