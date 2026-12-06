@@ -153,6 +153,129 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+async function failedSearch(query = 'keyboard retry') {
+  mocks.searchPosts.mockRejectedValueOnce(new Error('offline'))
+  dialogs.openSearch(query)
+  await flushPromises()
+  return {
+    input: document.querySelector<HTMLInputElement>('#global-search')!,
+    retry: document.querySelector<HTMLButtonElement>('[data-search-retry]')!,
+    close: document.querySelector<HTMLButtonElement>('[data-close]')!,
+  }
+}
+
+function holdSearch() {
+  let resolve!: (value: { items: JournalPost[]; has_more: boolean }) => void
+  let reject!: (reason: Error) => void
+  mocks.searchPosts.mockReturnValueOnce(
+    new Promise((complete, fail) => {
+      resolve = complete
+      reject = fail
+    })
+  )
+  return { resolve, reject }
+}
+
+describe('search result focus handoff', () => {
+  it.each([
+    { outcome: 'results', selector: '.search-result', fail: false },
+    { outcome: 'another error', selector: '[data-search-retry]', fail: true },
+  ])('keeps retry focus in the search field through $outcome', async ({ selector, fail }) => {
+    const { input, retry } = await failedSearch()
+    const pending = holdSearch()
+    const content = document.querySelector<HTMLElement>('#dialog-content')!
+    content.scrollTop = 138
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+
+    retry.click()
+    expect(document.activeElement).toBe(input)
+    expect(retry.isConnected).toBe(false)
+    expect(content.scrollTop).toBe(138)
+    expect(mocks.searchPosts.mock.calls[1]![0].q).toBe('keyboard retry')
+    await language('ja')
+    expect(document.activeElement).toBe(input)
+
+    if (fail) pending.reject(new Error('still offline'))
+    else pending.resolve({ items: [post()], has_more: false })
+    await flushPromises()
+    expect(document.querySelector(selector)).not.toBeNull()
+    expect(document.querySelector('#global-search')).toBe(input)
+    expect(input.value).toBe('keyboard retry')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it.each([false, true])(
+    'keeps focus on Close when a retried search completes (failure: %s)',
+    async (fail) => {
+      const { input, retry, close } = await failedSearch()
+      const pending = holdSearch()
+      retry.focus()
+      retry.click()
+      expect(document.activeElement).toBe(input)
+      close.focus()
+
+      if (fail) pending.reject(new Error('still offline'))
+      else pending.resolve({ items: [post()], has_more: false })
+      await flushPromises()
+      expect(document.activeElement).toBe(close)
+      expect(document.querySelector('#global-search')).toBe(input)
+    }
+  )
+
+  it('does not take focus for a retry activated away from its result region', async () => {
+    const { retry, close } = await failedSearch()
+    const pending = holdSearch()
+    close.focus()
+    retry.click()
+    expect(document.activeElement).toBe(close)
+    pending.resolve({ items: [post()], has_more: false })
+    await flushPromises()
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('hands a focused result back to the field when restoring a cached search', async () => {
+    dialogs.openSearch('cached query')
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Other result')], has_more: false })
+    input.value = 'other query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => {
+      expect(document.querySelector('.search-result')?.textContent).toContain('Other result')
+    })
+    const result = document.querySelector<HTMLButtonElement>('.search-result')!
+    input.value = 'cached query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    result.focus()
+    expect(document.activeElement).toBe(result)
+
+    await vi.waitFor(() => {
+      expect(result.isConnected).toBe(false)
+    })
+    expect(document.activeElement).toBe(input)
+    expect(document.querySelector('.search-result')!.textContent).toContain(post().title)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not restore search focus after a pending retry dialog is closed', async () => {
+    const { input, retry, close } = await failedSearch()
+    const pending = holdSearch()
+    retry.focus()
+    retry.click()
+    expect(document.activeElement).toBe(input)
+    const signal = mocks.searchPosts.mock.calls[1]![1].signal as AbortSignal
+    close.focus()
+    runtime.UI.closeDialog(true)
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ items: [post()], has_more: false })
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.activeElement).not.toBe(input)
+  })
+})
+
 describe('imperative dialog language changes', () => {
   it('keeps search text, caret, focus, scroll and the pending request while changing control copy', async () => {
     let finish!: (value: unknown) => void

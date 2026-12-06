@@ -125,11 +125,19 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       )
       .join('')
   }
+  function replaceSearchResults(container: Element, content: string) {
+    if (container.contains(document.activeElement))
+      document.querySelector<HTMLInputElement>('#global-search')?.focus({ preventScroll: true })
+    container.innerHTML = content
+  }
   function paintSearch(query: string, data: { items: JournalPost[]; more: boolean }) {
     const container = document.querySelector('#search-results')
     if (!container) return
     searchState = { kind: 'results', query, count: data.items.length, more: data.more }
-    container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>${resultRows(data.items.slice(0, 6)) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+    replaceSearchResults(
+      container,
+      `<p class="results-count">${esc(searchSummary())}</p>${resultRows(data.items.slice(0, 6)) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+    )
     ui().hydrate(container)
   }
   async function search(query: string) {
@@ -147,7 +155,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
     const container = document.querySelector('#search-results')
     searchState = { kind: 'loading', query, count: 0, more: false }
-    if (container) container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>`
+    if (container)
+      replaceSearchResults(container, `<p class="results-count">${esc(searchSummary())}</p>`)
     try {
       let items: JournalPost[],
         more = false
@@ -184,7 +193,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     } catch {
       if (valid() && container) {
         searchState = { kind: 'error', query, count: 0, more: false }
-        container.innerHTML = `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
+        replaceSearchResults(
+          container,
+          `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
+        )
       }
     }
   }
