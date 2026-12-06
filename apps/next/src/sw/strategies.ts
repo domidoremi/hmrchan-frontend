@@ -16,16 +16,8 @@ import {
   swWarn,
   withCacheTimestamp,
 } from './runtime'
-import {
-  MEDIA_META_STORE,
-  getMediaMetaStats,
-  idbDelete,
-  idbGet,
-  idbGetAll,
-  idbPut,
-  type MediaMetaRecord,
-  openDatabase,
-} from './idb'
+import { MEDIA_META_STORE, idbDelete, idbGet, idbGetAll, idbPut, type MediaMetaRecord } from './idb'
+import { enforceMediaLimits } from './mediaCacheLimits'
 import type { FetchEventLike } from './types'
 
 const mediaAccessWriteBuffer = new Map<string, number>()
@@ -603,60 +595,6 @@ async function getResponseSize(response: Response): Promise<number> {
   } catch {
     return 0
   }
-}
-
-async function enforceMediaLimits(cache: Cache): Promise<void> {
-  const stats = await getMediaMetaStats()
-  if (!stats) return
-
-  let currentCount = stats.count
-  let currentSize = stats.totalSize
-  if (currentCount <= MEDIA_CACHE_CONFIG.maxItems && currentSize <= MEDIA_CACHE_CONFIG.maxSize) {
-    return
-  }
-
-  const db = await openDatabase()
-  await new Promise<void>((resolve, reject) => {
-    const deletePromises: Promise<boolean>[] = []
-    const tx = db.transaction(MEDIA_META_STORE, 'readwrite')
-    const store = tx.objectStore(MEDIA_META_STORE)
-    const cursorRequest = store.indexNames.contains('lastAccess')
-      ? store.index('lastAccess').openCursor()
-      : store.openCursor()
-    let evicted = 0
-    const maxEvictions = 50
-
-    cursorRequest.onsuccess = (event) => {
-      const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result
-      if (!cursor) return
-      if (
-        currentCount <= MEDIA_CACHE_CONFIG.maxItems &&
-        currentSize <= MEDIA_CACHE_CONFIG.maxSize
-      ) {
-        return
-      }
-      if (evicted >= maxEvictions) return
-
-      const value = cursor.value as Partial<MediaMetaRecord> | undefined
-      if (value?.url) {
-        deletePromises.push(cache.delete(value.url))
-        store.delete(cursor.primaryKey)
-        currentCount -= 1
-        currentSize -= value.size || 0
-        evicted += 1
-      }
-
-      cursor.continue()
-    }
-
-    cursorRequest.onerror = () => reject(cursorRequest.error)
-    tx.oncomplete = () => {
-      Promise.all(deletePromises)
-        .then(() => resolve())
-        .catch(() => resolve())
-    }
-    tx.onerror = () => reject(tx.error)
-  })
 }
 
 async function updateMediaAccessTime(url: string): Promise<void> {
