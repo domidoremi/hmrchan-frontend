@@ -588,31 +588,59 @@ describe('fetch media cache hit lifetime', () => {
     }
   )
 
-  it.each([
-    ['range', { Range: 'bytes=0-1023' }, 'image'],
-    ['authorization', { Authorization: 'Bearer fixture' }, 'image'],
-    ['auth cookie', { Cookie: 'refresh_token=fixture' }, 'image'],
+  it.each<[string, RequestInit, RequestDestination]>([
+    ['range', { headers: { Range: 'bytes=0-1023' } }, 'image'],
+    ['empty range', { headers: { Range: '' } }, 'image'],
+    ['authorization', { headers: { Authorization: 'Bearer fixture' } }, 'image'],
+    ['empty authorization', { headers: { Authorization: '' } }, 'image'],
+    ['auth cookie', { headers: { Cookie: 'refresh_token=fixture' } }, 'image'],
+    ['preference cookie', { headers: { Cookie: 'preference=light' } }, 'image'],
+    ['empty cookie', { headers: { Cookie: '' } }, 'image'],
+    ['HEAD method', { method: 'HEAD' }, 'image'],
+    ['POST method', { method: 'POST', body: 'fixture' }, 'image'],
+    ['empty destination', {}, ''],
     ['video destination', {}, 'video'],
-  ] as const)(
-    'bypasses cache and lifetime work for an image stream with %s',
-    async (_case, headers, destination) => {
+    ['audio destination', {}, 'audio'],
+  ])(
+    'leaves a stream with %s to native browser fetching without worker work',
+    async (_case, init, destination) => {
       const { handleFetch } = await import('../fetch')
-      const request = withDestination(new Request(streamUrl, { headers }), destination)
-      const network = new Response('partial-media', { status: 206 })
-      fetchMock.mockResolvedValue(network)
+      const request = withDestination(new Request(streamUrl, init), destination)
       const captured = createFetchEvent(request)
 
-      handleFetch(captured.event)
-      expect(captured.respondWith).toHaveBeenCalledTimes(1)
+      expect(handleFetch(captured.event)).toBeUndefined()
+      expect(captured.respondWith).not.toHaveBeenCalled()
       expect(captured.waitUntil).not.toHaveBeenCalled()
       await nextTurn()
-      expect(captured.response.value).toBe(network)
-      expect(fetchMock).toHaveBeenCalledWith(request)
+      expect(captured.respondWith).not.toHaveBeenCalled()
+      expect(captured.waitUntil).not.toHaveBeenCalled()
+      expect(captured.lifetimes).toEqual([])
+      expect(captured.lifetimePromises).toEqual([])
+      expect(fetchMock).not.toHaveBeenCalled()
       expect(openCache).not.toHaveBeenCalled()
-      expect(idbMocks.idbGet).not.toHaveBeenCalled()
-      expect(idbMocks.idbPut).not.toHaveBeenCalled()
+      for (const operation of Object.values(cache)) {
+        expect(operation).not.toHaveBeenCalled()
+      }
+      for (const operation of Object.values(idbMocks)) {
+        expect(operation).not.toHaveBeenCalled()
+      }
     }
   )
+
+  it('retains navigation handling when a stream URL is opened as a document', async () => {
+    const { handleFetch } = await import('../fetch')
+    const request = withDestination(new Request(streamUrl), 'document')
+    Object.defineProperty(request, 'mode', { value: 'navigate' })
+    const network = new Response('<!doctype html><title>Stream document</title>')
+    fetchMock.mockResolvedValue(network)
+    const captured = createFetchEvent(request)
+
+    handleFetch(captured.event)
+    expect(captured.respondWith).toHaveBeenCalledTimes(1)
+    await nextTurn()
+    expect(captured.response.value).toBe(network)
+    expect(fetchMock).toHaveBeenCalledWith(request)
+  })
 
   it('keeps the eligible image stream failure response instead of a placeholder', async () => {
     const { handleFetch } = await import('../fetch')

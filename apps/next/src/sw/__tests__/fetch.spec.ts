@@ -582,24 +582,54 @@ describe('fetch media cache hit lifetime', () => {
     }
   })
 
-  it('keeps a video stream on direct fetch without cache, IDB, or lifetime work', async () => {
+  it.each([
+    ['range video', 'GET', { Range: 'bytes=0-1023' }, 'video'],
+    ['plain video', 'GET', {}, 'video'],
+    ['plain image', 'GET', {}, 'image'],
+    ['script fetch', 'GET', {}, ''],
+    ['authorized image', 'GET', { Authorization: 'Bearer fixture' }, 'image'],
+    ['cookie image', 'GET', { Cookie: 'theme=light' }, 'image'],
+    ['HEAD', 'HEAD', {}, 'video'],
+    ['POST', 'POST', {}, ''],
+  ] as const)(
+    'leaves the %s stream to the browser without worker network or storage work',
+    async (_case, method, headers, destination) => {
+      const { handleFetch } = await import('../fetch')
+      const request = withDestination(new Request(streamUrl, { method, headers }), destination)
+      const captured = createFetchEvent(request)
+
+      expect(handleFetch(captured.event)).toBeUndefined()
+      expect(captured.respondWith).not.toHaveBeenCalled()
+      expect(captured.waitUntil).not.toHaveBeenCalled()
+      await nextTurn()
+      expect(captured.respondWith).not.toHaveBeenCalled()
+      expect(captured.waitUntil).not.toHaveBeenCalled()
+      expect(captured.response.status).toBe('pending')
+      expect(captured.lifetimes).toEqual([])
+      expect(captured.lifetimePromises).toEqual([])
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(openCache).not.toHaveBeenCalled()
+      for (const operation of Object.values(cache)) {
+        expect(operation).not.toHaveBeenCalled()
+      }
+      for (const operation of Object.values(idbMocks)) {
+        expect(operation).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it('retains navigation handling when a stream URL is opened as a document', async () => {
     const { handleFetch } = await import('../fetch')
-    const request = withDestination(
-      new Request(streamUrl, { headers: { Range: 'bytes=0-1023' } }),
-      'video'
-    )
-    const network = new Response('partial-media', { status: 206 })
+    const request = withDestination(new Request(streamUrl), 'document')
+    Object.defineProperty(request, 'mode', { value: 'navigate' })
+    const network = new Response('<!doctype html><title>Stream document</title>')
     fetchMock.mockResolvedValue(network)
     const captured = createFetchEvent(request)
 
     handleFetch(captured.event)
     expect(captured.respondWith).toHaveBeenCalledTimes(1)
-    expect(captured.waitUntil).not.toHaveBeenCalled()
     await nextTurn()
     expect(captured.response.value).toBe(network)
     expect(fetchMock).toHaveBeenCalledWith(request)
-    expect(openCache).not.toHaveBeenCalled()
-    expect(idbMocks.idbGet).not.toHaveBeenCalled()
-    expect(idbMocks.idbPut).not.toHaveBeenCalled()
   })
 })

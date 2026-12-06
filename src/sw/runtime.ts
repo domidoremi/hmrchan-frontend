@@ -45,7 +45,6 @@ export const STATIC_ASSETS = [
 ]
 export const ESSENTIAL_STATIC_ASSETS = ['/', '/index.html', OFFLINE_FALLBACK]
 
-const AUTH_COOKIE_PATTERN = /(?:^|;\s*)(?:__Host-momi_bff_at|__Host-momi_bff_rt|refresh_token)=/i
 const AUTH_ROUTE_PATHS = new Set([
   '/login',
   '/register',
@@ -169,9 +168,11 @@ export function isVideoStreamRequest(url: URL): boolean {
 
 export function isCacheableImageStreamRequest(request: Request): boolean {
   if (request.method !== 'GET' || request.destination !== 'image') return false
-  if (request.headers.has('Range') || request.headers.has('Authorization')) return false
-  const cookie = request.headers.get('Cookie') ?? ''
-  return !AUTH_COOKIE_PATTERN.test(cookie)
+  return (
+    !request.headers.has('Range') &&
+    !request.headers.has('Authorization') &&
+    !request.headers.has('Cookie')
+  )
 }
 
 export function isApiRequest(url: URL): boolean {

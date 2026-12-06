@@ -10,6 +10,37 @@ describe('service worker runtime cache policy', () => {
     vi.stubGlobal('__SW_CACHE_VERSION__', 'test-v1')
   })
 
+  it.each<[string, RequestInit, RequestDestination, boolean]>([
+    ['anonymous GET image', { method: 'GET' }, 'image', true],
+    ['Range header', { headers: { Range: 'bytes=0-1023' } }, 'image', false],
+    ['empty Range header', { headers: { Range: '' } }, 'image', false],
+    ['Authorization header', { headers: { Authorization: 'Bearer fixture' } }, 'image', false],
+    ['empty Authorization header', { headers: { Authorization: '' } }, 'image', false],
+    [
+      'authentication Cookie header',
+      { headers: { Cookie: 'refresh_token=fixture' } },
+      'image',
+      false,
+    ],
+    ['preference Cookie header', { headers: { Cookie: 'preference=light' } }, 'image', false],
+    ['empty Cookie header', { headers: { Cookie: '' } }, 'image', false],
+    ['HEAD method', { method: 'HEAD' }, 'image', false],
+    ['POST method', { method: 'POST', body: 'fixture' }, 'image', false],
+    ['empty destination', {}, '', false],
+    ['video destination', {}, 'video', false],
+    ['audio destination', {}, 'audio', false],
+    ['document destination', {}, 'document', false],
+  ])('checks image stream cache eligibility for %s', async (_case, init, destination, expected) => {
+    const { isCacheableImageStreamRequest } = await loadRuntime()
+    const request = new Request(
+      'https://example.test/api/v1/media/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10/stream',
+      init
+    )
+    Object.defineProperty(request, 'destination', { value: destination })
+
+    expect(isCacheableImageStreamRequest(request)).toBe(expected)
+  })
+
   it('rejects opaque, no-store, private, Set-Cookie, and failed responses', async () => {
     const { isCacheableResponse } = await loadRuntime()
 

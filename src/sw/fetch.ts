@@ -37,14 +37,16 @@ export function handleFetch(event: FetchEventLike): void {
   if (isStaticAsset(url)) {
     event.respondWith(cacheFirst(request, CACHE_NAMES.static))
   } else if (isMediaStreamRequest(url)) {
+    if (!isCacheableImageStreamRequest(request)) {
+      // Let the browser own uncached stream requests and their network failures.
+      return
+    }
     event.respondWith(
-      isCacheableImageStreamRequest(request)
-        ? cacheFirstMedia(request, {
-            allowPlaceholder: false,
-            requireImageResponse: true,
-            waitUntil: (lifetime) => event.waitUntil(lifetime),
-          })
-        : fetch(request)
+      cacheFirstMedia(request, {
+        allowPlaceholder: false,
+        requireImageResponse: true,
+        waitUntil: (lifetime) => event.waitUntil(lifetime),
+      })
     )
   } else if (isAvatarRequest(url)) {
     event.respondWith(
