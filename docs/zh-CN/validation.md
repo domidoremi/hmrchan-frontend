@@ -266,6 +266,30 @@ full 仍传入 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，即逐命令 20 
 
 三份文档在 full 后更新，最终格式与 text-style 检查单独保存于 `output/migration/idb-write-terminal/docs/final-v2/`，差异检查另行执行 `git diff --check`；它们不回填 full 输入。推送、远端 SHA 与新 CI 的实际结果由 `output/migration/idb-write-terminal/delivery-v1/delivery-receipt.json` 记录，与本地验证分开归属。
 
+该轮源码 `8528eedf` 与文档 `8e16e170` 已通过正常提交和推送 hook，并推送到 `main`。最终 SHA 为 `8e16e170770ae73fe5ac5aa9760dce463120a919`；交付收据记录本地 HEAD、origin/main 与查询到的远端 main 一致，工作区干净。[CI 47585162740](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47585162740) 的 attempt 1、push/main 已 completed / success，两端冻结安装、独立 `bun audit`、合同与十条静态命令成功。下载产物确认 Linux main 为 374 文件、3,215 passed / 3 skipped / 3,218 total，Next 为 369 文件、3,148 passed / 3 skipped / 3,151 total；与此前 Windows 本地结果分别登记。
+
+## 2026-12-06 构建 Git 元数据的执行边界与目录来源
+
+两端构建配置原先通过 shell 同步查询 Git，未显式设置 timeout / maxBuffer，并继承进程 cwd；SW version 从传入目录读取 package.json，却没有将该目录交给 Git。现在各应用使用本地 `build/vite/gitMetadata.ts`，通过 `execFileSync('git', args)` 传入参数数组，设置解析后的应用目录、UTF-8、逐查询 2 秒 timeout、16 KiB maxBuffer、隐藏 Windows 窗口以及忽略 stdin / stderr。Vite 从配置文件的 `import.meta.url` 得到 `CONFIG_ROOT`，同时传给 build hash 与 SW version helper；新 helper 纳入各自 `tsconfig.vitest.json`。
+
+成功输出仍只 trim，成功空串不触发 fallback；build hash 失败仍返回 `unknown`，SW hash / commit count 分别保持原时间片 / `0` 回退。每次调用重新查询，失败后的下一次可以恢复。package 文件缺失或 JSON 错误仍先抛出，版本格式与缺失 / 空版本默认值保持不变。
+
+| 检查                     | 实际结果与边界                                                                                                                                                                                                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 旧实现 focused red-v1    | 两端各一文件，12 passed / 3 failed / 15 total，exit 1；三个断言失败覆盖参数数组、有限查询选项和显式 cwd。                                                                                                                                                                           |
+| 修复后五文件 regression  | main green-v2 与 Next green-v1 各 72/72，exit 0、无跳过，覆盖 SW version、build hash、artifact-output、dev-server-guard 与 screenshot-mock。main green-v1 的 71 passed / 1 failed 保留：完整配置加载超过独立 30 秒，原样串行重跑通过，根因未确立。                                  |
+| 构建配置类型检查         | 两端 `tsconfig.node.json` 的 baseline-v1 与 green-v1 均 exit 0。Vitest 类型项目仍 exit 1：原始 baseline 为 main 419 / Next 389；各剔除新增 spec 在 helper 创建前的一条瞬时 TS2307 后，与 green 的 418 / 388 个完整诊断块及顺序一致，没有新增，不计为类型项目通过。                  |
+| 真实跨目录配置探针       | 两端 exit 0。仓库外 cwd 没有 package.json，ambient Git 均 status 128；Vite 默认 bundle loader 加载各自绝对配置，build hash / SW version 与应用根的真实 Git 和 package 一致，进程 cwd 未变。                                                                                         |
+| main full preliminary-v1 | failed / exit 1。合同、格式、类型、严格 lint 通过；unit 在 1,200,000ms 命令上限后 timed-out，回执 duration 1,205,074ms，后六条命令未执行。尾部列出配置归属文件 11 failed、clean 文件 1 failed，没有完整套件汇总，不登记全套件数量或断言根因。                                       |
+| main full preliminary-v2 | failed / exit 1。合同与前三条静态命令通过，unit 718,740ms、exit 1，未触发命令上限；376 文件中 375 passed / 1 failed，3,241 passed / 1 failed / 1 skipped / 3,243 total。唯一失败为 `dev-server-guard.spec.ts:39` 的 `resolveConfig({}, 'serve')` 超过独立 30 秒；后六条命令未执行。 |
+| Next full preliminary-v1 | passed / exit 0。合同与十条静态命令、构建、安全及预算全部通过；371 文件全通过，3,174 passed / 2 skipped / 3,176 total。unit 回执 581,176ms，Vitest duration 578.08 秒，二者口径不同。                                                                                               |
+
+本轮不登记本地双应用 full 通过，不再为该 30 秒配置加载失败盲目重跑或修改既有 loader、断言及超时。main 原因仍待调查；后续以最终提交 SHA 对应的双应用 CI 完整门禁验收，CI 未成功前不登记本轮完整静态验收通过。提交、推送与 CI 实际结果分别记录于 `output/migration/build-git-metadata/delivery-v1/`，推送 hook 的窄测不能替代完整套件。
+
+证据位于 `output/migration/build-git-metadata/`。本轮三次 full 的两应用共 34 项选定输入快照及 before / after 一致；较早 Node baseline 选 32 项。config-root 探针另记每子进程 5 项输入与运行时观察。选定输入不是完整执行依赖闭包，临时 cwd 的运行时记录不证明该目录当前仍存在；后改三文档单独检查，不回填 full 快照。本地 full 的逐命令 20 分钟 override 未改变 runner 默认值，也没有执行新的冻结安装、独立依赖 audit、浏览器或生产阶段。跳过只按各自汇总登记。
+
+2 秒是每次 Git 查询的 timeout 配置；同步 API 发出终止信号后仍等待子进程退出，不是绝对墙钟保证。mock `ETIMEDOUT` 仅验证配置和回退，不是原生 OS timeout 验证。本修复不声称解决历史或本轮 30 秒配置加载超时。跨目录探针只验证元数据接线：`loadEnv` 仍用 `process.cwd()`，SW plugin 仍用 `resolvedConfig.root`；继承的 Git 环境未清理，仍可影响目录归属。没有整个 Vite build 与 cwd 无关、产品性能、浏览器或生产验收结论。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

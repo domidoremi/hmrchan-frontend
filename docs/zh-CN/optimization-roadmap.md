@@ -230,6 +230,14 @@ API 错误消息映射已完成两端真实 handler red / green：各一份物�
 
 Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，本次未更改配对。vue-i18n 官方 peer `^3.0.0` 在默认 semver 下不包含 Next 预发布版本，不能表述为严格匹配；安装、解析和 audit 也不替代运行兼容性验证。当前两应用 Functions 修复后的完整本地门禁已通过并推送 `6df64f38`，新远端 CI 双应用完整静态门禁成功；旧远端 Next 配置失败保留，新静态结果不扩大为 RC 运行兼容验收。
 
+### P2-04：明确构建元数据的进程选项与目录来源
+
+两应用构建 Git 查询已归入各自本地 helper，使用参数数组、解析后的应用目录、逐查询 2 秒 timeout 与 16 KiB maxBuffer；Vite 从配置文件目录传入 `CONFIG_ROOT`。build hash / SW version 原有成功、空串、失败回退及包文件错误语义保留。两端旧实现 focused red 各 12 passed / 3 failed，修复后五文件 regression 各 72/72；Node 配置类型检查通过。Vitest 类型项目仍失败，剔除实现前缺 helper 的瞬时诊断后，main 418 / Next 388 个既有诊断块完整一致，没有新增。仓库外 cwd 的真实配置探针两端通过，仅证明元数据目录接线。
+
+本地 main full v1 在逐命令 20 分钟处超时，v2 唯一失败为既有 `dev-server-guard` 完整配置加载超过独立 30 秒；两轮均 failed，unit 后六条命令未执行。Next full v1 合同与十条静态命令全部通过，371 文件、3,174 passed / 2 skipped / 3,176 total。34 项选定输入前后一致，不是完整依赖闭包。保留 main 失败，不为交付修改 loader、断言或时限；最终提交 SHA 的双应用完整 CI 成功后才接受本轮完整静态验证。详见[本轮验证](validation.md#2026-12-06-构建-git-元数据的执行边界与目录来源)。
+
+后续退出标准是正常 main 提交、推送及最终 SHA 的双应用完整 CI 核对；本地混合结果、推送 hook 和 CI 分别登记。逐查询 timeout 不是绝对墙钟保证，mock 不代替原生 OS 超时验证；历史配置加载超时根因、整个 Vite build 与 cwd 独立及产品性能收益均没有本轮结论。
+
 ## 每轮推进与结果记录
 
 1. 从上述优先级选择一个可复现问题或有测量计划的目标，记录入口、当前行为、预期结果与退出标准。
@@ -244,4 +252,4 @@ Functions 修复阶段源码提交为 `6df64f38`：安全依赖、P1-07、源码
 
 详情标签修复 `50c34b49` 已通过两端各 51 项 focused、完整静态门禁及提交输入对账，随 `10663d73` 推送后双应用 CI 成功；其历史文本风格阻断与推送审批超时按[验证记录](validation.md)保留归属。错误消息修复、P1-06 hit-touch 和扫描测试已完成 red / green、各自 preliminary 验证与逻辑拆分提交：`b1f11291`、`96a1d7d7`、`586bbc5f`、`db19b446`、`f1569401`。最初两次 Git 请求在审批等待阶段超时未启动，记录保留；用户授权重试后，正常提交及推送 hook 通过，`main` 已推送至 `f156940194b6d4820fc8ac3f3c29618781a0b72b`，远端一致。[CI 47570464909](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47570464909) 双应用冻结安装、独立 audit、合同与完整静态门禁成功。
 
-本轮写事务终态修复和 bounded-tap 注册失败按上方 P1-06 及[验证记录](validation.md)分别登记：main v1 失败保留，Next v1 与 main v2 的完整静态门禁通过，所选 30 项终态一致。源码提交 `8528eedfa623bab885272c43a43e9564b2522096` 的正常提交 hook 与提交后 30 项归属核对通过。后续三文档检查保存在 `output/migration/idb-write-terminal/docs/final-v2/`；本轮推送、远端 SHA 与新 CI 的实际结果由 `output/migration/idb-write-terminal/delivery-v1/delivery-receipt.json` 记录。未知长度 miss、真实 SW 与性能测量仍 open，没有新增产品性能或发布验收结论。
+写事务终态修复和 bounded-tap 注册失败按上方 P1-06 及[验证记录](validation.md)分别登记：main v1 失败保留，Next v1 与 main v2 的完整静态门禁通过，所选 30 项终态一致。源码 `8528eedf` 与文档 `8e16e170` 已通过正常提交和推送 hook，并推送至 `main`；最终 SHA 为 `8e16e170770ae73fe5ac5aa9760dce463120a919`，收据记录本地、tracking 与远端 main 一致且工作区干净。[CI 47585162740](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47585162740) 双应用冻结安装、独立 audit、合同与十条静态命令成功；Linux main 为 374 文件、3,215 passed / 3 skipped / 3,218 total，Next 为 369 文件、3,148 passed / 3 skipped / 3,151 total。本轮构建 Git 元数据改进另按 P2-04 的本地混合结果与后续最终 SHA CI 登记。未知长度 miss、真实 SW 与性能测量仍 open，没有新增产品性能或发布验收结论。
