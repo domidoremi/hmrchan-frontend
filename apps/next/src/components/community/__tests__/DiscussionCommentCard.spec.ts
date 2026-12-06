@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DiscussionComment } from '@/api/discussionService'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
 const state = vi.hoisted(() => {
@@ -194,9 +195,10 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 import DiscussionCommentCard from '../DiscussionCommentCard.vue'
 import DiscussionCommentList from '../DiscussionCommentList.vue'
 
-function createComment(overrides: Record<string, unknown> = {}) {
+function createComment(overrides: Partial<DiscussionComment> = {}): DiscussionComment {
   return {
     id: 'discussion-comment-1',
+    discussion_id: 'discussion-1',
     content: 'Discussion hello',
     created_at: '2026-04-14T00:00:00Z',
     like_count: 1,
@@ -435,12 +437,12 @@ describe('DiscussionCommentCard', () => {
         id: 'discussion-comment-cached',
         reply_count: 1,
         replies: [
-          {
+          createComment({
             id: 'reply-cached',
             content: 'cached reply',
             created_at: '2026-04-14T00:00:00Z',
             user: { id: 'reply-author', username: 'eve', avatar_url: null },
-          },
+          }),
         ],
       }),
     })
@@ -448,16 +450,18 @@ describe('DiscussionCommentCard', () => {
     await flushPromises()
     expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
 
-    let resolveFetch:
-      ((value: { items: never[]; has_more: boolean; next_cursor: null }) => void) | null = null
+    const pendingFetch = Promise.withResolvers<{
+      items: never[]
+      has_more: boolean
+      next_cursor: null
+    }>()
     state.discussionService.getCommentReplies.mockImplementation(
-      (_commentId: string, _query: unknown, options: { signal: AbortSignal }) =>
-        new Promise((resolve) => {
-          resolveFetch = resolve
-          options.signal.addEventListener('abort', () =>
-            resolve({ items: [], has_more: false, next_cursor: null })
-          )
-        })
+      (_commentId: string, _query: unknown, options: { signal: AbortSignal }) => {
+        options.signal.addEventListener('abort', () =>
+          pendingFetch.resolve({ items: [], has_more: false, next_cursor: null })
+        )
+        return pendingFetch.promise
+      }
     )
 
     const { wrapper: fetchWrapper } = mountDiscussionCommentCard({
@@ -468,7 +472,7 @@ describe('DiscussionCommentCard', () => {
       signal: AbortSignal
     }
     fetchWrapper.unmount()
-    resolveFetch?.({ items: [], has_more: false, next_cursor: null })
+    pendingFetch.resolve({ items: [], has_more: false, next_cursor: null })
 
     expect(requestOptions.signal.aborted).toBe(true)
   })
@@ -485,7 +489,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     }
   }
 
-  function reply(id: string, overrides: Record<string, unknown> = {}) {
+  function reply(id: string, overrides: Partial<DiscussionComment> = {}) {
     return createComment({ id, content: id, ...overrides })
   }
 

@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick, reactive } from 'vue'
+import { defineComponent, nextTick, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => {
@@ -40,11 +40,11 @@ const state = vi.hoisted(() => {
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string | number>) => {
-      if (key === 'comment.replyPlaceholder' && params?.username) {
-        return `Reply to @${params.username}`
+      if (key === 'comment.replyPlaceholder' && params?.['username']) {
+        return `Reply to @${params['username']}`
       }
-      if (key === 'comment.error.rateLimitedWithTime' && params?.seconds != null) {
-        return `Rate limited: ${params.seconds}`
+      if (key === 'comment.error.rateLimitedWithTime' && params?.['seconds'] != null) {
+        return `Rate limited: ${params['seconds']}`
       }
       return key
     },
@@ -115,7 +115,7 @@ vi.mock('@/components/comment/shared', () => ({
 }))
 
 vi.mock('@/components/ui/Textarea.vue', () => ({
-  default: {
+  default: defineComponent({
     props: ['modelValue', 'placeholder', 'disabled'],
     emits: ['update:modelValue'],
     data() {
@@ -135,7 +135,7 @@ vi.mock('@/components/ui/Textarea.vue', () => ({
         @input="$emit('update:modelValue', $event.target.value)"
       />
     `,
-  },
+  }),
 }))
 
 vi.mock('@/components/ui/Button.vue', () => ({

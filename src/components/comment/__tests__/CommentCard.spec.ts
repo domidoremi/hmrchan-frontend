@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import type { Comment, CommentAttachment } from '@/types'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 const state = vi.hoisted(() => ({
@@ -181,9 +182,10 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 
 import CommentCard from '../CommentCard.vue'
 
-function createComment(overrides: Record<string, unknown> = {}) {
+function createComment(overrides: Partial<Comment> = {}): Comment {
   return {
     id: 'comment-1',
+    parent_id: null,
     content: 'Hello world',
     created_at: '2026-04-14T00:00:00Z',
     like_count: 2,
@@ -197,7 +199,7 @@ function createComment(overrides: Record<string, unknown> = {}) {
       id: 'author-1',
       username: 'alice',
       avatar_url: null,
-      level: 'member',
+      level: 'user',
     },
     ...overrides,
   }
@@ -211,7 +213,7 @@ function mountCommentCard({
   attachToBody = false,
 } = {}) {
   const wrapper = mount(CommentCard, {
-    attachTo: attachToBody ? document.body : undefined,
+    ...(attachToBody ? { attachTo: document.body } : {}),
     props: {
       comment,
       postId: 'post-1',
@@ -295,7 +297,13 @@ describe('CommentCard', () => {
     const { wrapper } = mountCommentCard({
       comment: createComment({
         images: [
-          { id: 'unsafe', url: 'javascript:alert(1)', thumbnail_url: null, filename: 'bad' },
+          // Preserve the malformed backend attachment for this defensive test.
+          {
+            id: 'unsafe',
+            url: 'javascript:alert(1)',
+            thumbnail_url: null,
+            filename: 'bad',
+          } as unknown as CommentAttachment,
           { id: 'safe', url: '/full.png', thumbnail_url: 'data:text/html,bad', filename: 'ok' },
         ],
       }),
@@ -626,7 +634,7 @@ describe('CommentCard', () => {
           id: 'reply-author-1',
           username: 'bob',
           avatar_url: null,
-          level: 'member',
+          level: 'user',
         },
       }),
       createComment({
@@ -636,7 +644,7 @@ describe('CommentCard', () => {
           id: 'reply-author-2',
           username: 'sam',
           avatar_url: null,
-          level: 'member',
+          level: 'user',
         },
       }),
     ]
@@ -666,14 +674,17 @@ describe('CommentCard', () => {
   })
 
   it('falls back to alternate counters, reports default failures, and uses the current comment id for root replies', async () => {
+    // Legacy payloads intentionally omit the current counters and image list.
+    const legacyComment = {
+      ...createComment(),
+      like_count: undefined,
+      likes_count: 4,
+      reply_count: undefined,
+      replies_count: 2,
+      images: undefined,
+    }
     const { wrapper, onReplySubmitted } = mountCommentCard({
-      comment: createComment({
-        like_count: undefined,
-        likes_count: 4,
-        reply_count: undefined,
-        replies_count: 2,
-        images: undefined,
-      }),
+      comment: legacyComment as unknown as Comment,
     })
 
     expect(wrapper.find('.action-count').text()).toBe('4')
@@ -704,14 +715,15 @@ describe('CommentCard', () => {
     expect(state.toastStore.warning).toHaveBeenCalledTimes(2)
 
     state.authStore.isAuthenticated = true
-    let resolveFetch: ((value: { success: boolean }) => void) | null = null
-    state.fetchReplies.mockReset().mockImplementation(
-      (_commentId: string, _postId: string, options: { signal: AbortSignal }) =>
-        new Promise((resolve) => {
-          resolveFetch = resolve
-          options.signal.addEventListener('abort', () => resolve({ success: false }))
-        })
-    )
+    const pendingFetch = Promise.withResolvers<{ success: boolean }>()
+    state.fetchReplies
+      .mockReset()
+      .mockImplementation(
+        (_commentId: string, _postId: string, options: { signal: AbortSignal }) => {
+          options.signal.addEventListener('abort', () => pendingFetch.resolve({ success: false }))
+          return pendingFetch.promise
+        }
+      )
 
     const { wrapper: fetchWrapper } = mountCommentCard({
       comment: createComment({ id: 'comment-abort', reply_count: 1 }),
@@ -719,7 +731,7 @@ describe('CommentCard', () => {
     await fetchWrapper.find('.show-replies-btn').trigger('click')
     const requestOptions = state.fetchReplies.mock.calls[0]?.[2] as { signal: AbortSignal }
     fetchWrapper.unmount()
-    resolveFetch?.({ success: false })
+    pendingFetch.resolve({ success: false })
 
     expect(requestOptions.signal.aborted).toBe(true)
   })
