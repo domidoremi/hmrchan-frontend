@@ -1,18 +1,18 @@
-import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { readGitMetadata } from './gitMetadata.ts'
 
-function getGitHash(): string {
+function getGitHash(projectRoot: string): string {
   try {
-    return execSync('git rev-parse --short HEAD').toString().trim()
+    return readGitMetadata(['rev-parse', '--short', 'HEAD'], projectRoot)
   } catch {
     return Date.now().toString(36).slice(-7)
   }
 }
 
-function getGitCommitCount(): string {
+function getGitCommitCount(projectRoot: string): string {
   try {
-    return execSync('git rev-list --count HEAD').toString().trim()
+    return readGitMetadata(['rev-list', '--count', 'HEAD'], projectRoot)
   } catch {
     return '0'
   }
@@ -25,8 +25,8 @@ export function getSwCacheVersion(projectRoot = process.cwd()): string {
   }
 
   const version = (pkg.version || '0.0.0').replace(/\./g, '-')
-  const hash = getGitHash()
-  const buildNum = getGitCommitCount()
+  const hash = getGitHash(projectRoot)
+  const buildNum = getGitCommitCount(projectRoot)
 
   return `v${version}-${hash}-b${buildNum}`
 }

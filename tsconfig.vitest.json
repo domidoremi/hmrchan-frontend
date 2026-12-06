@@ -11,6 +11,7 @@
     "build/vite/plugins/sri.ts",
     "build/vite/plugins/staticPrerender.ts",
     "build/vite/swCacheVersion.ts",
+    "build/vite/gitMetadata.ts",
     "functions/_middleware.ts",
     "functions/api/[[path]].ts",
     "functions/api/mediaCachePolicy.ts",
