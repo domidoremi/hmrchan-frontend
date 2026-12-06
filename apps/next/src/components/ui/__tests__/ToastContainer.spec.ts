@@ -13,7 +13,8 @@ vi.mock('@/stores', async () => ({
 }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string, values?: Record<string, unknown>) => (values ? key + ':' + values.count : key),
+    t: (key: string, values?: Record<string, unknown>) =>
+      values ? key + ':' + values['count'] : key,
   }),
 }))
 import ToastContainer from '../ToastContainer.vue'
@@ -268,7 +269,7 @@ describe('toast presenter', () => {
   })
   it('moves feedback into the open native dialog and back on close', async () => {
     const dialog = document.createElement('dialog')
-    dialog.dataset.toastTest = ''
+    dialog.dataset['toastTest'] = ''
     document.body.append(dialog)
     store.info('Stay available', 0)
     await settle()
@@ -285,7 +286,7 @@ describe('toast presenter', () => {
   it('keeps new feedback in the most recently opened dialog regardless of DOM order', async () => {
     const first = document.createElement('dialog')
     const second = document.createElement('dialog')
-    first.dataset.toastTest = second.dataset.toastTest = ''
+    first.dataset['toastTest'] = second.dataset['toastTest'] = ''
     document.body.append(second, first)
     for (const dialog of [first, second]) {
       dialog.open = true
@@ -302,7 +303,7 @@ describe('toast presenter', () => {
   })
   it('mounts an existing message in the already open dialog', async () => {
     const dialog = document.createElement('dialog')
-    dialog.dataset.toastTest = ''
+    dialog.dataset['toastTest'] = ''
     dialog.open = true
     document.body.append(dialog)
     store.error('Check this')

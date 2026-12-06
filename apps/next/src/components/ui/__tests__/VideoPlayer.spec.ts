@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import VideoPlayer from '../VideoPlayer.vue'
@@ -39,17 +39,12 @@ const i18n = createI18n({
   },
 })
 
-interface VideoPlayerProps {
-  src: string
-  poster?: string
-  playsinline?: boolean
-  loop?: boolean
-}
+type VideoPlayerProps = InstanceType<typeof VideoPlayer>['$props']
 
 const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
   return mount(VideoPlayer, {
     props,
-    attachTo,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       plugins: [i18n],
       directives: {
@@ -68,12 +63,12 @@ function pendingPlayback() {
 }
 
 describe('VideoPlayer', () => {
-  let mockPlay: ReturnType<typeof vi.fn>
-  let mockPause: ReturnType<typeof vi.fn>
+  let mockPlay: Mock<HTMLMediaElement['play']>
+  let mockPause: Mock<HTMLMediaElement['pause']>
 
   beforeEach(() => {
-    mockPlay = vi.fn().mockResolvedValue(undefined)
-    mockPause = vi.fn()
+    mockPlay = vi.fn<HTMLMediaElement['play']>().mockResolvedValue(undefined)
+    mockPause = vi.fn<HTMLMediaElement['pause']>()
     HTMLMediaElement.prototype.play = mockPlay
     HTMLMediaElement.prototype.pause = mockPause
     HTMLMediaElement.prototype.load = vi.fn()

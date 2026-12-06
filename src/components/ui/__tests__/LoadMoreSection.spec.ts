@@ -5,7 +5,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, number>) => {
       if (key === 'common.showing') {
-        return `Showing ${params?.count ?? 0} / ${params?.total ?? 0}`
+        return `Showing ${params?.['count'] ?? 0} / ${params?.['total'] ?? 0}`
       }
       if (key === 'common.loadMore') return 'Load More'
       if (key === 'common.loadingMore') return 'Loading more...'
@@ -19,13 +19,15 @@ vi.mock('vue-i18n', () => ({
 import { createApp, defineComponent, h, type App } from 'vue'
 import LoadMoreSection from '../LoadMoreSection.vue'
 
+type LoadMoreSectionProps = InstanceType<typeof LoadMoreSection>['$props']
+
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 const loadMoreSectionSource = readFileSync(
   resolve(process.cwd(), 'src/components/ui/LoadMoreSection.vue'),
   'utf8'
 )
 
-function mountLoadMoreSection(props: Record<string, unknown>) {
+function mountLoadMoreSection(props: LoadMoreSectionProps) {
   const host = document.createElement('div')
   document.body.appendChild(host)
 

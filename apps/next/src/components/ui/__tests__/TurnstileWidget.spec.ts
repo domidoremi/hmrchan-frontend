@@ -16,7 +16,7 @@ vi.mock('@/utils/turnstile', () => ({
 
 import TurnstileWidget from '../TurnstileWidget.vue'
 
-type RenderOptions = Record<string, unknown>
+type RenderOptions = Parameters<NonNullable<Window['turnstile']>['render']>[1]
 
 function createTurnstileApi() {
   let response: string | undefined
@@ -29,7 +29,7 @@ function createTurnstileApi() {
         return 'widget-1'
       }),
       execute: vi.fn(() => {
-        const callback = latestOptions?.callback as ((token: string) => void) | undefined
+        const callback = latestOptions?.['callback'] as ((token: string) => void) | undefined
         callback?.('token-from-execute')
       }),
       reset: vi.fn(),
@@ -76,7 +76,7 @@ describe('TurnstileWidget', () => {
 
     expect(turnstile.api.render).toHaveBeenCalledTimes(1)
     expect(wrapper.classes()).toContain('turnstile-container--compact')
-    ;(turnstile.getLatestOptions()?.callback as (token: string) => void)?.('verified-token')
+    ;(turnstile.getLatestOptions()?.['callback'] as (token: string) => void)?.('verified-token')
     expect(wrapper.emitted('verify')?.[0]).toEqual(['verified-token'])
 
     await wrapper.setProps({ siteKey: 'site-key-2' })
@@ -167,7 +167,7 @@ describe('TurnstileWidget', () => {
     await flushPromises()
     expect(wrapper.attributes('data-status')).toBe('interactive_required')
     expect(wrapper.classes()).not.toContain('turnstile-container--invisible')
-    ;(options.callback as (token: string) => void)('interactive-token')
+    ;(options['callback'] as (token: string) => void)('interactive-token')
     await expect(first).resolves.toBe('interactive-token')
     await expect(second).resolves.toBe('interactive-token')
     expect(wrapper.emitted('verify')).toEqual([['interactive-token']])
@@ -191,7 +191,7 @@ describe('TurnstileWidget', () => {
     const retry = wrapper.vm.execute()
     await flushPromises()
     expect(turnstile.api.reset).toHaveBeenCalledOnce()
-    ;(turnstile.getLatestOptions()!.callback as (token: string) => void)('fresh-token')
+    ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('fresh-token')
     await expect(retry).resolves.toBe('fresh-token')
     wrapper.unmount()
   })
@@ -223,11 +223,11 @@ describe('TurnstileWidget', () => {
     const previous = turnstile.getLatestOptions()!
     const retry = wrapper.vm.rerender()
     await flushPromises()
-    ;(previous.callback as (token: string) => void)('obsolete-token')
+    ;(previous['callback'] as (token: string) => void)('obsolete-token')
     ;(previous['error-callback'] as (code: string) => void)('600010')
     expect(wrapper.emitted('error')).toBeUndefined()
     expect(wrapper.emitted('verify')).toBeUndefined()
-    ;(turnstile.getLatestOptions()!.callback as (token: string) => void)('fresh-token')
+    ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('fresh-token')
     await retry
     expect(wrapper.emitted('verify')).toEqual([['fresh-token']])
     wrapper.unmount()
