@@ -77,7 +77,13 @@ export function normalizeSnapshotExternalLinks(value, currentPostId) {
   return value.flatMap((entry) => {
     if (!entry || typeof entry !== 'object') return []
     const { platform, url } = entry
-    if (!Object.hasOwn(EXTERNAL_LINK_HOSTS, platform) || typeof url !== 'string') return []
+    if (
+      typeof platform !== 'string' ||
+      !Object.hasOwn(EXTERNAL_LINK_HOSTS, platform) ||
+      typeof url !== 'string'
+    ) {
+      return []
+    }
     if (UNSAFE_URL_CHARACTER_PATTERN.test(url)) return []
 
     let parsed
@@ -101,6 +107,7 @@ export function normalizeSnapshotExternalLinks(value, currentPostId) {
       normalized.platform_post_id = entry.platform_post_id
     }
     if (
+      typeof entry.target_post_id === 'string' &&
       UUID_V7_PATTERN.test(entry.target_post_id) &&
       entry.target_post_id.toLowerCase() !== safeString(currentPostId).toLowerCase()
     ) {

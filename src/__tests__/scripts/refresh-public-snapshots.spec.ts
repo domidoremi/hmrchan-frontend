@@ -53,4 +53,54 @@ describe('public snapshot external-link mapping', () => {
   it('always emits the required detail field', () => {
     expect(normalizeSnapshotExternalLinks(undefined, CURRENT_POST_ID)).toEqual([])
   })
+
+  it('skips non-string platform values while preserving supported links', () => {
+    const supportedLink = { platform: 'youtube', url: 'https://youtu.be/supported' }
+    const invalidPlatforms = [['youtube'], { name: 'youtube' }, null, 123, true]
+
+    expect(
+      normalizeSnapshotExternalLinks(
+        [
+          ...invalidPlatforms.map((platform) => ({
+            platform,
+            url: 'https://youtu.be/invalid-platform',
+          })),
+          supportedLink,
+        ],
+        CURRENT_POST_ID
+      )
+    ).toEqual([supportedLink])
+  })
+
+  it('omits non-string target IDs without discarding valid external links', () => {
+    const supportedLink = {
+      platform: 'youtube',
+      url: 'https://youtu.be/supported-target',
+      target_post_id: TARGET_POST_ID,
+    }
+
+    for (const targetPostId of [[TARGET_POST_ID], { id: TARGET_POST_ID }, null, 123, true]) {
+      expect(
+        normalizeSnapshotExternalLinks(
+          [
+            {
+              platform: 'youtube',
+              url: 'https://youtu.be/invalid-target',
+              platform_post_id: 'invalid-target',
+              target_post_id: targetPostId,
+            },
+            supportedLink,
+          ],
+          CURRENT_POST_ID
+        )
+      ).toEqual([
+        {
+          platform: 'youtube',
+          url: 'https://youtu.be/invalid-target',
+          platform_post_id: 'invalid-target',
+        },
+        supportedLink,
+      ])
+    }
+  })
 })
