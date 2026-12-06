@@ -274,7 +274,13 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 第四轮覆盖 main 43 份、Next 38 份认证、组件、journal 与离线 spec，以及两端 `vitest.setup.ts`。mock、DOM、ref 与 observer 夹具对齐真实契约，保留显式 undefined / null 输入、原对象引用、全部断言和异步顺序；setup 用 `Buffer.isEncoding` 收窄解码参数。main 417/417、Next 364/364 项通过，无跳过或 todo，相关 ESLint 零警告与格式检查通过。前后均使用各自全新隔离的类型缓存，完整测试类型仍失败：main 138 → 75、Next 129 → 75，分别消除 63 / 54 条，其中各含 setup 的 1 条；无新增，所选范围零诊断，其他完整多行诊断相同。实际 spec 文件及逐条测试结果已与清单核对；证据位于各应用 `output/migration/vitest-type-debt/20261206-v4/`，详见[验证记录](validation.md#2026-12-06-认证组件journal-与离线测试类型修复)。
 
-退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。当前已完成四轮分批夹具修复，剩余两端各 75 条集中于 Functions、审计脚本和脚本测试声明；不启用 `typecheck.enabled`，不登记整个类型项目通过。第四轮提交、正常推送 hook、远端 SHA 与最终 CI 按独立 `delivery-receipt.json` 的实际结果登记。
+第四轮五笔提交已推送至 `389afd342c2630c7b4030a81cb8200e69dd9513c`，[CI 47628152407](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47628152407) 两端冻结安装、独立 audit 与完整 `prepush-full` 成功；该轮仍各有 75 条测试类型诊断，交付回执位于 `output/migration/vitest-type-debt/20261206-v4/delivery-receipt.json`。
+
+第五轮处理剩余 Functions、审计脚本和脚本模块契约：两端各补 12 份相邻声明，共 24 份；审计代码按真实结果与可选字段收窄，Functions 的 Cloudflare 类型保留在模块内，补齐完整测试项目实际依赖的 Functions 源码。完整 `tsconfig.vitest.json` 前后各使用全新独立缓存，`before-v1` 两端各 75 条 / exit 2，最终 `after-v2` 均零诊断 / exit 0，各次所选输入起止一致。`type-check:tests` 已接入总 `type-check`，测试配置设 `assumeChangesOnlyAffectDirectDependencies: false`；实际负例两端均报告 TS2322 / exit 2，临时探针已清理，控制输入哈希未变。
+
+声明复核还发现快照外链对非字符串平台与目标 ID 的隐式转换问题。新增两项防御回归后，每端真实 red 为 2 failed / 2 passed；两端 JS 增加字符串守卫后，green 各 4/4。27 文件定向首轮 main 为 213 passed / 11 failed，Next 为 206 passed / 11 failed，11 项均为 Oxc 配置路径返回空数组的断言失败；保留失败记录，同命令在正常权限下重跑 main 224/224、Next 217/217，均 exit 0、无跳过，未修改断言或超时。两端各 33 份代码文件的 ESLint 均零警告 / exit 0，包含两份 `.d.mts`；各 35 份代码及配置变更文件的格式检查 exit 0。证据位于各应用 `output/migration/vitest-type-debt/20261206-v5/`，详见[验证记录](validation.md#2026-12-06-脚本契约functions-与测试类型门禁)。
+
+P2-05 当前为本地完整测试类型清零、已接入门禁，定向回归通过，正常推送 hook 与最终提交 CI 仍为交付待验，整项保持未完成。未启用 Vitest 的 `typecheck.enabled`，未放宽严格选项或排除测试；本地类型与运行测试通过不替代发布验收。P1-06 的产品真实 SW、设备性能、受控站点与生产验证继续未完成。
 
 ## 每轮推进与结果记录
 

@@ -11,6 +11,14 @@ explicitly checks `tsconfig.app.json`; checking the empty solution config withou
 build mode does not check its referenced projects. A Vite-only compilation is not
 a passing release build.
 
+Both applications' `type-check` scripts now chain app, production Functions,
+worker, and `type-check:tests`. The last command checks the complete test project
+with `vue-tsc --noEmit --pretty false --project tsconfig.vitest.json`; that
+configuration explicitly sets `assumeChangesOnlyAffectDirectDependencies: false`.
+Vitest's `typecheck.enabled` remains disabled, with runtime tests and type checks
+executed separately. Final delivery-gate status for this change is recorded in
+the fifth batch below.
+
 ## Commands
 
 ```bash
@@ -435,6 +443,32 @@ Each application stores the original `*-before.json`, `*-before-cold-v1.json`, `
 The initial document checks passed formatting and sanitization; text-style exited 1 for one prohibited phrase. `docs-checks-v1.json` retains that failure. The phrase was corrected, and later checks use separate receipts.
 
 The complete Vitest type projects still fail. Strictness, include, exclude, and `typecheck.enabled` remain unchanged. The remaining 75 diagnostics per application concern Functions, audit scripts, and script tests. This round did not rerun local `prepush-full`; normal commit/push hooks, committed-input attribution, remote SHA, and final-SHA dual-application CI are recorded by actual outcome in this batch's `delivery-receipt.json`. There is no new product-browser, device-performance, controlled-site, or production acceptance. P2-05 and P1-06 remain open.
+
+The fourth batch's five commits reached `main` at `389afd342c2630c7b4030a81cb8200e69dd9513c` through normal hooks. [CI 47628152407](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47628152407) completed successfully; both applications passed frozen installation, independent audit, and complete `prepush-full`. The complete test-type projects still failed in that batch. Actual outcomes are in `output/migration/vitest-type-debt/20261206-v4/delivery-receipt.json`.
+
+## 2026-12-06 Script Contracts, Functions, and the Test Type Gate
+
+The fifth P2-05 batch adds adjacent declarations for 12 JS / MJS modules per application, 24 in total, describing actual parameters, results, and optional fields. Audit scripts gain strict result types and narrowing for inputs such as regex captures. Functions keep Cloudflare type references local to their modules to isolate browser globals, and the complete test project includes the Functions sources it actually depends on. Tests remain included and strict options are not relaxed. Both applications add `type-check:tests` to the aggregate `type-check`, and their test configurations disable the assumption that changes affect only direct dependencies.
+
+| Check                                                       | Main                                       | Next                                       |
+| ----------------------------------------------------------- | ------------------------------------------ | ------------------------------------------ |
+| Full test types, `before-v1`, fresh independent cache       | Exit 2, 75 diagnostics                     | Exit 2, 75 diagnostics                     |
+| Final full test types, `after-v2`, fresh independent cache  | Exit 0, zero diagnostics                   | Exit 0, zero diagnostics                   |
+| Actual `type-check:tests` negative probe                    | Exit 2, expected TS2322                    | Exit 2, expected TS2322                    |
+| New snapshot external-link regressions, red                 | 2 failed / 2 passed                        | 2 failed / 2 passed                        |
+| Initial 27-file `focused-v1`                                | 213 passed / 11 failed / 224 total, exit 1 | 206 passed / 11 failed / 217 total, exit 1 |
+| Same command with normal permissions, `focused-v2-approved` | 27 files, 224/224 passed, exit 0, no skips | 27 files, 217/217 passed, exit 0, no skips |
+| Snapshot external-link green, included in focused run       | 4/4 passed                                 | 4/4 passed                                 |
+| ESLint, 33 code files including two `.d.mts` files          | Exit 0, zero warnings                      | Exit 0, zero warnings                      |
+| Prettier, 35 changed code and configuration files           | Exit 0                                     | Exit 0                                     |
+
+The complete before and after type checks each use a previously nonexistent independent `tsBuildInfoFile`; selected inputs match in each run's start/end snapshots. The negative probe temporarily adds a test file assigning a string to a number. Actual `bun run type-check:tests` execution reports TS2322 and exits 2 in both applications. Both temporary files were removed, and selected control-input hashes remain unchanged. This verifies that the command rejects a test-type error; it is not a product-regression failure.
+
+External-link contract review found that `platform: ['youtube']` entered the result through property-key conversion, while `target_post_id: [valid UUIDv7]` passed regex coercion and then threw at `.toLowerCase()`. Each application adds two regressions and retains the original two: non-string platforms are skipped, and non-string target IDs are omitted while valid links and other fields remain. Both actual red runs report 2 failed / 2 passed. After adding string guards in both JS implementations, both green runs pass 4/4.
+
+All 11 initial focused failures per application come from configuration-isolation regressions where Oxc returns an empty `tsconfigFilePaths` array. Those failures remain recorded. The same command then passed all 224 / 217 tests with normal permissions, without changing assertions, timeouts, or the 27 selected test files. This result does not establish the environmental root cause of the initial failures.
+
+Evidence stays untracked under each application's `output/migration/vitest-type-debt/20261206-v5/`: `*-before-v1.json`, `*-after-v2.json`, `*-type-gate-negative-v1.json`, `*-snapshots-red-results.json`, `*-focused-v1.json`, `*-focused-v2-approved.json`, and corresponding test JSON and logs. Selected inputs are not a complete dependency closure, and endpoint snapshots do not rule out transient edits. P2-05 has reached zero diagnostics locally for the complete test projects, is connected to the gate, and passes focused regressions. Normal push hooks and final-commit CI remain pending delivery verification, so the item stays open. There is no new product-browser, device-performance, controlled-site, or production acceptance; P1-06 remains open.
 
 ## 2026-12-04 Local Verification
 

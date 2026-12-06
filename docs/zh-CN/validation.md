@@ -6,6 +6,8 @@
 
 应用类型检查必须零错误。`scripts/check-app-type-budget.mjs` 保留原文件名，但不再容许一定数量的错误；`build` 明确检查 `tsconfig.app.json`，仅运行 Vite 或对空的根配置执行非构建模式检查不算通过。
 
+两应用的 `type-check` 现声明串联 app、生产 Functions、worker 与 `type-check:tests`。后者以 `vue-tsc --noEmit --pretty false --project tsconfig.vitest.json` 检查完整测试项目；其配置明确设 `assumeChangesOnlyAffectDirectDependencies: false`。Vitest 的 `typecheck.enabled` 保持关闭，运行测试与类型检查分别执行。本轮最终交付门禁状态见下方第五批记录。
+
 ## 命令
 
 ```bash
@@ -430,6 +432,32 @@ PostCard 的 `description: null`、预览自身含 undefined 的缩略图、首�
 首次文档检查的格式与脱敏通过，text-style 因一处禁用措辞 exit 1；失败保留于 `docs-checks-v1.json`，措辞已修订，后续检查使用独立回执。
 
 完整 Vitest 类型项目仍失败，strict、include、exclude 与 `typecheck.enabled` 未调整；剩余两端各 75 条为后续 Functions、审计脚本与脚本测试类型工作。本轮本地未重跑 `prepush-full`；正常提交和推送 hook、提交输入归属、远端 SHA 与最终双应用 CI 按该轮 `delivery-receipt.json` 的实际结果另行登记。没有新的产品浏览器、设备性能、受控站点或生产验收，P2-05 与 P1-06 仍未完成。
+
+第四轮五笔提交已正常推送至 `389afd342c2630c7b4030a81cb8200e69dd9513c`。[CI 47628152407](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47628152407) completed / success，两端冻结安装、独立 audit 与完整 `prepush-full` 成功；该轮完整测试类型仍失败。实际结果见 `output/migration/vitest-type-debt/20261206-v4/delivery-receipt.json`。
+
+## 2026-12-06 脚本契约、Functions 与测试类型门禁
+
+第五批 P2-05 为两端各 12 个 JS / MJS 模块补充相邻声明，共 24 份，描述真实参数、结果及可选字段。审计脚本补齐严格结果类型与正则捕获等收窄；Functions 使用模块内 Cloudflare 类型引用隔离浏览器全局，完整测试项目补齐实际依赖的 Functions 源码。未排除测试或放宽严格选项。两应用新增 `type-check:tests` 并接入总 `type-check`，测试配置关闭仅检查直接依赖变化的假设。
+
+| 检查                                    | main                                       | Next                                       |
+| --------------------------------------- | ------------------------------------------ | ------------------------------------------ |
+| 完整测试类型 `before-v1`，独立新缓存    | exit 2，75 条诊断                          | exit 2，75 条诊断                          |
+| 最终完整测试类型 `after-v2`，独立新缓存 | exit 0，零诊断                             | exit 0，零诊断                             |
+| `type-check:tests` 真实负例             | exit 2，报告预期 TS2322                    | exit 2，报告预期 TS2322                    |
+| 快照外链新增回归 red                    | 2 failed / 2 passed                        | 2 failed / 2 passed                        |
+| 首轮 27 文件 `focused-v1`               | 213 passed / 11 failed / 224 total，exit 1 | 206 passed / 11 failed / 217 total，exit 1 |
+| 正常权限同命令 `focused-v2-approved`    | 27 文件，224/224 passed，exit 0，无跳过    | 27 文件，217/217 passed，exit 0，无跳过    |
+| 快照外链 green，纳入上述定向运行        | 4/4 passed                                 | 4/4 passed                                 |
+| ESLint，33 份代码文件含两份 `.d.mts`    | exit 0，零警告                             | exit 0，零警告                             |
+| Prettier，35 份代码及配置变更文件       | exit 0                                     | exit 0                                     |
+
+前后完整类型检查均使用各自不存在的独立 `tsBuildInfoFile`，各次所选输入的起止快照一致。负例临时加入字符串赋给 number 的测试文件，经实际 `bun run type-check:tests` 报告 TS2322 并退出 2；两端临时文件均已清理，所选控制输入哈希未变。该负例验证命令能拒绝测试类型错误，不计作产品回归失败。
+
+外链契约复核发现 `platform: ['youtube']` 因键转换进入结果，`target_post_id: [合法 UUIDv7]` 通过正则转换后在 `.toLowerCase()` 抛错。每端新增两项回归，保留原两项：非字符串平台被跳过，非字符串目标仅省略目标字段，合法链接及其他字段保留。真实 red 均为 2 failed / 2 passed，两端 JS 补字符串守卫后，green 均为 4/4 passed。
+
+首轮定向运行的两端 11 项失败均来自配置隔离回归，Oxc 的 `tsconfigFilePaths` 返回空数组，原始失败继续保留。随后在正常权限下执行同一命令，分别通过全部 224 / 217 项；没有修改断言、超时或减少所选 27 份测试文件，不据此断言首轮失败的环境根因。
+
+证据保留在各应用 `output/migration/vitest-type-debt/20261206-v5/` 的 `*-before-v1.json`、`*-after-v2.json`、`*-type-gate-negative-v1.json`、`*-snapshots-red-results.json`、`*-focused-v1.json`、`*-focused-v2-approved.json` 及对应测试 JSON 和日志，均不随源码提交。所选输入不是完整依赖闭包，起止快照不证明期间没有瞬态修改。P2-05 当前为本地完整测试类型清零、已接入门禁且定向回归通过，正常推送 hook 和最终提交 CI 仍为交付待验，整项未关闭。没有新增产品浏览器、设备性能、受控站点或生产验收；P1-06 继续未完成。
 
 ## 2026-12-04 本地核验
 
