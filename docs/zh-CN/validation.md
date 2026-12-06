@@ -500,6 +500,31 @@ v4 的 fixtures 与 Worker wrapper 没有改动，仅在每次消费前以有界
 
 两应用各自 `output/migration/css-scope/20261206/` 保留 `*-red/green-tests-v1/v2.json`、`*-lint/format/types-v2.json`、`*-baseline-v1-audit.json`、`*-repository-v2-audit.json` 与 `final-v2-summary.json`。日志与源码哈希、红绿 spec 身份和最终 source snapshot 已复核；选定输入不构成完整依赖闭包。本轮未改应用样式、依赖或规则预算，也未重跑本地完整 `prepush-full`。正常提交、推送 hook 与最终 SHA 的完整 CI 按该目录 `delivery-receipt.json` 实际登记，定向结果与完整 CI 分别归属。后续新增 tilt 规则治理须验证动作切换时的内联清理和排队帧行为。
 
+## 2026-12-06 Tilt 变量优先级与运行时清理
+
+两端 `presentation-motion.css` 仅移除 `.site-body[data-motion='reduced'] [data-tilt]` 中 `--tilt-x/y` 的 `!important`，保留 `0deg`。仓库唯一写入者仍为既有 `viewport-motion.js`；preference 在更新 body 属性及 runtime 状态后同步发出事件，清除 tilt、light 与 magnet 内联变量，已排队的帧重新检查目标和模式。生产 runtime、其他动画声明、媒体例外和规则预算未改。
+
+两份 `viewport-motion.spec.js` 保留原四项 scroll 测试，新增六项真实 preference / viewport 集成回归：设置请求、auto 系统变化与匹配 storage key 分别触发同步清理；stored reduced 与 auto + 系统 reduce 冷启动拒绝 pointer；旧帧执行前快速 reduced → full 也不能恢复旧值。测试先写出六个非零内联值，再断言同步清空、flush 后不回写、reduced 不入队，以及 full 下仅新 pointer 恢复。新增回归在既有 runtime 上通过，不记作运行时缺陷的 red / green。
+
+| 检查                                           | Main                                         | Next                                         |
+| ---------------------------------------------- | -------------------------------------------- | -------------------------------------------- |
+| 最终 viewport 回归                             | 10/10，exit 0                                | 10/10，exit 0                                |
+| viewport、motion 与 CSS audit 三文件           | 48/48，exit 0                                | 48/48，exit 0                                |
+| 定向 ESLint、格式、完整 `tsconfig.vitest.json` | 全部 exit 0                                  | 全部 exit 0                                  |
+| 真实仓库 CSS 审计                              | 784 → 782 errors，295 warnings 不变，仍 fail | 766 → 764 errors，292 warnings 不变，仍 fail |
+
+审计精确差集各端仅删除第 156–157 行的两个 tilt 优先级问题，无新增；审计 runner exit 0 只代表完成。各端证据位于 `output/migration/tilt-motion/20261206/`，包含 `*-viewport-motion-v2.json`、`*-focused-v1.json`、`*-focused-tests-v1.json`、`*-lint/format/types-v1.json`、`*-baseline-v1-audit.json` 及 `*-after-v1-audit.json`。
+
+Chromium 157.0.8103.50 使用两端真实 `motion.js` / `viewport-motion.js` 和 `index.css`、`theme-layouts.css` 依赖图，在受控 DOM 中核验 cover-deck / next-stage-planes 的计算变量与继承关系。修改前 `before-dc771051-6f2b-4cf5-917e-73f7e711a2b1` 与修改后 `after-276fc1ce-d7b8-42ee-a79f-8e950f76ce89` 各 16 passed / 0 failed，均无 pageerror 或 cleanup issue；前者优先级为 important、后者为空。两轮夹具哈希一致，输入仅两份 CSS 有预期变化，修改后快照与当前源码吻合。
+
+浏览器覆盖同步清理、待执行帧、恢复 full、新 pointer、冷启动 reduced / auto、原生 media change 与原生跨标签 storage。它使用合成 PointerEvent 和手动帧队列，没有运行 `createJournalRuntime` 或完整 Vue 页面，不能证明原生 rAF 时序、所有固定基底 transform、生产 UI 或设备性能。首次沙箱内启动 `before-bceb9fca-4f04-49ae-8ff9-7483f8b08b7e` 为 TargetCloseError / failed / 0 cases，保留原记录；沙箱外既有 Chromium 的成功结果另行归属。原始记录位于主应用证据目录 `browser-runs/<run>/results.json`，输入快照同目录保留。
+
+两端首次 `full-v1` 在沙箱内均因单元命令达到既有 600,000 ms 时限而退出 1；合同、格式、类型与严格 lint 通过，后续构建未执行，原失败保留。Main 独立清理测试对照中，沙箱内 2/3 通过，唯一失败为创建 external junction 夹具时的 `symlink EPERM`；原命令在沙箱外 3/3 通过。这仅确认该夹具的环境限制，不能将完整套件超时全部归因于沙箱。
+
+两端随后在沙箱外按原命令、原时限运行 `full-v2`，均为 `prepush-full` passed / exit 0，合同与全部十项静态命令通过，包含单元、构建、安全、复杂度及资源预算。Main 的 380 个文件全部通过，3,351 passed / 1 skipped / 3,352 total，单元命令 490,760 ms；Next 的 375 个文件全部通过，3,283 passed / 2 skipped / 3,285 total，单元命令 508,186 ms。JS 为 1.76 / 1.74 MiB，CSS 为 732.4 / 759.4 KiB，首页初始资源均为 6 / 8。完整回执分别在 `output/validation/20261206-193341/` 和 `apps/next/output/validation/20261206-193342/`，各端迁移证据目录保留 `*-full-v1.json`、`*-full-v2.json` 及完整日志。
+
+这些本地完整运行基于 `26b30a6e5a02b34c0be2b5e8a1666219efe13dcf` 与本批七个工作区改动，四份 CSS / spec 的前后哈希相同；本段后补文档另行检查。正常提交和推送 hooks、最终 SHA CI 将以本批 `delivery-receipt.json` 的实际结果登记。定向测试、受控 DOM 与完整静态结果均不代表受控部署或生产验收；既有 CSS 债务和 P1-06 产品浏览器失败继续开放。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

@@ -294,6 +294,10 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 
 本批源码、回归与中文验证说明一并提交，路线及英文验证记录另行提交，实际正常推送与最终 SHA CI 以 `output/migration/css-scope/20261206/delivery-receipt.json` 登记。证据及精确差集位于两应用各自 `output/migration/css-scope/20261206/`，详见[CSS 验证](validation.md#2026-12-06-css-优先级例外的实际作用域)。后续样式治理先补 full → reduced 时清除内联 tilt 且排队指针帧不能复写的运行时回归，再处理新检出声明；不扩大媒体豁免或直接提高规则预算。
 
+扫描修复已以 `1fe63537`、`26b30a6e` 正常推送，最终 SHA 的 [CI 47635922120](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47635922120) 双应用完整静态门禁成功。后续 tilt 治理现已补齐每端六项运行时回归，保留原四项 scroll 断言；真实 preference 链覆盖设置请求、auto 系统变化、跨标签 storage、冷启动 reduced 与排队帧执行前快速恢复 full。仅移除两端 `presentation-motion.css` 的两个 tilt `!important`、保留 `0deg`，生产 runtime 未改。三份相关测试各端 48/48，定向 ESLint、格式与完整测试项目类型检查通过；真实 CSS 审计各仅删除这两项、无新增，main 784 → 782 errors / 295 warnings，Next 766 → 764 errors / 292 warnings，仍 failed。
+
+同一 Chromium 受控 DOM 夹具在修改前后各 16/16，加载各端实际 motion / viewport 模块与 journal 样式依赖图，验证计算变量及继承消费者、原生 media / 跨标签 storage 事件、清理与恢复。合成 pointer 和手动帧队列不代表原生 rAF 时序、完整 Vue 页面或产品性能验收；首次沙箱内启动失败单独保留。两应用各自 `output/migration/tilt-motion/20261206/` 保存回归、审计精确差集及输入快照，完整门禁、正常提交推送与最终 SHA CI 以该目录 `delivery-receipt.json` 实际登记。剩余 CSS 债务与 P1-06 浏览器问题继续开放。
+
 ## 每轮推进与结果记录
 
 1. 从上述优先级选择一个可复现问题或有测量计划的目标，记录入口、当前行为、预期结果与退出标准。
