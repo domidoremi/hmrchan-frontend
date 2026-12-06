@@ -151,7 +151,7 @@ Functions 后续修复的 red / green、`inputs-v1.json` 与 `committed-inputs-v
 
 ### P1-06：测量并缩短媒体缓存持久化等待
 
-[`cacheFirstMedia`](../../src/sw/strategies.ts) 原先在未知长度 miss 返回网络响应前等待 `manageMediaCache`，其中包含大小计算、Cache Storage 写入和 IndexedDB 元数据维护。缺少 `Content-Length` 时大小计算会读取克隆响应的完整正文。本轮已在两端接入客户端驱动的有界 tap，Next 完整静态门禁通过；main 后续检查与产品浏览器验证仍待补，没有实际设备收益数据。
+[`cacheFirstMedia`](../../src/sw/strategies.ts) 原先在未知长度 miss 返回网络响应前等待 `manageMediaCache`，其中包含大小计算、Cache Storage 写入和 IndexedDB 元数据维护。缺少 `Content-Length` 时大小计算会读取克隆响应的完整正文。本轮已在两端接入客户端驱动的有界 tap，Next 完整静态门禁通过；main 五项独立补充检查通过，原完整 runner 仍保留失败状态。产品浏览器验证仍未通过，没有实际设备收益数据。
 
 既有研究保留两个应用实际策略的 84 个 Bun 受控时序样本、12 组生命周期原型断言，以及客户端驱动 tap 的 30 passed / 0 failed Node 断言。tap 已覆盖字节、块数、绝对截止、取消和真实存储 settle 前保留 slot 的受控边界，不重复这些原型实验。实验使用替身或 synthetic Response，不是产品接线、Chromium 存储、真实 SW 保活、整个进程内存上限或性能验收；该历史阶段的候选预算尚未成为产品配置。资料位于 `output/migration/media-response-path/`，本轮实际实现与后续验证分开登记。
 
@@ -181,7 +181,7 @@ Next 沙箱外 next-v1 已完成，`prepush-full` passed / exit 0；合同与全
 
 产品浏览器 v1（runId `0d1aace4-48a7-4122-bbf4-5d69b87fca52`）与 v2（`16eff7d0-2aaa-41c5-a0a6-a33f40566681`）均 0 passed / 1 failed、success=false、cleanupIssues 0。v1 在线真实 img、93 字节 Cache 正文 SHA / metadata 与 waitUntil fulfilled 检查通过，但离线未出现新 FetchEvent，freshid / x-cached-at 断言失败；同页媒体内存复用只是怀疑，根因未证实。v2 已通过在线导航的新 document / controller、同 Worker 与离线负对照检查，随后 offline consume 的真实图片消费者约 10.2 秒超时；缺少离线事件与 state 诊断，尚不能归因。证据在 `output/migration/media-cache-miss/product-browser-v{1,2}/runs/<runId>/results.json`。产品 v3 已完成静态准备与脚本语法检查，保留原断言和时限，补充离线现场诊断；两次自动审批等待超时均未启动，没有新 run 或浏览器结果。
 
-后续完整门禁、文档检查和提交 / 推送 / CI 回执按实际结果补齐，不能将局部通过拼接为完整验收。详见[媒体 miss 验证草稿](validation.md#2026-12-06-媒体-miss-有界副本与维护终态preliminary)。后续仍以固定媒体、相同浏览器与节流条件记录响应交付、缓存维护完成时间和传输字节；P1-06 整项、产品真实 SW 与性能测量仍未完成。
+main 独立补充执行 text-style、frontend-patterns、build、build-security 与 bundle-budget 五条原命令，全部 exit 0，依次耗时 1,279 / 399 / 14,265 / 110 / 99 ms；回执为 `output/validation/20261206-media-cache-miss/main-supplement-v1/receipt.json`。这是独立补充，不改记 main-v2 完整 runner 的 exit 1，也不拼接为本地 full passed。实现已拆为 `28c50350`（媒体维护事务与缓存删除终态，10 文件）和 `19de4498`（客户端读取受限媒体副本，12 文件，包含本项中文路线与验证记录）。三份文档的格式、docsanitization 与文本风格检查通过；最终文档提交、推送、远端 SHA 与对应 CI 以 `output/migration/media-cache-miss/delivery-v1/delivery-receipt.json` 的实际回执另行登记。详见[媒体 miss 验证草稿](validation.md#2026-12-06-媒体-miss-有界副本与维护终态preliminary)。后续仍以固定媒体、相同浏览器与节流条件记录响应交付、缓存维护完成时间和传输字节；P1-06 整项、产品真实 SW 与性能测量仍未完成。
 
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 

@@ -304,21 +304,22 @@ tap 使用 `new Response` 重建交付响应与缓存候选，保留 status、st
 
 每个启动的 Cache.delete 都立即安装成功 / 失败处理，事务终态后继续等全部删除结算，避免首个拒绝导致其余删除尚在进行时提前返回。Cache.delete 的 `false` 与拒绝仍被容忍，metadata 仍先删、每轮最多尝试 50 次淘汰；不提供跨 IndexedDB / Cache Storage 原子性、孤儿修复或单轮必然降至限额的保证。`idbGet` / `idbGetAll` 与 `clearAllCaches` 的独立等待语义不属于本轮修改。
 
-| 检查                        | 当前草稿记录与边界                                                                                                                               |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 旧 miss 定向 red            | 两端各 2 passed / 2 failed / 4 total；旧实现的交付 promise 在可读正文或 held 持久化条件下仍 pending。此失败记录保留。                            |
-| main 中间八文件回归         | 196 passed / 1 failed / 197 total。unknown-length 生命周期夹具仅等待 nextTurn，未等待真实 Blob 持久化需要的后续 turn；该轮保持失败。             |
-| 夹具修订后 main tap / fetch | 两文件 54/54 passed。夹具改为等待已登记 lifetime，产品收集截止、断言目标和持久化等待边界不因该失败放宽。此两文件结果不替代最终九文件或完整套件。 |
-| Next 中间八文件回归         | 191/191 passed；最终九文件结果独立登记。                                                                                                         |
-| 应用类型                    | 两端 app type-check 通过；不代表 Vitest 测试项目类型检查通过。                                                                                   |
-| 最终两端九文件回归          | main 231/231、Next 225/225，均通过；此定向结果不替代完整套件。                                                                                   |
-| 本轮 TypeScript ESLint      | 两端共 18 份 TypeScript 文件零警告通过。                                                                                                         |
-| Vitest 测试项目类型         | main exit 2、288 条诊断；Next exit 2、256 条诊断。再次筛查两端本轮各五份 SW 生产文件及四份测试文件均无匹配；整个测试项目仍未通过类型检查。       |
-| main 完整门禁 v1            | 沙箱内 exit 1；379 文件中 377 passed / 2 failed，3,302 passed / 12 failed / 1 skipped / 3,315 total。具体失败与独立重试见下文。                      |
-| main 完整门禁 v2            | 沙箱外 unit 为 379 文件通过、3,314 passed / 1 skipped / 3,315 total；后续 text-style 失败，完整门禁仍为 exit 1。                                  |
+| 检查                        | 当前草稿记录与边界                                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 旧 miss 定向 red            | 两端各 2 passed / 2 failed / 4 total；旧实现的交付 promise 在可读正文或 held 持久化条件下仍 pending。此失败记录保留。                               |
+| main 中间八文件回归         | 196 passed / 1 failed / 197 total。unknown-length 生命周期夹具仅等待 nextTurn，未等待真实 Blob 持久化需要的后续 turn；该轮保持失败。                |
+| 夹具修订后 main tap / fetch | 两文件 54/54 passed。夹具改为等待已登记 lifetime，产品收集截止、断言目标和持久化等待边界不因该失败放宽。此两文件结果不替代最终九文件或完整套件。    |
+| Next 中间八文件回归         | 191/191 passed；最终九文件结果独立登记。                                                                                                            |
+| 应用类型                    | 两端 app type-check 通过；不代表 Vitest 测试项目类型检查通过。                                                                                      |
+| 最终两端九文件回归          | main 231/231、Next 225/225，均通过；此定向结果不替代完整套件。                                                                                      |
+| 本轮 TypeScript ESLint      | 两端共 18 份 TypeScript 文件零警告通过。                                                                                                            |
+| Vitest 测试项目类型         | main exit 2、288 条诊断；Next exit 2、256 条诊断。再次筛查两端本轮各五份 SW 生产文件及四份测试文件均无匹配；整个测试项目仍未通过类型检查。          |
+| main 完整门禁 v1            | 沙箱内 exit 1；379 文件中 377 passed / 2 failed，3,302 passed / 12 failed / 1 skipped / 3,315 total。具体失败与独立重试见下文。                     |
+| main 完整门禁 v2            | 沙箱外 unit 为 379 文件通过、3,314 passed / 1 skipped / 3,315 total；后续 text-style 失败，完整门禁仍为 exit 1。                                    |
+| main 独立补充检查           | text-style、frontend-patterns、build、build-security 与 bundle-budget 五条原命令全部 exit 0；不改记 main-v2 完整 runner 失败或拼接为 full passed。  |
 | Next 完整门禁 v1            | 沙箱外 passed / exit 0；合同与全部十项静态命令通过，含构建、安全和预算。374 文件全部通过，3,246 passed / 2 skipped / 3,248 total；unit 385,360 ms。 |
 | 产品浏览器                  | v1 / v2 均 0 passed / 1 failed、success=false、cleanupIssues 0；v3 静态准备与语法检查完成，两次自动审批超时均未启动。                               |
-| 文档检查与交付              | 文档格式 / 文本检查、最终提交、推送、远端 SHA 与新 CI 回执待补。                                                                                 |
+| 文档检查与交付              | 三份文档的格式、docsanitization 与文本风格检查通过。两笔实现提交已完成，文档提交、推送、远端 SHA 与对应 CI 按独立交付回执登记。                     |
 
 上述 Vitest 类型检查按本轮实际环境登记；不与不同环境或版本的历史诊断数计算改善比例。生产应用类型检查通过和本轮文件无匹配，均不代表整个 Vitest 测试项目类型全绿。
 
@@ -338,7 +339,9 @@ Next 完整门禁 v1 已在沙箱外完成，`prepush-full` passed / exit 0。�
 
 browser-v4 将该离线负例的 harness 处理改为返回 `Response.error()`，保留客户端离线 fetch 失败语义；runId `08310e1d-2da6-4ffd-95d7-9cba7e5732fd` 为 12/12、success=true，无未处理拒绝或 cleanupIssues。三轮结果位于 `output/migration/media-response-path/tap-prototype/browser-v{2,3,4}/results.json`；这是独立原型的真实浏览器回执，未导入两端产品策略，不建立产品真实 SW、产品性能或发布验收。产品 focused 证据另在 `output/migration/media-cache-miss/` 登记，不将原型通过改记为本轮产品浏览器通过。
 
-本段为本轮实现、定向结果和已有完整门禁终态的草稿。输入归属、后续完整门禁与交付按实际回执补齐；产品浏览器 v3 尚未执行，历史各轮 full / CI 与本轮结果分开归因。没有新增设备时延或性能收益结论，P1-06 整项、受控站点与生产验收仍未完成。
+main 独立补充检查回执为 `output/validation/20261206-media-cache-miss/main-supplement-v1/receipt.json`。`bun run audit:repo --only=text-style`、`bun run audit:repo --only=frontend-patterns`、`bun run build`、`bun run build:security-check`、`bun run check:bundle-budget` 均 exit 0，依次耗时 1,279 / 399 / 14,265 / 110 / 99 ms。此补充不是完整 `prepush-full` 重跑，main-v2 仍为 exit 1，不将局部结果拼接成完整通过。
+
+实现已拆分为 `28c50350`（`fix(sw):等待媒体维护事务与缓存删除完成`，10 文件）与 `19de4498`（`perf(sw):按客户端读取缓存受限媒体副本`，12 文件，包含本项中文路线与验证记录）。三份文档的格式、docsanitization 与文本风格检查通过。本段记录提交前验证；最终文档提交、推送、远端 SHA 与对应 CI 以 `output/migration/media-cache-miss/delivery-v1/delivery-receipt.json` 的实际回执另行登记。产品浏览器 v3 尚未执行，历史各轮 full / CI 与本轮结果分开归因。没有新增设备时延或性能收益结论，P1-06 整项、受控站点与生产验收仍未完成。
 
 ## 2026-12-04 本地核验
 
