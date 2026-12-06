@@ -708,7 +708,9 @@ describe('HomePage', () => {
     vi.stubGlobal('cancelAnimationFrame', (handle: number) => {
       window.clearTimeout(handle)
     })
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
       if (this.id === 'home-posts') {
         return createRect(0, 180, 1280, 760)
       }
@@ -891,7 +893,7 @@ describe('HomePage', () => {
     await settleHomeMotion(128)
 
     const stage = wrapper.find('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
 
     dispatchPointerEvent(stage.element, 'pointerenter', {
       clientX: 420,
@@ -917,7 +919,7 @@ describe('HomePage', () => {
     await settleHomeMotion(128)
 
     const stage = wrapper.find('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
 
     dispatchPointerEvent(stage.element, 'pointerenter', {
       clientX: 420,
@@ -946,12 +948,15 @@ describe('HomePage', () => {
       observe: vi.fn(),
       disconnect: vi.fn(),
     }
-    let deferredCallback:
-      ((entries: Array<{ isIntersecting: boolean; target: Element }>) => void) | null = null
-    mocks.createVisibilityObserver.mockImplementation((callback) => {
-      deferredCallback = callback as typeof deferredCallback
-      return visibilityObserver
-    })
+    const deferredCallback: {
+      current?: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    } = {}
+    mocks.createVisibilityObserver.mockImplementation(
+      (callback: NonNullable<typeof deferredCallback.current>) => {
+        deferredCallback.current = callback
+        return visibilityObserver
+      }
+    )
 
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -965,14 +970,14 @@ describe('HomePage', () => {
     await flushPromises()
 
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
 
     const postsElement = wrapper.find('#home-posts').element
-    deferredCallback?.([{ isIntersecting: true, target: postsElement }])
+    deferredCallback.current?.([{ isIntersecting: true, target: postsElement }])
     await flushPromises()
 
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
   })
 
   it('allows mobile viewports to prime home scene motion once posts enter view', async () => {
@@ -981,12 +986,15 @@ describe('HomePage', () => {
       observe: vi.fn(),
       disconnect: vi.fn(),
     }
-    let deferredCallback:
-      ((entries: Array<{ isIntersecting: boolean; target: Element }>) => void) | null = null
-    mocks.createVisibilityObserver.mockImplementation((callback) => {
-      deferredCallback = callback as typeof deferredCallback
-      return visibilityObserver
-    })
+    const deferredCallback: {
+      current?: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    } = {}
+    mocks.createVisibilityObserver.mockImplementation(
+      (callback: NonNullable<typeof deferredCallback.current>) => {
+        deferredCallback.current = callback
+        return visibilityObserver
+      }
+    )
 
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -1001,10 +1009,10 @@ describe('HomePage', () => {
     await flushPromises()
 
     const postsElement = wrapper.find('#home-posts').element
-    deferredCallback?.([{ isIntersecting: true, target: postsElement }])
+    deferredCallback.current?.([{ isIntersecting: true, target: postsElement }])
     await flushPromises()
 
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
     expect(
       mocks.scheduleTask.mock.calls.some(
         ([, options]) => (options as { delay?: number } | undefined)?.delay === 140

@@ -16,9 +16,15 @@ const modernApiMocks = vi.hoisted(() => {
       (nextCallback: (entries: IntersectionObserverEntry[]) => void) => {
         callback = nextCallback
         return {
+          root: null,
+          rootMargin: '0px',
+          scrollMargin: '0px',
+          thresholds: [],
           disconnect,
           observe,
-        } as unknown as IntersectionObserver
+          takeRecords: () => [],
+          unobserve: vi.fn(),
+        } satisfies IntersectionObserver
       }
     ),
     disconnect,
@@ -46,9 +52,25 @@ vi.mock('@/composables/useSmoothScroll', () => ({
 function createSection(id: string, top: number) {
   const element = document.createElement('section')
   element.id = id
-  element.dataset.scrollAnchorTop = String(top)
+  element.dataset['scrollAnchorTop'] = String(top)
   document.body.appendChild(element)
   return element
+}
+
+function createVisibilityEntry(
+  target: Element,
+  intersectionRatio: number
+): IntersectionObserverEntry {
+  const rect = target.getBoundingClientRect()
+  return {
+    boundingClientRect: rect,
+    intersectionRect: rect,
+    rootBounds: null,
+    time: 0,
+    intersectionRatio,
+    isIntersecting: true,
+    target,
+  }
 }
 
 describe('useHomeQuickNav', () => {
@@ -91,18 +113,7 @@ describe('useHomeQuickNav', () => {
     expect(modernApiMocks.observe).toHaveBeenCalledWith(fold)
     expect(modernApiMocks.observe).toHaveBeenCalledWith(rail)
 
-    modernApiMocks.emit([
-      {
-        intersectionRatio: 0.2,
-        isIntersecting: true,
-        target: fold,
-      } as IntersectionObserverEntry,
-      {
-        intersectionRatio: 0.8,
-        isIntersecting: true,
-        target: rail,
-      } as IntersectionObserverEntry,
-    ])
+    modernApiMocks.emit([createVisibilityEntry(fold, 0.2), createVisibilityEntry(rail, 0.8)])
 
     expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
   })
