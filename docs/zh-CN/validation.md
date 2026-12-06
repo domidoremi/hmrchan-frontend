@@ -575,6 +575,47 @@ v6 通过真实 `<img>` / `<video>` 保留原四类媒体的在线、缓存和�
 
 206 / 416 是脚本 HTTP 合同，视频场景仍使用完整 200，不代表部分视频播放、跳转或 Range 缓存验收。原生存储观察会读取 IDB，不能据此声称产品零 IDB API 调用；不声称禁用 HTTP cache。完整静态模式未执行浏览器、受控站点或生产阶段，也不包含独立 `bun audit`；产品 v6 的浏览器结果独立归属。本批提交、正常提交 / 推送 hooks、远端 main 核对与最终 SHA 的 CI 以 `output/migration/stream-pass-through/20261206/delivery-receipt.json` 的实际终态另行登记。该受控浏览器验证不覆盖完整 UI、完整应用 install / precache、生产部署、其他浏览器或设备性能；P1-06 整项仍开放。
 
+## 2026-12-06 生产 SW 安装与离线浏览器入口
+
+`bun run test:sw:browser` 从当前源码分别构建 Main 与 `apps/next` 的生产 `sw.js`，默认串行验证两端；`bun run test:sw:browser --app main` 或 `--app next` 可选单端。脚本直接导入、无参数或 `--help` 时不构建、监听端口或启动浏览器。每次使用独立 UUID 输出到 `output/sw-browser/<runId>/`，保留构建命令、dist 资源摘要、原生生命周期、消费者时序、CDP 网络与异常、夹具请求、清理和源码指纹。
+
+浏览器通过回环白名单 origin 与闭合代理读取本轮构建的原始资源，不包装生产 SW、不注入 Worker 观察代码或产品 RPC，也不加载完整 Vue 应用。原生注册 scope 为 `/`、`updateViaCache: none`。检查旧 `hmrchan-` 缓存删除与无关缓存保留、navigation preload 开启，以及六项 precache 的状态、完整字节与 SHA256。Main 的两张 sitting 图标与 Next 的 photo 图标分别按自身生产清单验收。
+
+| 运行                                   | 实际结果                                                                                                                                                                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `21831fb8-63ad-4dba-b241-d87420a634f4` | 两端构建通过，沙箱内 Chrome 在连接初始化时关闭，未进入浏览器场景；各 2 项 cleanup issue，未确认浏览器退出，保留 profile，整体失败。夹具资源归零。                                                      |
+| `eb972d8e-2f3b-4923-b0f3-5e063df91818` | 获准环境两端安装请求完成，但 controller / activated 等待超时，各 1 passed / 1 failed；无运行时异常或清理问题，整体失败。旧观察器仅监听 controllerchange，随后补 active.statechange，保留原时限与断言。 |
+| `67664d81-3159-41a4-b608-5e6ecc0ed200` | Chrome/157.0.8103.50；两端各 12 passed / 0 failed，success=true，命令 exit 0；运行时异常、夹具 I/O 错误和 cleanup issue 均为 0，所拥有资源归零且 profile 已删除。                                      |
+
+最终运行基于 `main@2de27ded480569a0e45bd3c465e86248759c7bbb` 与本批七份工具 / 测试改动。2,423 个跟踪或未忽略源码输入的前后 SHA256、HEAD 与 porcelain 状态一致；不覆盖被忽略的环境文件和依赖目录，也不是已提交 SHA 的完整依赖闭包。后补文档与提交后的检查分别归属。原始记录在上述各 run 的 `results.json` 及 `{main,next}/results.json`，历史失败不回填为通过。
+
+可缓存路线验收 PNG 完整 93 字节与哈希、合法 X-Cached-At、v5 IDB 的绝对 URL / size / cachedAt / lastAccess，并要求第二次读取不回源；Main 图片 stream 与 Next 普通 WebM 分别由可见真实 `<img>` decode、`<video>` play / ended 验证。新 document 保持同一个生产 Worker 后，page 与精确 Worker target 各自切换离线，负对照必须返回产品的 503 / `Offline`。缓存图片和相应媒体仍可消费，`/login` 返回本轮 dist 的完整 offline.html。两端离线前后 origin 请求数均为 13 → 13。
+
+视频 stream 在线必须完整 200 播放，精确 page requestId 的响应为 `fromServiceWorker=false`，没有 Worker fetch；离线必须有真实媒体 error 和非取消的 CDP loadingFailed，不能出现合成 response。两端实际错误均为 `net::ERR_INTERNET_DISCONNECTED`，没有对应缓存或 metadata。PNG miss / hit / offline 脚本响应同时要求 `fromServiceWorker=true`，形成归属对照。夹具不提供 206 / 416，本轮不验收部分视频或跳转。
+
+| 单次 PNG 脚本采样，毫秒            |   Main |   Next |
+| ---------------------------------- | -----: | -----: |
+| headers − start                    |  11.70 |  15.00 |
+| firstChunk − start                 |  12.00 |  15.60 |
+| EOF − start                        |  58.80 |  52.70 |
+| 首个成功存储快照的读取起点 − start | 135.50 | 114.20 |
+| hit EOF − start                    |   2.90 |   2.90 |
+
+环境为 Node 26.14.0、无节流回环、固定 PNG / WebM，媒体两次写入间隔 40ms、无 Content-Length。上表各端只有一个样本，使用各自 document 的 performance.now；CDP 与服务器时钟不相减。缓存观察在消费与 CDP 完成检查后进行；`readMediaState.observedAt` 在读取 Cache 正文 / 哈希及 IDB readonly 事务之前取值，表格登记首个最终校验成功快照的读取起点，不能当作快照读取完成、内部维护或 FetchEvent lifetime 的完成时刻。该采样不代表设备延迟或前后性能收益。page 与 Worker 禁 HTTP cache 均在消费者运行前收到确认；Worker 监听在 target 创建后接入，不保证覆盖最早 install 请求，不能声称启动全过程已先禁缓存或 Runtime 监听无遗漏。安装阶段使用新 profile 和 no-store 静态资源。
+
+夹具的七项 Node 集成测试通过，覆盖原字节、两次流写入、白名单 / 凭据 / 协议拒绝、幂等关闭、资源归零及 I/O 错误保留。工具语法、无运行副作用的导入 / 帮助命令、严格 ESLint 通过。
+
+本轮两端各运行一次 `prepush-full`。Main 的合同、格式、完整类型、严格 lint、完整单测与复杂度通过，随后 text-style 被本段一处措辞拦下，整体 failed / exit 1，完整静态阶段 669,410 ms；修正文档后独立执行 text-style、frontend-patterns、生产构建、构建安全与包体预算，五项全部 passed / exit 0。Next 的合同与十条静态命令均 passed / exit 0，完整静态阶段 677,628 ms。每条命令保留 600,000 ms 时限，不覆盖 Main 首次失败。
+
+| 本地单元结果 | 通过文件 | passed | skipped | total |
+| ------------ | -------: | -----: | ------: | ----: |
+| Main         |      381 |  3,381 |       1 | 3,382 |
+| Next         |      375 |  3,291 |       2 | 3,293 |
+
+两端复杂度与包体预算通过。JS 为 Main 1.76 / 1.86 MiB、Next 1.74 / 1.86 MiB；CSS 为 Main 732.4 / 933.6 KiB、Next 759.4 / 933.6 KiB；首页初始资源均为 6 / 8。详细 full 回执分别在两应用各自的 `output/validation/20261206-sw-browser/{main,next}-full-v1/`，Main 补跑在 `output/migration/sw-browser/20261206/main-remaining-v1.json`，所选十份工具 / 测试与文档输入的补跑前后哈希一致。
+
+两次 full 使用上述前置 HEAD 与本批工作区工具 / 测试，运行期间补充文档，工具源码未改；不将其记为最终文档或已提交 SHA 的验证。单测保留既有负例日志与 Vue / router 等警告。后补文档另行检查；本地完整静态模式不含浏览器、冻结安装、独立依赖审计、受控部署或生产验收。正常 hooks、提交与推送，以及最终 SHA CI 按 `output/migration/sw-browser/20261206/delivery-receipt.json` 的实际结果另行登记。此入口补充真实生产 SW 生命周期与离线 shell 证据，不替代完整 UI、实际 API、账号、受控部署、生产或设备性能验收；P1-06 整项仍开放。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

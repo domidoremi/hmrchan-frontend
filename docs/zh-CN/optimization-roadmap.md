@@ -195,6 +195,8 @@ main 独立补充执行 text-style、frontend-patterns、build、build-security 
 
 同一组定向回归在旧实现上分别为 Main 34 passed / 14 failed、Next 19 passed / 8 failed，修复后为 48/48、27/27。最终九文件 SW 回归分别为 248/248、227/227，均 exit 0、无跳过；此前 v1 实际只匹配六文件的 188/188、167/167 单独保留。六份改动代码 / spec 的严格 ESLint 均通过，13 项选定输入前后哈希一致，但不构成完整依赖闭包。修改后产品 v6 首轮 `9edc5d11-ed92-40a0-996b-87d117ccff1f` 为 9/9；补充同步 `dispatchError` 拒绝断言后的独立第二轮 `4a5bf050-efd5-42e3-ab8e-4a0b0ae9c322` 同样 9/9、success=true、exit 0，无 cleanup issue、browserDiagnostics 或 nodeUnhandled，选定输入稳定。原四类媒体合同、Main 非图片 stream 原生旁路、独立脚本 206 / 416 与合成凭据合同通过，真实视频仍为完整 200 播放。两端完整 `prepush-full` 的合同与十条静态命令随后均通过，Main 为 380 文件、3,374 passed / 1 skipped，Next 为 375 文件、3,291 passed / 2 skipped，构建安全与包体预算均通过。证据与各轮诊断见[媒体 stream 原生网络旁路](validation.md#2026-12-06-媒体-stream-原生网络旁路)。本批提交、正常 hooks、推送与最终 SHA 的 CI 以 `output/migration/stream-pass-through/20261206/delivery-receipt.json` 的实际终态另行登记；P1-06 整项及设备性能测量仍开放。
 
+新增可复跑入口 `bun run test:sw:browser`，从当前源码分别构建两端未经包装的生产 `sw.js`，使用原生 register / install / activate / controller，以及实际 Cache Storage、IndexedDB 和可见媒体元素。最终 run `67664d81-3159-41a4-b608-5e6ecc0ed200` 两端各 12/12、success=true、exit 0，源码窗口稳定，运行时异常与清理问题均为 0。六项 precache 与本轮 dist 字节一致；PNG miss / hit、Main 图片 stream、Next WebM、视频 stream 原生网络归属、双侧离线和 `/login` 的真实 offline.html 回退均通过。该入口不加载完整 Vue 应用，未验收完整 UI 或设备性能；历史启动失败与观察器等待失败保留。详见[生产 SW 浏览器入口](validation.md#2026-12-06-生产-sw-安装与离线浏览器入口)。P1-06 整项继续开放，下一步在相同媒体、浏览器和节流条件下建立可比较的前后样本。
+
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 
 ### P1-07：隔离播放器偏好的两种可选存储
