@@ -669,6 +669,33 @@ Chrome 为 `157.0.8103.50`。每个场景从无用户激活的全新页面开始
 
 该浏览器入口没有加载完整 router / bootstrap / SW，不访问真实 API，不覆盖 Touch 回退浏览器、其他浏览器、真实手机、完整页面布局、性能比较或生产验收。无 PointerEvent 环境的兼容 mouse 事件序列尚未验证，保留为后续独立候选。
 
+## 2026-12-07 Journal 搜索结果替换的焦点交接
+
+两端实际 `/explore` 页头搜索中，聚焦重试按钮后按 Enter，loading 内容会移除该按钮，旧实现使焦点落到 `BODY`。本批在替换搜索结果区域前，仅当该区域包含当前焦点时，将焦点交回稳定搜索输入并使用 `preventScroll`。loading、成功结果、缓存命中和错误结果共用此交接；用户已移到 Close 时，异步完成不抢回焦点。请求取消、过期结果保护、缓存、语言刷新和 HTML escaping 保持既有语义。
+
+两应用各一份 `JournalDialogLanguage.spec.ts` 的初始真实 red 为 8 passed / 5 failed / 13 total；最终 green-v2 各 14/14，无失败或跳过。新增回归覆盖重试成功与再次失败、loading 中语言变化、滚动位置、Close 焦点、区域外触发、缓存结果替换和关闭后的延迟完成。原 red 的关闭测试标题随后校准为“不恢复搜索焦点”，初始失败记录仍保留原名称。
+
+| 完整运行              | 实际结果                                                                                          | 单元命令包装耗时   |
+| --------------------- | ------------------------------------------------------------------------------------------------- | ------------------ |
+| Main full-v1、full-v2 | 各在 `test:unit` 的 600000ms 时限处失败；此前合同、格式、完整类型与严格 lint 通过，后续命令未执行 | 600399ms、600483ms |
+| Next full-v1          | 同样在全量单测 600000ms 时限处失败，后续命令未执行                                                | 600756ms           |
+| Main full-v3          | 合同与十项静态命令完整通过；384 文件，3,455 passed / 1 skipped / 3,456 total                      | 495472ms           |
+| Next full-v2          | 合同与十项静态命令完整通过；378 文件，3,365 passed / 2 skipped / 3,367 total                      | 569103ms           |
+
+最终两次完整运行仅在命令环境设置 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，项目默认时限、测试断言与跳过条件均未修改。成功运行的单元命令均在原 10 分钟内结束；串行 Main full-v2 也曾超时，根因尚未确立，不归因为双端并发。完整回执分别位于 `output/validation/20261207-journal-search-focus/main-full-v3/` 和 `apps/next/output/validation/20261207-journal-search-focus/next-full-v2/`。原始失败保留，不拼接局部通过。两端构建、安全与包体预算均通过，预算未放宽。
+
+Chromium `157.0.8103.50` 加载两端完整入口、router、Vue 树与样式，以公开合成 API 完成旧版 / 修复版对照。最终 run 为 `output/migration/journal-search-focus/20261207/browser-run-2026-12-06T22-43-46-584Z/`：每端 baseline 7 场景、93 断言，其中 5 处预期焦点失败；green 各 7 场景、88/88 断言通过，harness error 均为 0。旧版在记录焦点丢失后，明确用点击输入恢复焦点，再检查独立操作；修复版不使用该恢复步骤。覆盖真实 Tab / Shift+Tab / Enter、pending 与完成后的焦点、区域外重试、Close 转移、成功 / 错误和 Escape 关闭。原生搜索输入先用 Escape 清空非空查询，再用第二次 Escape 关闭；Close 持焦时一次 Escape 关闭。
+
+四阶段的页面异常、未知 API 和拦截错误均为 0。HTTP 400 / 403 的合成失败仍产生控制台资源消息，5 条认证 POST 被阻断；deny proxy 拒绝 204 条浏览器后台请求，并记录 1 条已处理的 socket reset。摄影版另有 14 个内联 SVG 纹理 data URL 被通用 origin 规则拦截，故截图只用于焦点复核，不登记完整视觉基线。该验证使用回环开发应用并绕过 SW，不覆盖真实 API、账号、生产站点、移动端、读屏器、其他浏览器或设备性能。
+
+浏览器首轮四阶段均在 Vite runner 配置加载处失败，各 0 case / 0 assertion；native 的两次审批等待超时均未启动。后续 native v1 暴露 Escape 与旧版恢复步骤的脚本假设错误，v2 在阶段开始前遇到未处理的 deny-proxy socket reset，均保留原始状态；v3 修正 harness 后通过。Ego 隔离 space 已结束；临时独立 profile 用于项目 Puppeteer 回退，没有操作用户已有 profile。
+
+被测工作区为前置 `d8aea5b7` 加四份未提交源码 / spec。`source-inputs-v1.json` 与 `source-inputs-after-full.json` 对账四份选定输入的原始字节和 SHA-256 一致，不代表完整依赖闭包。文档在 full 结束后补写，另做格式、脱敏与文本审计；提交后输入归属以 `committed-inputs-v1.json` 登记。两端定向证据位于各自 `output/migration/journal-search-focus/20261207/`，浏览器汇总为根目录同批 `browser-summary-v3.json`。
+
+四次已退出浏览器运行的 profile 和专用 Vite 缓存已清理，逻辑大小合计 116947843 bytes；保留基线、harness、输入、失败、报告与截图，逐次实际磁盘读数见 `browser-cleanup-summary.json`。ReFS 逻辑大小不等于独占物理释放量。构建及正常 hooks 后缓存的清理、main 提交推送与最终 SHA 双应用 CI，按本批 `delivery-receipt.json` 的实际结果登记。
+
+上一批播放器手势修复已正常推送至 `d8aea5b7edf77950eecc9f94f0c775d001366a14`，[CI 47690372336](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47690372336) 两应用冻结安装、独立 audit 与完整静态门禁成功；其构建缓存清理回执保存在 `output/cleanup/20261207-video-gesture-cancel/receipt-v3.json`。该历史结果不代替本批 CI。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
