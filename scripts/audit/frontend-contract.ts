@@ -8,7 +8,7 @@ const frontendContractAudit: AuditModule = {
   async run(options: AuditOptions): Promise<AuditResult> {
     const start = Date.now()
     const issues = validateFrontendContractAudit(options.projectRoot).map((issue): AuditIssue => ({
-      severity: issue.severity ?? 'error',
+      severity: 'error',
       message: issue.message,
       file: issue.file,
       rule: issue.code,
