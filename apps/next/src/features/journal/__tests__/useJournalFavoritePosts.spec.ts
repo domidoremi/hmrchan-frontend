@@ -2,7 +2,10 @@ import { effectScope, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { useJournalFavoritePosts } from '../useJournalFavoritePosts'
+
+const photoId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a003')
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' }, isAuthenticated: true },
@@ -21,7 +24,7 @@ vi.mock('../models', () => ({
   }),
 }))
 let scope: EffectScope
-const item = (id: string): FavoriteResponse => ({
+const item = (id: FavoriteResponse['post_id']): FavoriteResponse => ({
   id,
   post_id: id,
   created_at: '2026-11-07T12:00:00Z',
@@ -33,7 +36,7 @@ function start() {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
-  mocks.favorites = reactive({ items: [item('photo')] })
+  mocks.favorites = reactive({ items: [item(photoId)] })
 })
 afterEach(() => scope?.stop())
 
@@ -73,7 +76,7 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     mocks.favorites.items = []
     await flushPromises()
-    mocks.favorites.items = [item('photo')]
+    mocks.favorites.items = [item(photoId)]
     await flushPromises()
     expect(posts.value[0]?.title).toBe('Photo with cover')
     expect(mocks.getPost).toHaveBeenCalledTimes(1)

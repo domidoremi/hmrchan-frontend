@@ -1,6 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Device } from '@/api/deviceService'
+import { assertUuidV7String } from '@/types/publicId'
+
+const currentDeviceId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
+const otherDeviceId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a002')
 
 const deviceMocks = vi.hoisted(() => ({
   fetchSessions: vi.fn(),
@@ -13,31 +18,8 @@ const deviceMocks = vi.hoisted(() => ({
   formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
 }))
 
-type DeviceSession = {
-  id: string
-  is_current: boolean
-  is_trusted: boolean
-  device_name?: string
-  device_type?: string
-  device_browser?: string
-  device_os?: string
-  browser?: string
-  os?: string
-  ip_address?: string
-  last_ip?: string
-  city?: string
-  country?: string
-  last_active_at?: string
-  last_used_at?: string
-  last_login_at?: string
-  first_seen_at?: string
-  login_count?: number | null
-  device_info?: string
-  ip_change_count?: number
-}
-
 const ownSessionState = {
-  sessions: ref<DeviceSession[]>([]),
+  sessions: ref<Device[]>([]),
   isLoading: ref(false),
   fetchSessions: deviceMocks.fetchSessions,
   revokeSession: deviceMocks.revokeSession,
@@ -46,7 +28,7 @@ const ownSessionState = {
 }
 
 const editingState = {
-  editingSessionId: ref<string | number | null>(null),
+  editingSessionId: ref<string | null>(null),
   editingDeviceName: ref(''),
   startEditing: deviceMocks.startEditing,
   cancelEditing: deviceMocks.cancelEditing,
@@ -115,9 +97,9 @@ describe('DeviceManagement', () => {
   })
 
   it('renders provided sessions and supports trust/revoke/edit actions', async () => {
-    const sessions = [
+    const sessions: Device[] = [
       {
-        id: 'current',
+        id: currentDeviceId,
         is_current: true,
         is_trusted: true,
         device_name: 'Work Mac',
@@ -135,7 +117,7 @@ describe('DeviceManagement', () => {
         ip_change_count: 6,
       },
       {
-        id: 'other',
+        id: otherDeviceId,
         is_current: false,
         is_trusted: false,
         device_name: '',
@@ -168,21 +150,21 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.toggleTrust).toHaveBeenCalledWith(sessions[0])
 
     await wrapper.get('.btn-revoke').trigger('click')
-    expect(deviceMocks.revokeSession).toHaveBeenCalledWith('other')
+    expect(deviceMocks.revokeSession).toHaveBeenCalledWith(otherDeviceId)
 
     await wrapper.get('.btn-edit').trigger('click')
     expect(deviceMocks.startEditing).toHaveBeenCalledWith(sessions[0])
   })
 
   it('saves edited device names and clears editor state on success', async () => {
-    editingState.editingSessionId.value = 'current'
+    editingState.editingSessionId.value = currentDeviceId
     editingState.editingDeviceName.value = 'Renamed device'
 
     const wrapper = mount(DeviceManagement, {
       props: {
         sessions: [
           {
-            id: 'current',
+            id: currentDeviceId,
             is_current: true,
             is_trusted: false,
             device_name: 'Old name',
@@ -195,7 +177,7 @@ describe('DeviceManagement', () => {
     await wrapper.get('.device-name-input').trigger('keyup.enter')
     await flushPromises()
 
-    expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith('current', 'Renamed device')
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
   })
 })

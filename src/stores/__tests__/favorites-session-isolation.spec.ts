@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore } from '../favorites'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import { assertUuidV7String } from '@/types/publicId'
 
 const serviceMocks = vi.hoisted(() => ({
   check: vi.fn(),
@@ -18,14 +19,15 @@ const serviceMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/favoriteService', () => ({ favoriteService: serviceMocks }))
 
-const id = (index: number) => `01900000-0000-7000-8000-${String(index).padStart(12, '0')}`
-const original = {
+const id = (index: number) =>
+  assertUuidV7String(`01900000-0000-7000-8000-${String(index).padStart(12, '0')}`)
+const original: FavoriteResponse = {
   id: id(10),
   post_id: id(1),
   created_at: '2026-11-11',
   folder_name: 'Session A',
   notes: 'Session A',
-} as FavoriteResponse
+}
 let pinia: ReturnType<typeof createPinia>
 
 function deferred<T>() {

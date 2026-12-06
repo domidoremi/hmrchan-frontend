@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { assertUuidV7String } from '@/types/publicId'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -48,7 +49,7 @@ describe('favoriteService', () => {
     vi.mocked(clientMocks.post).mockResolvedValueOnce({})
 
     await favoriteService.create(
-      '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
+      assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'),
       {},
       { idempotencyKey: 'offline-favorite-1' }
     )

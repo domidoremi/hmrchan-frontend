@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore, type FavoriteFeedbackConfig } from '../favorites'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 const serviceMocks = vi.hoisted(() => ({
   check: vi.fn(),
@@ -17,9 +18,10 @@ const serviceMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/favoriteService', () => ({ favoriteService: serviceMocks }))
 
-const id = (index: number) => `01900000-0000-7000-8000-${String(index).padStart(12, '0')}`
+const id = (index: number) =>
+  assertUuidV7String(`01900000-0000-7000-8000-${String(index).padStart(12, '0')}`)
 const options = Object.freeze({ folder_name: 'Tour', notes: 'Encore' })
-const original = {
+const original: FavoriteResponse = {
   id: id(10),
   post_id: id(1),
   created_at: '2026-11-11',
@@ -27,8 +29,10 @@ const original = {
   notes: 'Encore',
   tags: ['live'],
   post: { id: id(1), title: 'Original' },
-} as FavoriteResponse
+}
 type Action = 'add' | 'restore' | 'remove'
+// Untyped callers may explicitly send undefined; retain that malformed input at the boundary.
+type UndefinedFeedbackInput = { skipErrorToast?: boolean | undefined }
 
 function invoke(action: Action, feedback?: FavoriteFeedbackConfig) {
   const store = useFavoritesStore()
@@ -107,13 +111,25 @@ describe('favorites feedback request boundary', () => {
   it.each([
     { action: 'add', kind: 'undefined', feedback: undefined },
     { action: 'add', kind: 'empty', feedback: {} },
-    { action: 'add', kind: 'undefined flag', feedback: { skipErrorToast: undefined } },
+    {
+      action: 'add',
+      kind: 'undefined flag',
+      feedback: { skipErrorToast: undefined } as UndefinedFeedbackInput as FavoriteFeedbackConfig,
+    },
     { action: 'restore', kind: 'undefined', feedback: undefined },
     { action: 'restore', kind: 'empty', feedback: {} },
-    { action: 'restore', kind: 'undefined flag', feedback: { skipErrorToast: undefined } },
+    {
+      action: 'restore',
+      kind: 'undefined flag',
+      feedback: { skipErrorToast: undefined } as UndefinedFeedbackInput as FavoriteFeedbackConfig,
+    },
     { action: 'remove', kind: 'undefined', feedback: undefined },
     { action: 'remove', kind: 'empty', feedback: {} },
-    { action: 'remove', kind: 'undefined flag', feedback: { skipErrorToast: undefined } },
+    {
+      action: 'remove',
+      kind: 'undefined flag',
+      feedback: { skipErrorToast: undefined } as UndefinedFeedbackInput as FavoriteFeedbackConfig,
+    },
   ] as const)(
     'keeps legacy service call arity for $action with $kind feedback',
     async ({ action, feedback }) => {
@@ -148,7 +164,7 @@ describe('favorites feedback request boundary', () => {
       skipSecurity: true,
       skipAuth: true,
     }
-    const run = invoke('remove', feedback)
+    const run = invoke('remove', feedback as UndefinedFeedbackInput as FavoriteFeedbackConfig)
     expect(await run.promise).toEqual({ success: true })
     expect(run.service.mock.calls).toEqual([run.legacyArgs])
     expect(extraAccess).not.toHaveBeenCalled()

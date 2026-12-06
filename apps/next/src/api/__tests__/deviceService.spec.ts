@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { assertUuidV7String } from '@/types/publicId'
+
+const deviceId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -33,8 +36,8 @@ describe('deviceService', () => {
   it('sends device_id in trust and untrust requests', async () => {
     vi.mocked(clientMocks.post).mockResolvedValue({ success: true })
 
-    await deviceService.trustDevice('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
-    await deviceService.untrustDevice('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
+    await deviceService.trustDevice(deviceId)
+    await deviceService.untrustDevice(deviceId)
 
     expect(clientMocks.post).toHaveBeenNthCalledWith(
       1,
@@ -54,8 +57,8 @@ describe('deviceService', () => {
     vi.mocked(clientMocks.delete).mockResolvedValue(undefined)
     vi.mocked(clientMocks.post).mockResolvedValue({ success: true })
 
-    await deviceService.revokeDevice('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
-    await deviceService.updateDeviceName('0195fe30-6f9d-7f31-9e6f-c9a5c478a001', 'My browser')
+    await deviceService.revokeDevice(deviceId)
+    await deviceService.updateDeviceName(deviceId, 'My browser')
 
     expect(clientMocks.delete).toHaveBeenCalledWith(
       '/devices/0195fe30-6f9d-7f31-9e6f-c9a5c478a001',
