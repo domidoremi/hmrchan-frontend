@@ -1425,6 +1425,7 @@ async function fetchEvents(signal?: AbortSignal) {
     events.value = result
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
+    if (signal?.aborted || fetchId !== latestFetchId) return
     if (!selectedDay.value && plannerView.value !== 'month') {
       selectedDay.value = buildCalendarDay(new Date())
     }
@@ -1439,6 +1440,7 @@ async function fetchEvents(signal?: AbortSignal) {
         SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
         { start, end }
       )
+      if (signal?.aborted || fetchId !== latestFetchId) return
       if (cachedEvents) {
         events.value = cachedEvents
         eventsSource.value = 'cached'
@@ -1454,9 +1456,7 @@ async function fetchEvents(signal?: AbortSignal) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
   } finally {
-    if (!signal?.aborted && fetchId === latestFetchId) {
-      isLoading.value = false
-    }
+    if (!signal?.aborted && fetchId === latestFetchId) isLoading.value = false
   }
 }
 

@@ -3,8 +3,9 @@ import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api'
-import type { ScheduleResponse } from '@/api/scheduleService'
+import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
+import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 
@@ -130,6 +131,7 @@ describe('SchedulePage', () => {
     vi.mocked(isServiceUnavailableError).mockReset()
     vi.mocked(getPublicSnapshot).mockReset()
     vi.mocked(setPublicSnapshot).mockReset()
+    vi.mocked(getFallbackScheduleCalendar).mockClear()
     vi.mocked(applyPageMeta).mockClear()
 
     scheduleApi.calendar.mockResolvedValue([
@@ -545,6 +547,145 @@ describe('SchedulePage', () => {
     await flushPromises()
 
     expect(applyPageMeta).not.toHaveBeenCalled()
+  })
+
+  it.each(['cached', 'missing'] as const)(
+    'keeps the new month when an older %s calendar snapshot finishes',
+    async (snapshot) => {
+      const pending = Promise.withResolvers<ScheduleCalendarItem[] | undefined>()
+      const current: ScheduleCalendarItem = {
+        id: 'august-event',
+        title: 'Current August event',
+        start: '2026-08-05',
+        allDay: true,
+        category: 'live',
+      }
+      const older: ScheduleCalendarItem = {
+        ...current,
+        id: 'july-event',
+        title: 'Old July event',
+        start: '2026-07-02',
+      }
+      scheduleApi.calendar
+        .mockRejectedValueOnce(new ApiError('unavailable', 503))
+        .mockResolvedValueOnce([current])
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+      vi.mocked(getPublicSnapshot).mockReturnValueOnce(pending.promise)
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?view=month&month=2026-07&date=2026-07-02'
+      )
+
+      try {
+        expect(getPublicSnapshot).toHaveBeenCalledWith('schedule/calendar', {
+          start: new Date(2026, 5, 1).toISOString(),
+          end: new Date(2026, 8, 0).toISOString(),
+        })
+        await router.replace('/schedule?view=month&month=2026-08&date=2026-08-05')
+        await flushPromises()
+        expect(wrapper.text()).toContain(current.title)
+        expect(scheduleApi.calendar.mock.calls[0]?.[1]?.signal.aborted).toBe(true)
+
+        pending.resolve(snapshot === 'cached' ? [older] : undefined)
+        await flushPromises()
+        expect(wrapper.text()).toContain(current.title)
+        expect(wrapper.text()).not.toContain(older.title)
+        expect(getFallbackScheduleCalendar).not.toHaveBeenCalled()
+        expect(router.currentRoute.value.query).toMatchObject({
+          month: '2026-08',
+          date: '2026-08-05',
+        })
+      } finally {
+        pending.resolve(undefined)
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('preserves the current calendar error when an older snapshot finishes', async () => {
+    const pending = Promise.withResolvers<ScheduleCalendarItem[] | undefined>()
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockRejectedValueOnce(new ApiError('August access denied', 403))
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(pending.promise)
+    const { wrapper, router } = await mountSchedule('/schedule?view=month&month=2026-07')
+
+    try {
+      await router.replace('/schedule?view=month&month=2026-08')
+      await flushPromises()
+      expect(wrapper.get('[variant="error"]').attributes('description')).toBe(
+        'August access denied'
+      )
+
+      pending.resolve([])
+      await flushPromises()
+      expect(wrapper.get('[variant="error"]').attributes('description')).toBe(
+        'August access denied'
+      )
+    } finally {
+      pending.resolve(undefined)
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the new calendar loading while the older snapshot finishes', async () => {
+    const pending = Promise.withResolvers<ScheduleCalendarItem[] | undefined>()
+    const current = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockReturnValueOnce(current.promise)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(pending.promise)
+    const { wrapper, router } = await mountSchedule('/schedule?view=month&month=2026-07')
+
+    try {
+      await router.replace('/schedule?view=month&month=2026-08')
+      await flushPromises()
+      expect(wrapper.findAll('.calendar-cell--skeleton')).toHaveLength(42)
+
+      pending.resolve([
+        { id: 'old', title: 'Old event', start: '2026-07-02', allDay: true, category: 'live' },
+      ])
+      await flushPromises()
+      expect(wrapper.findAll('.calendar-cell--skeleton')).toHaveLength(42)
+
+      current.resolve([])
+      await flushPromises()
+      expect(wrapper.find('.calendar-cell--skeleton').exists()).toBe(false)
+    } finally {
+      pending.resolve(undefined)
+      current.resolve([])
+      wrapper.unmount()
+    }
+  })
+
+  it('does not select today for a new month when an older snapshot write finishes', async () => {
+    const pendingWrite = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar.mockResolvedValueOnce([]).mockReturnValueOnce(current.promise)
+    vi.mocked(setPublicSnapshot).mockReturnValueOnce(pendingWrite.promise)
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?view=week&month=2026-07&date=2026-07-02'
+    )
+
+    try {
+      expect(setPublicSnapshot).toHaveBeenCalledOnce()
+      await router.replace('/schedule?view=week&month=2026-08')
+      await flushPromises()
+      expect(router.currentRoute.value.query['date']).toBeUndefined()
+
+      pendingWrite.resolve()
+      await flushPromises()
+      expect(router.currentRoute.value.query['date']).toBeUndefined()
+
+      current.resolve([])
+      await flushPromises()
+      expect(router.currentRoute.value.query['date']).toBeDefined()
+    } finally {
+      pendingWrite.resolve()
+      current.resolve([])
+      wrapper.unmount()
+    }
   })
 
   it('restores a month address and updates the selected date without losing filters', async () => {
