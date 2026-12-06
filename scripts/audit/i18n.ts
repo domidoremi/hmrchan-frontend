@@ -130,13 +130,13 @@ async function extractUsedKeys(projectRoot: string): Promise<Set<string>> {
     let match: RegExpExecArray | null
     while ((match = dollarTPattern.exec(content)) !== null) {
       const key = match[1]
-      if (isLikelyI18nKey(key)) usedKeys.add(key)
+      if (key !== undefined && isLikelyI18nKey(key)) usedKeys.add(key)
     }
     dollarTPattern.lastIndex = 0
 
     while ((match = tPattern.exec(content)) !== null) {
       const key = match[1]
-      if (isLikelyI18nKey(key)) usedKeys.add(key)
+      if (key !== undefined && isLikelyI18nKey(key)) usedKeys.add(key)
     }
     tPattern.lastIndex = 0
   }

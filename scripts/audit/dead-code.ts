@@ -19,7 +19,7 @@ function normalizeKnipIssueName(value: unknown): string | null {
   if (typeof value === 'string' && value.length > 0) return value
   if (!value || typeof value !== 'object') return null
 
-  const name = (value as Record<string, unknown>).name
+  const name = (value as Record<string, unknown>)['name']
   return typeof name === 'string' && name.length > 0 ? name : null
 }
 
@@ -90,7 +90,7 @@ function collectIssues(knip: KnipIssues): AuditIssue[] {
   }))
 
   pushObjectListIssues(issues, knip.exports, (file, exp) => {
-    const name = typeof exp === 'string' ? exp : ((exp as Record<string, unknown>).name ?? exp)
+    const name = typeof exp === 'string' ? exp : ((exp as Record<string, unknown>)['name'] ?? exp)
     return {
       severity: 'info',
       message: `Unused export "${name}"`,

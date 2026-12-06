@@ -48,7 +48,7 @@ async function checkManifest(options: AuditOptions): Promise<AuditIssue[]> {
   }
 
   // Verify icon files exist
-  const icons = manifest.icons as Array<{ src: string }> | undefined
+  const icons = manifest['icons'] as Array<{ src: string }> | undefined
   if (Array.isArray(icons)) {
     for (const icon of icons) {
       if (!icon.src) continue
@@ -65,7 +65,7 @@ async function checkManifest(options: AuditOptions): Promise<AuditIssue[]> {
     }
   }
 
-  const screenshots = manifest.screenshots as Array<{ src?: unknown } | null> | undefined
+  const screenshots = manifest['screenshots'] as Array<{ src?: unknown } | null> | undefined
   if (Array.isArray(screenshots)) {
     const publicRoot = pathToFileURL(join(options.projectRoot, 'public') + sep)
     for (const screenshot of screenshots) {

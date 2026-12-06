@@ -62,8 +62,7 @@ async function scanForSecrets(options: AuditOptions): Promise<AuditIssue[]> {
     }
 
     const lines = content.split('\n')
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
+    for (const [i, line] of lines.entries()) {
       // Skip comments
       if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) continue
       // Skip lines referencing env vars (import.meta.env, process.env)

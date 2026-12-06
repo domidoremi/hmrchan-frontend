@@ -49,8 +49,7 @@ function scanMarkdownFile(file: string, content: string): AuditIssue[] {
   const issues: AuditIssue[] = []
   const lines = content.split(/\r?\n/)
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
+  for (const [index, line] of lines.entries()) {
     const textLine = stripInlineCode(line)
 
     for (const pattern of DISALLOWED_HEADING_PATTERNS) {

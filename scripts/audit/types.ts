@@ -7,7 +7,7 @@ export interface AuditIssue {
   message: string
   file?: string
   line?: number
-  rule?: string
+  rule?: string | undefined
   suggestion?: string
 }
 
