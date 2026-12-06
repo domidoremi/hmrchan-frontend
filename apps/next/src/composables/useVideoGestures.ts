@@ -32,9 +32,13 @@ interface TouchState {
   lastY: number
   isLeft: boolean
   isDragging: boolean
-  lastTapTime: number
   isPointerDown: boolean
   gestureAxis: 'horizontal' | 'vertical' | null
+}
+
+interface CompletedTap {
+  time: number
+  timer: ReturnType<typeof setTimeout>
 }
 
 const SWIPE_THRESHOLD = 10
@@ -56,7 +60,9 @@ export function useVideoGestures(options: GestureOptions) {
   const getVideoElement = () => toValue(videoRef)
   const getContainerElement = () => toValue(containerRef)
 
-  let singleTapTimer: ReturnType<typeof setTimeout> | null = null
+  const singleTapTimers = new Set<ReturnType<typeof setTimeout>>()
+  let lastCompletedTap: CompletedTap | null = null
+  let doubleTapCandidate: CompletedTap | null = null
 
   const touchState = ref<TouchState>({
     startX: 0,
@@ -66,7 +72,6 @@ export function useVideoGestures(options: GestureOptions) {
     lastY: 0,
     isLeft: false,
     isDragging: false,
-    lastTapTime: 0,
     isPointerDown: false,
     gestureAxis: null,
   })
@@ -145,38 +150,51 @@ export function useVideoGestures(options: GestureOptions) {
       lastY: y,
       isLeft: x < rect.width / 2,
       isDragging: false,
-      lastTapTime: touchState.value.lastTapTime,
       isPointerDown: true,
       gestureAxis: null,
     }
 
     const now = Date.now()
-    if (now - touchState.value.lastTapTime < DOUBLE_TAP_DELAY) {
-      if (singleTapTimer) {
-        clearTimeout(singleTapTimer)
-        singleTapTimer = null
-      }
-      onDoubleTap?.()
-      touchState.value.lastTapTime = 0
-    } else {
-      touchState.value.lastTapTime = now
-    }
+    doubleTapCandidate =
+      lastCompletedTap && now - lastCompletedTap.time < DOUBLE_TAP_DELAY ? lastCompletedTap : null
+  }
+
+  function resetContact() {
+    touchState.value.isDragging = false
+    touchState.value.isPointerDown = false
+    touchState.value.gestureAxis = null
+    doubleTapCandidate = null
+  }
+
+  function handleCancel() {
+    resetContact()
+    // Keep completed taps on schedule; a canceled contact cannot form a later double tap.
+    lastCompletedTap = null
   }
 
   function handleEnd() {
     if (!touchState.value.isPointerDown) return
     const wasDragging = touchState.value.isDragging
-    touchState.value.isDragging = false
-    touchState.value.isPointerDown = false
-    touchState.value.gestureAxis = null
+    const candidate = doubleTapCandidate
+    resetContact()
 
-    if (!wasDragging && touchState.value.lastTapTime > 0) {
-      if (singleTapTimer) clearTimeout(singleTapTimer)
-      singleTapTimer = setTimeout(() => {
-        singleTapTimer = null
-        onTogglePlay?.()
-      }, DOUBLE_TAP_DELAY)
+    if (wasDragging) return
+
+    if (candidate && singleTapTimers.has(candidate.timer)) {
+      clearTimeout(candidate.timer)
+      singleTapTimers.delete(candidate.timer)
+      lastCompletedTap = null
+      onDoubleTap?.()
+      return
     }
+
+    const timer = setTimeout(() => {
+      singleTapTimers.delete(timer)
+      if (lastCompletedTap?.timer === timer) lastCompletedTap = null
+      onTogglePlay?.()
+    }, DOUBLE_TAP_DELAY)
+    singleTapTimers.add(timer)
+    lastCompletedTap = { time: Date.now(), timer }
   }
 
   function handleMove(event: TouchEvent | MouseEvent | PointerEvent) {
@@ -208,6 +226,8 @@ export function useVideoGestures(options: GestureOptions) {
       touchState.value.isDragging = true
       touchState.value.gestureAxis =
         Math.abs(totalDeltaX) > Math.abs(totalDeltaY) ? 'horizontal' : 'vertical'
+      doubleTapCandidate = null
+      lastCompletedTap = null
     }
 
     if (!touchState.value.isDragging) return
@@ -252,14 +272,14 @@ export function useVideoGestures(options: GestureOptions) {
       container.addEventListener('pointerdown', handleStart as EventListener)
       container.addEventListener('pointermove', handleMove as EventListener, { passive: false })
       container.addEventListener('pointerup', handleEnd)
-      container.addEventListener('pointercancel', handleEnd)
+      container.addEventListener('pointercancel', handleCancel)
       return
     }
 
     container.addEventListener('touchstart', handleStart as EventListener, { passive: false })
     container.addEventListener('touchmove', handleMove as EventListener, { passive: false })
     container.addEventListener('touchend', handleEnd)
-    container.addEventListener('touchcancel', handleEnd)
+    container.addEventListener('touchcancel', handleCancel)
 
     container.addEventListener('mousedown', handleStart as EventListener)
     container.addEventListener('mousemove', handleMove as EventListener)
@@ -271,10 +291,10 @@ export function useVideoGestures(options: GestureOptions) {
       clearTimeout(indicatorTimeout)
       indicatorTimeout = null
     }
-    if (singleTapTimer) {
-      clearTimeout(singleTapTimer)
-      singleTapTimer = null
-    }
+    for (const timer of singleTapTimers) clearTimeout(timer)
+    singleTapTimers.clear()
+    lastCompletedTap = null
+    resetContact()
   }
 
   function cleanupListeners() {
@@ -289,18 +309,16 @@ export function useVideoGestures(options: GestureOptions) {
     container.removeEventListener('touchstart', handleStart as EventListener)
     container.removeEventListener('touchmove', handleMove as EventListener)
     container.removeEventListener('touchend', handleEnd)
-    container.removeEventListener('touchcancel', handleEnd)
+    container.removeEventListener('touchcancel', handleCancel)
 
     container.removeEventListener('mousedown', handleStart as EventListener)
     container.removeEventListener('mousemove', handleMove as EventListener)
     container.removeEventListener('mouseup', handleEnd)
 
-    if ('PointerEvent' in window) {
-      container.removeEventListener('pointerdown', handleStart as EventListener)
-      container.removeEventListener('pointermove', handleMove as EventListener)
-      container.removeEventListener('pointerup', handleEnd)
-      container.removeEventListener('pointercancel', handleEnd)
-    }
+    container.removeEventListener('pointerdown', handleStart as EventListener)
+    container.removeEventListener('pointermove', handleMove as EventListener)
+    container.removeEventListener('pointerup', handleEnd)
+    container.removeEventListener('pointercancel', handleCancel)
 
     boundContainer = null
 
