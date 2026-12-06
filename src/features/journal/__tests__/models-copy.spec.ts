@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { PostDetailResponse, PostListItem } from '@/api/postService'
+import { assertUuidV7String } from '@/types/publicId'
 import { favoriteModel, postModel } from '../models'
 
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 
-const id = '01a1b5a5-0c10-7d5d-9ba8-39318248b255'
+const id = assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b255')
 const basePost: PostListItem = {
   id,
   platform: 'twitter',
@@ -27,7 +28,7 @@ const baseDetail: PostDetailResponse = {
   external_links: [],
 }
 const favorite: FavoriteResponse = {
-  id: '01a1b5a5-0c10-7d5d-9ba8-39318248b251',
+  id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b251'),
   post_id: id,
   created_at: baseDetail.created_at,
 }

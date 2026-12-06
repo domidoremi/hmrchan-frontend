@@ -145,7 +145,7 @@ describe('postDetailModel', () => {
         { published_at: '2026-04-14T00:00:00Z' },
         {
           formatDate: (value) => `formatted:${value}`,
-          translate: (key, params) => `${key}:${params?.date}`,
+          translate: (key, params) => `${key}:${params?.['date']}`,
         }
       )
     ).toBe('post.publishedAt:formatted:2026-04-14T00:00:00Z')

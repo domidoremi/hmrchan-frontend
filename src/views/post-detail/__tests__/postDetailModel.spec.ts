@@ -40,6 +40,7 @@ import {
   shouldLoadCommentsForViewport,
   shouldShowReadFullText,
   shouldShowThumbnailRail,
+  type PostDetailLike,
 } from '../postDetailModel'
 
 describe('postDetailModel', () => {
@@ -145,7 +146,7 @@ describe('postDetailModel', () => {
         { published_at: '2026-04-14T00:00:00Z' },
         {
           formatDate: (value) => `formatted:${value}`,
-          translate: (key, params) => `${key}:${params?.date}`,
+          translate: (key, params) => `${key}:${params?.['date']}`,
         }
       )
     ).toBe('post.publishedAt:formatted:2026-04-14T00:00:00Z')
@@ -592,36 +593,15 @@ describe('postDetailModel', () => {
     expect(resolveAutoAdvanceMediaTransition(0, 1)).toBeNull()
   })
 
-  it('resolves image, fallback, and placeholder media URLs through injected resolvers', () => {
+  it('resolves media URLs and injects only the placeholder resolver', () => {
     const activeImage = { id: 'media-1', file_type: 'image' }
-    const video = { id: 'media-2', file_type: 'video' }
 
-    expect(
-      resolveActiveImageSource(activeImage, {
-        getMediaThumbnailUrl: (id, size) => `/media/${id}/${size}.jpg`,
-      })
-    ).toBe('/api/v1/media/media-1/stream')
-    expect(
-      resolveActiveImageSrcset(video, {
-        getMediaThumbnailSrcset: (id) => `/media/${id}/small.jpg 1x`,
-      })
-    ).toBeNull()
-    expect(
-      resolveFallbackMediaSource(
-        { thumbnail_url: '/thumb.jpg', media_count: 1 },
-        {
-          resolveThumbnailSrc: (url, size) => `${url}?size=${size}`,
-        }
-      )
-    ).toBe('/thumb.jpg')
-    expect(
-      resolveFallbackMediaSrcset(
-        { thumbnail_url: '/thumb.jpg' },
-        {
-          resolveThumbnailSrcset: (url) => `${url} 1x`,
-        }
-      )
-    ).toBeNull()
+    expect(resolveActiveImageSource(activeImage)).toBe('/api/v1/media/media-1/stream')
+    expect(resolveActiveImageSrcset()).toBeNull()
+    expect(resolveFallbackMediaSource({ thumbnail_url: '/thumb.jpg', media_count: 1 })).toBe(
+      '/thumb.jpg'
+    )
+    expect(resolveFallbackMediaSrcset()).toBeNull()
 
     expect(
       resolvePlaceholderSource({
@@ -643,42 +623,25 @@ describe('postDetailModel', () => {
     ).toBe('/media/media-1/medium.jpg')
   })
 
-  it('resolves media hint sources before page-level browser preloading', () => {
-    const calls: string[] = []
-    const resolver = {
-      getMediaThumbnailUrl: (id: string, size: string) => {
-        calls.push(`media:${id}:${size}`)
-        return `/media/${id}/${size}.jpg`
-      },
-      resolveThumbnailSrc: (url: string | null, size: string) => {
-        calls.push(`fallback:${url ?? 'none'}:${size}`)
-        return url ? `${url}?size=${size}` : ''
-      },
-    }
-
+  it('resolves media hint sources through the current media API', () => {
     expect(
-      resolvePostDetailMediaHintSource(
-        {
-          thumbnail_url: '/fallback.jpg',
-          media_files: [
-            { id: 'video-1', file_type: 'video' },
-            { id: 'image-1', file_type: 'image' },
-          ],
-        },
-        resolver
-      )
+      resolvePostDetailMediaHintSource({
+        thumbnail_url: '/fallback.jpg',
+        media_files: [
+          { id: 'video-1', file_type: 'video' },
+          { id: 'image-1', file_type: 'image' },
+        ],
+      })
     ).toBe('/api/v1/media/image-1/stream')
 
-    calls.length = 0
     expect(
-      resolvePostDetailMediaHintSource(
-        { thumbnail_url: '/fallback.jpg', media_files: [{ id: 'video-1', file_type: 'video' }] },
-        resolver
-      )
+      resolvePostDetailMediaHintSource({
+        thumbnail_url: '/fallback.jpg',
+        media_files: [{ id: 'video-1', file_type: 'video' }],
+      })
     ).toBe('/fallback.jpg')
-    expect(calls).toEqual([])
 
-    expect(resolvePostDetailMediaHintSource(null, resolver)).toBeNull()
+    expect(resolvePostDetailMediaHintSource(null)).toBeNull()
   })
 
   it('returns adjacent media preload indexes with wraparound', () => {
@@ -775,9 +738,12 @@ describe('no-media vs unavailable-media semantics', () => {
     expect(
       hasDetailRenderableMedia({ media_type: 'image', stream_url: '', thumbnail_url: null })
     ).toBe(false)
-    expect(
-      hasDetailRenderableMedia({ media_type: 'video', stream_url: '   ', file_path: '' })
-    ).toBe(false)
+    const invalidVideoPost = {
+      media_type: 'video',
+      stream_url: '   ',
+      file_path: '',
+    } satisfies PostDetailLike & { file_path: string }
+    expect(hasDetailRenderableMedia(invalidVideoPost)).toBe(false)
     expect(hasDetailRenderableMedia({ media_type: 'text', media_id: 'media-1' })).toBe(false)
   })
 

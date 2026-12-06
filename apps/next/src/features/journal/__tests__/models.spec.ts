@@ -2,15 +2,23 @@ import { describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { PostDetailResponse } from '@/api/postService'
 import type { ScheduleResponse } from '@/api/scheduleService'
+import { assertUuidV7String } from '@/types/publicId'
 import { eventModel, favoriteModel, postModel } from '../models'
 
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 const favorite: FavoriteResponse = {
-  id: '01a1b5a5-0c10-7d5d-9ba8-39318248b251',
-  post_id: '01a1b5a5-0c10-7d5d-9ba8-39318248b255',
+  id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b251'),
+  post_id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b255'),
   created_at: '2026-11-07T12:00:00Z',
-  post: { id: '01a1b5a5-0c10-7d5d-9ba8-39318248b255', title: 'Saved photo', platform: 'twitter' },
-  author: { id: '01a1b5a5-0c10-7d5d-9ba8-39318248b252', username: 'Himeri' },
+  post: {
+    id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b255'),
+    title: 'Saved photo',
+    platform: 'twitter',
+  },
+  author: {
+    id: assertUuidV7String('01a1b5a5-0c10-7d5d-9ba8-39318248b252'),
+    username: 'Himeri',
+  },
 }
 
 describe('journal favorite presentation', () => {
@@ -124,7 +132,9 @@ describe('journal event model', () => {
 
   it('does not create an empty description from missing text or break-only imports', () => {
     for (const description of [undefined, null, '<br> </BR>']) {
-      expect(eventModel({ ...event, description }).description).toBe('')
+      // Keep explicit undefined to cover malformed imported records at this input boundary.
+      const source = { ...event, description } as ScheduleResponse
+      expect(eventModel(source).description).toBe('')
     }
   })
 })
