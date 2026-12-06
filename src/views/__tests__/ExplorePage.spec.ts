@@ -26,7 +26,7 @@ vi.mock('@/api/client', () => {
   class MockApiError extends Error {
     status: number
 
-    constructor(status: number, message: string) {
+    constructor(message: string, status: number) {
       super(message)
       this.status = status
     }
@@ -104,7 +104,7 @@ vi.mock('@/composables/useMasonryColumns', async () => {
       const fillColumns = (items: unknown[]) => {
         initColumns()
         items.forEach((item, index) => {
-          columns.value[index % columnCount.value].push(item)
+          columns.value[index % columnCount.value]!.push(item)
         })
       }
 
@@ -114,12 +114,12 @@ vi.mock('@/composables/useMasonryColumns', async () => {
         columnHeights,
         distributePosts: (items: unknown[]) => {
           items.forEach((item, index) => {
-            columns.value[index % columnCount.value].push(item)
+            columns.value[index % columnCount.value]!.push(item)
           })
         },
         distributePostsRoundRobin: (items: unknown[], startIndex = 0) => {
           items.forEach((item, index) => {
-            columns.value[(startIndex + index) % columnCount.value].push(item)
+            columns.value[(startIndex + index) % columnCount.value]!.push(item)
           })
         },
         redistribute: (items: unknown[]) => {
@@ -373,7 +373,7 @@ describe('ExplorePage', () => {
   it('renders an error state when loading fails outside fallback mode', async () => {
     const { ApiError } = await import('@/api/client')
 
-    exploreMocks.getPublicPostList.mockRejectedValue(new ApiError(500, 'boom'))
+    exploreMocks.getPublicPostList.mockRejectedValue(new ApiError('boom', 500))
 
     const { router } = createWrapper()
     await router.push('/explore')

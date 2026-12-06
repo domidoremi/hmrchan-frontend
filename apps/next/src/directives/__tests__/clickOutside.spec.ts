@@ -86,11 +86,11 @@ describe('v-click-outside', () => {
 
   it('detaches the listener when disabled', async () => {
     const onOutside = vi.fn()
+    const enabled = ref(true)
 
     const wrapper = mountWithDirective(
       defineComponent({
         setup() {
-          const enabled = ref(true)
           return { enabled, onOutside }
         },
         template: `
@@ -109,7 +109,7 @@ describe('v-click-outside', () => {
 
     await wrapper.find('.outside').trigger('click')
     expect(onOutside).toHaveBeenCalledTimes(1)
-    ;(wrapper.vm as { enabled: boolean }).enabled = false
+    enabled.value = false
     await nextTick()
 
     await wrapper.find('.outside').trigger('click')

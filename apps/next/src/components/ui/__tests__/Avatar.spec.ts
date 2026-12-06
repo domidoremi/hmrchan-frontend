@@ -83,7 +83,7 @@ describe('UiAvatar', () => {
     expect(host.querySelector('img')).toBeNull()
     expect(host.querySelector('.ui-avatar__fallback')?.textContent?.trim()).toBe('A')
 
-    props.src = 'https://example.com/avatar-b.jpg'
+    props['src'] = 'https://example.com/avatar-b.jpg'
     await nextTick()
 
     expect(host.querySelector('.ui-avatar__fallback')).toBeNull()

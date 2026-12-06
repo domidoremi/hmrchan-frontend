@@ -54,7 +54,7 @@ describe('buildStoryCardMotion', () => {
     })
 
     expect(motion['--story-translate-z']).toContain('-')
-    expect(Number.parseFloat(motion['--story-scale'])).toBeLessThan(0.95)
-    expect(Number.parseFloat(motion['--story-copy-opacity'])).toBeLessThan(0.8)
+    expect(Number.parseFloat(motion['--story-scale']!)).toBeLessThan(0.95)
+    expect(Number.parseFloat(motion['--story-copy-opacity']!)).toBeLessThan(0.8)
   })
 })

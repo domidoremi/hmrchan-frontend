@@ -136,7 +136,9 @@ describe('AppSideNav', () => {
         disconnect() {}
       }
     )
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
       if (this.classList?.contains('app-mobile-dock')) {
         return createRect(390, 88)
       }

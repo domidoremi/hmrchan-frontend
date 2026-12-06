@@ -244,16 +244,21 @@ describe('homeScenePolicy', () => {
   })
 
   it('uses safe bubble canvas frame fallbacks without animation consent', () => {
-    expect(
-      resolveHomeBubbleCanvasFrameParameters({
-        width: 0,
-        height: Number.NaN,
-        devicePixelRatio: 0,
-        pointerX: null,
-        pointerY: undefined,
-        shouldAnimate: false,
-      })
-    ).toEqual({
+    const fallbackParameters = {
+      width: 0,
+      height: Number.NaN,
+      devicePixelRatio: 0,
+      pointerX: null,
+      pointerY: undefined,
+      shouldAnimate: false,
+    }
+    // Preserve the explicit undefined pointer while checking the remaining parameters.
+    const frameParameters: Omit<
+      Parameters<typeof resolveHomeBubbleCanvasFrameParameters>[0],
+      'pointerY'
+    > = fallbackParameters
+
+    expect(resolveHomeBubbleCanvasFrameParameters(frameParameters)).toEqual({
       width: 1,
       height: 1,
       dpr: 1,

@@ -275,7 +275,7 @@ describe('SchedulePage', () => {
         }
 
         expect(selectedCard).toEqual(entry === 'calendar click' ? { day: '1', title } : null)
-        expect(router.currentRoute.value.params.id).toBe(id)
+        expect(router.currentRoute.value.params['id']).toBe(id)
         expect(scheduleApi.getById).toHaveBeenCalledWith(id, {
           skipErrorToast: true,
           signal: expect.any(AbortSignal),
@@ -504,7 +504,7 @@ describe('SchedulePage', () => {
         pendingCache.resolve(older)
         await flushPromises()
         expect(wrapper.get('.schedule-detail-article__title').text()).toBe(newer.title)
-        expect(router.currentRoute.value.query.date).toBe('2026-07-20')
+        expect(router.currentRoute.value.query['date']).toBe('2026-07-20')
       } finally {
         wrapper.unmount()
       }
@@ -529,7 +529,7 @@ describe('SchedulePage', () => {
       original.resolve(raceDetail('event-1', 'Original live', 19))
       await flushPromises()
       expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Reopened live')
-      expect(router.currentRoute.value.query.date).toBe('2026-07-20')
+      expect(router.currentRoute.value.query['date']).toBe('2026-07-20')
     } finally {
       wrapper.unmount()
     }

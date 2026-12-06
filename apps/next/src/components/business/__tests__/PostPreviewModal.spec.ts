@@ -80,14 +80,19 @@ function createInitialPost(overrides: Partial<PostListItem> = {}): PostListItem 
 }
 
 function createWrapper(initialPost: PostListItem, postId: string | null = null) {
+  const previewProps = {
+    isOpen: true,
+    postId,
+    initialPost,
+    initialThumbnailSrc: initialPost.thumbnail_url,
+  }
+  // Keep an explicit undefined thumbnail available to the runtime fallback.
+  const props: Omit<InstanceType<typeof PostPreviewModal>['$props'], 'initialThumbnailSrc'> =
+    previewProps
+
   return mount(PostPreviewModal, {
     attachTo: document.body,
-    props: {
-      isOpen: true,
-      postId,
-      initialPost,
-      initialThumbnailSrc: initialPost.thumbnail_url,
-    },
+    props,
     global: {
       plugins: [i18n],
       stubs: {

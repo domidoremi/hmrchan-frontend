@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import type { PostListItem } from '@/api'
 
 vi.mock('@/components/business/PostPreviewModal.vue', async () => {
   const { defineComponent } = await import('vue')
@@ -100,9 +101,14 @@ describe('home shell components', () => {
   })
 
   it('passes preview state through HomepagePreviewController and re-emits open-detail', async () => {
-    const initialPost = {
+    const initialPost: PostListItem = {
       id: 'post-1',
       title: 'Preview',
+      platform: 'youtube',
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 0,
     }
 
     const wrapper = mount(HomepagePreviewController, {

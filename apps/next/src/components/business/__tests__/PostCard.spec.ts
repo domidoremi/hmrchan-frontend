@@ -259,15 +259,18 @@ describe('PostCard no-media semantics', () => {
   })
 
   it('renders no media placeholder when media_count is positive but the post is not media-typed', () => {
-    const { host } = mountPostCard(
-      createPost({
+    const postWithNullDescription = {
+      ...createPost({
         media_count: 2,
         media_type: null,
         thumbnail_url: null,
-        description: null,
         content: null,
-      })
-    )
+      }),
+      description: null,
+    }
+    // Preserve the runtime null while checking the rest of the post contract.
+    const post: Omit<PostListItem, 'description'> = postWithNullDescription
+    const { host } = mountPostCard(post)
 
     expect(host.querySelector('.post-image')).toBeNull()
     expect(host.querySelector('.post-image-placeholder--media')).toBeNull()

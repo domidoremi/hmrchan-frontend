@@ -336,6 +336,9 @@ describe('useHomeViewModel', () => {
   it('caps secondary trending authors by layout tier', async () => {
     const aggregate = buildHomepageViewModelFixture()
     const baselineAuthor = aggregate.trends.authors[0]
+    if (!baselineAuthor) {
+      throw new Error('The homepage fixture must include a baseline trending author')
+    }
     aggregate.trends.authors = Array.from({ length: 5 }, (_, index) => ({
       ...baselineAuthor,
       id: `0195fe30-6f9d-7f31-9e6f-c9a5c478b${String(index).padStart(2, '0')}`,

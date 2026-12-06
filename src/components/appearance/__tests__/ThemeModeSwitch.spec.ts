@@ -7,7 +7,7 @@ vi.mock('motion-v', () => {
     defineComponent({
       inheritAttrs: false,
       setup(_, { attrs, slots }) {
-        return () => h(tag, attrs, slots.default?.())
+        return () => h(tag, attrs, slots['default']?.())
       },
     })
 
