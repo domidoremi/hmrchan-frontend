@@ -6,7 +6,7 @@ function createContext(method = 'GET') {
   return {
     request: new Request('https://momichan.com/sitemap.xml', { method }),
     env: { API_BASE_URL: 'https://api.momichan.com' },
-  } as never
+  }
 }
 
 describe('dynamic sitemap function', () => {

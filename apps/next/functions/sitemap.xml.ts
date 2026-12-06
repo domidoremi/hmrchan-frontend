@@ -85,9 +85,10 @@ async function fetchCollectionPage(
   }
 }
 
-export async function onRequest(
-  context: EventContext<SitemapRuntimeEnv, string, unknown>
-): Promise<Response> {
+export async function onRequest(context: {
+  request: Request
+  env: SitemapRuntimeEnv
+}): Promise<Response> {
   if (context.request.method !== 'GET' && context.request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
       status: 405,

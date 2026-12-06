@@ -13,8 +13,13 @@
     "build/vite/swCacheVersion.ts",
     "build/vite/gitMetadata.ts",
     "functions/_middleware.ts",
+    "functions/_shared/telemetry.ts",
     "functions/api/[[path]].ts",
     "functions/api/mediaCachePolicy.ts",
+    "functions/client-report.ts",
+    "functions/csp-report.ts",
+    "functions/sitemap.xml.ts",
+    "functions/uploads/[[path]].ts",
     "functions/**/__tests__/**/*.ts",
     "scripts/audit/*.ts",
     "scripts/generate-screenshots.ts",
@@ -30,6 +35,7 @@
   "exclude": [],
   "compilerOptions": {
     "composite": true,
+    "assumeChangesOnlyAffectDirectDependencies": false,
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo",
     "types": ["node", "vitest/globals"]
   }

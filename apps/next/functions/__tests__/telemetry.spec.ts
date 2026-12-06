@@ -4,7 +4,7 @@ import { onRequest as handleClientReport } from '../client-report'
 import { onRequest as handleCspReport } from '../csp-report'
 
 function createContext(request: Request) {
-  return { request } as never
+  return { request }
 }
 
 describe('telemetry Functions', () => {
