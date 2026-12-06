@@ -38,6 +38,7 @@
     "check:bundle-budget": "node scripts/check-bundle-budget.mjs",
     "check:complexity-budget": "node scripts/check-complexity-budget.mjs",
     "test:perf": "bun run scripts/test-performance.ts",
+    "test:sw:browser": "node scripts/verify-service-worker.mjs --run",
     "test:a11y": "bun run scripts/test-accessibility.ts",
     "check:frontend": "bun run scripts/frontend-health-check.ts",
     "type-check": "bun run type-check:app && bun run type-check:functions && bun run type-check:worker && bun run type-check:tests",
