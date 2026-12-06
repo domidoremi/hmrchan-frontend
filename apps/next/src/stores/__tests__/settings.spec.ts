@@ -5,6 +5,12 @@ import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
 import { useSettingsStore } from '../settings'
 import { DEFAULT_APPEARANCE_PRESET } from '@/config/appearance'
 
+// Hydration must tolerate legacy persisted snapshots that explicitly unset the preset.
+interface LegacyAppearanceSnapshot {
+  uiStyle?: 'ios' | 'material'
+  appearancePreset: string | undefined
+}
+
 describe('Settings Store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -198,10 +204,7 @@ describe('Settings Store', () => {
 
   it('migrates legacy material uiStyle snapshots to Material 3 on hydration', async () => {
     const store = useSettingsStore()
-    const legacySnapshot = store.settings as typeof store.settings & {
-      uiStyle?: 'ios' | 'material'
-      appearancePreset?: string
-    }
+    const legacySnapshot = store.settings as LegacyAppearanceSnapshot
 
     legacySnapshot.uiStyle = 'material'
     legacySnapshot.appearancePreset = undefined
@@ -213,10 +216,7 @@ describe('Settings Store', () => {
 
   it('migrates legacy ios uiStyle snapshots to Native Minimal on hydration', async () => {
     const store = useSettingsStore()
-    const legacySnapshot = store.settings as typeof store.settings & {
-      uiStyle?: 'ios' | 'material'
-      appearancePreset?: string
-    }
+    const legacySnapshot = store.settings as LegacyAppearanceSnapshot
 
     legacySnapshot.uiStyle = 'ios'
     legacySnapshot.appearancePreset = undefined

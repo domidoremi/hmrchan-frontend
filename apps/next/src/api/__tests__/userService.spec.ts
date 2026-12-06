@@ -125,7 +125,9 @@ describe('account data download', () => {
     })
     vi.mocked(apiClient.post).mockResolvedValueOnce(exportedFile)
     const clickedFiles: HTMLAnchorElement[] = []
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
       clickedFiles.push(this)
     })
 

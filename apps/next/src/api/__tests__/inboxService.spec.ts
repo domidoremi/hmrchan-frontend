@@ -196,7 +196,11 @@ describe('inboxService', () => {
     )
     const events: Array<{ event: string; data: unknown }> = []
 
-    await consumeInboxStream(response, { onEvent: (event) => events.push(event) })
+    await consumeInboxStream(response, {
+      onEvent: (event) => {
+        events.push(event)
+      },
+    })
 
     expect(events).toEqual([
       { event: 'snapshot', data: expect.objectContaining({ total: remainingUnread }) },

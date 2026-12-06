@@ -121,7 +121,7 @@ describe('ProfileNotificationsTab pagination', () => {
     await flushPromises()
     expect(live.text()).toBe(en.notification.error.fetchFailed)
     expect(original.text()).toBe(en.common.retry)
-    expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, cursor, cursor])
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
   })
 
   it('focuses the first new notification after a terminal page with overlap', async () => {
@@ -195,7 +195,7 @@ describe('ProfileNotificationsTab pagination', () => {
       getInbox.mockResolvedValueOnce({ items: [message('recovered')], has_more: false })
       await button.trigger('click')
       await flushPromises()
-      expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, cursor, cursor])
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
       expect(document.activeElement?.textContent?.trim()).toBe('Notification recovered')
     } finally {
       store.stopStream()
@@ -280,7 +280,7 @@ describe('ProfileNotificationsTab pagination', () => {
     getInbox.mockResolvedValueOnce({ items: [message('recovered')], has_more: false })
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, null])
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
     expect(wrapper.get('article').text()).toContain('Notification recovered')
   })
 })

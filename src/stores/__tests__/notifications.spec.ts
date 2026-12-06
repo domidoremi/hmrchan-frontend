@@ -801,7 +801,7 @@ describe('useNotificationsStore', () => {
 
   it('times out while waiting for stream headers without retrying after stop', async () => {
     vi.useFakeTimers()
-    let signal: AbortSignal | undefined
+    let signal: AbortSignal | null | undefined
     vi.mocked(inboxService.openInboxStreamResponse).mockImplementationOnce((config) => {
       signal = config?.signal
       return new Promise<Response>((_, reject) => {

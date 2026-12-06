@@ -251,7 +251,7 @@ describe('clientSecurityService', () => {
         init_summary_updated_at: expect.any(Number),
       })
     )
-    expect(stored.client_secret).toBeUndefined()
+    expect(stored['client_secret']).toBeUndefined()
     expect(clientSecurityManager.getClientSecret()).toBe('client-secret')
   })
 
@@ -297,14 +297,18 @@ describe('clientSecurityService', () => {
   })
 
   it('deduplicates concurrent init requests', async () => {
-    let resolveInit:
-      | ((value: { client_token: string; client_secret: string; trust_level: 'untrusted' }) => void)
-      | null = null
+    const pendingInit: {
+      resolve?: (value: {
+        client_token: string
+        client_secret: string
+        trust_level: 'untrusted'
+      }) => void
+    } = {}
 
     mockApiClient.post.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          resolveInit = resolve
+          pendingInit.resolve = resolve
         })
     )
 
@@ -315,7 +319,10 @@ describe('clientSecurityService', () => {
       expect(mockApiClient.post).toHaveBeenCalledTimes(1)
     })
 
-    resolveInit?.({
+    if (!pendingInit.resolve) {
+      throw new Error('Client initialization resolver was not captured')
+    }
+    pendingInit.resolve({
       client_token: 'shared-token',
       client_secret: 'shared-secret',
       trust_level: 'untrusted',

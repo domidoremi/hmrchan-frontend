@@ -460,8 +460,7 @@ describe('ProfileSettingsPage', () => {
     const wrapper = createWrapper()
     await flushPromises()
 
-    const inputs = wrapper.findAll('input')
-    await inputs[1].setValue('Updated Domi')
+    await wrapper.get('#full_name').setValue('Updated Domi')
     await wrapper.find('textarea').setValue('Updated bio')
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()

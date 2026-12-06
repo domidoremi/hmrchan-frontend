@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAuthSessionController } from '../authSessionController'
 import { ApiError, authService } from '@/api'
+import type { UserResponse } from '@/api/authService'
 import { clearAuthRuntimeSession } from '@/api/client/auth-runtime'
 
 const mockRouterPush = vi.hoisted(() => vi.fn())
@@ -69,7 +70,7 @@ function createMeResponse(overrides: Record<string, unknown> = {}) {
 
 function createState() {
   return {
-    user: ref<ReturnType<typeof createUser> | null>(null),
+    user: ref<UserResponse | null>(null),
     runtimeAuthzCache: ref<{
       roles: string[]
       permissions: string[]

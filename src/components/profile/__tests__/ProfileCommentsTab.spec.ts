@@ -86,12 +86,19 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 
 async function invokeSetupMethod(wrapper: ReturnType<typeof mount>, method: string) {
-  const vm = wrapper.vm as Record<string, unknown> & {
-    $?: {
-      setupState?: Record<string, unknown>
-    }
+  const vm = wrapper.vm
+  let candidate: unknown = Reflect.get(vm, method)
+  if (candidate === undefined || candidate === null) {
+    const instance: unknown = Reflect.get(vm, '$')
+    const setupState: unknown =
+      typeof instance === 'object' && instance !== null
+        ? Reflect.get(instance, 'setupState')
+        : undefined
+    candidate =
+      typeof setupState === 'object' && setupState !== null
+        ? Reflect.get(setupState, method)
+        : undefined
   }
-  const candidate = vm[method] ?? vm.$?.setupState?.[method]
   if (typeof candidate !== 'function') {
     throw new Error(`Missing setup method: ${method}`)
   }
