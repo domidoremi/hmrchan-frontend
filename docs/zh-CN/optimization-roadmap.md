@@ -183,6 +183,8 @@ Next 沙箱外 next-v1 已完成，`prepush-full` passed / exit 0；合同与全
 
 main 独立补充执行 text-style、frontend-patterns、build、build-security 与 bundle-budget 五条原命令，全部 exit 0，依次耗时 1,279 / 399 / 14,265 / 110 / 99 ms；回执为 `output/validation/20261206-media-cache-miss/main-supplement-v1/receipt.json`。这是独立补充，不改记 main-v2 完整 runner 的 exit 1，也不拼接为本地 full passed。实现已拆为 `28c50350`（媒体维护事务与缓存删除终态，10 文件）和 `19de4498`（客户端读取受限媒体副本，12 文件，包含本项中文路线与验证记录）。三份文档的格式、docsanitization 与文本风格检查通过；最终文档提交、推送、远端 SHA 与对应 CI 以 `output/migration/media-cache-miss/delivery-v1/delivery-receipt.json` 的实际回执另行登记。详见[媒体 miss 验证草稿](validation.md#2026-12-06-媒体-miss-有界副本与维护终态preliminary)。后续仍以固定媒体、相同浏览器与节流条件记录响应交付、缓存维护完成时间和传输字节；P1-06 整项、产品真实 SW 与性能测量仍未完成。
 
+媒体 miss 三笔提交已正常推送至 `452d9c0ebb5499635505bda9305202362fa76c41`，对应 [CI 47612374778](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47612374778) 双应用冻结安装、独立 audit 与完整 `prepush-full` 成功。后续原样执行 product-browser-v3 的两次请求仍在自动审批等待时超时，进程未启动，没有新 run；记录为 `output/migration/media-cache-miss/product-browser-v3/start-attempts-20261206-continuation-v1.json`。静态审查保留离线 CDP API 混用、负对照计时与页面可见性三个待验证假说，未建立根因；CI 成功不关闭产品浏览器和性能验收。
+
 退出标准是延迟的缓存写入或元数据操作不再阻止调用方获得成功网络响应，后台任务在完成前受到 SW 生命周期保护，拒绝不会产生未处理错误；缓存限额、离线读取和不可缓存响应回归继续通过。性能报告保留前后样本和测量条件，只陈述实测差异。
 
 ### P1-07：隔离播放器偏好的两种可选存储
@@ -253,6 +255,14 @@ Next 继续使用 Vue / compiler-sfc `3.6.0-rc.18`，根应用仍为 `3.5.47`，
 本地 main full v1 在逐命令 20 分钟处超时，v2 唯一失败为既有 `dev-server-guard` 完整配置加载超过独立 30 秒；两轮均 failed，unit 后六条命令未执行。Next full v1 合同与十条静态命令全部通过，371 文件、3,174 passed / 2 skipped / 3,176 total。34 项选定输入前后一致，不是完整依赖闭包。保留 main 失败，不为交付修改 loader、断言或时限；最终提交 SHA 的双应用完整 CI 成功后才接受本轮完整静态验证。详见[本轮验证](validation.md#2026-12-06-构建-git-元数据的执行边界与目录来源)。
 
 后续退出标准是正常 main 提交、推送及最终 SHA 的双应用完整 CI 核对；本地混合结果、推送 hook 和 CI 分别登记。逐查询 timeout 不是绝对墙钟保证，mock 不代替原生 OS 超时验证；历史配置加载超时根因、整个 Vite build 与 cwd 独立及产品性能收益均没有本轮结论。
+
+### P2-05：按场景消除测试夹具类型债务
+
+完整 `tsconfig.vitest.json` 的既有诊断按独立场景逐步处理。每轮使用真实领域类型、Vue ref 与组件公开类型修正夹具，保留测试声明、运行断言及防御性坏输入；不放宽严格选项、不排除测试，也不通过新增忽略指令登记通过。
+
+2026-12-06 首轮覆盖两应用各六份搜索与评论 spec：默认搜索状态工厂消除循环推导，状态 mock 直接使用真实 ref；评论夹具补齐领域字段，Textarea stub 使用 `defineComponent`，可选挂载参数按条件传入。刻意畸形的后端输入仍保留原值，仅在对应测试边界断言类型。两端各 67/67 项通过、无跳过，相关 ESLint 零警告与格式检查通过。完整测试项目仍失败：main 从 288 降至 262 条，Next 从 256 降至 230 条；按文件、错误代码和完整消息忽略行列位移后，每端消除 26 条、无新增，选定六份 spec 无剩余诊断。证据与中间检查见[验证记录](validation.md#2026-12-06-搜索与评论测试夹具类型修复)及 `output/migration/vitest-type-debt/20261206-v1/`，Next 的独立回执位于自身 `output/`。
+
+退出标准是完整测试项目在两端分别达到零诊断，并通过现有运行测试及最终提交 CI 后，再将测试类型检查纳入门禁。本轮仅完成首组夹具修复，不启用 `typecheck.enabled`，不登记整个类型项目通过。
 
 ## 每轮推进与结果记录
 

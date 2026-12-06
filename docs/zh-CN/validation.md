@@ -343,6 +343,28 @@ main 独立补充检查回执为 `output/validation/20261206-media-cache-miss/ma
 
 实现已拆分为 `28c50350`（`fix(sw):等待媒体维护事务与缓存删除完成`，10 文件）与 `19de4498`（`perf(sw):按客户端读取缓存受限媒体副本`，12 文件，包含本项中文路线与验证记录）。三份文档的格式、docsanitization 与文本风格检查通过。本段记录提交前验证；最终文档提交、推送、远端 SHA 与对应 CI 以 `output/migration/media-cache-miss/delivery-v1/delivery-receipt.json` 的实际回执另行登记。产品浏览器 v3 尚未执行，历史各轮 full / CI 与本轮结果分开归因。没有新增设备时延或性能收益结论，P1-06 整项、受控站点与生产验收仍未完成。
 
+媒体 miss 交付已完成：`28c50350`、`19de4498` 与文档 `452d9c0e` 经正常提交、推送 hook 后推送到 `main`，最终 SHA 为 `452d9c0ebb5499635505bda9305202362fa76c41`。[CI 47612374778](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47612374778) 已 completed / success；Static(main) `145964720144` 与 Static(next) `145964720298` 的冻结安装、独立 audit 与完整 `prepush-full` 均成功。此最终 SHA 的远端证据不改记历史 main-v2 本地失败，也不构成产品浏览器或性能验收；实际交付回执路径保持上段记录。
+
+## 2026-12-06 搜索与评论测试夹具类型修复
+
+两应用各修改六份 spec，没有本轮生产代码、依赖或类型配置改动。`SearchPage` 将默认状态创建与 overrides 合并分开，消除 `SearchState` 循环推导；`useSearchPageState` 的 mock 直接使用 Vue ref，移除手写品牌和空值占位。两种评论 Card 夹具使用领域类型并补齐必需字段，等待取消的 mock 使用 `Promise.withResolvers`；Form 的 Textarea stub 使用 `defineComponent`，图片验证 mock 使用服务签名。`null` 缩略图及显式缺省字段仍用于原防御测试，类型断言仅位于这些畸形输入边界。原测试声明、断言及取消监听均保留。
+
+| 检查                         | main                              | Next                              |
+| ---------------------------- | --------------------------------- | --------------------------------- |
+| 本轮修改前完整测试类型检查   | exit 1，288 条诊断                | exit 1，256 条诊断                |
+| 中间 after 检查              | exit 2，263 条诊断                | exit 2，231 条诊断                |
+| 最终 types-final-v2          | exit 2，262 条诊断                | exit 2，230 条诊断                |
+| 最终六文件运行测试           | 67/67 passed，无失败、跳过或 todo | 67/67 passed，无失败、跳过或 todo |
+| 相关六文件 ESLint / Prettier | 零警告 / 通过                     | 零警告 / 通过                     |
+
+诊断按文件路径、TS 错误代码和完整多行消息组成多重集，忽略诊断头的行列位移。修改前到最终每应用消除 26 条、无新增，其他诊断内容保持一致，所选六份 spec 无剩余诊断。中间 after 各新增一条 `CommentCard` 的 TS2379：夹具字段修正后，`attachTo: undefined` 暴露严格可选参数错误；现改为仅挂载到 body 时传入该键，原挂载和清理行为保留。中间结果继续保留，不回填成通过。
+
+证据位于各应用的 `output/migration/vitest-type-debt/20261206-v1/`：`*-before.{json,log}`、`*-after.{json,log}`、`*-final-checks-v2.json` 与 `*-selected-focused-final-v2.json`；完整规范化比较为根目录的 `diagnostic-comparison-final-v2.json`。最终回执记录 Node 26.14.0、TypeScript 6.0.3、vue-tsc 3.3.14、Vitest 5.1.2，以及各自 Vue 版本；每应用所选 11 项输入前后一致。选择不是完整依赖闭包；修改前回执未保存当时工具版本或配置哈希，不能单凭回执独立证明这些历史指纹。这里只比较本轮实际日志，不与不同环境的历史诊断数量计算改善比例。
+
+完整 Vitest 类型项目仍失败，`typecheck.enabled`、strict、include 与 exclude 均未调整。相关测试、格式与 lint 不能替代完整测试类型通过；本轮本地未重跑 `prepush-full`，最终提交、推送 hook 与对应 CI 另按 `output/migration/vitest-type-debt/20261206-v1/delivery-receipt.json` 实际结果登记。
+
+本轮继续原样请求 product-browser-v3 两次，均因自动审批等待超时而未启动，记录于 `output/migration/media-cache-miss/product-browser-v3/start-attempts-20261206-continuation-v1.json`。没有新 runId 或浏览器通过结果。静态审查确认 Worker 与页面使用不同的离线 CDP API，负对照还需核对实际失败时机，页面可见性需现场观察；这些均未确立失败原因。P1-06、真实设备性能与产品验收继续保持未完成。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
