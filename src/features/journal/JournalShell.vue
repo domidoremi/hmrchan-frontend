@@ -84,7 +84,7 @@
               :key="item.path"
               :to="item.path"
               :aria-current="pageName === item.key ? 'page' : undefined"
-              @click="menuOpen = false"
+              @click="closeMenu(true)"
               ><JournalIcon :name="item.icon" class="directory-icon" /><span>{{
                 t(isNext ? item.archiveKey : item.mainKey)
               }}</span
@@ -92,7 +92,7 @@
             /></RouterLink>
           </nav>
           <div class="directory-footer">
-            <RouterLink to="/profile" @click="menuOpen = false"
+            <RouterLink to="/profile" @click="closeMenu(true)"
               ><JournalIcon name="users" />{{
                 t(auth.isAuthenticated ? 'journal.nav.myAccount' : 'journal.nav.loginOrRegister')
               }}</RouterLink
@@ -221,7 +221,7 @@ const isAuthRoute = computed(() => authRoutes.has(String(route.name)))
 const runtime = shallowRef<JournalRuntime | null>(null)
 const appearanceOpen = ref(false)
 const displayLifetime = new AbortController()
-const { menuOpen, menuButton, directory } = useJournalDirectory()
+const { menuOpen, menuButton, directory, closeMenu } = useJournalDirectory()
 const header = ref<HTMLElement>()
 const collapsible = computed(() => !isNext && route.path === '/')
 useCollapsingHeader(

@@ -47,5 +47,5 @@ export function useJournalDirectory() {
     document.removeEventListener('pointerdown', leaveMenu)
     document.body.classList.remove('journal-directory-open')
   })
-  return { menuOpen, menuButton, directory }
+  return { menuOpen, menuButton, directory, closeMenu }
 }

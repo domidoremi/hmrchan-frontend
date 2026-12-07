@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   createRuntime: vi.fn(),
   refresh: vi.fn(),
   setMotion: vi.fn(),
+  transition: vi.fn(),
+  mount: vi.fn(),
 }))
 vi.mock('@/config/designEdition', () => ({
   get designEdition() {
@@ -31,28 +33,26 @@ vi.mock('@/stores', async () => {
 vi.mock('../runtime', () => ({ createJournalRuntime: mocks.createRuntime }))
 vi.mock('../useJournalDialogs', () => ({ useJournalDialogs: () => undefined }))
 vi.mock('../useJournalEvents', () => ({ useJournalEvents: () => undefined }))
-vi.mock('../useJournalDirectory', async () => {
-  const { ref } = await import('vue')
-  return {
-    useJournalDirectory: () => ({
-      menuOpen: ref(false),
-      menuButton: ref(null),
-      directory: ref(null),
-    }),
-  }
-})
-
 const wrappers: VueWrapper[] = []
 let pinia: Pinia
 beforeEach(() => {
   pinia = createPinia()
   vi.clearAllMocks()
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((media: string) => ({
+      matches: false,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+  )
   mocks.createRuntime.mockReturnValue({
     getMotion: () => 'full',
     setMotion: mocks.setMotion,
     refreshLocalizedControls: mocks.refresh,
-    transition: vi.fn(),
-    mount: vi.fn(),
+    transition: mocks.transition,
+    mount: mocks.mount,
     dispose: vi.fn(),
   })
 })
@@ -60,6 +60,7 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   disposePinia(pinia)
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
 })
 
 describe.each(['editorial', 'archive'] as const)('%s public navigation language', (edition) => {
@@ -245,6 +246,92 @@ describe.each(['editorial', 'archive'] as const)('%s public navigation language'
     )
     expect(mocks.setMotion).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/')
+  })
+})
+
+describe('mobile directory navigation focus', () => {
+  beforeEach(() => {
+    mocks.edition = 'editorial'
+  })
+
+  async function openMobileDirectory(path: string, selector: string) {
+    const router = await routerAt(path)
+    const wrapper = mount(JournalShell, {
+      attachTo: document.body,
+      global: {
+        plugins: [router, createJournalTestI18n('en'), pinia],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+    const opener = wrapper.get<HTMLButtonElement>('.mobile-menu-button')
+    opener.element.focus()
+    await opener.trigger('click')
+    const directory = wrapper.get('.mobile-directory')
+    const link = wrapper.get<HTMLAnchorElement>(selector)
+    link.element.focus()
+    expect(document.activeElement).toBe(link.element)
+    expect(opener.attributes('aria-expanded')).toBe('true')
+    expect(document.body.classList.contains('journal-directory-open')).toBe(true)
+    expect(mocks.transition).not.toHaveBeenCalled()
+    expect(mocks.mount).not.toHaveBeenCalled()
+    return { router, wrapper, opener, directory, link }
+  }
+
+  it.each([
+    ['/explore', '/explore', '.mobile-directory nav a[href="/explore"]', 0],
+    ['/profile', '/profile', '.directory-footer a[href="/profile"]', 0],
+    ['/explore', '/schedule', '.mobile-directory nav a[href="/schedule"]', 1],
+  ] as const)(
+    'restores focus when activating the directory link from %s to %s',
+    async (path, destination, selector, runtimeUpdates) => {
+      const { router, wrapper, opener, directory, link } = await openMobileDirectory(path, selector)
+
+      // jsdom does not synthesize a click from Enter, so activate the focused RouterLink.
+      link.element.click()
+      expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+      expect(directory.element.hasAttribute('inert')).toBe(true)
+      expect.soft(document.activeElement).toBe(opener.element)
+
+      await nextTick()
+      expect(wrapper.find('.mobile-directory').exists()).toBe(false)
+      expect(opener.attributes('aria-expanded')).toBe('false')
+      expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+      expect.soft(document.activeElement).toBe(opener.element)
+
+      await flushPromises()
+      await nextTick()
+      expect(router.currentRoute.value.path).toBe(destination)
+      expect.soft(document.activeElement).toBe(opener.element)
+      expect(mocks.createRuntime).toHaveBeenCalledOnce()
+      expect(mocks.transition).toHaveBeenCalledTimes(runtimeUpdates)
+      expect(mocks.mount).toHaveBeenCalledTimes(runtimeUpdates)
+    }
+  )
+
+  it('keeps focus on an outside control when leaving the directory', async () => {
+    const { router, wrapper, opener, directory } = await openMobileDirectory(
+      '/explore',
+      '.mobile-directory nav a[href="/explore"]'
+    )
+    const outside = wrapper.get<HTMLButtonElement>('.appearance-trigger')
+
+    outside.element.focus()
+    expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+    expect(directory.element.hasAttribute('inert')).toBe(true)
+    expect(document.activeElement).toBe(outside.element)
+
+    await nextTick()
+    expect(wrapper.find('.mobile-directory').exists()).toBe(false)
+    expect(opener.attributes('aria-expanded')).toBe('false')
+    expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+    expect(document.activeElement).toBe(outside.element)
+
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/explore')
+    expect(mocks.createRuntime).toHaveBeenCalledOnce()
+    expect(mocks.transition).not.toHaveBeenCalled()
+    expect(mocks.mount).not.toHaveBeenCalled()
   })
 })
 
