@@ -858,6 +858,16 @@ Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` 在 Chrome 157.0.8103.50 上两端各
 
 证据根为 `output/validation/20261207-contact-dock/`，Next 定向与完整门禁位于自身同名目录。唯一交付回执为根目录的 `delivery-receipt.json`，记录静态失败 / 成功、浏览器来源、后补文档检查、正常提交 hooks、推送、最终 SHA 双端 CI 和清理。文档在 full 后追加，格式、文档净化与文本检查独立登记。本批只覆盖本地浅色 zh-CN Chromium，safe-area 为零，后端未启动；没有本批外观截图验收、真实设备软键盘 / 触摸、读屏器、对比度、其他浏览器、真实 API 或生产验收。
 
+## 2026-12-07 P2-01 PostCard 展示边界
+
+基于已交付的 `4c1d9545`，两端独立提取 `PostCard.vue` 的响应式展示计算与平台图标映射到本地 `post-card/usePostCardPresentation.ts`。按复杂度检查器的物理行数口径，主端 1,023 → 952，Next 1,057 → 990；新模块分别 99 / 100 行，两处 PostCard 登记例外删除，其余复杂度与包体预算不放宽。整个 props 对象传入提取模块，翻译在 computed 内调用，保留帖子、显示开关与语言更新。主端 `?? null`、Next 可选字段，以及各自媒体、比例、时间和布局语义保留。
+
+两端分别新增三条真实组件回归，并在原实现与提取后各运行一次 PostCard / postCardModel 定向测试。主端每次 2 文件、20/20，Next 每次 2 文件、19/19；断言帖子替换后的作者、标题、标签、平台回退，摘要 / 内容开关，以及仅媒体卡片的无障碍名称随语言和 subject 回退更新。Next 还覆盖同一语言操作文案动态更新。测试使用真实 i18n，不以独立纯模型断言替代组件接线验证。两端复杂度检查与主端定向 ESLint 通过。
+
+2026-12-08 两端完整本地 `prepush-full` 均通过合同自检与 10 条静态命令，runner 输出 `passed` / exit 0。主端 390 个文件、3,651 passed / 1 skipped / 3,652 total；Next 384 个文件、3,563 passed / 2 skipped / 3,565 total。单元命令实际耗时 584,929ms 与 583,324ms（Vitest 581.58s / 581.40s）；每条静态命令的显式超时上限为 1,200,000ms，runner 原有 600,000ms 默认值未修改。两端格式、完整应用 / Functions / Worker / 测试类型链、严格 lint、复杂度预算、文本 / 前端模式审计、构建、安全检查和包体预算均逐项 passed。选定源码 / 配置 / runner 的 19 项输入在完整门禁前后 SHA-256 一致；该集合不是完整依赖闭包。`prepush-full` 按设计跳过 hook、浏览器、受控站点及生产阶段；这不替代随后正常 Git hooks 和最终 SHA 的远端 CI。完整本地报告分别保留于本批 root 与 `apps/next/output/validation/` 目录。未在本批运行浏览器或生产验收，没有性能前后测量；原联系页聚合的覆盖边界不扩展为本批 PostCard 外观验收。
+
+双端独立只读审查未发现展示逻辑或组件接线回归；审查只覆盖所选四个文件 / 应用，不构成浏览器、读屏器或完整可访问名称验收。完整静态门禁、后补文档检查、正常 hooks、拆分提交、最终 SHA 的双应用远端 CI 及本轮清理，以 `output/validation/20261207-post-card-presentation/delivery-receipt.json` 最终状态为准。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
