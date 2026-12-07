@@ -209,8 +209,8 @@ function formatCompactCount(value: number): string {
   overflow: hidden;
   font-size: var(--text-base);
   font-weight: var(--font-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .author-platform {
@@ -232,8 +232,8 @@ function formatCompactCount(value: number): string {
   overflow: hidden;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .author-description {
