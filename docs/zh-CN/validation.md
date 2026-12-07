@@ -840,6 +840,24 @@ Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` 在 Chrome 157.0.8103.50 上两端各
 
 首轮浏览器脚本只等 Page 根可见，在异步 edition 挂载前读取选中日期而失败，后续 DOM 诊断确认日期正常。最终脚本等待真实 edition / 日期，逐次导航后设置并断言实际视口；早期设置的 1366 宽度在导航后实际为 1087，不计入最终通过。合成 hash 目标不存在时保留原 scrollBehavior 警告，hash 保留断言不等于锚点滚动验收。浏览器空间与两个自有开发服务已关闭；原始失败、最终断言与环境边界保存在 `output/validation/20261207-journal-route-identity/`，Next 定向及完整门禁在自身同名 `output/validation/` 下，唯一交付回执为根目录该批的 `delivery-receipt.json`。
 
+## 2026-12-07 联系表单焦点与固定底栏
+
+根应用稳定基线 `stable-baseline.json` 共 22 个状态，4 个控件本体及焦点轮廓与固定底栏重叠，另有 2 个下方裁切。390 × 844 主题控件本体 / 轮廓分别被遮约 9.61 / 13.61px，320 × 640 称呼控件分别约 34.16 / 38.16px，重叠区域命中底栏。6rem 的文档留白仍使轮廓被遮约 4px；7rem 手机矩阵通过，但 800px 多行控件只滚到 caret。较大的单侧滚动边距试验也未消除该边界问题。Next 已有 6rem 留白，390px 原生聚焦同样不能完整显示多行控件，原始失败均保留。
+
+根应用仅在既有 800px 底栏范围设置 `scroll-padding-block-end: calc(7rem + env(safe-area-inset-bottom))`。Next 保留其 59rem / 6rem 规则。两端联系页 textarea 采用 `scroll-margin-block: 0.5rem`，可见焦点出现后在下一动画帧执行 nearest / instant 滚动；执行前复核节点仍连接、仍是当前焦点且仍匹配 `:focus-visible`。三个新增页面测试覆盖延后滚动、没有可见焦点时不调度，以及移焦 / 卸载后不滚动。加原提交行为共每端 7 项；四语言真实联系页保留草稿、DOM、焦点和 caret 的集成测试保留，jsdom 中恢复原 descriptor 的 API mock 不进入产品代码。该判断依据浏览器可见焦点状态，输入设备类型不作为过滤条件；触摸行为未验收。
+
+最终浏览器结果为相同选定产品输入的独立聚合：`final-acceptance.json` 中两端各 176 个核心状态，`boundary-acceptance-v4.json` 中主端 44 项，以及 `boundary-next-acceptance-v5.json` 中 Next 44 项。`final-acceptance-v5.json` 校验 40 个唯一配置、每组 6 次正向 / 5 次反向原生 Tab、共 440 状态，没有重复或缺失且所有行为断言通过；运行后 20 份选定产品 / 依赖 / harness 输入哈希一致，并非完整依赖闭包。核心矩阵包含两端各四主题、standard / large、390 × 844 与 320 × 640；边界包含根 800 / 802、Next 944 / 946 × 844，以及每端两组显式 reduced motion。
+
+每状态确认真实 origin、`/contact`、edition / variant、当前控件、可见轮廓、实际 innerWidth / innerHeight、文档横向溢出、底栏和顶部 / 底部裁切，并等待几何稳定及文档 scrollend。桌面断点仍采用 mobile CDP 视口模式，表示 CSS 断点行为而非桌面设备验收。801px 请求在本机 125% 显示设置下实际 innerWidth 为 802，最终采用并断言 802 / 946；没有将错位视口计入通过。减少动画为显式应用设置与媒体模拟，不覆盖 auto 跟随系统设置。
+
+早期 `mobile:false` 重置视口、801px 取整、完整构建触发开发服务器热更新，以及 Next 首个状态前脚本等待超时，均保留原 failed 报告。Next 诊断确认页面及表单已加载，重载原空间中的原页面后补跑 44 项成功；主端已通过结果复用，未覆盖原报告。CSS-only、无效边距和 Next 对照失败也分别保留，不能把聚合结果称为某一原整轮成功。
+
+随后鼠标 / footer 补充检查未完成：`footer-pointer-v3.json` 留下 Main 的 14 个键盘 footer 状态和 1 个 390 × 844 鼠标 textarea 状态，320 × 640 点击准备被元素拦截后失败；v4 仅引用这 15 项，在重载超时前没有新增测量。`pointer-diagnostic-v1.json` 的实际宽度为 1074，底栏未显示，不能据此解释或排除手机视口的点击拦截。这些报告继续保持 failed，不计入 440 项表单焦点聚合，也不构成双端鼠标 / footer 验收。
+
+完整门禁 v1 的两端所有测试断言通过，但真实联系页语言切换测试聚焦 textarea 时，jsdom 未实现 `scrollIntoView`，产生未处理异常；单元后的命令未执行，整体保持 failed。补齐测试 API mock 后的 v2 在正规沙箱外权限下通过合同与每端十条静态命令。根应用 390 文件、3,648 passed / 1 skipped / 3,649 total，Vitest 651.97 秒、单元命令 655,180ms、静态阶段 806,267ms；Next 384 文件、3,560 passed / 2 skipped / 3,562 total，Vitest 656.38 秒、单元命令 657,795ms、静态阶段 811,663ms。两端单元均超过默认十分钟，低于本轮显式 1,200,000ms；断言、既有跳过及原预算未放宽。构建、安全及包体预算通过，独立依赖审计另行记录，`prepush-full` 不包含 `bun audit`。
+
+证据根为 `output/validation/20261207-contact-dock/`，Next 定向与完整门禁位于自身同名目录。唯一交付回执为根目录的 `delivery-receipt.json`，记录静态失败 / 成功、浏览器来源、后补文档检查、正常提交 hooks、推送、最终 SHA 双端 CI 和清理。文档在 full 后追加，格式、文档净化与文本检查独立登记。本批只覆盖本地浅色 zh-CN Chromium，safe-area 为零，后端未启动；没有本批外观截图验收、真实设备软键盘 / 触摸、读屏器、对比度、其他浏览器、真实 API 或生产验收。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
