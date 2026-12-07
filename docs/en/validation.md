@@ -773,6 +773,31 @@ Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` passes 12/12 steps per app, success=t
 
 This adds harness coverage without changing product code. It tests a synthetic empty old database, not historical-data migration or transaction contention. The page event does not observe the worker's `onblocked` scheduling. Document timestamps are comparable only within the same document; no ordering between versionchange and EOF is required. Cache observation time marks read start, not digest completion or the worker lifetime endpoint. Cleanup installs before opening and handles late callbacks, but a saved cleanup snapshot cannot establish the final state of callbacks arriving after that snapshot. This run establishes neither device performance nor full-UI or production acceptance; P1-06 remains open.
 
+## 2026-12-07 Next homepage LCP investigation
+
+A single mobile diagnostic associates the actual LCP with `img.idol-photo-field`; the visible-primary-media assertion is not used as a substitute for the LCP node. The garden image has one successful request, with Low initial and final priority and no observed priority change. Lighthouse simulated LCP is 5,369.122 ms. Observed local trace LCP is 696.174 ms: 7.767 ms TTFB, 625.480 ms resource load delay, 3.286 ms load duration and 59.641 ms render delay. These time domains cannot be mixed.
+
+The current control, `apps/next/.lighthouse/fixtures/baseline-jvV0pd/baseline.json`, completes all 18 samples with stable inputs, verified shutdown and cleanup. Changing only the decorative image from low to high makes all six home requests High, but establishes no LCP improvement. That run fails after sampling because removing the temporary Chrome profile returns `EBUSY`; its 18 samples do not make it a complete accepted run. The candidate has been reverted and the original `baseline-tEjzjV/baseline.json` failure remains unchanged. A separate ownership, link and process check permits removal of the retained task profile.
+
+Generated script source retained in the raw trace locates two synchronous style/layout groups at the `document.fonts.ready` expression in `usePhotoMasonry`, totaling 148.488 ms of local time. An empty gallery now returns before setting up observers, listeners or the font Promise; the existing watcher initializes measurement when asynchronous cards arrive or the gallery is recreated. Focused tests first reproduce 2 failed / 5 passed, then pass 7/7. They assert no measurement observer or font Promise access for an empty gallery, plus asynchronous content, view changes, image loads, resizing and late notifications after disposal.
+
+The first candidate diagnostic validates content, network, inputs and runtime shutdown, but remains `failed`: Chrome's `lockfile` disappears between `lstat` and `realpath`, producing cleanup `ENOENT`. The original failure remains at `lcp-home-diagnostic-20261207/empty-gallery-guard/diagnostic.json`; its retained profile was removed after an independent check. Its font stack accounts for 60.304 ms, while earlier layout moves to the selection indicator's `getBoundingClientRect()`. Main-thread, main-frame style/layout before LCP totals 299.420 ms in the control and 321.007 ms in the candidate. Reduced font-stack time is not saved layout time. The single-navigation traces and simulated metrics remain separate.
+
+After fixing the cleanup race, `apps/next/.lighthouse/fixtures/baseline-hJ7D9k/baseline.json` completes all 18 samples with stable inputs, verified shutdown and cleanup. Machine, runtime, tools, build environment, device profiles and base HEAD match the control. Of 1,170 selected inputs, four change: masonry implementation/test and cleanup tooling/test; the latter two do not enter the product bundle. Simulated LCP in ms, with three-round ranges:
+
+| Page / profile    |          Control median (range) |        Candidate median (range) |
+| ----------------- | ------------------------------: | ------------------------------: |
+| Home / desktop    | 1,166.307 (1,165.984–1,210.994) | 1,180.456 (1,073.414–1,184.955) |
+| Home / mobile     | 5,161.584 (5,141.994–5,381.416) | 5,011.135 (4,978.093–5,035.622) |
+| Explore / desktop | 1,177.850 (1,176.749–1,185.958) | 1,168.062 (1,158.806–1,172.508) |
+| Explore / mobile  | 5,131.881 (5,115.269–5,138.362) | 5,120.713 (5,120.398–5,121.142) |
+| Search / desktop  |       185.916 (182.621–186.173) |       185.480 (183.426–185.956) |
+| Search / mobile   |       696.090 (685.925–701.182) |       698.689 (696.905–699.369) |
+
+Each of the six home navigations still makes one successful Low-priority image request. Candidate home transfer is 490,184 bytes, 14 bytes above control; complete raw FCP, LCP, byte values and ranges are retained. Adoption is based on avoiding empty-gallery initialization. Three rounds with fixed data and simulated throttling do not establish a stable LCP improvement, real-device behavior or production acceptance. The original control diagnostic remains at `apps/next/.lighthouse/fixtures/lcp-home-diagnostic-20261207/diagnostic.json`. Delivery state is recorded in `output/migration/performance-discovery/20261207/delivery-receipt.json`.
+
+Both apps' performance cleanup tools allow at most five retries after waits of 100 / 200 / 300 / 400 / 500 ms, only for Windows `EBUSY` or `ENOENT` during owned-tree inspection on any platform. Every attempt repeats shutdown receipt, ownership, parent/target identity and tree/link checks without force. A real cwd lock and an actual unlink after `lstat` first reproduce failures, then both apps pass 28/28 focused tests. Persistent failures, identity replacement or a junction introduced during retry, and `ENOENT` from `rm` still reject cleanup; errors are not recorded as success.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
