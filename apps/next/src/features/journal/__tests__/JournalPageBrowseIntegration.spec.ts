@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   edition: 'editorial' as Edition,
   route: {
     path: '/explore',
+    name: 'explore',
     params: {} as Record<string, string>,
     query: {} as Record<string, string>,
   },
@@ -166,6 +167,16 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
 async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
   mocks.edition = edition
   mocks.route.path = path
+  mocks.route.name =
+    (
+      {
+        '/': 'home',
+        '/explore': 'explore',
+        '/schedule': 'schedule',
+        '/community': 'community',
+        '/profile/favorites': 'profile-favorites',
+      } as Record<string, string>
+    )[path] ?? 'home'
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
   const i18n = createJournalTestI18n('en')
@@ -247,7 +258,7 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 beforeEach(() => {
   mocks.data = null
   mocks.usedPages.length = 0
-  mocks.route = reactive({ path: '/explore', params: {}, query: {} })
+  mocks.route = reactive({ path: '/explore', name: 'explore', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()

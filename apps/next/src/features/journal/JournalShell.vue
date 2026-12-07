@@ -229,7 +229,8 @@ useJournalFeedbackScope(() => auth.user?.id, feedback)
 const isNext = designEdition === 'archive'
 const { locale, t } = useI18n({ useScope: 'global' })
 const isAccountPage = computed(
-  () => route.path.startsWith('/profile') && route.path !== '/profile/favorites'
+  () =>
+    route.matched.some((record) => record.path === '/profile') && route.name !== 'profile-favorites'
 )
 const authRoutes = new Set([
   'login',
@@ -300,11 +301,14 @@ const desktopNavigation = isNext ? mobileNavigation.toSpliced(2, 0, authors) : n
 const mobileExtras = [authors, navigation[4]!]
 const isCurrent = (item: { path: string; key: string }) =>
   pageName.value === item.key ||
-  (item.key === 'authors' && (route.path === item.path || route.path.startsWith('/authors/')))
+  (item.key === 'authors' &&
+    (route.name === 'authors' || route.path === item.path || route.path.startsWith('/authors/')))
 const pageName = computed(() =>
   import.meta.env.DEV && route.path.startsWith('/__journal/')
     ? String(route.params['page'])
-    : navigation.find((item) => item.path === route.path)?.key || 'other'
+    : navigation.find((item) =>
+        item.key === 'favorites' ? route.name === 'profile-favorites' : route.name === item.key
+      )?.key || 'other'
 )
 const isJournalPage = computed(() => pageName.value !== 'other')
 function openAppearance() {
