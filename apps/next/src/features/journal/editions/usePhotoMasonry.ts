@@ -8,6 +8,7 @@ export function usePhotoMasonry(gallery: Readonly<Ref<HTMLElement | null>>, item
       if (!grid) return
 
       const cards = Array.from(grid.querySelectorAll<HTMLElement>(':scope > .next-gallery-card'))
+      if (!cards.length) return
       let queued = false
       let disposed = false
       let observingCards = false
