@@ -725,6 +725,33 @@ Main full-v2 在正常权限下完整通过合同与十条静态命令，384 文
 
 此前搜索焦点提交已到达 `ce884a78`，[CI 47714044185](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47714044185) 双端冻结安装、独立 audit 与完整门禁成功；它不作为本批 CI。作者布局的正常 hooks、拆分提交、main 推送、最终 SHA 双端 CI 及构建 / 工具缓存清理按本批 `delivery-receipt.json` 的实际终态登记。
 
+## 2026-12-07 搜索框可见选项键盘导航
+
+本批起于 `main@d5d36726b16d6c5fe816521a0755c78fdcdb6b58`，仅修改两端 `SearchBar.vue` 与对应 spec。历史最多显示五条，旧方向键却按全部历史加候选项计数；输入搜索词时隐藏的历史仍优先被选择，watch 又将它写回输入。现统一按当前可见历史或候选项循环高亮，保持输入与焦点，由 Enter 确认高亮文本；未高亮时提交原输入。loading 不选择旧项，清空和关闭重置高亮与待防抖关键词。输入法组合键及旧式 229 键码不导航、不确认或关闭。每实例生成独立 listbox / option ID，并建立 combobox 与 active descendant 关联，选项不加入 Tab 顺序，清除历史按钮位于 listbox 外。
+
+初始同组 red 两端各 6 passed / 9 failed / 15 total；修复后各 15/15。随后补充历史项 Enter 确认、同一应用多个搜索框 ID 关联与旧式输入法确认键，共各 18/18、exit 0。补充三项没有单独旧版 red，不将它们回填至原 15 项结果。四份改动文件的定向严格 ESLint 通过；完整门禁使用下方独立结果。
+
+完整 `/search` 浏览器采用两应用实际 Vue / router / bootstrap / styles、loopback Vite、合成公开 API、临时 Chromium profile、SW bypass 与 deny proxy。两端各四主题 × 三配置，共 24 组：1365×900 标准字号、390×844 大字号、320×640 大字号并原生 reduced motion 和 Journal reduced / auto。验证长连续查询、帖子与作者筛选、四张 compact 作者卡、方向键 / Enter / Escape、真实 URL 和输入焦点。compact 卡本就不显示账号，记录其姓名完整、username 缺席，不与非 compact 目录卡混算。
+
+| 运行                          | 阅读版                            | 摄影版                 | 实际边界                                                                                     |
+| ----------------------------- | --------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------- |
+| 初轮 baseline `01-10-34-442Z` | 48/48 前置断言，12 harness errors | 同左                   | 脚本误读不存在的 compact username，未到达键盘场景；整轮失败                                  |
+| 选定 baseline `01-14-20-024Z` | 76 passed / 92 failed，168 total  | 同左                   | 复现 Down 把 nor 改成隐藏 history 并提交，Up 选择未显示的第八项；整体失败                    |
+| 中间 green `01-24-42-274Z`    | 158 passed / 10 failed            | 157 passed / 11 failed | 失败均为 Escape 后在 leave transition 完成前读取旧 DOM；ARIA 已关闭且 active descendant 已清 |
+| 最终 green `01-28-41-279Z`    | 168/168，12 组                    | 168/168，12 组         | success=true、exit 0，所有原断言通过                                                         |
+
+运行目录前缀均为 `baseline-2026-12-07T` 或 `green-2026-12-07T`。选定 baseline 每端另有八项 API 预期失败：匿名 bootstrap 的 `POST /api/v1/auth/session:resolve` 已被夹具本地拒绝，未访问真实 API。v3 仅允许这一种被拒记录，其他非 GET / HEAD 仍阻断并使断言失败；没有放行写请求。v4 对 Escape 增加实际弹层移除等待，保持关闭断言。各原始失败报告、harness 版本及旧源码快照均保留，不改记成功。
+
+最终两端页面异常、未知 API、拦截错误、Vite error 和 harness error 均为 0；长查询、控件与 compact 身份没有横向溢出、卡片越界或文本裁切。选定源码和 Journal CSS 起止哈希一致，两个 Vite server 与 deny proxy 已关闭，浏览器以 OS PID 不存在确认退出，cleanupIssues 为 0。人工查看最终摄影版 Fluent 320 候选项列表、阅读版 Apple 桌面长查询、阅读版 Material 390 作者结果三张图；其余没有逐张人工审核。几何与键盘断言不代表颜色对比度、读屏器、全部固定底部导航遮挡、真实设备、多浏览器、live API、真实 SW 生命周期、性能前后比较或生产验收。
+
+四轮已结束浏览器的 profile / Vite 缓存实际清理 132986369 逻辑 bytes；两轮中间失败精简 92 张重复图、8795180 bytes。保留选定基线 72 张、最终 72 张及每轮中间失败两张代表图，共 148 张；全部原始 JSON / harness / 源码快照保留。截图清理时 I: 可用 734215802880 → 734214377472 bytes，包含同期其他活动；ReFS 逻辑大小不等于独占物理释放。逐轮清理回执与 `screenshot-cleanup-v1.json` 保存实际路径、保留理由和读数。完整门禁、提交归属、正常 hooks、最终 main SHA 双端 CI 与构建缓存清理按本批 `delivery-receipt.json` 实际终态登记。
+
+两端本轮独立 prepush-full 均 passed / exit 0，合同与十条静态命令全部通过。Main 为 384 文件、3470 passed / 1 skipped / 3471 total，unit 命令 517264ms、完整静态阶段 657683ms；Next 为 378 文件、3380 passed / 2 skipped / 3382 total，unit 命令 564364ms、完整静态阶段 671564ms。均包含格式、四类类型、严格 lint、单元、复杂度、文本 / 模式、构建、安全与包体预算。沿用本轮显式 VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000，未修改默认时限、断言、预算或跳过条件；超过默认十分钟的实际时长不登记为默认时限内通过。两端完整结果在各自 output/validation/20261207-search-interaction/ 下的 main-full-v1 与 next-full-v4；完整门禁不包含部署或生产验收。
+
+Next full-v1 和 full-v2 均完成格式、类型、严格 lint，但未生成最终 summary 或退出回执。v1 的历史 OS 查询确认无对应 runtime；本聊天接续 v2 时，沙箱 Get-Process 查询 node / bun / esbuild 返回零进程，详细 Win32_Process 查询不可用，两次审批请求均超时。两轮均登记为 interrupted / incomplete，保留原始日志与已完成命令产物，原因未确定；不拼接为 full passed，也不据缺失退出码推断超时。沙箱 next-full-v3 实际 failed / exit 1：376 文件通过、2 文件失败，3368 passed / 12 failed / 2 skipped / 3382 total。失败为一个 junction 创建权限错误与十一个临时目录配置归属断言，后者具体根因未确定；完整失败报告保留。随后获准使用正常权限运行 next-full-v4，保持相同选定输入、断言、预算、跳过与时限，以上通过数字仅来自实际 v4 报告。
+
+两端均完成后，四份改动 Vue / spec 及八份 manifest / 锁 / Vite / 测试配置共 12 项原始字节与 full 前快照一致，见 source-inputs-after-full.json 和 full-summary-v1.json；它们不是完整依赖闭包。三份文档在两个 full 完成后补写并独立检查，不追溯计入该 full 输入窗口。独立只读审查未发现本批行为阻断项；loading 或空候选项时 aria-expanded 为 true 而 listbox 不存在的语义边界继续开放，未声称完整组合框或读屏器验收。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
