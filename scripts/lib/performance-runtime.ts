@@ -271,52 +271,62 @@ export async function removeOwnedPerformanceDirectory(
   verification: PerformanceRuntimeVerification
 ): Promise<PerformanceDirectoryCleanup> {
   const result: PerformanceDirectoryCleanup = { path: directory.path, removed: false }
-  if (!verification.verified || !successfulVerifications.has(verification)) {
-    return { ...result, error: 'Runtime shutdown has not been independently verified' }
-  }
-  const ownership = ownedDirectories.get(directory)
-  if (
-    !ownership ||
-    !path.isAbsolute(directory.path) ||
-    !isWithin(ownership.parentPath, directory.path)
-  ) {
-    return { ...result, error: 'Directory was not created by this performance run' }
-  }
-
-  try {
-    await inspectDirectoryAncestors(ownership.parentPath)
+  for (let attempt = 0; ; attempt += 1) {
+    if (!verification.verified || !successfulVerifications.has(verification)) {
+      return { ...result, error: 'Runtime shutdown has not been independently verified' }
+    }
+    const ownership = ownedDirectories.get(directory)
     if (
-      !sameIdentity(
-        ownership.parentIdentity,
-        await fs.lstat(ownership.parentPath, { bigint: true })
-      )
+      !ownership ||
+      !path.isAbsolute(directory.path) ||
+      !isWithin(ownership.parentPath, directory.path)
     ) {
-      throw new Error('Owned performance directory parent was replaced')
+      return { ...result, error: 'Directory was not created by this performance run' }
     }
-    let identity: BigIntStats
+
+    let inspectingOwnedTree = false
     try {
-      identity = await fs.lstat(directory.path, { bigint: true })
+      await inspectDirectoryAncestors(ownership.parentPath)
+      if (
+        !sameIdentity(
+          ownership.parentIdentity,
+          await fs.lstat(ownership.parentPath, { bigint: true })
+        )
+      ) {
+        throw new Error('Owned performance directory parent was replaced')
+      }
+      let identity: BigIntStats
+      try {
+        identity = await fs.lstat(directory.path, { bigint: true })
+      } catch (error) {
+        if (errorCode(error) === 'ENOENT') return { ...result, removed: true }
+        throw error
+      }
+      if (!sameIdentity(ownership.identity, identity)) {
+        throw new Error('Owned performance directory was replaced')
+      }
+      inspectingOwnedTree = true
+      await inspectOwnedTree(directory.path)
+      inspectingOwnedTree = false
+      await inspectDirectoryAncestors(directory.path)
+      if (!sameIdentity(ownership.identity, await fs.lstat(directory.path, { bigint: true }))) {
+        throw new Error('Owned performance directory was replaced during inspection')
+      }
+      await fs.rm(directory.path, { recursive: true })
+      try {
+        await fs.lstat(directory.path)
+        throw new Error('Owned performance directory still exists after removal')
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error
+      }
+      return { ...result, removed: true }
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') return { ...result, removed: true }
-      throw error
+      const retryTreeInspection = inspectingOwnedTree && errorCode(error) === 'ENOENT'
+      const retryBusy = process.platform === 'win32' && errorCode(error) === 'EBUSY'
+      if ((!retryTreeInspection && !retryBusy) || attempt >= 5) {
+        return { ...result, error: errorMessage(error) }
+      }
+      await sleep((attempt + 1) * 100)
     }
-    if (!sameIdentity(ownership.identity, identity)) {
-      throw new Error('Owned performance directory was replaced')
-    }
-    await inspectOwnedTree(directory.path)
-    await inspectDirectoryAncestors(directory.path)
-    if (!sameIdentity(ownership.identity, await fs.lstat(directory.path, { bigint: true }))) {
-      throw new Error('Owned performance directory was replaced during inspection')
-    }
-    await fs.rm(directory.path, { recursive: true })
-    try {
-      await fs.lstat(directory.path)
-      throw new Error('Owned performance directory still exists after removal')
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') throw error
-    }
-    return { ...result, removed: true }
-  } catch (error) {
-    return { ...result, error: errorMessage(error) }
   }
 }
