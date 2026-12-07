@@ -1,5 +1,5 @@
-/** Read native browser storage without creating a database or calling the worker. */
-export async function readMediaState({ url, cacheName }) {
+/** Read native Cache Storage and optionally existing IDB without calling the worker. */
+export async function readMediaState({ url, cacheName, cacheOnly = false }) {
   const observedAt = performance.now()
   const target = new URL(url, location.href).href
   if (typeof cacheName !== 'string' || !cacheName) {
@@ -20,6 +20,8 @@ export async function readMediaState({ url, cacheName }) {
       cachedAt: cached.headers.get('X-Cached-At'),
     }
   }
+
+  if (cacheOnly) return { observedAt, cache, database: null }
 
   const databaseName = 'hmrchan-cache'
   const existing = (await indexedDB.databases()).find((entry) => entry.name === databaseName)

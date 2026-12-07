@@ -9,6 +9,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCommand } from './lib/command-runner.js'
 import { createSwBrowserFixtures } from './lib/sw-browser-fixtures.mjs'
+import {
+  armMediaUpgradeBlocker,
+  releaseMediaUpgradeBlocker,
+  snapshotMediaUpgradeBlocker,
+} from './lib/sw-browser-idb-upgrade.mjs'
 import { createSwBrowserMedia } from './lib/sw-browser-media.mjs'
 import { consumeElement, consumeResponse, readMediaState } from './lib/sw-browser-observers.mjs'
 
@@ -643,19 +648,140 @@ async function verifyApp(app, appDir, runId, media) {
     }
     await step(report, 'png-script-miss-persist-hit', async () => {
       const initial = await state(routes.png)
-      assert(!initial.cache && !initial.database?.meta, 'PNG was not cold')
+      assert(!initial.cache && initial.database?.exists === false, 'PNG or IDB was not cold')
+      const id = `${runId}-${app}-empty-v4`
+      const upgrade = {
+        id,
+        initial,
+        scope:
+          'A newly created empty native v4 database holds the production v5 open. This is upgrade blocking, not historical data migration or object-store transaction contention.',
+        heldSnapshots: [],
+        cacheObservations: [],
+      }
+      report.idbUpgrade = upgrade
       const before = originCount(fixtures, routes.png)
-      const missStart = report.network.length
-      const miss = await response(routes.png)
-      assertBody(miss, media.png, 'PNG miss')
-      assert(miss.contentLength === null, 'Stream fixture unexpectedly declares a length')
-      const missNetwork = await completedPageRequests(
-        report,
-        missStart,
-        `${fixtures.origin}${routes.png}`
-      )
-      assertResponseOwner(missNetwork, true, 'PNG miss')
+      let miss, missNetwork
+      try {
+        upgrade.armed = await bounded(
+          page.evaluate(armMediaUpgradeBlocker, { id }),
+          5000,
+          'Create and hold a native empty v4 database'
+        )
+        const assertHeld = (snapshot) => {
+          assert(
+            snapshot.id === id &&
+              snapshot.document === report.onlineDocument.url &&
+              snapshot.timeOrigin === report.onlineDocument.timeOrigin &&
+              snapshot.version === 4 &&
+              snapshot.stores.length === 0 &&
+              snapshot.creation?.oldVersion === 0 &&
+              snapshot.creation?.newVersion === 4 &&
+              snapshot.held &&
+              !snapshot.disposed &&
+              snapshot.firstRelease === null &&
+              snapshot.watchdog.firedAt === null &&
+              snapshot.abnormalClose === null &&
+              snapshot.errors.length === 0 &&
+              snapshot.lateOpenCleanup.length === 0,
+            'Native empty v4 connection was not continuously held without errors'
+          )
+        }
+        assertHeld(upgrade.armed)
+        const missStart = report.network.length
+        miss = await response(routes.png)
+        upgrade.miss = miss
+        assertBody(miss, media.png, 'PNG miss during blocked upgrade')
+        assert(
+          miss.controller === `${fixtures.origin}/sw.js` &&
+            miss.document === upgrade.armed.document &&
+            miss.start >= upgrade.armed.openedAt &&
+            Number.isFinite(miss.eof),
+          'PNG miss did not finish in the document holding the old database connection'
+        )
+        assert(miss.contentLength === null, 'Stream fixture unexpectedly declares a length')
+        missNetwork = await completedPageRequests(
+          report,
+          missStart,
+          `${fixtures.origin}${routes.png}`
+        )
+        upgrade.missNetwork = missNetwork
+        assertResponseOwner(missNetwork, true, 'PNG miss')
+        assert(
+          missNetwork.filter((entry) => entry.type === 'request').length === 1 &&
+            missNetwork.filter((entry) => entry.type === 'response').length === 1 &&
+            missNetwork.filter((entry) => entry.type === 'finished').length === 1 &&
+            !missNetwork.some((entry) => entry.type === 'failed'),
+          'Blocked-upgrade PNG miss did not finish exactly one successful page request'
+        )
+        upgrade.cacheWhileHeld = await poll(
+          async () => {
+            const observation = await page.evaluate(readMediaState, {
+              url: `${fixtures.origin}${routes.png}`,
+              cacheName,
+              cacheOnly: true,
+            })
+            upgrade.cacheObservations.push(observation)
+            return observation
+          },
+          (value) =>
+            value.database === null &&
+            value.cache?.status === 200 &&
+            value.cache.bytes === media.png.bytes.length &&
+            value.cache.sha256 === media.png.sha256 &&
+            Number.isFinite(Date.parse(value.cache.cachedAt)),
+          'Complete Cache Storage bytes without opening IDB while upgrade is blocked'
+        )
+        upgrade.beforeRelease = await poll(
+          async () => {
+            const snapshot = await page.evaluate(snapshotMediaUpgradeBlocker, id)
+            upgrade.heldSnapshots.push(snapshot)
+            assertHeld(snapshot)
+            return snapshot
+          },
+          (value) =>
+            value.versionChanges.some(
+              (event) =>
+                event.oldVersion === 4 && event.newVersion === 5 && event.held && !event.disposed
+            ),
+          'Native v5 open reaches the held v4 connection'
+        )
+        assert(
+          upgrade.beforeRelease.observedAt >= miss.eof &&
+            upgrade.beforeRelease.observedAt >= upgrade.cacheWhileHeld.observedAt &&
+            originCount(fixtures, routes.png) === before + 1,
+          'Response and cache were not complete before explicit old-connection release'
+        )
+        upgrade.released = await bounded(
+          page.evaluate(releaseMediaUpgradeBlocker, { id, reason: 'explicit' }),
+          5000,
+          'Explicitly close the native v4 connection'
+        )
+        assert(
+          upgrade.released.firstRelease?.reason === 'explicit' &&
+            upgrade.released.firstRelease.closeReturned &&
+            upgrade.released.firstRelease.at >= upgrade.beforeRelease.observedAt &&
+            upgrade.released.disposed &&
+            !upgrade.released.held &&
+            upgrade.released.watchdog.firedAt === null &&
+            upgrade.released.watchdog.clearedAt !== null &&
+            upgrade.released.abnormalClose === null &&
+            upgrade.released.errors.length === 0,
+          'Old connection was not first released explicitly after successful held observations'
+        )
+      } finally {
+        await cleanupStep('Dispose native media upgrade blocker before navigation', async () => {
+          upgrade.cleanup = await page.evaluate(releaseMediaUpgradeBlocker, {
+            id,
+            reason: 'cleanup',
+          })
+          assert(
+            upgrade.cleanup.disposed && !upgrade.cleanup.held,
+            'Native upgrade blocker cleanup left a connection held'
+          )
+        })
+      }
       const persisted = await waitCache(routes.png, media.png)
+      upgrade.persistedAfterRelease = persisted
       const hitStart = report.network.length
       const hit = await response(routes.png)
       assertBody(hit, media.png, 'PNG hit')
@@ -670,7 +796,7 @@ async function verifyApp(app, appDir, runId, media) {
         originCount(fixtures, routes.png) === before + 1,
         'PNG hit reached the origin or miss was duplicated'
       )
-      return { initial, miss, missNetwork, persisted, hit, hitNetwork }
+      return { initial, miss, missNetwork, upgrade, persisted, hit, hitNetwork }
     })
     if (app === 'main') {
       await step(report, 'image-stream-real-consumer-persist', async () => {
@@ -969,7 +1095,9 @@ export async function verifyServiceWorkers(apps = ['main', 'next']) {
       clocks:
         'Consumer timestamps are document performance.now; CDP timestamp and server ISO time are separate clock domains.',
       storageObservation:
-        'Read-only native Cache Storage and existing IDB after client consumption; no observer RPC or product Promise wrapper.',
+        'The first PNG miss creates and holds an empty native v4 database. Cache-only reads never open IDB while v5 waits; existing v5 metadata is read after explicit release. Other observations read native Cache Storage and existing IDB. No observer RPC or product Promise wrapper.',
+      upgradeBlocking:
+        'A page versionchange 4-to-5 event proves the native v5 open reached the held old connection; it does not observe worker onblocked scheduling. EOF and storage snapshots share one document clock, with no required ordering between versionchange and EOF. This is not a historical-data migration, transaction-contention or comparative performance test.',
     },
     apps: [],
     success: false,
