@@ -17,7 +17,7 @@ function stubRoute(record: RouteRecordRaw): RouteRecordRaw {
 }
 
 export async function journalRouterAt(path: string) {
-  // 复用生产 matcher 和重定向，不加载页面，也不继承认证守卫。
+  // Reuse the production matcher and redirects without mounting pages or inheriting auth guards.
   const router = createRouter({
     ...appRouter.options,
     history: createMemoryHistory(),
