@@ -330,12 +330,91 @@ describe('journal dialog requests and real media', () => {
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await flushPromises()
     expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/two/stream')
-    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
-    expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe('1')
+    const expectSelection = (image: string, count: string, pressed: string[]) => {
+      expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(image)
+      expect(document.querySelector('.gallery-counter')!.textContent).toBe(count)
+      expect(
+        [...document.querySelectorAll('.gallery-filmstrip button')].map((button) =>
+          button.getAttribute('aria-pressed')
+        )
+      ).toEqual(pressed)
+    }
+    expectSelection('/media/one/stream', '01 / 02', ['true', 'false'])
+    document.querySelector<HTMLElement>('[data-real-gallery-step="1"]')!.focus()
+    for (const [key, image, count, pressed, step] of [
+      ['ArrowRight', 'two', '02 / 02', ['false', 'true'], '1'],
+      ['ArrowRight', 'one', '01 / 02', ['true', 'false'], '1'],
+      ['ArrowLeft', 'two', '02 / 02', ['false', 'true'], '-1'],
+      ['ArrowLeft', 'one', '01 / 02', ['true', 'false'], '-1'],
+    ] as const) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement!.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expectSelection(`/media/${image}/stream`, count, [...pressed])
+      expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe(step)
+    }
   })
+  it.each(
+    ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'].flatMap((modifier) =>
+      ['ArrowLeft', 'ArrowRight'].map((key) => ({ modifier, key }))
+    )
+  )('leaves $modifier + $key to its existing behavior', async ({ modifier, key }) => {
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const button = document.querySelector<HTMLElement>('[data-real-gallery-step="1"]')!
+    button.focus()
+    const image = document.querySelector('.gallery-image')!
+    const event = new KeyboardEvent('keydown', {
+      key,
+      [modifier]: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    button.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(document.activeElement).toBe(button)
+  })
+  it('respects an arrow key canceled by the focused control before it bubbles', async () => {
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const button = document.querySelector<HTMLElement>('[data-real-gallery-step="-1"]')!
+    button.focus()
+    const image = document.querySelector('.gallery-image')!
+    button.addEventListener('keydown', (event) => event.preventDefault(), { once: true })
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+    button.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(document.activeElement).toBe(button)
+  })
+  it.each(['closed', 'replaced'])(
+    'does not handle arrows after the gallery is %s',
+    async (state) => {
+      await dialogs.openPost(post())
+      document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+      await flushPromises()
+      if (state === 'closed') document.querySelector('#app-dialog')!.removeAttribute('open')
+      else dialogs.openSearch()
+      const image = document.querySelector('.gallery-image')
+      for (const key of ['ArrowLeft', 'ArrowRight']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.body.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+        expect(document.querySelector('.gallery-image')).toBe(image)
+      }
+    }
+  )
   it('escapes untrusted search titles and attributes', async () => {
     mocks.listPosts.mockResolvedValue({
       items: [post('<img id="injected" src=x onerror=alert(1)>')],

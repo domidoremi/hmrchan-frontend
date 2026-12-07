@@ -98,6 +98,14 @@ function start() {
     { attachTo: document.body, global: { plugins: [createJournalTestI18n()] } }
   )
 }
+async function openRealGallery() {
+  await dialogs.openPost(post())
+  document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+  await flushPromises()
+  const button = document.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!
+  button.focus()
+  return button
+}
 beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
@@ -326,16 +334,106 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#app-dialog')!.className).toBe('search-dialog')
   })
   it('uses all real photos, excludes video, and preserves keyboard navigation', async () => {
-    await dialogs.openPost(post())
-    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
-    await flushPromises()
+    await openRealGallery()
     expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
     expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/two/stream')
-    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
-    expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe('1')
+    for (const [key, image, counter, index, step] of [
+      ['ArrowRight', 'two', '02 / 02', 1, '1'],
+      ['ArrowRight', 'one', '01 / 02', 0, '1'],
+      ['ArrowLeft', 'two', '02 / 02', 1, '-1'],
+      ['ArrowLeft', 'one', '01 / 02', 0, '-1'],
+    ] as const) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement!.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+        `/media/${image}/stream`
+      )
+      expect(document.querySelector('.gallery-counter')!.textContent).toBe(counter)
+      expect(
+        [...document.querySelectorAll('.gallery-filmstrip button')].map((button) =>
+          button.getAttribute('aria-pressed')
+        )
+      ).toEqual(index === 0 ? ['true', 'false'] : ['false', 'true'])
+      expect(
+        document
+          .querySelector('.gallery-filmstrip .active')!
+          .getAttribute('data-real-gallery-index')
+      ).toBe(String(index))
+      expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe(step)
+    }
   })
+  it.each(
+    (['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const).flatMap((modifier) =>
+      ['ArrowLeft', 'ArrowRight'].map((key) => ({ modifier, key }))
+    )
+  )('keeps $modifier + $key available without changing the gallery', async ({ modifier, key }) => {
+    const button = await openRealGallery()
+    const image = document.querySelector('.gallery-image')!
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      [modifier]: true,
+    })
+    button.dispatchEvent(event)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(
+      [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>
+        thumbnail.getAttribute('aria-pressed')
+      )
+    ).toEqual(['true', 'false'])
+    expect(document.activeElement).toBe(button)
+    expect(event.defaultPrevented).toBe(false)
+  })
+  it('respects a target control that already prevented the arrow key without stopping propagation', async () => {
+    const button = await openRealGallery()
+    const image = document.querySelector('.gallery-image')!
+    const bubbled = vi.fn()
+    button.addEventListener('keydown', (event) => event.preventDefault(), { once: true })
+    document.addEventListener('keydown', bubbled, { once: true })
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+    button.dispatchEvent(event)
+    expect(bubbled).toHaveBeenCalledWith(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(
+      [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>
+        thumbnail.getAttribute('aria-pressed')
+      )
+    ).toEqual(['true', 'false'])
+    expect(document.activeElement).toBe(button)
+  })
+  it.each(['closed', 'replaced'] as const)(
+    'keeps arrow keys available after the gallery is %s',
+    async (state) => {
+      await openRealGallery()
+      if (state === 'closed') document.querySelector('dialog')!.removeAttribute('open')
+      else await dialogs.openPost(post())
+      const content = document.querySelector('#dialog-content')!
+      const view = content.firstElementChild
+      const image = document.querySelector('.gallery-image')
+      const button = document.createElement('button')
+      document.body.append(button)
+      button.focus()
+      for (const key of ['ArrowLeft', 'ArrowRight']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        button.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+        expect(content.firstElementChild).toBe(view)
+        expect(document.querySelector('.gallery-image')).toBe(image)
+        expect(document.activeElement).toBe(button)
+      }
+    }
+  )
   it('escapes untrusted search titles and attributes', async () => {
     mocks.listPosts.mockResolvedValue({
       items: [post('<img id="injected" src=x onerror=alert(1)>')],

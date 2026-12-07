@@ -644,6 +644,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       (event) => {
         if (
           !active('journal-real-gallery') ||
+          event.defaultPrevented ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
           !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
           (event.target instanceof Element && event.target.closest('input,textarea,select'))
         )
