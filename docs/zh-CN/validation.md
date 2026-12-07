@@ -824,6 +824,22 @@ Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` 在 Chrome 157.0.8103.50 上两端各
 
 两应用的性能清理工具最多重试五次，等待依次为 100 / 200 / 300 / 400 / 500 ms：仅 Windows `EBUSY`，以及各平台自有目录树检查期间的 `ENOENT` 可重试。每次重走停机回执、归属、父目录 / 目标身份与树 / 链接检查，不使用 force。真实 cwd 占用与 `lstat` 后真实删除文件均先复现失败，修复后两端各 28/28；持续失败、重试期间替换身份或插入 junction、以及 `rm` 返回 `ENOENT` 仍拒绝清理，不将错误改记成功。
 
+## 2026-12-07 Journal 路由身份
+
+真实 router 的默认匹配接受大小写和尾斜杠，Journal 的 Page、Shell 与加载状态原先按精确 `route.path` 判断，导致 `/Schedule/`、`/COMMUNITY/`、`/EXPLORE/` 和 `/PROFILE/FAVORITES/` 命中正确记录后仍出现首页、错误布局或缺少当前导航。两应用现在按真实 route name 识别 Journal 页面；账户区域依据 matched `/profile` 父记录并排除收藏页，账户 RouterLink 使用精确激活 class 和内置 `aria-current`。DEV 参数原样保留，Next 的作者桌面入口、移动额外菜单与底部 dock 差异保留；既有 `/authors/` 前缀后备未收紧，不扩展为所有未知 URL 都不激活作者入口。
+
+组件测试复用真实 records、重定向和嵌套结构，仅替换页面组件并使用 memory history，不继承全局鉴权守卫。Page 身份用例加载真实 edition，覆盖大小写、尾斜杠、query/hash、收藏重定向、同实例切换、未知记录与原始 DEV 参数。Shell / 账户测试覆盖收藏→安全→未知→收藏、devices 重定向及唯一 current 标记；原语言切换、八秒 slow timer、分页与详情返回回归保留。手动挂载未知记录的 Page 只验证其内部 home fallback，不表示生产 404 会展示首页。
+
+产品修改前，根应用三文件为 45 failed / 40 passed，Next 为 37 failed / 58 passed，均为对应行为断言失败。初次五文件 green 分别为 145 passed / 1 skipped 与 148 passed / 2 skipped；Next 条件断言 lint 修正后的两文件复验为 65/65。根应用 `main-full-v1` 因新增测试对 `get()` 结果调用 `exists()` 报 TS2339，`main-full-v2` 因两处条件断言违反既有 lint 失败；产品应用类型检查通过，失败记录保持原状态。
+
+沙箱内 `main-full-v3` 与 Next `next-full-v1` 的修改后路由测试均通过，但完整单元各有三文件、17 项失败：junction 创建出现 `EPERM`，临时目录配置归属断言也失败，后者根因尚未确定。根应用为 3,628 passed / 17 failed / 1 skipped，Next 为 3,540 passed / 17 failed / 2 skipped；单元后的六条静态命令未执行，两轮整体保持 failed。随后通过正规权限流程在沙箱外运行 `main-full-v4` 与 `next-full-v2`，源码、断言、跳过、预算与逐命令 1,200,000ms 时限不变。完整门禁、正常 hooks、提交和最终 SHA 双端 CI 见本批实际回执。
+
+后续两端完整门禁均 passed / exit 0，合同与每端十条静态命令通过。根应用为 390 文件、3,645 passed / 1 skipped / 3,646 total，单元命令 572,902ms、静态阶段 695,074ms；Next 为 384 文件、3,557 passed / 2 skipped / 3,559 total，单元命令 603,071ms、静态阶段 710,688ms。Next 单元超过默认十分钟、低于本轮显式二十分钟，不登记为默认时限内通过。构建、安全与原包体预算均通过，18 项选定源码 / 测试原始字节哈希与快照一致，并非完整依赖闭包；后补文档单独验证。
+
+完整 dev bootstrap 与真实 router 的公开页面浏览器场景共 16/16，根应用 7 项、Next 9 项：两种实际 CSS 视口 1366 / 390 × 900 中分别直达日程、社区和探索，检查页面身份、导航、query/hash、日期选中及横向溢出；另验证移动菜单键盘打开，以及 Next 作者在桌面 / 更多菜单高亮、未加入底部 dock。Journal 使用 reference fixture；本地后端未启动，auth bootstrap 与 Next authors 请求出现 `ECONNREFUSED`，作者内容使用既有公共回退，仅验收导航。人工未做本批外观截图验收，不包含登录、真实 API、读屏器、真机、性能或生产验收。
+
+首轮浏览器脚本只等 Page 根可见，在异步 edition 挂载前读取选中日期而失败，后续 DOM 诊断确认日期正常。最终脚本等待真实 edition / 日期，逐次导航后设置并断言实际视口；早期设置的 1366 宽度在导航后实际为 1087，不计入最终通过。合成 hash 目标不存在时保留原 scrollBehavior 警告，hash 保留断言不等于锚点滚动验收。浏览器空间与两个自有开发服务已关闭；原始失败、最终断言与环境边界保存在 `output/validation/20261207-journal-route-identity/`，Next 定向及完整门禁在自身同名 `output/validation/` 下，唯一交付回执为根目录该批的 `delivery-receipt.json`。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
