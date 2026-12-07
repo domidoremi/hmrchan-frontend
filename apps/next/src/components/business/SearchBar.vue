@@ -6,16 +6,21 @@
         ref="inputRef"
         v-model="query"
         type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="!!showDropdown"
+        :aria-controls="hasVisibleOptions ? listboxId : undefined"
+        :aria-activedescendant="activeOptionId"
         class="search-input"
         :aria-label="$t('common.search')"
         :placeholder="$t('search.placeholder')"
         @focus="handleFocus"
         @blur="handleBlur"
         @input="handleInput"
-        @keydown.enter="handleSearch"
+        @keydown.enter="handleEnter"
         @keydown.escape="handleClose"
-        @keydown.down.prevent="selectNext"
-        @keydown.up.prevent="selectPrev"
+        @keydown.down="selectNext"
+        @keydown.up="selectPrev"
       />
       <ControlButton
         v-if="query"
@@ -48,47 +53,59 @@
         </div>
 
         <template v-else>
-          <div v-if="searchHistory.length > 0 && !query" class="dropdown-section">
+          <div v-if="visibleHistory.length > 0" class="dropdown-section">
             <div class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
               <ControlButton class="clear-history-btn" size="compact" @click="clearHistory">
                 {{ $t('search.clearHistory') }}
               </ControlButton>
             </div>
-            <button
-              v-for="(item, index) in searchHistory.slice(0, 5)"
-              :key="item"
-              type="button"
-              class="dropdown-item"
-              :class="{ selected: selectedIndex === index }"
-              @click="selectHistoryItem(item)"
-            >
-              <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
-              <span class="item-text">{{ item }}</span>
-            </button>
+            <div :id="listboxId" role="listbox" :aria-label="$t('search.history')">
+              <button
+                v-for="(item, index) in visibleHistory"
+                :id="`${listboxId}-${index}`"
+                :key="item"
+                type="button"
+                role="option"
+                :aria-selected="selectedIndex === index"
+                tabindex="-1"
+                class="dropdown-item"
+                :class="{ selected: selectedIndex === index }"
+                @click="selectHistoryItem(item)"
+              >
+                <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
+                <span class="item-text">{{ item }}</span>
+              </button>
+            </div>
           </div>
 
-          <div v-if="suggestions.length > 0" class="dropdown-section">
+          <div v-if="visibleSuggestions.length > 0" class="dropdown-section">
             <div class="search-dropdown__header">
               <span>{{ $t('search.suggestions') }}</span>
             </div>
-            <button
-              v-for="(suggestion, index) in suggestions"
-              :key="suggestion.text"
-              type="button"
-              class="dropdown-item"
-              :class="{ selected: selectedIndex === searchHistory.length + index }"
-              @click="selectSuggestion(suggestion)"
-            >
-              <AnimatedIcon
-                :name="getSuggestionAnimation(suggestion.type)"
-                :fallback-icon="getSuggestionIcon(suggestion.type)"
-                size="sm"
-                class="item-icon"
-              />
-              <span class="item-text">{{ suggestion.text }}</span>
-              <span class="item-type">{{ getSuggestionLabel(suggestion.type) }}</span>
-            </button>
+            <div :id="listboxId" role="listbox" :aria-label="$t('search.suggestions')">
+              <button
+                v-for="(suggestion, index) in visibleSuggestions"
+                :id="`${listboxId}-${index}`"
+                :key="suggestion.text"
+                type="button"
+                role="option"
+                :aria-selected="selectedIndex === index"
+                tabindex="-1"
+                class="dropdown-item"
+                :class="{ selected: selectedIndex === index }"
+                @click="selectSuggestion(suggestion)"
+              >
+                <AnimatedIcon
+                  :name="getSuggestionAnimation(suggestion.type)"
+                  :fallback-icon="getSuggestionIcon(suggestion.type)"
+                  size="sm"
+                  class="item-icon"
+                />
+                <span class="item-text">{{ suggestion.text }}</span>
+                <span class="item-type">{{ getSuggestionLabel(suggestion.type) }}</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="!query && searchHistory.length === 0" class="dropdown-empty">
@@ -102,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
@@ -137,6 +154,7 @@ const route = useRoute()
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const listboxId = `search-options-${useId()}`
 const query = ref('')
 const suggestionKeyword = ref('')
 const isFocused = ref(false)
@@ -162,6 +180,22 @@ const searchHistory = ref<string[]>([])
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
+)
+const visibleHistory = computed(() => (query.value ? [] : searchHistory.value.slice(0, 5)))
+const visibleSuggestions = computed(() => (query.value ? suggestions.value : []))
+const visibleOptions = computed(() => [
+  ...visibleHistory.value,
+  ...visibleSuggestions.value.map((suggestion) => suggestion.text ?? suggestion.label ?? ''),
+])
+const hasVisibleOptions = computed(
+  () => !!showDropdown.value && !isLoading.value && visibleOptions.value.length > 0
+)
+const activeOptionId = computed(() =>
+  hasVisibleOptions.value &&
+  selectedIndex.value >= 0 &&
+  selectedIndex.value < visibleOptions.value.length
+    ? `${listboxId}-${selectedIndex.value}`
+    : undefined
 )
 
 function loadHistory() {
@@ -226,11 +260,16 @@ function saveHistory(term: string) {
 }
 
 function clearHistory() {
+  selectedIndex.value = -1
   searchHistory.value = []
   localStorage.removeItem(HISTORY_KEY)
 }
 
 function handleFocus() {
+  if (blurTimer) {
+    clearTimeout(blurTimer)
+    blurTimer = null
+  }
   isFocused.value = true
   isExpanded.value = true
 }
@@ -240,12 +279,16 @@ function handleBlur() {
   if (blurTimer) clearTimeout(blurTimer)
   blurTimer = setTimeout(() => {
     isFocused.value = false
+    selectedIndex.value = -1
+    blurTimer = null
   }, 200)
 }
 
-function handleClose() {
+function handleClose(event?: KeyboardEvent) {
+  if (event?.isComposing || event?.keyCode === 229) return
   abortSuggestionRequest()
   query.value = ''
+  suggestionKeyword.value = ''
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
@@ -257,7 +300,9 @@ function handleClose() {
 function clearQuery() {
   abortSuggestionRequest()
   query.value = ''
+  suggestionKeyword.value = ''
   suggestions.value = []
+  selectedIndex.value = -1
   isLoading.value = false
   inputRef.value?.focus()
 }
@@ -325,6 +370,15 @@ async function handleSearch() {
   handleClose()
 }
 
+function handleEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (activeOptionId.value) {
+    query.value = visibleOptions.value[selectedIndex.value] ?? query.value
+  }
+  void handleSearch()
+}
+
 function selectHistoryItem(item: string) {
   query.value = item
   handleSearch()
@@ -335,15 +389,17 @@ function selectSuggestion(suggestion: SearchSuggestion) {
   handleSearch()
 }
 
-function selectNext() {
-  const total = searchHistory.value.length + suggestions.value.length
-  if (total === 0) return
+function selectNext(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  event.preventDefault()
+  const total = visibleOptions.value.length
   selectedIndex.value = (selectedIndex.value + 1) % total
 }
 
-function selectPrev() {
-  const total = searchHistory.value.length + suggestions.value.length
-  if (total === 0) return
+function selectPrev(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  event.preventDefault()
+  const total = visibleOptions.value.length
   selectedIndex.value = selectedIndex.value <= 0 ? total - 1 : selectedIndex.value - 1
 }
 
@@ -385,20 +441,6 @@ function getSuggestionLabel(type: string) {
       return ''
   }
 }
-
-watch(selectedIndex, (index) => {
-  if (index >= 0) {
-    const historyLen = searchHistory.value.length
-    if (index < historyLen) {
-      query.value = searchHistory.value[index] || ''
-    } else {
-      const suggestion = suggestions.value[index - historyLen]
-      if (suggestion) {
-        query.value = suggestion.text ?? suggestion.label ?? ''
-      }
-    }
-  }
-})
 
 watch(debouncedSuggestionKeyword, (keyword) => {
   if (!isFocused.value) return

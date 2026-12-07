@@ -119,3 +119,252 @@ describe('SearchBar', () => {
     expect(searchBarSource).toContain('min-block-size: 2.75rem')
   })
 })
+
+describe('SearchBar keyboard options', () => {
+  const teardown: Array<() => void> = []
+  const savedTerms = Array.from({ length: 8 }, (_, index) => `saved query ${index + 1}`)
+  const options = [
+    { id: 'post-1', type: 'post', label: 'Northern lights diary' },
+    { id: 'author-1', type: 'author', label: 'Northern lights authors' },
+  ]
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    push.mockReset()
+    getSuggestions.mockReset()
+    getSuggestions.mockResolvedValue(options)
+    route.query = {}
+    localStorage.clear()
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify(savedTerms.map((term) => ({ term, timestamp: Date.now() })))
+    )
+  })
+
+  afterEach(() => {
+    teardown.splice(0).forEach((unmount) => unmount())
+    vi.useRealTimers()
+  })
+
+  function mountBar() {
+    const wrapper = mount(SearchBar, {
+      attachTo: document.body,
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+    teardown.push(() => wrapper.unmount())
+    return wrapper
+  }
+
+  async function showSuggestions(wrapper: ReturnType<typeof mountBar>) {
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+    await nextTick()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(2)
+    return input
+  }
+
+  it('selects visible suggestions without walking through hidden history or changing input', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+
+    await input.trigger('keydown', { key: 'ArrowDown' })
+
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(options[0]!.label)
+    expect(input.element.value).toBe('nor')
+    expect(document.activeElement).toBe(input.element)
+  })
+
+  it('wraps both arrow directions across the visible suggestions', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(options[1]!.label)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(options[0]!.label)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(options[1]!.label)
+    expect(input.element.value).toBe('nor')
+  })
+
+  it('limits history selection to the five entries actually displayed', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await nextTick()
+
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    await input.trigger('keydown', { key: 'ArrowUp' })
+
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(savedTerms[4])
+    expect(input.element.value).toBe('')
+  })
+
+  it('wraps history Down selection without hiding the popup', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await nextTick()
+
+    for (let index = 0; index < 6; index += 1) {
+      await input.trigger('keydown', { key: 'ArrowDown' })
+    }
+
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(savedTerms[0])
+    expect(input.element.value).toBe('')
+  })
+
+  it('exposes a unique combobox list and active option while keeping focus on input', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+
+    const listId = input.attributes('aria-controls')
+    const activeId = input.attributes('aria-activedescendant')
+    expect(input.attributes('role')).toBe('combobox')
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(document.getElementById(listId!)?.getAttribute('role')).toBe('listbox')
+    expect(document.getElementById(activeId!)?.getAttribute('aria-selected')).toBe('true')
+    expect(document.getElementById(activeId!)?.textContent).toContain(options[0]!.label)
+    expect(
+      wrapper.findAll('[role="option"]').map((option) => option.attributes('tabindex'))
+    ).toEqual(['-1', '-1'])
+  })
+
+  it('confirms the highlighted suggestion with Enter and saves its actual text', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    await input.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: options[1]!.label },
+    })
+    expect(JSON.parse(localStorage.getItem('search_history')!)[0].term).toBe(options[1]!.label)
+  })
+
+  it('confirms a visible history entry even while the input remains empty', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await nextTick()
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    await input.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: savedTerms[4] } })
+    expect(JSON.parse(localStorage.getItem('search_history')!)[0].term).toBe(savedTerms[4])
+  })
+
+  it('keeps simultaneous search bars associated with their own listbox', async () => {
+    const wrapper = mount(
+      { components: { SearchBar }, template: '<SearchBar /><SearchBar />' },
+      {
+        global: {
+          plugins: [i18n],
+          stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+        },
+      }
+    )
+    teardown.push(() => wrapper.unmount())
+    const inputs = wrapper.findAll('input')
+    await inputs[0]!.trigger('focus')
+    await inputs[1]!.trigger('focus')
+
+    const listIds = inputs.map((input) => input.attributes('aria-controls'))
+    expect(new Set(listIds).size).toBe(2)
+    expect(wrapper.findAll('[role="listbox"]').map((list) => list.attributes('id'))).toEqual(
+      listIds
+    )
+  })
+
+  it('submits the typed query when no option is highlighted', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'nor' } })
+  })
+
+  it('clears the active suggestion and restores the visible history list', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.get('.clear-btn').trigger('click')
+    await nextTick()
+
+    expect(input.element.value).toBe('')
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
+  })
+
+  it('does not select stale options while the replacement request is loading', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.setValue('northern')
+    await input.trigger('keydown', { key: 'ArrowDown' })
+
+    expect(input.element.value).toBe('northern')
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
+  })
+
+  it('does not navigate or select when the key belongs to IME composition', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown', isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await nextTick()
+
+    expect(push).not.toHaveBeenCalled()
+    expect(input.element.value).toBe('nor')
+    expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
+  })
+
+  it('ignores the legacy IME confirmation key code when isComposing is false', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown', keyCode: 229 })
+    await input.trigger('keydown', { key: 'Enter', keyCode: 229 })
+    await input.trigger('keydown', { key: 'Escape', keyCode: 229 })
+
+    expect(push).not.toHaveBeenCalled()
+    expect(input.element.value).toBe('nor')
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
+  })
+
+  it('preserves pointer selection of a suggestion', async () => {
+    const wrapper = mountBar()
+    await showSuggestions(wrapper)
+    await wrapper.get('.dropdown-item').trigger('click')
+    await nextTick()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: options[0]!.label },
+    })
+  })
+
+  it('clears the active descendant when Escape closes the popup', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await input.trigger('keydown', { key: 'Escape' })
+
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(0)
+  })
+})
