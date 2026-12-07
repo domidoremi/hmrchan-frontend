@@ -298,6 +298,9 @@
   min-height: 46px;
   color: var(--ink);
 }
+.site-body .journal-legacy .contact-fields textarea {
+  scroll-margin-block: 0.5rem;
+}
 .site-body .journal-legacy .contact-submit {
   display: flex;
   justify-content: end;

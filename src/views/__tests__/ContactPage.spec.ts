@@ -1,13 +1,14 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import messages from '@/i18n/locales/zh-CN.json'
 import ContactPage from '../ContactPage.vue'
 
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
 vi.mock('@/api/contactService', () => ({ contactService: { sendMessage: mocks.sendMessage } }))
-const setup = () =>
+const setup = (attachTo?: HTMLElement) =>
   mount(ContactPage, {
+    ...(attachTo ? { attachTo } : {}),
     global: {
       plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } })],
       stubs: { RouterLink: RouterLinkStub },
@@ -21,7 +22,57 @@ async function fill(wrapper: ReturnType<typeof setup>) {
   await wrapper.get('input[value="bug"]').setValue(true)
 }
 beforeEach(() => vi.clearAllMocks())
+afterEach(() => vi.unstubAllGlobals())
 describe('ContactPage', () => {
+  it('reveals the whole message field after native focus scrolling', () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      frames.push(callback)
+    )
+    const wrapper = setup(document.body)
+    const textarea = wrapper.get<HTMLTextAreaElement>('#contact-message').element
+    textarea.scrollIntoView = vi.fn()
+    textarea.focus()
+    expect(textarea.matches(':focus-visible')).toBe(true)
+    expect(textarea.scrollIntoView).not.toHaveBeenCalled()
+    frames.forEach((callback) => callback(0))
+    expect(textarea.scrollIntoView).toHaveBeenCalledWith({
+      block: 'nearest',
+      inline: 'nearest',
+      behavior: 'instant',
+    })
+    wrapper.unmount()
+  })
+  it('does not scroll when the field has no visible focus ring', () => {
+    const frame = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', frame)
+    const wrapper = setup(document.body)
+    const textarea = wrapper.get<HTMLTextAreaElement>('#contact-message').element
+    const matches = vi.spyOn(textarea, 'matches').mockReturnValue(false)
+    textarea.scrollIntoView = vi.fn()
+    textarea.focus()
+    expect(frame).not.toHaveBeenCalled()
+    expect(textarea.scrollIntoView).not.toHaveBeenCalled()
+    matches.mockRestore()
+    wrapper.unmount()
+  })
+  it('does not scroll a stale field after focus moves or the page unmounts', () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      frames.push(callback)
+    )
+    const wrapper = setup(document.body)
+    const textarea = wrapper.get<HTMLTextAreaElement>('#contact-message').element
+    textarea.scrollIntoView = vi.fn()
+    textarea.focus()
+    wrapper.get<HTMLInputElement>('#contact-subject').element.focus()
+    frames.splice(0).forEach((callback) => callback(0))
+    expect(textarea.scrollIntoView).not.toHaveBeenCalled()
+    textarea.focus()
+    wrapper.unmount()
+    frames.splice(0).forEach((callback) => callback(0))
+    expect(textarea.scrollIntoView).not.toHaveBeenCalled()
+  })
   it('submits the selected category and message, then confirms success', async () => {
     mocks.sendMessage.mockResolvedValue({ success: true })
     const wrapper = setup()

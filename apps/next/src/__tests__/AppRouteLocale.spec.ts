@@ -92,10 +92,16 @@ vi.mock('@/components/appearance', async () => ({
 type TestLocale = 'en' | 'ja' | 'zh-CN' | 'zh-TW'
 const localeSequence: TestLocale[] = ['zh-CN', 'zh-TW', 'en', 'ja']
 const wrappers: VueWrapper[] = []
+const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
 let originalRootAttributes: Array<[string, string]> = []
 
 beforeEach(() => {
   mocks.sendMessage.mockReset()
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
   originalRootAttributes = [...document.documentElement.attributes].map((attribute) => [
     attribute.name,
     attribute.value,
@@ -111,6 +117,8 @@ afterEach(async () => {
   for (const [name, value] of originalRootAttributes) {
     document.documentElement.setAttribute(name, value)
   }
+  if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
 })
 
 const AwayPage = defineComponent({

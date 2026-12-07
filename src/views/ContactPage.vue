@@ -65,6 +65,7 @@
             :rows="7"
             maxlength="10000"
             required
+            @focus="revealMessageOnFocus"
           />
         </div>
         <p v-if="error" class="contact-result contact-result--error" role="alert">{{ error }}</p>
@@ -112,6 +113,18 @@ const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
   error = ref('')
+function revealMessageOnFocus(event: FocusEvent) {
+  const textarea = event.target as HTMLTextAreaElement
+  if (!textarea.matches(':focus-visible')) return
+  requestAnimationFrame(() => {
+    if (
+      textarea.isConnected &&
+      document.activeElement === textarea &&
+      textarea.matches(':focus-visible')
+    )
+      textarea.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  })
+}
 async function handleSubmit() {
   if (isSubmitting.value) return
   isSubmitting.value = true

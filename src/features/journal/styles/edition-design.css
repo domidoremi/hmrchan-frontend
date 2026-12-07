@@ -295,6 +295,9 @@ html:has(body.site-body) {
   }
 }
 @media (max-width: 800px) {
+  html:has(body.site-body) {
+    scroll-padding-block-end: calc(7rem + env(safe-area-inset-bottom));
+  }
   .site-body .journal-shell .edition-header {
     min-block-size: 4.25rem;
     padding: 0.5rem 1.25rem;
