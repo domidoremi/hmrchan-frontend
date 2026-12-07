@@ -1,18 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, shallowReactive, type App } from 'vue'
+import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
-
-vi.mock('vue-i18n', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('vue-i18n')>()
-
-  return {
-    ...actual,
-    useI18n: () => ({
-      t: (key: string) => key,
-    }),
-  }
-})
-
 import PostCard from '../PostCard.vue'
 
 function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
@@ -36,10 +25,22 @@ function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
-function mountPostCard(post: PostListItem, props: { preferOriginalImage?: boolean } = {}) {
+function mountPostCard(
+  post: PostListItem,
+  props: { preferOriginalImage?: boolean; showContent?: boolean; showExcerpt?: boolean } = {}
+) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
   document.body.appendChild(host)
+  const cardProps = shallowReactive({ post, ...props })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: {
+      en: { post: { viewDetail: 'View details', views: 'Views', likes: 'Likes' } },
+      'zh-CN': { post: { viewDetail: '查看详情', views: '浏览', likes: '赞' } },
+    },
+  })
 
   const app = createApp(
     defineComponent({
@@ -50,18 +51,23 @@ function mountPostCard(post: PostListItem, props: { preferOriginalImage?: boolea
 
         return () =>
           h(PostCard, {
-            post,
-            ...props,
+            ...cardProps,
             onClick: handleClick,
           })
       },
     })
   )
 
+  app.use(i18n)
   app.mount(host)
   mountedApps.push({ app, host })
 
-  return { emitted, host }
+  const setProps = async (updates: Partial<typeof cardProps>) => {
+    Object.assign(cardProps, updates)
+    await nextTick()
+  }
+
+  return { emitted, host, i18n, setProps }
 }
 
 afterEach(() => {
@@ -74,6 +80,75 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('updates displayed metadata and the platform fallback when the post changes', async () => {
+    const { host, setProps } = mountPostCard(createPost({ tags: ['#first', 'second', 'third'] }))
+
+    expect(host.querySelector('.post-author')?.textContent).toBe('Test Author')
+    expect(host.querySelector('.post-title')?.textContent).toBe('Post title')
+    expect(Array.from(host.querySelectorAll('.post-tag'), (tag) => tag.textContent)).toEqual([
+      '#first',
+      '#second',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('YouTube')
+
+    await setProps({
+      post: createPost({
+        author_name: ' ',
+        author_username: 'updated_author',
+        title: 'Updated title',
+        tags: ['#updated', ' ', 'next tag', 'ignored'],
+        platform: 'custom-platform',
+      }),
+    })
+
+    expect(host.querySelector('.post-author')?.textContent).toBe('@updated_author')
+    expect(host.querySelector('.post-title')?.textContent).toBe('Updated title')
+    expect(Array.from(host.querySelectorAll('.post-tag'), (tag) => tag.textContent)).toEqual([
+      '#updated',
+      '#next tag',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('Custom Platform')
+    expect(host.querySelector('.platform-badge .lucide-globe')).not.toBeNull()
+  })
+
+  it('updates the accessible card label with the locale, action name, and subject fallback', async () => {
+    const { host, i18n, setProps } = mountPostCard(createPost(), { showContent: false })
+
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · View details')
+
+    i18n.global.locale.value = 'zh-CN'
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · 查看详情')
+
+    i18n.global.mergeLocaleMessage('zh-CN', { post: { viewDetail: '打开帖子' } })
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · 打开帖子')
+
+    await setProps({
+      post: createPost({ title: '', description: '', platform: 'custom-platform' }),
+    })
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Custom Platform · 打开帖子')
+
+    await setProps({ post: createPost({ title: '', description: '', platform: '' }) })
+    expect(host.querySelector('.sr-only')?.textContent).toBe('打开帖子')
+  })
+
+  it('updates excerpt visibility when content and excerpt options change', async () => {
+    const { host, setProps } = mountPostCard(createPost(), { showExcerpt: false })
+
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+
+    await setProps({ showExcerpt: true })
+    expect(host.querySelector('.post-excerpt')?.textContent?.trim()).toBe('Post description')
+
+    await setProps({ showContent: false })
+    expect(host.querySelector('.post-content')).toBeNull()
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+
+    await setProps({ showContent: true, post: createPost({ description: 'Updated description' }) })
+    expect(host.querySelector('.post-excerpt')?.textContent?.trim()).toBe('Updated description')
+  })
+
   it('emits the post id and thumbnail source when clicked', () => {
     const { emitted, host } = mountPostCard(createPost())
 

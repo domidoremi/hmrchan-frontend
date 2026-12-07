@@ -121,10 +121,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered, type Component } from 'vue'
+import { ref, computed, watch, onRenderTracked, onRenderTriggered } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Calendar, Eye, Film, Globe, Heart, Play } from '@lucide/vue'
-import { IconYoutube, IconX, IconTiktok, IconInstagram } from '@/components/icons'
+import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
 import PublicAuthorAvatar from './PublicAuthorAvatar.vue'
 import { prefetchPostDetail } from '@/utils/prefetch'
@@ -144,15 +143,9 @@ import {
   formatCount,
   formatDuration,
   formatPublishedTime,
-  isTitleDerivedFromContent,
-  normalizeTag,
   normalizeText,
-  resolveDisplayAuthorName,
-  resolveDisplayExcerpt,
-  resolveDisplayTitle,
-  resolvePlatformAnimation,
-  resolvePlatformLabel,
 } from './post-card/postCardModel'
+import { usePostCardPresentation } from './post-card/usePostCardPresentation'
 import {
   resolveOriginalImageStream,
   shouldUpgradeThumbnailToOriginal,
@@ -240,53 +233,16 @@ if (renderDebugEnabled) {
   })
 }
 
-const displayAuthorName = computed(() =>
-  resolveDisplayAuthorName({
-    authorName: props.post.author_name,
-    authorUsername: props.post.author_username,
-  })
-)
-
-const titleFromContent = computed(() =>
-  isTitleDerivedFromContent({
-    title: props.post.title,
-    description: props.post.description,
-  })
-)
-
-const displayTitle = computed(() =>
-  resolveDisplayTitle({
-    title: props.post.title,
-    description: props.post.description,
-    titleFromContent: titleFromContent.value,
-  })
-)
-
-const displayExcerpt = computed(() =>
-  resolveDisplayExcerpt({
-    description: props.post.description,
-    titleFromContent: titleFromContent.value,
-  })
-)
-
-const cardExcerpt = computed(() => {
-  if (!props.showContent) return ''
-  if (!props.showExcerpt) return ''
-  return displayExcerpt.value
-})
-
-const cardTags = computed(() =>
-  (props.post.tags ?? [])
-    .map((tag) => normalizeTag(tag))
-    .filter(Boolean)
-    .slice(0, 2)
-)
-
-const srOnlyCardLabel = computed(() => {
-  const actionLabel = t('post.viewDetail')
-  const subject = displayTitle.value || platformLabel.value
-  return subject ? `${subject} · ${actionLabel}` : actionLabel
-})
+const {
+  displayAuthorName,
+  displayTitle,
+  cardExcerpt,
+  cardTags,
+  srOnlyCardLabel,
+  platformIcon,
+  platformAnimation,
+  platformLabel,
+} = usePostCardPresentation(props, t)
 
 const isImageLoaded = ref(false)
 const shouldRenderImage = ref(true)
@@ -295,29 +251,6 @@ const imageHeight = ref(360)
 
 let hasPrefetchedPostDetailPage = false
 let hasPreloadedLargeImage = false
-
-const platformIconMap: Record<string, Component> = {
-  youtube: IconYoutube,
-  twitter: IconX,
-  tiktok: IconTiktok,
-  instagram: IconInstagram,
-  bilibili: Globe,
-  pixiv: Globe,
-  weibo: Globe,
-}
-
-const platformIcon = computed(() => {
-  const platform = props.post.platform?.toLowerCase()
-  return platform ? (platformIconMap[platform] ?? Globe) : Globe
-})
-
-const platformAnimation = computed(() => {
-  return resolvePlatformAnimation(props.post.platform)
-})
-
-const platformLabel = computed(() => {
-  return resolvePlatformLabel(props.post.platform)
-})
 
 const effectiveThumbnailSize = computed(() => {
   if (props.thumbnailSize === 'responsive') {

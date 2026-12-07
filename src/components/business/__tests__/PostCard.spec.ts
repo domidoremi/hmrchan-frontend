@@ -1,17 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
+import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
-
-vi.mock('vue-i18n', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('vue-i18n')>()
-
-  return {
-    ...actual,
-    useI18n: () => ({
-      t: (key: string) => key,
-    }),
-  }
-})
 
 import PostCard from '../PostCard.vue'
 
@@ -36,13 +26,29 @@ function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
-function mountPostCard(
-  post: PostListItem,
-  props: { preferOriginalImage?: boolean; onHeightChange?: () => void } = {}
-) {
+interface CardTestProps {
+  preferOriginalImage?: boolean
+  showContent?: boolean
+  showExcerpt?: boolean
+  onHeightChange?: () => void
+}
+
+function mountPostCard(post: PostListItem, props: CardTestProps = {}) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
   document.body.appendChild(host)
+  const state = reactive({ post, ...props })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    fallbackLocale: 'en',
+    missingWarn: false,
+    fallbackWarn: false,
+    messages: {
+      en: { post: { viewDetail: 'View details' } },
+      ja: { post: { viewDetail: '詳細を表示' } },
+    },
+  })
 
   const app = createApp(
     defineComponent({
@@ -53,18 +59,24 @@ function mountPostCard(
 
         return () =>
           h(PostCard, {
-            post,
-            ...props,
+            ...state,
             onClick: handleClick,
           })
       },
     })
   )
 
+  app.use(i18n)
   app.mount(host)
   mountedApps.push({ app, host })
 
-  return { emitted, host }
+  return {
+    emitted,
+    host,
+    locale: i18n.global.locale,
+    updateProps: (patch: Partial<CardTestProps & { post: PostListItem }>) =>
+      Object.assign(state, patch),
+  }
 }
 
 afterEach(() => {
@@ -77,6 +89,80 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('updates the visible title, author, tags and platform when the post changes', async () => {
+    const { host, updateProps } = mountPostCard(
+      createPost({ tags: ['#first', ' ', '#second', 'third'] })
+    )
+
+    expect(host.querySelector('.post-title')?.textContent).toBe('Post title')
+    expect(host.querySelector('.post-author')?.textContent).toBe('Test Author')
+    expect([...host.querySelectorAll('.post-tag')].map((tag) => tag.textContent)).toEqual([
+      '#first',
+      '#second',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('YouTube')
+
+    updateProps({
+      post: createPost({
+        id: 'updated-post',
+        title: 'Updated title',
+        author_name: ' ',
+        author_username: 'updated_author',
+        tags: ['#updated ', '#next', '#hidden'],
+        platform: 'custom-platform',
+      }),
+    })
+    await nextTick()
+
+    expect(host.querySelector('.post-title')?.textContent).toBe('Updated title')
+    expect(host.querySelector('.post-author')?.textContent).toBe('@updated_author')
+    expect(host.querySelector('.post-author-avatar')?.getAttribute('alt')).toBe('@updated_author')
+    expect([...host.querySelectorAll('.post-tag')].map((tag) => tag.textContent)).toEqual([
+      '#updated',
+      '#next',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('Custom Platform')
+  })
+
+  it('updates excerpts as content and excerpt visibility change', async () => {
+    const { host, updateProps } = mountPostCard(createPost(), { showExcerpt: true })
+
+    expect(host.querySelector('.post-excerpt')?.textContent).toBe('Post description')
+    updateProps({ showExcerpt: false })
+    await nextTick()
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+
+    updateProps({ showExcerpt: true, showContent: false })
+    await nextTick()
+    expect(host.querySelector('.post-content')).toBeNull()
+
+    updateProps({ showContent: true, post: createPost({ description: 'Updated description' }) })
+    await nextTick()
+    expect(host.querySelector('.post-excerpt')?.textContent).toBe('Updated description')
+
+    updateProps({ post: createPost({ title: '', description: 'Content becomes the title' }) })
+    await nextTick()
+    expect(host.querySelector('.post-title')?.textContent).toBe('Content becomes the title')
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+  })
+
+  it('updates the media-only accessible name with post fallbacks and the active language', async () => {
+    const { host, locale, updateProps } = mountPostCard(createPost(), { showContent: false })
+
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · View details')
+    updateProps({ post: createPost({ title: '', description: '', platform: 'custom-platform' }) })
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Custom Platform · View details')
+
+    locale.value = 'ja'
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Custom Platform · 詳細を表示')
+
+    updateProps({ post: createPost({ title: '', description: '', platform: '' }) })
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('詳細を表示')
+  })
+
   it('emits the post id and thumbnail source when clicked', () => {
     const { emitted, host } = mountPostCard(createPost())
 
