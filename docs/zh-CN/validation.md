@@ -868,6 +868,20 @@ Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` 在 Chrome 157.0.8103.50 上两端各
 
 双端独立只读审查未发现展示逻辑或组件接线回归；审查只覆盖所选四个文件 / 应用，不构成浏览器、读屏器或完整可访问名称验收。完整静态门禁、后补文档检查、正常 hooks、拆分提交、最终 SHA 的双应用远端 CI 及本轮清理，以 `output/validation/20261207-post-card-presentation/delivery-receipt.json` 最终状态为准。
 
+## 2026-12-08 P1-16 活动快看与站内详情
+
+本批基于 `f27ecbbde583b730c1f8fbeeebbc19ca6d93af56`，仅修改两端 Journal 活动逻辑和对应回归。快看新增指向 `/schedule/:id` 的真实站内链接，保留当前 query，普通点击经 router 导航；Ctrl / Meta / Shift / Alt、中键及已取消事件保留原生语义。原活动外链改称“活动页面”，保留新标签和 `noopener noreferrer`。语言切换更新标签而不重建 anchor；成功切页沿用 Shell 的关闭流程，导航被取消时快看和焦点保持。
+
+两端新增 Language 回归在旧实现上各 10 failed / 10 passed / 20 total，原始 `focused-red.json` 保留；修复后 Language 与 ScheduleReturn 各 24/24。两份新增 Navigation spec 各 1/1，真实挂载 Shell、JournalPage、SchedulePage 和 runtime：先由 guard 取消导航，确认原路由、筛选、对话框、标题和焦点不变且未请求详情；移除 guard 后确认独立详情 API 标题、来源日、对话框关闭和返回日历。真实源码审查未发现本批引入的可复现问题，审查结果不替代运行验证。
+
+本地完整 dev 应用使用公开合成只读 API。两端从日历打开快看，以原生 Tab / Enter 进入详情，文档 token 不变，且详情 API 标题不同于日历标题；确认来源日 `2026-11-11`、对话框关闭、原 query 项保留，面包屑返回后 11 日选中。既有浏览状态会补充 `date` / `view`，返回参数还会按活动源日期规范化，不能据此宣称任意传入日期都原样返回。主端 Ctrl 点击打开正确新标签并保留原快看，初次详情等待超时后另行观察到内容，显式 reload 通过；Next 通过 `window.history.back()` / `forward()` 及详情 reload 验证。没有把 History API 结果记为原生历史快捷键通过。
+
+实际桌面视口为 1096 × 988，手机 CSS 视口为 390 × 844。主端浅色、Next 深色的四张快看截图均已人工查看；手机快看与全部操作没有横向溢出。Next Runtime 事件缓冲未记录异常，仅限该次采集窗口。`browser.json` 保留四项历史失败：整串 query 比较忽略既有参数补充、主端 Ctrl 新标签首次等待超时、无效 `Alt+Left` 键名，以及 `Alt+ArrowLeft` 未触发导航。更正后的独立结果没有覆盖原失败。本批未覆盖真实鉴权、外部导航、触摸设备、读屏器、颜色对比度、非零 safe-area、其他浏览器、生产或性能前后比较。
+
+两端完整 `prepush-full` 均 passed / exit 0，合同自检及每端十条静态命令逐项通过。主端 391 文件、3,662 passed / 1 skipped / 3,663 total，Vitest 639.35 秒、单元命令 640,266ms、静态阶段 820,751ms；Next 385 文件、3,574 passed / 2 skipped / 3,576 total，Vitest 641.25 秒、单元命令 642,079ms、静态阶段 824,831ms。两端单元超过默认十分钟，低于本轮逐命令显式 1,200,000ms，runner 默认值、断言、既有跳过和预算均未修改。格式、四部分类型链、严格 lint、复杂度、文本 / 前端模式、生产构建、构建安全与包体预算全部通过；完整门禁不包含 `bun audit`、浏览器、受控站点或生产阶段。
+
+20 份选定源码 / 测试 / 配置 / runner 输入在完整门禁前后 SHA-256 一致，该集合不是完整依赖闭包。原始完整报告保留在根应用的 `output/validation/20261208-journal-event-detail/main-full-v1/` 与 Next 自身同名证据根的 `next-full-v1/`。两端 red、根 `browser.json` 和四张截图保留；验收服务退出 0 后核实 PID 55664 与 5186 / 5187 监听均不存在，16 份临时 helper 已删除。后补文档检查、正常提交与推送 hooks、最终 SHA 双端 CI 及后续构建缓存清理，按根证据目录唯一 `delivery-receipt.json` 的实际结果登记。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
