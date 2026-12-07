@@ -696,6 +696,35 @@ Chromium `157.0.8103.50` 加载两端完整入口、router、Vue 树与样式，
 
 上一批播放器手势修复已正常推送至 `d8aea5b7edf77950eecc9f94f0c775d001366a14`，[CI 47690372336](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47690372336) 两应用冻结安装、独立 audit 与完整静态门禁成功；其构建缓存清理回执保存在 `output/cleanup/20261207-video-gesture-cancel/receipt-v3.json`。该历史结果不代替本批 CI。
 
+## 2026-12-07 作者目录身份文本与窄屏布局
+
+本批从 `main@ce884a782cd4587085c7fb2b7959aaa36f43ccae` 开始，仅修改两端 `AuthorCard.vue` 和摄影版 Journal `idol-details.css`。名字与账号允许自然换行及长连续文本断行；摄影版 Fluent 的两列特化限制到宽度大于 560 的视口，窄屏沿用单列规则。两端视觉差异、现有简介摘要及其他主题的列数规则保留。
+
+真实 `/authors` 使用完整应用入口、Vue / router / bootstrap / styles，loopback Vite、公开合成作者 API 和临时 Chromium profile；SW 被绕过，没有使用 live 账号或生产 API。矩阵为两端 × apple-native / material-expressive / fluent-workspace / carbon-index × 三配置，共 24 组：1365×900 标准字号，390×844 大字号，320×640 大字号并原生 reduced motion。记录实际主题、明暗、字号、Journal 动效状态、真实作者内容、DOM 文本范围与卡片 / 视口几何。内联 SVG 数据资源允许加载；本批未计算选中文本对比度。
+
+| 布局记录                           | 阅读版         | 摄影版                              |
+| ---------------------------------- | -------------- | ----------------------------------- |
+| 旧版身份裁切配置                   | 12/12          | 11/12                               |
+| 旧版身份越出卡片配置               | 0/12           | 1/12，Fluent 320 宽两列、单卡 136px |
+| 最终身份裁切 / 卡片越界 / 视口越界 | 各 0/12        | 各 0/12                             |
+| 最终断言                           | 144/144，12 组 | 144/144，12 组                      |
+
+选定布局基线为 `baseline-2026-12-06T23-26-34-166Z`，两端各 96/96 前置断言、0 harness error，但原浏览器关闭超时使整轮 `success=false`。随后独立 OS 查询确认 PID 已不存在、profile users 为空，并完成实际清理；原失败不改记成功。该基线的原生 reduce media 已生效，但 Journal 仍为 full，只用作布局基线。首次沙箱浏览器启动失败、首轮正常权限运行的导航超时 / API 断言抢跑 / profile watcher EBUSY 分别保留。
+
+中间 `green-2026-12-06T23-42-18-947Z` 的 24 组布局问题均为 0，但每端四项动效断言失败：harness 写入原始 auto，产品读取 JSON 字符串。仅修正夹具偏好写法后的最终 `green-2026-12-06T23-46-19-013Z` 为 `success=true`、exit 0，每端 144/144，0 harness error、page error、unknown API、interception error 或 Vite error。窄屏四主题的原生 reduce 与 Journal reduced / auto 均通过。所选源码与 Journal CSS 起止哈希一致，两个 Vite server、deny proxy 已关闭，浏览器以 OS PID 不存在确认退出，cleanupIssues 为 0。
+
+人工查看了最终摄影版 Fluent 窄屏、摄影版 Fluent 桌面与阅读版 Apple 390 宽三张 viewport，未逐张人工复核全部截图。大字号偏好已应用，但部分旧字体不随之缩放，阅读版作者名仍为 22px。几何断言覆盖身份文本、卡片和视口边界、标题与页头间距，不覆盖全部固定底部导航遮挡、读屏器、live API、生产、多浏览器、真机或性能比较。
+
+既有 `AuthorCard.spec.ts` 每端各 3/3、exit 0，三份源码格式检查通过。Main full-v1 在沙箱内保留 failed / exit 1：384 文件中 382 passed / 2 failed，3,443 passed / 12 failed / 1 skipped；unit 命令 850747ms，没有触发本轮 1200000ms 时限，后六条静态命令未执行。`clean.spec.ts` 在调用产品命令前创建目录联接报 EPERM，11 项配置隔离转换返回空 `tsconfigFilePaths`。正常权限下原样独立重跑两份文件 14/14，支持环境关联，不确立某个路径字符的单独因果。
+
+Main full-v2 在正常权限下完整通过合同与十条静态命令，384 文件全部通过，3,455 passed / 1 skipped / 3,456 total；unit 命令 519452ms，静态阶段 630565ms。保留既有断言、跳过条件、预算与默认 runner 设置，本轮仅使用命令环境 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`。完整回执在根 `output/validation/20261207-authors-layout/main-full-{v1,v2}/`，摄影版独立结果在 `apps/next/output/validation/20261207-authors-layout/next-full-v1/`；只运行合同和完整静态阶段，浏览器布局证据独立归属。
+
+摄影版 Next full-v1 随后完整 passed / exit 0，合同与十条静态命令均通过，378 文件全部通过，3,365 passed / 2 skipped / 3,367 total；unit 命令 617865ms，静态阶段 893839ms，包含构建、安全与包体预算。该 unit 超过默认十分钟、低于本轮显式二十分钟时限，不改记为默认时限内通过。三份选定源码在两端完整门禁后与 before 快照完全一致，见 `source-inputs-after-full.json` 与 `full-summary-v1.json`。文档在 Main full 完成、Next full 启动后补写，独立检查不追溯扩大完整门禁输入。
+
+本批证据根为 `output/migration/authors-layout/20261207/`，浏览器聚合使用显式 JavaScript 数组计数，见 `browser-summary-v1.json`。三份选定源码的 full 前后与提交 blob 哈希按独立回执对账，不构成完整依赖闭包；后补文档检查独立登记。五轮已结束浏览器的 profile / Vite 缓存实际删除 132368363 逻辑 bytes；随后删除 88 张中间或重复 viewport 图、12052010 bytes，保留 55 张必要图片及全部原始 JSON / harness / 源码快照。最近截图清理的 I: 可用空间为 730879778816 → 730869145600 bytes；ReFS 逻辑大小不代表独占物理释放，读数包含其他活动。每轮原始清理回执与 `screenshot-cleanup-v1.json` 保留。
+
+此前搜索焦点提交已到达 `ce884a78`，[CI 47714044185](https://github.com/domidoremi/hmrchan-frontend/actions/runs/47714044185) 双端冻结安装、独立 audit 与完整门禁成功；它不作为本批 CI。作者布局的正常 hooks、拆分提交、main 推送、最终 SHA 双端 CI 及构建 / 工具缓存清理按本批 `delivery-receipt.json` 的实际终态登记。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
