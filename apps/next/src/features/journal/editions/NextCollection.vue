@@ -140,7 +140,7 @@
       :aria-busy="readState === 'loading'"
     >
       <article
-        v-for="post in posts"
+        v-for="(post, index) in posts"
         :key="post.id"
         class="post-card next-gallery-card"
         data-reveal
@@ -161,7 +161,7 @@
             alt=""
             width="640"
             height="760"
-            loading="lazy"
+            :loading="eagerFirstImage && index === 0 ? 'eager' : 'lazy'"
           />
           <span v-else class="next-gallery-quote"
             ><span>{{ post.title }}</span></span
@@ -366,6 +366,7 @@ const props = withDefaults(
     showType?: boolean
     heading?: string
     favorites?: boolean
+    eagerFirstImage?: boolean
     loading?: boolean
     hasMore?: boolean
     state?: JournalResourceState | undefined
@@ -378,6 +379,7 @@ const props = withDefaults(
     contentType: '全部',
     showType: false,
     favorites: false,
+    eagerFirstImage: false,
     loading: false,
     hasMore: false,
     state: 'ready',

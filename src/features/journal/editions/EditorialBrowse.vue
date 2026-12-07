@@ -90,6 +90,7 @@
         :key="post.id"
         :post="post"
         :saved="savedPosts.has(post.id)"
+        :image-loading="!favorites && index === 0 ? 'eager' : 'lazy'"
         :data-reveal="favorites || index > 0 ? '' : undefined"
         @save="(item, event) => $emit('save', item, event)"
       />

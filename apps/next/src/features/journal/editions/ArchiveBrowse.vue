@@ -25,6 +25,7 @@
     </header>
     <NextCollection
       v-bind="collectionProps"
+      :eager-first-image="!favorites"
       show-type
       @change="changeFilter"
       @reset="resetFilters"

@@ -11,7 +11,7 @@
         :alt="post.title"
         :width="preview ? '160' : '400'"
         :height="preview ? '160' : '400'"
-        loading="lazy"
+        :loading="imageLoading"
       />
       <span v-if="!preview" class="media-type"
         ><JournalIcon :name="post.type === '节目' ? 'headphones' : 'image'" />{{
@@ -85,7 +85,15 @@ import { journalPostTimeLabel } from './localizedPostTime'
 import { platforms, type JournalPost } from './models'
 import { postCopyPresentation } from './post-copy'
 const { locale, t } = useI18n({ useScope: 'global' })
-const props = defineProps<{ post: JournalPost; saved: boolean; preview?: boolean }>()
+const props = withDefaults(
+  defineProps<{
+    post: JournalPost
+    saved: boolean
+    preview?: boolean
+    imageLoading?: 'eager' | 'lazy'
+  }>(),
+  { imageLoading: 'lazy' }
+)
 const textLines = computed(() => (props.post.text || props.post.title).split('\n'))
 const copy = computed(() => postCopyPresentation(props.post))
 defineEmits<{ save: [post: JournalPost, event: MouseEvent] }>()
