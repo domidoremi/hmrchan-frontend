@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { HTTPRequest, Page } from 'puppeteer'
 import type { Plugin } from 'vite'
+import type { PerformanceFixtureExpectation, PerformancePage } from './lighthouse-content'
 import type { AuthorListItem } from '../../src/api/authorService'
 import type { Discussion, DiscussionCategory } from '../../src/api/discussionService'
 import type { PostListItem } from '../../src/api/postService'
@@ -130,6 +131,34 @@ function collection(url: URL): readonly unknown[] | null | undefined {
       return discussions
     default:
       return undefined
+  }
+}
+
+/** Mirrors the initial post collection rendered by both Journal editions. */
+export function getPerformanceFixtureExpectation(
+  page: PerformancePage,
+  query = 'design'
+): PerformanceFixtureExpectation {
+  const path = page === 'search' ? '/api/v1/search/posts' : '/api/v1/posts'
+  const url = new URL(path, 'http://127.0.0.1')
+  if (page === 'search') url.searchParams.set('q', query)
+  const items = collection(url) as PostListItem[]
+  return {
+    page,
+    posts: (page === 'home' ? items.slice(0, 6) : items).map((post) => ({
+      id: post.id,
+      mediaUrl: post.thumbnail_url ?? null,
+    })),
+    requiredApiPaths: page === 'home' ? [path, '/api/v1/schedules', '/api/v1/discussions'] : [path],
+    allowedApiPaths: [
+      '/api/v1/posts',
+      '/api/v1/search/posts',
+      '/api/v1/authors',
+      '/api/v1/search/authors',
+      '/api/v1/schedules',
+      '/api/v1/discussions',
+      ...authors.map(({ id }) => `/api/v1/authors/${id}`),
+    ],
   }
 }
 

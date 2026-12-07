@@ -1,0 +1,323 @@
+// @vitest-environment node
+
+import fs from 'node:fs/promises'
+import { createServer } from 'node:net'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  createOwnedPerformanceDirectory,
+  probePerformancePort,
+  probePerformanceProcess,
+  removeOwnedPerformanceDirectory,
+  verifyPerformanceRuntimeStopped,
+  type PerformancePortProbe,
+  type PerformanceProcessProbe,
+} from '../../../scripts/lib/performance-runtime.ts'
+
+const roots: string[] = []
+const fixtureParent = fileURLToPath(new URL('../../../.codex-temp/', import.meta.url))
+
+async function fixture() {
+  await fs.mkdir(fixtureParent, { recursive: true })
+  const root = await fs.mkdtemp(path.join(fixtureParent, 'performance-runtime-'))
+  roots.push(root)
+  return root
+}
+
+function verificationOptions(processProbe: () => PerformanceProcessProbe) {
+  let now = 0
+  return {
+    timeoutMs: 100,
+    pollIntervalMs: 25,
+    probes: {
+      process: processProbe,
+      port: vi.fn<() => PerformancePortProbe>(() => ({ state: 'closed' })),
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms
+      },
+    },
+  }
+}
+
+async function safeVerification() {
+  return verifyPerformanceRuntimeStopped(
+    { chromePid: 101, previewPid: 102, previewPort: 4173 },
+    verificationOptions(() => ({ state: 'stopped' }))
+  )
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true })
+})
+
+describe('performance runtime shutdown verification', () => {
+  it('permits cleanup after a build failure when no runtime was started', async () => {
+    const processProbe = vi.fn(() => ({ state: 'running' as const }))
+    const options = verificationOptions(processProbe)
+
+    const verification = await verifyPerformanceRuntimeStopped(
+      { chromePid: null, previewPid: undefined, previewPort: null },
+      options
+    )
+
+    expect(verification.verified).toBe(true)
+    expect(verification.processes).toEqual([])
+    expect(verification.previewPort).toBeUndefined()
+    expect(processProbe).not.toHaveBeenCalled()
+    expect(options.probes.port).not.toHaveBeenCalled()
+  })
+
+  it('checks captured PIDs and preview TCP endpoint independently of stop return values', async () => {
+    const stop = vi.fn().mockResolvedValue(undefined)
+    await stop()
+    const processProbe = vi.fn(() => ({ state: 'stopped' as const }))
+    const options = verificationOptions(processProbe)
+    const verification = await verifyPerformanceRuntimeStopped(
+      { chromePid: 101, previewPid: 102, previewPort: 4173 },
+      options
+    )
+
+    expect(verification.verified).toBe(true)
+    expect(verification.processes).toEqual([
+      { runtime: 'chrome', pid: 101, state: 'stopped' },
+      { runtime: 'preview', pid: 102, state: 'stopped' },
+    ])
+    expect(processProbe.mock.calls).toEqual([[101], [102]])
+    expect(options.probes.port).toHaveBeenCalledWith(4173, '127.0.0.1', 100)
+  })
+
+  it('waits for a process to exit within a bounded interval', async () => {
+    const processProbe = vi
+      .fn<() => PerformanceProcessProbe>()
+      .mockReturnValueOnce({ state: 'running' })
+      .mockReturnValue({ state: 'stopped' })
+    const verification = await verifyPerformanceRuntimeStopped(
+      { chromePid: 101 },
+      verificationOptions(processProbe)
+    )
+
+    expect(verification.verified).toBe(true)
+    expect(verification.elapsedMs).toBe(25)
+    expect(processProbe).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a still-running process after the deadline', async () => {
+    const processProbe = vi.fn(() => ({ state: 'running' as const }))
+    const verification = await verifyPerformanceRuntimeStopped(
+      { previewPid: 102 },
+      verificationOptions(processProbe)
+    )
+
+    expect(verification.verified).toBe(false)
+    expect(verification.elapsedMs).toBe(100)
+    expect(verification.errors).toEqual(['preview PID 102: running'])
+    expect(processProbe).toHaveBeenCalledTimes(5)
+  })
+
+  it('refuses success when the root PIDs exited but the preview port remains open', async () => {
+    const options = verificationOptions(() => ({ state: 'stopped' }))
+    options.probes.port.mockReturnValue({ state: 'open' })
+    const verification = await verifyPerformanceRuntimeStopped(
+      { previewPid: 102, previewPort: 4173 },
+      options
+    )
+
+    expect(verification.verified).toBe(false)
+    expect(verification.previewPort?.state).toBe('open')
+    expect(verification.errors).toEqual(['Preview 127.0.0.1:4173: open'])
+  })
+
+  it('preserves an unconfirmed result when a probe fails', async () => {
+    const verification = await verifyPerformanceRuntimeStopped(
+      { chromePid: 101 },
+      verificationOptions(() => {
+        throw new Error('Probe unavailable')
+      })
+    )
+
+    expect(verification.verified).toBe(false)
+    expect(verification.processes[0]?.state).toBe('unconfirmed')
+    expect(verification.errors).toEqual(['chrome PID 101: Probe unavailable'])
+  })
+
+  it('accepts only ESRCH as proof that a process is absent and never sends a termination signal', () => {
+    const kill = vi.spyOn(process, 'kill')
+    for (const code of ['EPERM', 'EACCES', 'UNKNOWN']) {
+      kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error(code), { code })
+      })
+      expect(probePerformanceProcess(101)).toEqual({ state: 'unconfirmed', error: code })
+    }
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error('missing'), { code: 'ESRCH' })
+    })
+    expect(probePerformanceProcess(101)).toEqual({ state: 'stopped' })
+    expect(kill.mock.calls).toEqual(Array.from({ length: 4 }, () => [101, 0]))
+  })
+
+  it('does not probe invalid process identifiers', () => {
+    const kill = vi.spyOn(process, 'kill')
+    for (const pid of [0, -1, Number.NaN, 1.5]) {
+      expect(probePerformanceProcess(pid).state).toBe('unconfirmed')
+    }
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('observes an actual preview TCP listener and confirms its closure', async () => {
+    const server = createServer((socket) => socket.end())
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing TCP fixture port')
+    try {
+      expect(await probePerformancePort(address.port, '127.0.0.1', 100)).toEqual({ state: 'open' })
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      )
+    }
+
+    expect(await probePerformancePort(address.port, '127.0.0.1', 100)).toEqual({ state: 'closed' })
+  })
+})
+
+describe('owned performance directory cleanup', () => {
+  it('removes a fresh owned directory including hidden entries after verified shutdown', async () => {
+    const root = await fixture()
+    const directory = await createOwnedPerformanceDirectory(root, 'profile-')
+    await fs.mkdir(path.join(directory.path, '.cache'))
+    await fs.writeFile(path.join(directory.path, '.cache', 'entry'), 'disposable', 'utf8')
+    await fs.writeFile(path.join(root, 'retained.txt'), 'retained', 'utf8')
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result).toEqual({ path: directory.path, removed: true })
+    await expect(fs.lstat(directory.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await fs.readFile(path.join(root, 'retained.txt'), 'utf8')).toBe('retained')
+  })
+
+  it('preserves the directory when a process or port remains unsafe', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'build-')
+    const verification = await verifyPerformanceRuntimeStopped(
+      { chromePid: 101 },
+      { ...verificationOptions(() => ({ state: 'running' })), timeoutMs: 0 }
+    )
+
+    const result = await removeOwnedPerformanceDirectory(directory, verification)
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('shutdown has not been independently verified')
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+
+  it('rejects arbitrary paths and reconstructed ownership handles', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'build-')
+
+    const result = await removeOwnedPerformanceDirectory(
+      { path: directory.path },
+      await safeVerification()
+    )
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('not created by this performance run')
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+
+  it('rejects a reconstructed shutdown receipt even when its verified flag is true', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'build-')
+    const verification = await safeVerification()
+
+    const result = await removeOwnedPerformanceDirectory(directory, { ...verification })
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('shutdown has not been independently verified')
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+
+  it('rejects a linked parent before creating directories outside the owned tree', async () => {
+    const root = await fixture()
+    const outside = await fixture()
+    const linked = path.join(root, 'linked')
+    await fs.symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir')
+
+    await expect(
+      createOwnedPerformanceDirectory(path.join(linked, 'must-not-create'), 'build-')
+    ).rejects.toThrow('Unsafe performance directory ancestor')
+    expect(await fs.readdir(outside)).toEqual([])
+  })
+
+  it('rejects hidden external junctions before removing any owned contents', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'profile-')
+    const outside = await fixture()
+    await fs.writeFile(path.join(outside, 'retained.txt'), 'retained', 'utf8')
+    await fs.writeFile(path.join(directory.path, 'owned.txt'), 'owned', 'utf8')
+    await fs.symlink(
+      outside,
+      path.join(directory.path, '.linked-cache'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('Unsafe entry')
+    expect(await fs.readFile(path.join(outside, 'retained.txt'), 'utf8')).toBe('retained')
+    expect(await fs.readFile(path.join(directory.path, 'owned.txt'), 'utf8')).toBe('owned')
+  })
+
+  it('preserves a replacement at the owned directory path', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'build-')
+    await fs.rename(directory.path, `${directory.path}-original`)
+    await fs.mkdir(directory.path)
+    await fs.writeFile(path.join(directory.path, 'retained.txt'), 'replacement', 'utf8')
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('was replaced')
+    expect(await fs.readFile(path.join(directory.path, 'retained.txt'), 'utf8')).toBe('replacement')
+  })
+
+  it('preserves a directory whose parent was redirected to a junction', async () => {
+    const root = await fixture()
+    const parent = path.join(root, 'parent')
+    const directory = await createOwnedPerformanceDirectory(parent, 'build-')
+    await fs.rename(parent, `${parent}-original`)
+    await fs.symlink(
+      `${parent}-original`,
+      parent,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('Unsafe performance directory ancestor')
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+
+  it('does not report success when removal returns but the directory still exists', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'profile-')
+    vi.spyOn(fs, 'rm').mockResolvedValue(undefined)
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result.removed).toBe(false)
+    expect(result.error).toContain('still exists after removal')
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+
+  it('returns filesystem cleanup failures without claiming removal', async () => {
+    const directory = await createOwnedPerformanceDirectory(await fixture(), 'profile-')
+    vi.spyOn(fs, 'rm').mockRejectedValue(
+      Object.assign(new Error('profile is busy'), { code: 'EBUSY' })
+    )
+
+    const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
+
+    expect(result).toEqual({ path: directory.path, removed: false, error: 'profile is busy' })
+    expect((await fs.lstat(directory.path)).isDirectory()).toBe(true)
+  })
+})
