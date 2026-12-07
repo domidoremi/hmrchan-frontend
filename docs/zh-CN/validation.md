@@ -783,6 +783,22 @@ Next full-v1 和 full-v2 均完成格式、类型、严格 lint，但未生成�
 
 本轮建立当前合成冷缓存基线，没有实施产品性能优化，也没有前后收益结论。移动探索页及摄影首页约 5 秒的 LCP 是后续检查实际 LCP 元素、资源依赖和呈现时序的线索；不同产品页面不作胜负比较。移动模拟、本地夹具和静态门禁不替代真机、真实 API、完整离线或生产验收。
 
+## 2026-12-07 Git 工具的 UTF-8 输出
+
+两端独立依赖树将 tinyexec 1.3.1 override 到 1.4.0，采用首个包含上游[流式解码修复](https://github.com/tinylibs/tinyexec/pull/186)的稳定版。lint-staged 17.6.0 与 Vitest 5.1.2 均实际解析到本端新依赖。旧实现分别解码每个 Buffer，跨块多字节 UTF-8 会损坏。同一份 unstaged diff 两次跨块解码结果不一致时，lint-staged 会将其误判为任务修改并额外暂存文件。
+
+每端永久回归通过 lint-staged 实际依赖启动真实 Node 子进程，以 ACK 握手将 `中文😀\0跨块🚀\n` 的 22 个字节逐个写入两条输出流。1.3.1 下完整原始 Buffer 正确、解码字符串失败；1.4.0 下两端各 1/1 通过。原 red v1 与 green v2 JSON 保留在各应用的 `output/migration/lint-staged-utf8/20261207/`。两端格式、严格 ESLint 与完整测试项目类型检查均通过。
+
+另在两个合成仓库中，通过正常 pre-commit hook 执行各端实际 lint-staged CLI。提交均只含指定文本文件，两份大型中文 / emoji 文档字节不变且保持未暂存。两端冻结安装均 no changes，独立 audit 均 `{}` / exit 0。本项修复工具输出；完整门禁、输入归属、正常提交推送、最终 SHA CI 与清理按 `output/migration/lint-staged-utf8/20261207/delivery-receipt.json` 实际结果登记。
+
+## 2026-12-07 原生 IndexedDB 升级阻塞
+
+生产 SW 浏览器入口增强现有首次 PNG miss：先确认数据库不存在，由页面创建并持有原生空 v4 连接。PNG 须读至 EOF、完整 93 bytes 与 SHA-256 匹配，恰好一条成功的 worker-owned page request，origin 仅访问一次。锁内仅观察 Cache Storage，核对完整正文且不打开 IDB。原生 `versionchange 4→5` 证明生产 open 已到达仍持有的旧连接；随后才显式关闭，再验 v5 完整元数据及既有 cache hit。
+
+Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` 在 Chrome 157.0.8103.50 上两端各 12/12、success=true、exit 0。首次释放原因均为 explicit，watchdog、异常 close 与已记录夹具错误均为零，源码指纹前后一致。原生 install / precache、main image-stream / Next WebM、fresh-document offline、负对照及导航 fallback 保持通过，离线 origin 计数均为 13 → 13。运行时诊断与清理问题为零，夹具资源归零，自有 profile 已删除。原始报告保留于 `output/sw-browser/<runId>/`。
+
+本项只补测试覆盖，没有修改产品代码。合成空旧库不代表历史数据迁移或对象存储事务竞争；页面事件不证明 worker `onblocked` 已调度。时间戳只在同文档内比较，不要求 versionchange 与 EOF 的先后；Cache 观察时间是读取开始，不是 digest 完成或 worker lifetime 终点。清理入口在 open 前安装并处理迟到回调，但保存的 cleanup 快照不能证明更晚回调的最终状态。本轮不登记设备性能、完整 UI 或生产验收，P1-06 仍开放。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

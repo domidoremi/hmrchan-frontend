@@ -757,6 +757,22 @@ Both apps then completed serial `prepush-full` runs with `passed` results: readi
 
 This is a current synthetic cold-cache baseline, with no product performance optimization or before/after gain claim. Mobile explore and photography home LCP near five seconds warrant later inspection of the actual LCP element, resource dependencies and presentation timing. Different product pages are not ranked against each other. Lab mobile simulation, local fixtures and static gates do not establish physical-device, live-API, complete-offline or production acceptance.
 
+## 2026-12-07 UTF-8 output in Git tooling
+
+Both independent dependency trees override tinyexec 1.3.1 with 1.4.0, the first stable release containing the upstream [stream-decoding fix](https://github.com/tinylibs/tinyexec/pull/186). lint-staged 17.6.0 and Vitest 5.1.2 resolve the updated local dependency. The previous implementation decoded each Buffer separately, corrupting multibyte UTF-8 across chunks. This can make lint-staged treat an unchanged unstaged diff as modified and stage extra files.
+
+Each app's permanent regression invokes the actual lint-staged dependency and a real Node child. An ACK handshake splits `中文😀\0跨块🚀\n` into 22 one-byte chunks on each output stream. With 1.3.1, complete raw Buffers matched but decoded strings failed; with 1.4.0, both single-test runs pass. Original red v1 and green v2 JSON remain in each app's `output/migration/lint-staged-utf8/20261207/`. Formatting, strict ESLint and the complete test-project type check pass in both apps.
+
+Two generated repositories also execute the actual per-app lint-staged CLI through normal pre-commit hooks. Each commit contains only the selected text file; two large Chinese/emoji documents retain their original bytes and remain unstaged. Both frozen installs report no changes, and independent audits return `{}` with exit 0. This fixes tooling output rather than product rendering. Full gates, input attribution, normal commits/push, final-SHA CI and cleanup are recorded in `output/migration/lint-staged-utf8/20261207/delivery-receipt.json`.
+
+## 2026-12-07 Native IndexedDB upgrade blocking
+
+The production SW browser runner strengthens its existing first PNG miss. After verifying no database exists, the page creates an empty native v4 database and holds its connection. The PNG must reach EOF with all 93 bytes and the expected SHA-256, have exactly one successful worker-owned page request, and reach the origin only once. Cache-only observation validates the complete stored body without opening IDB. A native `versionchange` from 4 to 5 proves the production open reached the still-held connection. Only then does the fixture explicitly close it and verify complete v5 metadata and the existing cache hit.
+
+Run `3599a62d-b4a9-42f7-b1ce-9be0ce59ac04` passes 12/12 steps per app, success=true and exit 0, on Chrome 157.0.8103.50. Both first releases are explicit, with no watchdog, abnormal close or recorded fixture errors. Source fingerprints remain unchanged. Existing native install/precache, main image-stream / Next WebM, fresh-document offline, negative-control and navigation-fallback checks still pass; offline origin counts remain 13 → 13. Runtime diagnostics and cleanup issues are zero, fixture resources reach zero and owned profiles are removed. Original reports remain under `output/sw-browser/<runId>/`.
+
+This adds harness coverage without changing product code. It tests a synthetic empty old database, not historical-data migration or transaction contention. The page event does not observe the worker's `onblocked` scheduling. Document timestamps are comparable only within the same document; no ordering between versionchange and EOF is required. Cache observation time marks read start, not digest completion or the worker lifetime endpoint. Cleanup installs before opening and handles late callbacks, but a saved cleanup snapshot cannot establish the final state of callbacks arriving after that snapshot. This run establishes neither device performance nor full-UI or production acceptance; P1-06 remains open.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
