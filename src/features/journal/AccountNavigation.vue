@@ -4,8 +4,7 @@
       v-for="item in items"
       :key="item.path"
       :to="item.path"
-      :class="{ 'is-current': route.path === item.path }"
-      :aria-current="route.path === item.path ? 'page' : undefined"
+      exact-active-class="is-current"
     >
       <JournalIcon :name="item.icon" /><span>{{ t(item.labelKey) }}</span>
     </RouterLink>
@@ -13,10 +12,9 @@
 </template>
 
 <script setup lang="ts">
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import JournalIcon from './JournalIcon.vue'
-const route = useRoute()
 const { t } = useI18n({ useScope: 'global' })
 const items = [
   { path: '/profile', labelKey: 'journal.nav.my', icon: 'users' },

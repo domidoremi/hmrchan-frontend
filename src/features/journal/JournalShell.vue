@@ -204,7 +204,8 @@ useJournalFeedbackScope(() => auth.user?.id, feedback)
 const isNext = designEdition === 'archive'
 const { locale, t } = useI18n({ useScope: 'global' })
 const isAccountPage = computed(
-  () => route.path.startsWith('/profile') && route.path !== '/profile/favorites'
+  () =>
+    route.matched.some((record) => record.path === '/profile') && route.name !== 'profile-favorites'
 )
 const authRoutes = new Set([
   'login',
@@ -271,7 +272,9 @@ const navigation = [
 const pageName = computed(() =>
   import.meta.env.DEV && route.path.startsWith('/__journal/')
     ? String(route.params['page'])
-    : navigation.find((item) => item.path === route.path)?.key || 'other'
+    : navigation.find(
+        (item) => (item.key === 'favorites' ? 'profile-favorites' : item.key) === route.name
+      )?.key || 'other'
 )
 const isJournalPage = computed(() => pageName.value !== 'other')
 function openAppearance() {

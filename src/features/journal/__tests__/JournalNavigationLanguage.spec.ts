@@ -1,11 +1,16 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
 import { nextTick } from 'vue'
 import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import JournalShell from '../JournalShell.vue'
 import AccountNavigation from '../AccountNavigation.vue'
 import { createJournalTestI18n } from './journalTestI18n'
+import { journalRouterAt as routerAt } from './journalTestRouter'
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return { ...actual, createWebHistory: actual.createMemoryHistory }
+})
 
 const mocks = vi.hoisted(() => ({
   edition: 'editorial' as 'editorial' | 'archive',
@@ -56,29 +61,119 @@ afterEach(() => {
   disposePinia(pinia)
   document.body.innerHTML = ''
 })
-async function routerAt(path: string) {
-  const paths = [
-    '/',
-    '/explore',
-    '/schedule',
-    '/community',
-    '/profile',
-    '/profile/favorites',
-    '/profile/notifications',
-    '/profile/history',
-    '/profile/security',
-    '/profile/settings',
-  ]
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: paths.map((path) => ({ path, name: path, component: { template: '<div />' } })),
-  })
-  await router.push(path)
-  await router.isReady()
-  return router
-}
 
 describe.each(['editorial', 'archive'] as const)('%s public navigation language', (edition) => {
+  it.each([
+    ['/explore/', 'explore', '/explore'],
+    ['/EXPLORE/?q=needle#results', 'explore', '/explore'],
+    ['/Schedule/?month=2026-07#calendar', 'schedule', '/schedule'],
+    ['/COMMUNITY/', 'community', '/community'],
+    ['/profile/favorites/', 'favorites', '/profile/favorites'],
+    ['/PROFILE/FAVORITES/?q=saved#records', 'favorites', '/profile/favorites'],
+    ['/FAVORITES/?q=saved#records', 'favorites', '/profile/favorites'],
+  ])('keeps Journal chrome and active navigation for %s', async (path, page, destination) => {
+    mocks.edition = edition
+    const router = await routerAt(path)
+    const wrapper = mount(JournalShell, {
+      global: {
+        plugins: [router, createJournalTestI18n('en'), pinia],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+    expect(document.body.dataset['page']).toBe(page)
+    expect(wrapper.get('main').classes()).not.toContain('journal-legacy')
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+    for (const selector of ['.desktop-navigation', '.mobile-navigation']) {
+      const links = wrapper.findAll(`${selector} a[aria-current="page"]`)
+      expect(links).toHaveLength(1)
+      expect(links[0]!.attributes('href')).toBe(destination)
+      expect(links[0]!.classes()).toContain('active')
+    }
+  })
+
+  it.each(['/profile/', '/PROFILE/SECURITY/', '/Profile/History/?page=2'])(
+    'keeps account navigation for the matched profile route %s',
+    async (path) => {
+      mocks.edition = edition
+      const router = await routerAt(path)
+      const wrapper = mount(JournalShell, {
+        global: {
+          plugins: [router, createJournalTestI18n('en'), pinia],
+          stubs: { JournalIcon: true },
+        },
+      })
+      wrappers.push(wrapper)
+      expect(wrapper.get('main').classes()).toContain('account-workspace')
+      expect(wrapper.find('.account-navigation').exists()).toBe(true)
+      expect(document.body.dataset['page']).toBe('other')
+    }
+  )
+
+  it.each(['/profile-unknown', '/profile/does-not-exist'])(
+    'keeps the unknown route %s outside Journal and account navigation',
+    async (path) => {
+      mocks.edition = edition
+      const router = await routerAt(path)
+      const wrapper = mount(JournalShell, {
+        global: {
+          plugins: [router, createJournalTestI18n('en'), pinia],
+          stubs: { JournalIcon: true },
+        },
+      })
+      wrappers.push(wrapper)
+      expect(router.currentRoute.value.name).toBe('not-found')
+      expect(document.body.dataset['page']).toBe('other')
+      expect(wrapper.get('main').classes()).toContain('journal-legacy')
+      expect(wrapper.find('.account-navigation').exists()).toBe(false)
+    }
+  )
+
+  it('updates the existing shell across favorites, account, unknown and DEV fixture routes', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/FAVORITES/?q=saved#records')
+    const wrapper = mount(JournalShell, {
+      global: {
+        plugins: [router, createJournalTestI18n('en'), pinia],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+    const main = wrapper.get('main').element
+    expect(router.currentRoute.value.name).toBe('profile-favorites')
+    expect(router.currentRoute.value.query).toEqual({ q: 'saved' })
+    expect(router.currentRoute.value.hash).toBe('#records')
+    expect(document.body.dataset['page']).toBe('favorites')
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+    await router.push('/PROFILE/SECURITY/?tab=keys#keys')
+    await nextTick()
+    expect(wrapper.get('main').element).toBe(main)
+    expect(wrapper.get('main').classes()).toContain('account-workspace')
+    expect(document.body.dataset['page']).toBe('other')
+    expect(wrapper.get('.account-navigation a.is-current').attributes('href')).toBe(
+      '/profile/security'
+    )
+    await router.push('/profile/does-not-exist')
+    await nextTick()
+    expect(wrapper.get('main').element).toBe(main)
+    expect(wrapper.get('main').classes()).toContain('journal-legacy')
+    expect(wrapper.get('main').classes()).not.toContain('account-workspace')
+    expect(document.body.dataset['page']).toBe('other')
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+    await router.push('/PROFILE/FAVORITES/')
+    await nextTick()
+    expect(document.body.dataset['page']).toBe('favorites')
+    expect(wrapper.get('main').classes()).not.toContain('journal-legacy')
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+    await router.push('/__journal/schedule')
+    await nextTick()
+    expect(document.body.dataset['page']).toBe('schedule')
+    await router.push('/__journal/EXPLORE')
+    await nextTick()
+    expect(document.body.dataset['page']).toBe('EXPLORE')
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+  })
+
   it.each(['en', 'ja', 'zh-CN', 'zh-TW'] as const)(
     'uses %s labels and keeps stable routes',
     async (locale) => {
@@ -169,5 +264,27 @@ it('keeps the account security destination and current marker when its label cha
   expect(current.text()).toBe(i18n.global.t('profile.tabs.security'))
   expect(wrapper.get('nav').attributes('aria-label')).toBe(
     i18n.global.t('journal.nav.accountNavigation')
+  )
+})
+
+it.each([
+  ['/profile/', '/profile', 'profile'],
+  ['/PROFILE/SECURITY/?tab=keys#keys', '/profile/security', 'profile-security'],
+  ['/Profile/History/', '/profile/history', 'profile-history'],
+  ['/PROFILE/DEVICES/?from=settings', '/profile/security', 'profile-security'],
+])('keeps exactly one account current marker for %s', async (path, destination, name) => {
+  const router = await routerAt(path)
+  const wrapper = mount(AccountNavigation, {
+    global: { plugins: [router, createJournalTestI18n('en'), pinia], stubs: { JournalIcon: true } },
+  })
+  wrappers.push(wrapper)
+  expect(router.currentRoute.value.name).toBe(name)
+  const current = wrapper.findAll('.is-current')
+  expect(current).toHaveLength(1)
+  expect(current[0]!.attributes('href')).toBe(destination)
+  expect(current[0]!.attributes('aria-current')).toBe('page')
+  expect(wrapper.findAll('a[aria-current="page"]')).toHaveLength(1)
+  expect(wrapper.get('a[href="/profile"]').classes().includes('is-current')).toBe(
+    name === 'profile'
   )
 })

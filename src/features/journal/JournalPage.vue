@@ -156,12 +156,12 @@ const page = computed(() =>
   import.meta.env.DEV && route.path.startsWith('/__journal/')
     ? String(route.params['page'])
     : ({
-        '/': 'home',
-        '/explore': 'explore',
-        '/schedule': 'schedule',
-        '/community': 'community',
-        '/profile/favorites': 'favorites',
-      }[route.path] ?? 'home')
+        home: 'home',
+        explore: 'explore',
+        schedule: 'schedule',
+        community: 'community',
+        'profile-favorites': 'favorites',
+      }[String(route.name)] ?? 'home')
 )
 const {
   posts,
