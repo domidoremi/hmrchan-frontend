@@ -175,9 +175,6 @@ body.site-body.app-dialog-open {
 .site-body #app-dialog .button-dark[aria-pressed='true'] {
   color: var(--paper);
 }
-.site-body.next-body #app-dialog .button-dark[aria-pressed='true'] {
-  color: #15291d;
-}
 .site-body #app-dialog .explore-search {
   padding-bottom: 15px;
   border-bottom: 1px solid var(--line);
