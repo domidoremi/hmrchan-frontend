@@ -8,6 +8,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { scheduleService } from '@/api/scheduleService'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
@@ -20,6 +21,8 @@ export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>>
   Symbol('journal-events')
 export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const route = useRoute(),
+    router = useRouter()
   const auth = useAuthStore(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
@@ -67,14 +70,18 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       ? ''
       : ` · <span class="${place}-timezone">${ui().escape(t('journal.calendar.taipeiTime'))}</span>`
   }
+  function detailLocation(id: string) {
+    return { name: 'schedule-detail', params: { id }, query: route.query }
+  }
   function openEvent(id: string) {
     const item = findEvent(id)
     if (!item) return
     const esc = ui().escape,
       saved = reminders().has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
+    const detailHref = router.resolve(detailLocation(id)).href
     ui().openDialog(
-      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button>${url ? `<a class="text-button" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
+      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button><a class="text-button" href="${esc(detailHref)}" data-event-detail="${esc(id)}"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow')}</a>${url ? `<a class="text-button event-page-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-page-label">${esc(t('schedule.detail.eventPage'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
       'event-dialog',
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
@@ -153,6 +160,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (close) close.textContent = t('common.close')
       const details = root.querySelector('.event-details-label')
       if (details) details.textContent = t('schedule.viewDetail')
+      const eventPage = root.querySelector('.event-page-label')
+      if (eventPage) eventPage.textContent = t('schedule.detail.eventPage')
       const timezone = root.querySelector('.event-timezone')
       if (timezone) timezone.textContent = t('journal.calendar.taipeiTime')
       const date = root.querySelector<HTMLElement>('.event-date')
@@ -210,10 +219,23 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       (event) => {
         const target =
           event.target instanceof Element
-            ? event.target.closest<HTMLElement>('[data-event],[data-remind]')
+            ? event.target.closest<HTMLElement>('[data-event],[data-remind],[data-event-detail]')
             : null
         if (target?.dataset['event']) openEvent(target.dataset['event'])
         if (target?.dataset['remind']) toggle(target.dataset['remind'])
+        const detailId = target?.dataset['eventDetail']
+        if (
+          detailId &&
+          !event.defaultPrevented &&
+          event.button === 0 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          !event.altKey
+        ) {
+          event.preventDefault()
+          void router.push(detailLocation(detailId))
+        }
       },
       { signal: lifetime.signal }
     )

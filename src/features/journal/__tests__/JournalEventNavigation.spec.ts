@@ -1,0 +1,212 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
+import SchedulePage from '@/views/SchedulePage.vue'
+import JournalPage from '../JournalPage.vue'
+import JournalShell from '../JournalShell.vue'
+import { journalLegacyView } from '../legacyView'
+import { prepareJournalDialogHost } from './journalDialogHost'
+import { createJournalTestI18n } from './journalTestI18n'
+
+vi.mock('@/api/scheduleService', () => ({
+  scheduleService: { calendar: vi.fn(), getById: vi.fn(), list: vi.fn() },
+}))
+vi.mock('@/stores', () => ({
+  useAuthStore: () => ({ isAuthenticated: false }),
+  useFavoritesStore: () => ({ items: [] }),
+  useToastStore: () => ({ toasts: [], error: vi.fn(), success: vi.fn() }),
+}))
+vi.mock('@/stores/settings', () => ({
+  useSettingsStore: () => ({
+    settings: { appearancePreset: 'fluent-workspace' },
+    setAnimationIntensity: vi.fn(),
+  }),
+}))
+vi.mock('@/stores/schedule', () => ({ useScheduleStore: () => ({ markVisited: vi.fn() }) }))
+vi.mock('@/utils/cache', () => ({
+  getPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+  setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
+vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/modernAPIs')>()),
+  createResizeObserver: () => null,
+  createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
+}))
+vi.mock('../runtime/viewport-motion.js', () => ({
+  installViewportMotion: () => ({ refresh: vi.fn(), dispose: vi.fn() }),
+}))
+vi.mock('../runtime/layout-motion.js', () => ({
+  createLayoutMotion: () => ({ layout: vi.fn(), cancel: vi.fn() }),
+}))
+vi.mock('../runtime/motion.js', () => ({
+  createMotionPreference: ({ changed }: { changed(value: string): void }) => {
+    changed('reduced')
+    return { set: vi.fn() }
+  },
+  motionTiming: {},
+}))
+
+const eventId = '019ab001-0000-7000-8005-000000000001'
+const start = '2026-06-30T15:00:00Z'
+const end = '2026-07-01T15:00:00Z'
+const calendarEvent: ScheduleResponse = {
+  id: eventId,
+  title: 'Calendar all-day activity',
+  description: 'The quick view keeps its separate calendar entry.',
+  category: 'live',
+  is_all_day: true,
+  is_published: true,
+  start_date: start,
+  end_date: end,
+  event_url: 'https://example.com/event',
+  created_at: '2026-06-01T00:00:00Z',
+  metadata: {
+    schedule_time: {
+      version: 1,
+      zone: 'Asia/Tokyo',
+      all_day: true,
+      start,
+      end,
+      start_day: '2026-07-01',
+      end_day: '2026-07-02',
+    },
+  },
+}
+const loadedEvent = { ...calendarEvent, title: 'Loaded Tokyo all-day detail' }
+const calendarQuery = {
+  month: '2026-07',
+  day: '1',
+  calendar: 'month',
+  saved: '1',
+  from: 'calendar',
+}
+let wrapper: VueWrapper | undefined
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  )
+  vi.mocked(scheduleService.calendar).mockReset().mockResolvedValue([])
+  vi.mocked(scheduleService.getById).mockReset().mockResolvedValue(loadedEvent)
+  vi.mocked(scheduleService.list)
+    .mockReset()
+    .mockResolvedValue({
+      calendar_month: '2026-07',
+      items: [{ ...calendarEvent, display_day: '2026-07-01' }],
+      has_more: false,
+      next_cursor: null,
+    })
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) =>
+    key === 'momichan-journal:reminders:guest' ? JSON.stringify([eventId]) : null
+  )
+  prepareJournalDialogHost()
+  document.querySelector('#main-content')!.remove()
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('Journal calendar event navigation', () => {
+  it('opens the quick view, loads the internal detail, and returns to the source calendar day', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/schedule', name: 'schedule', component: JournalPage },
+        {
+          path: '/schedule/:id',
+          name: 'schedule-detail',
+          component: journalLegacyView(async () => SchedulePage),
+        },
+      ],
+    })
+    await router.push({ name: 'schedule', query: calendarQuery })
+    const i18n = createJournalTestI18n('en')
+    wrapper = mount(
+      defineComponent({
+        render: () => h(JournalShell, null, { default: () => h(RouterView) }),
+      }),
+      { attachTo: document.body, global: { plugins: [router, i18n] } }
+    )
+    await vi.waitFor(() => {
+      expect(wrapper!.find(`button[data-event="${eventId}"]`).exists()).toBe(true)
+    })
+
+    await wrapper.get(`button[data-event="${eventId}"]`).trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(calendarEvent.title)
+    expect(router.currentRoute.value.name).toBe('schedule')
+    expect(scheduleService.getById).not.toHaveBeenCalled()
+
+    const internal = dialog.querySelector<HTMLAnchorElement>('a[data-event-detail]')!
+    expect(internal).not.toBeNull()
+    expect(internal.textContent).toContain(i18n.global.t('schedule.viewDetail'))
+    expect(internal.getAttribute('href')).toBe(
+      router.resolve({
+        name: 'schedule-detail',
+        params: { id: eventId },
+        query: calendarQuery,
+      }).href
+    )
+    const external = dialog.querySelector<HTMLAnchorElement>('a[target="_blank"]')!
+    expect(external.getAttribute('href')).toBe(calendarEvent.event_url)
+    expect(external.textContent).toContain(i18n.global.t('schedule.detail.eventPage'))
+
+    const blockDetail = vi.fn(() => false)
+    const removeGuard = router.beforeEach((to) =>
+      to.name === 'schedule-detail' ? blockDetail() : undefined
+    )
+    internal.focus()
+    try {
+      const blockedClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      internal.dispatchEvent(blockedClick)
+      expect(blockedClick.defaultPrevented).toBe(true)
+      await vi.waitFor(() => expect(blockDetail).toHaveBeenCalledOnce())
+      await flushPromises()
+
+      expect(router.currentRoute.value.name).toBe('schedule')
+      expect(router.currentRoute.value.query).toEqual(calendarQuery)
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector('#dialog-title')?.textContent).toBe(calendarEvent.title)
+      expect(document.activeElement).toBe(internal)
+      expect(scheduleService.getById).not.toHaveBeenCalled()
+    } finally {
+      removeGuard()
+    }
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    internal.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper!.find('.schedule-detail-article__title').text()).toBe(loadedEvent.title)
+    })
+    expect(scheduleService.getById).toHaveBeenCalledExactlyOnceWith(
+      eventId,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(router.currentRoute.value.name).toBe('schedule-detail')
+    expect(router.currentRoute.value.params['id']).toBe(eventId)
+    expect(router.currentRoute.value.query).toMatchObject(calendarQuery)
+    expect(wrapper.get('.schedule-date-stamp').attributes('datetime')).toBe('2026-07-01')
+    expect(dialog.open).toBe(false)
+
+    await wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper!.find('[data-journal-page="schedule"] [data-day="1"]').exists()).toBe(true)
+    })
+    expect(router.currentRoute.value.name).toBe('schedule')
+    expect(router.currentRoute.value.query).toEqual(calendarQuery)
+    expect(wrapper.get('[data-day][aria-pressed="true"]').attributes('data-day')).toBe('1')
+    expect(wrapper.get(`button[data-event="${eventId}"]`).text()).toBe(calendarEvent.title)
+  })
+})

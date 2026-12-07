@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { ScheduleResponse } from '@/api/scheduleService'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalEvents } from '../useJournalEvents'
@@ -64,7 +65,8 @@ let wrapper: VueWrapper
 let events: ReturnType<typeof useJournalEvents>
 let i18n: ReturnType<typeof createJournalTestI18n>
 let values: string
-beforeEach(() => {
+let router: Router
+beforeEach(async () => {
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.getById.mockResolvedValue(detailItem())
@@ -75,6 +77,14 @@ beforeEach(() => {
   })
   prepareJournalDialogHost()
   i18n = createJournalTestI18n('en')
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/schedule', name: 'schedule', component: { render: () => null } },
+      { path: '/schedule/:id', name: 'schedule-detail', component: { render: () => null } },
+    ],
+  })
+  await router.push('/schedule?month=2026-11&day=11&calendar=month&saved=1')
   runtime = createJournalRuntime(vi.fn(), {
     translate: (key, named) => i18n.global.t(key, named ?? {}),
   })
@@ -87,7 +97,7 @@ beforeEach(() => {
         return () => h('div')
       },
     }),
-    { global: { plugins: [i18n] } }
+    { global: { plugins: [i18n, router] } }
   )
 })
 afterEach(() => {
@@ -117,6 +127,111 @@ function monthEvents(month: string, count: number): JournalEvent[] {
 }
 
 describe('event dialog language', () => {
+  it.each([null, 'https://example.com/event'])(
+    'offers the internal detail link when the event URL is %s',
+    (url) => {
+      openEvent({ ...item(), url })
+
+      const detail = document.querySelector<HTMLAnchorElement>('[data-event-detail]')!
+      expect(detail).not.toBeNull()
+      expect(detail.getAttribute('href')).toBe(
+        `/schedule/${id}?month=2026-11&day=11&calendar=month&saved=1`
+      )
+      expect(detail.textContent).toContain(i18n.global.t('schedule.viewDetail'))
+      expect(detail.hasAttribute('target')).toBe(false)
+      const external = document.querySelector<HTMLAnchorElement>('.event-page-link')
+      expect(
+        external && {
+          href: external.getAttribute('href'),
+          target: external.target,
+          rel: external.rel,
+          label: external.querySelector('.event-page-label')?.textContent,
+        }
+      ).toEqual(
+        url
+          ? {
+              href: url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              label: i18n.global.t('schedule.detail.eventPage'),
+            }
+          : null
+      )
+    }
+  )
+
+  it('navigates within the app from the detail label while retaining calendar filters', async () => {
+    openEvent()
+    const link = document.querySelector<HTMLAnchorElement>('[data-event-detail]')!
+    expect(link).not.toBeNull()
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    link.querySelector('span')!.dispatchEvent(click)
+    await flushPromises()
+
+    expect(click.defaultPrevented).toBe(true)
+    expect(router.currentRoute.value.name).toBe('schedule-detail')
+    expect(router.currentRoute.value.params).toEqual({ id })
+    expect(router.currentRoute.value.query).toEqual({
+      month: '2026-11',
+      day: '11',
+      calendar: 'month',
+      saved: '1',
+    })
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each<MouseEventInit & { prevented?: boolean }>([
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+    { button: 1 },
+    { prevented: true },
+  ])('leaves native detail navigation intact for %j', async ({ prevented, ...options }) => {
+    openEvent()
+    const link = document.querySelector<HTMLAnchorElement>('[data-event-detail]')!
+    expect(link).not.toBeNull()
+    const click = new MouseEvent('click', { ...options, bubbles: true, cancelable: true })
+    if (prevented) click.preventDefault()
+    let intercepted = false
+    window.addEventListener(
+      'click',
+      (event) => {
+        intercepted = event.defaultPrevented
+        event.preventDefault()
+      },
+      { once: true }
+    )
+    link.dispatchEvent(click)
+    await flushPromises()
+
+    expect(intercepted).toBe(Boolean(prevented))
+    expect(router.currentRoute.value.name).toBe('schedule')
+    expect(document.querySelector<HTMLDialogElement>('#app-dialog')!.open).toBe(true)
+  })
+
+  it('translates both detail actions without rebuilding their links or losing focus', async () => {
+    openEvent()
+    const detail = document.querySelector<HTMLAnchorElement>('[data-event-detail]')!
+    const external = document.querySelector<HTMLAnchorElement>('.event-page-link')!
+    expect(detail).not.toBeNull()
+    expect(external).not.toBeNull()
+    detail.focus()
+    const href = detail.href
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+
+    expect(document.querySelector('[data-event-detail]')).toBe(detail)
+    expect(document.querySelector('.event-page-link')).toBe(external)
+    expect(detail.textContent).toContain(i18n.global.t('schedule.viewDetail'))
+    expect(external.textContent).toContain(i18n.global.t('schedule.detail.eventPage'))
+    expect(detail.href).toBe(href)
+    expect(document.activeElement).toBe(detail)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+  })
+
   it.each(['a densely booked month', 'returning to an earlier month'] as const)(
     'opens and saves current events after %s',
     (scenario) => {
