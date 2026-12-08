@@ -404,7 +404,11 @@
 
       <p v-if="step === 'credentials'" class="auth-footer auth-footer--entry">
         {{ $t('auth.noAccount') }}
-        <RouterLink to="/register">{{ $t('nav.register') }}</RouterLink>
+        <RouterLink
+          :to="{ path: '/register', query: redirectTo === '/' ? {} : { redirect: redirectTo } }"
+        >
+          {{ $t('nav.register') }}
+        </RouterLink>
       </p>
     </AuthEntryShell>
   </div>

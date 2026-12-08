@@ -110,7 +110,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
@@ -142,6 +142,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const commentsStore = useCommentsStore()
@@ -227,11 +228,11 @@ function focusSelection(start?: number, end?: number) {
 }
 
 function goToLogin() {
-  router.push('/login')
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
 }
 
 function goToRegister() {
-  router.push('/register')
+  router.push({ path: '/register', query: { redirect: route.fullPath } })
 }
 
 function validateCommentImage(file: File, queuedItems: UploadQueueItem[]): string | null {

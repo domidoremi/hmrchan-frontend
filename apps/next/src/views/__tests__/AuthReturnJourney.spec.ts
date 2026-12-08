@@ -51,13 +51,41 @@ vi.mock('@/composables/useTurnstileConfig', async () => {
     }),
   }
 })
-// Keep production routes/guards and both authentication pages; only the destination UI is synthetic.
+// Keep production routes/guards, authentication pages and comment forms; simplify destination shells.
 vi.mock('@/features/journal/JournalPage.vue', () => ({
   default: { template: '<main data-testid="business-target">Business target</main>' },
 }))
 vi.mock('@/layouts/ProfileLayout.vue', () => ({
   default: { template: '<router-view />' },
 }))
+vi.mock('@/layouts/CommunityLayout.vue', () => ({
+  default: { template: '<router-view />' },
+}))
+vi.mock('@/views/PostDetailPage.vue', async () => {
+  const { h } = await import('vue')
+  const { default: CommentForm } = await import('@/components/comment/CommentForm.vue')
+  return {
+    default: {
+      setup: () => () =>
+        h('main', { id: 'comments' }, [
+          h(CommentForm, { postId: 'aaaaaaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa' }),
+        ]),
+    },
+  }
+})
+vi.mock('@/views/DiscussionDetailPage.vue', async () => {
+  const { h } = await import('vue')
+  const { default: DiscussionCommentForm } =
+    await import('@/components/community/DiscussionCommentForm.vue')
+  return {
+    default: {
+      setup: () => () =>
+        h('main', { id: 'comments' }, [
+          h(DiscussionCommentForm, { discussionId: 'bbbbbbbb-bbbb-7bbb-8bbb-bbbbbbbbbbbb' }),
+        ]),
+    },
+  }
+})
 
 const user = {
   id: 'fixture',
@@ -67,6 +95,19 @@ const user = {
 }
 const summary = { authenticated: true, user, permission_version: 1 }
 const businessTarget = '/profile/favorites?from=login&returnTo=%2Fprofile#saved'
+const commentTargets = [
+  {
+    kind: 'post',
+    target: '/post/aaaaaaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa?from=comment&filter=two%20words#comments',
+    composer: '[data-testid="comment-composer"]',
+  },
+  {
+    kind: 'discussion',
+    target:
+      '/community/discussions/bbbbbbbb-bbbb-7bbb-8bbb-bbbbbbbbbbbb?from=comment&filter=two%20words#comments',
+    composer: '[data-testid="discussion-comment-composer"]',
+  },
+]
 const missingHandoffKey = 'auth.error.callbackMissingHandoffCode'
 let pinia: Pinia
 let router: Router
@@ -88,6 +129,10 @@ async function enterLogin(target: string) {
 async function submitPassword(target: string, serverRedirect?: string) {
   state.serverRedirect = serverRedirect
   await enterLogin(target)
+  await completePasswordLogin()
+}
+
+async function completePasswordLogin() {
   const replace = vi.spyOn(router, 'replace')
   await wrapper!.get('#login-identifier').setValue('fixture')
   await wrapper!.get('#login-password').setValue('test-password')
@@ -98,6 +143,30 @@ async function submitPassword(target: string, serverRedirect?: string) {
   await flushPromises()
   expect(state.post.mock.calls.filter(([path]) => path === '/auth/login')).toHaveLength(1)
   expect(authStore.isAuthenticated).toBe(true)
+}
+
+async function enterAuthFromComment(target: string, composer: string, entry: 'login' | 'register') {
+  disposeAuthListener = authStore.setupAuthListener()
+  expect(await router.push(target)).toBeUndefined()
+  await flushPromises()
+  const form = wrapper!.get(composer)
+  expect(form.find('textarea').exists()).toBe(false)
+  const button = form.findAll('button').find((candidate) => candidate.text() === `nav.${entry}`)
+  expect(button).toBeDefined()
+  await button!.trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/${entry}`))
+  await flushPromises()
+}
+
+function expectCommentReturn(target: string, composer: string) {
+  const source = router.resolve(target)
+  expect(router.currentRoute.value.fullPath).toBe(
+    router.resolve({ path: source.path, query: source.query, hash: source.hash }).fullPath
+  )
+  expect(router.currentRoute.value.query).toEqual(source.query)
+  expect(router.currentRoute.value.hash).toBe(source.hash)
+  expect(authStore.isAuthenticated).toBe(true)
+  expect(wrapper!.get(`${composer} textarea`).attributes('disabled')).toBeUndefined()
 }
 
 function outcome() {
@@ -185,6 +254,10 @@ describe('post-auth return journey with the production router and real auth stor
         }
       }
       if (path === '/client/verify') return { success: true, trust_level: 'verified' }
+      if (path === '/email/send-registration-code') {
+        return { message: 'Code sent', register_token: 'fixture-registration', expires_in: 300 }
+      }
+      if (path === '/auth/register') return { user: { ...user, email: 'fixture@gmail.com' } }
       if (path === '/auth/login' || path === '/auth/google/exchange') {
         return {
           ...summary,
@@ -287,6 +360,72 @@ describe('post-auth return journey with the production router and real auth stor
       vi.restoreAllMocks()
     }
   })
+
+  it.each(commentTargets)(
+    'returns from the $kind comment login entry with query and hash',
+    async ({ target, composer }) => {
+      await enterAuthFromComment(target, composer, 'login')
+      expect(router.currentRoute.value.query['redirect']).toBe(target)
+      await completePasswordLogin()
+      expectCommentReturn(target, composer)
+    }
+  )
+
+  it.each(commentTargets)(
+    'returns after ordinary registration and login from the $kind comment entry',
+    async ({ target, composer }) => {
+      await enterAuthFromComment(target, composer, 'register')
+      await wrapper!.get('#reg-email').setValue('fixture@gmail.com')
+      await wrapper!.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper!.find('#reg-username').exists()).toBe(true)
+      await wrapper!.get('#reg-username').setValue('fixture')
+      await wrapper!.get('#reg-password').setValue('ReturnJourney42!')
+      await wrapper!.get('#reg-confirm-password').setValue('ReturnJourney42!')
+      const codeInputs = wrapper!.findAll('.code-digit')
+      expect(codeInputs).toHaveLength(6)
+      for (const input of codeInputs) await input.setValue('1')
+      await wrapper!.get('form').trigger('submit')
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/login'))
+      await flushPromises()
+      expect(state.post.mock.calls.filter(([path]) => path === '/auth/register')).toHaveLength(1)
+      expect(authStore.isAuthenticated).toBe(false)
+      expect(router.currentRoute.value.query['redirect']).toBe(target)
+      await completePasswordLogin()
+      expectCommentReturn(target, composer)
+    }
+  )
+
+  it.each(commentTargets)(
+    'keeps the $kind source through both authentication footer links',
+    async ({ target, composer }) => {
+      await enterAuthFromComment(target, composer, 'login')
+      await wrapper!.get('.auth-footer a[href^="/register"]').trigger('click')
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/register'))
+      await flushPromises()
+      expect(router.currentRoute.value.query['redirect']).toBe(target)
+      await wrapper!.get('.auth-footer a[href^="/login"]').trigger('click')
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/login'))
+      await flushPromises()
+      await completePasswordLogin()
+      expectCommentReturn(target, composer)
+    }
+  )
+
+  it.each(commentTargets)(
+    'keeps history back to the $kind guest comment source',
+    async ({ target, composer }) => {
+      await enterAuthFromComment(target, composer, 'login')
+      router.back()
+      await vi.waitFor(() =>
+        expect(router.currentRoute.value.fullPath).toBe(router.resolve(target).fullPath)
+      )
+      await flushPromises()
+      expect(authStore.isAuthenticated).toBe(false)
+      expect(wrapper!.get(composer).text()).toContain('comment.loginRequiredTitle')
+      expect(wrapper!.get(composer).find('textarea').exists()).toBe(false)
+    }
+  )
 
   it('returns to the protected business page with its complete query and hash', async () => {
     await submitPassword(businessTarget)

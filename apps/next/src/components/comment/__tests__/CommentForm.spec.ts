@@ -5,6 +5,7 @@ import type { commentService } from '@/api/commentService'
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
+  route: { fullPath: '' },
   addComment: vi.fn(),
   updateBlocker: vi.fn(),
   applyPlainTextSnippet: vi.fn((value: string) => ({
@@ -53,11 +54,15 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: state.routerPush,
-  }),
-}))
+vi.mock('vue-router', () => {
+  state.route = reactive(state.route)
+  return {
+    useRoute: () => state.route,
+    useRouter: () => ({
+      push: state.routerPush,
+    }),
+  }
+})
 
 vi.mock('pinia', () => ({
   storeToRefs: (store: Record<string, unknown>) => store,
@@ -221,6 +226,7 @@ function mountCommentForm(props: Record<string, unknown> = {}) {
 describe('CommentForm', () => {
   beforeEach(() => {
     state.routerPush.mockReset()
+    state.route.fullPath = '/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336?from=feed#comments'
     state.addComment.mockReset()
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
@@ -261,18 +267,36 @@ describe('CommentForm', () => {
     expect(wrapper.emitted('submitted')).toHaveLength(1)
   })
 
-  it('routes guests to login and register from the guest prompt', async () => {
-    state.authStore.isAuthenticated = false
+  it.each([
+    { path: '/login', buttonIndex: 0 },
+    { path: '/register', buttonIndex: 1 },
+  ])(
+    'routes guests to $path with the complete path at each click',
+    async ({ path, buttonIndex }) => {
+      state.authStore.isAuthenticated = false
+      const initialPath = state.route.fullPath
+      const updatedPath =
+        '/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336?from=search&returnTo=%2Fauthors#comment-latest'
 
-    const wrapper = mountCommentForm()
-    const buttons = wrapper.findAll('.button-stub')
-    expect(buttons).toHaveLength(3)
+      const wrapper = mountCommentForm()
+      try {
+        const buttons = wrapper.findAll('.button-stub')
+        expect(buttons).toHaveLength(3)
 
-    await buttons[0]!.trigger('click')
-    await buttons[1]!.trigger('click')
-    expect(state.routerPush).toHaveBeenNthCalledWith(1, '/login')
-    expect(state.routerPush).toHaveBeenNthCalledWith(2, '/register')
-  })
+        await buttons[buttonIndex]!.trigger('click')
+        state.route.fullPath = updatedPath
+        await nextTick()
+        await buttons[buttonIndex]!.trigger('click')
+
+        expect(state.routerPush.mock.calls).toEqual([
+          [{ path, query: { redirect: initialPath } }],
+          [{ path, query: { redirect: updatedPath } }],
+        ])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('opens the uploader for media actions and handles toolbar snippet actions', async () => {
     const wrapper = mountCommentForm()

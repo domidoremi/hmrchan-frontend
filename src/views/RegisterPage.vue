@@ -447,7 +447,11 @@
 
           <p class="auth-footer">
             {{ $t('auth.hasAccount') }}
-            <RouterLink to="/login">{{ $t('nav.login') }}</RouterLink>
+            <RouterLink
+              :to="{ path: '/login', query: redirectTo === '/' ? {} : { redirect: redirectTo } }"
+            >
+              {{ $t('nav.login') }}
+            </RouterLink>
           </p>
         </template>
       </template>

@@ -889,6 +889,14 @@ Seven new integration cases cover 503 cached/fallback detail, dates, metadata an
 
 The canonical `output/validation/20261208-schedule-route-detail/delivery-receipt.json` records full static gates, selected input stability, normal hooks, exact final-SHA two-app CI and cleanup, preserving any failures and unexecuted stages. This iteration adds no browser, real-API, production-acceptance or measured performance claims.
 
+## 2026-12-08 P1-21 Comment authentication return
+
+Both applications now capture the current `route.fullPath` when a guest chooses login or registration from either comment form. The actual login page hides the top authentication tabs; its registration footer link and the registration page's login footer link also used bare paths. Both links now retain the normalized `redirectTo`, while the default home target still omits the query. Layout, authentication-response precedence, ordinary registration followed by login, and session handling retain their behavior.
+
+Component tests fail 4 / pass 13 on each original application and pass 17/17 after the change. Login and registration each check a second click after the source query/hash changes. The expanded journey keeps the production router, real auth store, authentication pages and comment forms, with simplified destination shells and synthetic ordinary transport responses without `return_to`. Each original application fails 6 / passes 9: login and ordinary registration followed by login return home, and footer switches lose the source. The final three focused files pass 32/32 per application, checking query values, hash, a usable authenticated editor, actual email-code/registration/login DOM interactions, both footer directions and memory-router history back.
+
+The first fixture used UUIDv4 IDs rejected by the production UUIDv7 guard; later fixture corrections use an accepted email domain and the actual footer selectors. The first candidate's final-URL assertions failed on the existing equivalent `%20` to `+` normalization. Final assertions compare the normalized full path and independently verify query/hash; original failures remain preserved. The canonical `output/validation/20261208-comment-auth-return/delivery-receipt.json` records full gates, selected input provenance, normal hooks, exact final-SHA two-app CI and scoped cleanup. This iteration does not verify real APIs, email delivery, external providers, native browser history shortcuts, physical devices, production or performance.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
