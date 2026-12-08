@@ -561,8 +561,10 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function likeComment(commentId: string) {
+    const sessionVersion = commentReadVersion.value
     try {
       await commentService.likeComment(commentId, { skipErrorToast: true })
+      if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
         comment.is_liked = true
@@ -578,8 +580,10 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function unlikeComment(commentId: string) {
+    const sessionVersion = commentReadVersion.value
     try {
       await commentService.unlikeComment(commentId, { skipErrorToast: true })
+      if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
         comment.is_liked = false
@@ -595,8 +599,10 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function favoriteComment(commentId: string) {
+    const sessionVersion = commentReadVersion.value
     try {
       await commentService.favoriteComment(commentId, { skipErrorToast: true })
+      if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
         comment.is_favorited = true
@@ -609,8 +615,10 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function unfavoriteComment(commentId: string) {
+    const sessionVersion = commentReadVersion.value
     try {
       await commentService.unfavoriteComment(commentId, { skipErrorToast: true })
+      if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
         comment.is_favorited = false

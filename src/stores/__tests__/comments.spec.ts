@@ -981,6 +981,54 @@ describe('comments store', () => {
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
   })
 
+  it.each([
+    {
+      action: 'likeComment',
+      service: commentServiceMocks.likeComment,
+      currentState: { is_liked: false, like_count: 4, likes_count: 4 },
+    },
+    {
+      action: 'unlikeComment',
+      service: commentServiceMocks.unlikeComment,
+      currentState: { is_liked: true, like_count: 4, likes_count: 4 },
+    },
+    {
+      action: 'favoriteComment',
+      service: commentServiceMocks.favoriteComment,
+      currentState: { is_favorited: false },
+    },
+    {
+      action: 'unfavoriteComment',
+      service: commentServiceMocks.unfavoriteComment,
+      currentState: { is_favorited: true },
+    },
+  ] as const)(
+    'does not apply a stale $action result after comments are reset',
+    async ({ action, service, currentState }) => {
+      const store = useCommentsStore()
+      const mutation = Promise.withResolvers<void>()
+      const oldSessionComment = commentFixture('comment-1', 'Old session')
+      const replacementComment = commentFixture('comment-1', 'New session', currentState)
+      apiMocks.get
+        .mockResolvedValueOnce({ items: [oldSessionComment], has_more: false })
+        .mockResolvedValueOnce({ items: [replacementComment], has_more: false })
+      service.mockReturnValueOnce(mutation.promise)
+
+      await store.fetchComments('post-1')
+      const pendingMutation = store[action]('comment-1')
+
+      store.clearAllComments()
+      await store.fetchComments('post-1')
+      const currentSessionComment = structuredClone(store.getCommentsByPostId('post-1')[0])
+      expect(currentSessionComment).toMatchObject(currentState)
+
+      mutation.resolve()
+      await expect(pendingMutation).resolves.toEqual({ success: true })
+
+      expect(store.getCommentsByPostId('post-1')[0]).toEqual(currentSessionComment)
+    }
+  )
+
   it('delegates favorite actions and reports through the comment service', async () => {
     const store = useCommentsStore()
 
