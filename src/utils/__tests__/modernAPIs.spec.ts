@@ -69,6 +69,29 @@ describe('modernAPIs', () => {
     expect(seen).toEqual([1, 2, 3])
   })
 
+  it('rejects when a background callback throws inside requestIdleCallback', async () => {
+    const scheduled: { callback?: IdleRequestCallback } = {}
+    const requestIdleCallback = vi.fn<Window['requestIdleCallback']>((cb) => {
+      scheduled.callback = cb
+      return 4
+    })
+    vi.stubGlobal('scheduler', undefined)
+    vi.stubGlobal('requestIdleCallback', requestIdleCallback)
+
+    const { scheduleTask } = await loadModernApis()
+    const failure = new Error('background task failed')
+    const promise = scheduleTask(
+      () => {
+        throw failure
+      },
+      { priority: 'background' }
+    )
+
+    scheduled.callback?.({ didTimeout: false, timeRemaining: () => 50 })
+
+    await expect(promise).rejects.toBe(failure)
+  })
+
   it('creates observer wrappers and animation fallbacks', async () => {
     const resizeObserver = vi.fn()
     const intersectionObserver = vi.fn()

@@ -74,14 +74,18 @@ export function scheduleTask<T>(
   if (priority === 'background' && 'requestIdleCallback' in window) {
     return runWithDelay(
       () =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           const ric = window as unknown as {
             requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number
           }
           const timeoutMs = 5000
           ric.requestIdleCallback(
             () => {
-              resolve(callback() as T)
+              try {
+                resolve(callback() as T)
+              } catch (error) {
+                reject(error)
+              }
             },
             { timeout: timeoutMs }
           )
