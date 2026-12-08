@@ -67,7 +67,10 @@
         </PageToolbar>
 
         <div class="search-results">
-          <div v-if="isLoading && results.length === 0" class="results-loading">
+          <div
+            v-if="activeTab === 'posts' && isLoading && results.length === 0"
+            class="results-loading"
+          >
             <PostCardSkeleton v-for="i in 6" :key="i" />
           </div>
 

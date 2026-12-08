@@ -18,6 +18,13 @@ vi.mock('@/components/business/PostCard.vue', () => ({
   default: { props: ['post'], template: '<article>{{ post.title }}</article>' },
 }))
 
+vi.mock('@/components/business/AuthorCard.vue', () => ({
+  default: {
+    props: ['author'],
+    template: '<article class="author-card">{{ author.username }}</article>',
+  },
+}))
+
 it('recovers from a repeated search query and retries a failed search from the page', async () => {
   const term = 'editorial'
   const collection = { items: [], has_more: false, next_cursor: null }
@@ -89,5 +96,97 @@ it('recovers from a repeated search query and retries a failed search from the p
         localStorage.setItem(historyKey, previousHistory)
       }
     }
+  }
+})
+
+it('does not show previous-query results while the next search is pending', async () => {
+  let resolveNextPosts!: (value: unknown) => void
+  let resolveNextAuthors!: (value: unknown) => void
+  const nextPosts = new Promise<unknown>((resolve) => {
+    resolveNextPosts = resolve
+  })
+  const nextAuthors = new Promise<unknown>((resolve) => {
+    resolveNextAuthors = resolve
+  })
+
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    const term = searchParams.get('q')
+    if (pathname === '/search/posts') {
+      if (term === 'old') {
+        return {
+          items: [{ id: 'post-old', title: 'Old query post' }],
+          has_more: false,
+          next_cursor: null,
+        }
+      }
+      return nextPosts
+    }
+    if (pathname === '/search/authors') {
+      if (term === 'old') {
+        return {
+          items: [{ id: 'author-old', username: 'Old query author' }],
+          has_more: false,
+          next_cursor: null,
+        }
+      }
+      return nextAuthors
+    }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: { search: { resultsFor: 'Results for' } } },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search?q=old')
+  await router.isReady()
+
+  let wrapper: VueWrapper | undefined
+  try {
+    const page = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+    wrapper = page
+    await flushPromises()
+
+    expect(page.find('.posts-masonry').text()).toContain('Old query post')
+    const authorTab = page.findAll('.filter-tab').at(1)
+    if (!authorTab) throw new Error('Author tab was not rendered')
+    await authorTab.trigger('click')
+    expect(page.find('.authors-grid').text()).toContain('Old query author')
+
+    await router.push('/search?q=new')
+    await flushPromises()
+
+    expect(page.get('.search-query-info strong').text()).toBe('"new"')
+    expect(page.find('.search-results').text()).not.toContain('Old query post')
+    expect(page.find('.search-results').text()).not.toContain('Old query author')
+    expect(page.find('.author-skeleton').exists()).toBe(true)
+
+    resolveNextAuthors({
+      items: [{ id: 'author-new', username: 'New query author' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    resolveNextPosts({
+      items: [{ id: 'post-new', title: 'New query post' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+
+    expect(page.find('.authors-grid').text()).toContain('New query author')
+    const postsTab = page.findAll('.filter-tab').at(0)
+    if (!postsTab) throw new Error('Posts tab was not rendered')
+    await postsTab.trigger('click')
+    expect(page.find('.posts-masonry').text()).toContain('New query post')
+  } finally {
+    wrapper?.unmount()
   }
 })

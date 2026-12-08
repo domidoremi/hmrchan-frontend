@@ -478,6 +478,14 @@ export function useSearchPageState() {
     abortPostsLoadMoreRequest()
 
     if (nextQuery) {
+      results.value = []
+      authors.value = []
+      total.value = 0
+      authorTotal.value = 0
+      nextCursor.value = null
+      hasMoreState.value = false
+      error.value = null
+      authorError.value = null
       resetHistoryState()
       discoverRequestToken += 1
       abortDiscoverRequest()
