@@ -22,7 +22,10 @@ async function fill(wrapper: ReturnType<typeof setup>) {
   await wrapper.get('input[value="bug"]').setValue(true)
 }
 beforeEach(() => vi.clearAllMocks())
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 describe('ContactPage', () => {
   it('reveals the whole message field after native focus scrolling', () => {
     const frames: FrameRequestCallback[] = []
@@ -133,5 +136,118 @@ describe('ContactPage', () => {
     finish?.({ success: true })
     await flushPromises()
     wrapper.unmount()
+  })
+  it.each([
+    ['button[type="submit"]', 'rejected'],
+    ['button[type="submit"]', 'declined'],
+    ['#contact-subject', 'rejected'],
+    ['#contact-subject', 'declined'],
+  ])('restores %s after a %s submission so the draft can be retried', async (selector, outcome) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(pending.promise)
+    const wrapper = setup(document.body)
+    try {
+      await fill(wrapper)
+      const control = wrapper.get<HTMLElement>(selector).element
+      control.focus()
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      // jsdom keeps focus when a fieldset is disabled; Chromium blurs it to body.
+      control.blur()
+      expect(document.activeElement).toBe(document.body)
+      if (outcome === 'rejected') pending.reject(new Error('unavailable'))
+      else pending.resolve({ success: false })
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+      expect(document.activeElement).toBe(control)
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe(
+        'A photo does not load.'
+      )
+      mocks.sendMessage.mockResolvedValueOnce({ success: true })
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it.each(['focus', 'pointer', 'keyboard', 'window'])(
+    'does not restore form focus after the user moves away with %s',
+    async (interaction) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      mocks.sendMessage.mockReturnValueOnce(pending.promise)
+      const wrapper = setup(document.body)
+      try {
+        await fill(wrapper)
+        const control = wrapper.get<HTMLButtonElement>('button[type="submit"]').element
+        const restore = vi.spyOn(control, 'focus')
+        control.focus()
+        await wrapper.get('form').trigger('submit')
+        control.blur()
+        restore.mockClear()
+        if (interaction === 'focus') {
+          const link = wrapper.get<HTMLAnchorElement>('a[href="/.well-known/security.txt"]').element
+          link.focus()
+          link.blur()
+        } else if (interaction === 'pointer') {
+          document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        } else if (interaction === 'keyboard') {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+        } else {
+          window.dispatchEvent(new Event('blur'))
+        }
+        pending.reject(new Error('unavailable'))
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+        expect(restore).not.toHaveBeenCalled()
+        expect(document.activeElement).toBe(document.body)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+  it('does not restore focus after a successful submission', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(pending.promise)
+    const wrapper = setup(document.body)
+    try {
+      await fill(wrapper)
+      const control = wrapper.get<HTMLButtonElement>('button[type="submit"]').element
+      const restore = vi.spyOn(control, 'focus')
+      control.focus()
+      await wrapper.get('form').trigger('submit')
+      control.blur()
+      restore.mockClear()
+      pending.resolve({ success: true })
+      await flushPromises()
+      expect(restore).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(document.body)
+      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it('does not restore focus after the page unmounts', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(pending.promise)
+    const wrapper = setup(document.body)
+    await fill(wrapper)
+    const control = wrapper.get<HTMLButtonElement>('button[type="submit"]').element
+    const restore = vi.spyOn(control, 'focus')
+    control.focus()
+    await wrapper.get('form').trigger('submit')
+    control.blur()
+    restore.mockClear()
+    wrapper.unmount()
+    pending.reject(new Error('unavailable'))
+    await flushPromises()
+    expect(restore).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.body)
   })
 })

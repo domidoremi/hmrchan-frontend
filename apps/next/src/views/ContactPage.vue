@@ -84,7 +84,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -105,6 +105,8 @@ const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
   error = ref('')
+let pendingFocusController: AbortController | null = null
+onBeforeUnmount(() => pendingFocusController?.abort())
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -117,8 +119,31 @@ function revealMessageOnFocus(event: FocusEvent) {
       textarea.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
   })
 }
-async function handleSubmit() {
+async function handleSubmit(event: Event) {
   if (isSubmitting.value) return
+  const activeElement = document.activeElement
+  const focusedControl =
+    activeElement instanceof HTMLElement &&
+    event.currentTarget instanceof HTMLFormElement &&
+    event.currentTarget.contains(activeElement)
+      ? activeElement
+      : null
+  const focusController = focusedControl ? new AbortController() : null
+  if (focusController) {
+    pendingFocusController = focusController
+    const cancelRestore = () => focusController.abort()
+    const options = { capture: true, signal: focusController.signal }
+    document.addEventListener('pointerdown', cancelRestore, options)
+    document.addEventListener('keydown', cancelRestore, options)
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        if (event.target !== focusedControl && event.target !== document.body) cancelRestore()
+      },
+      options
+    )
+    window.addEventListener('blur', cancelRestore, { signal: focusController.signal })
+  }
   isSubmitting.value = true
   submitted.value = false
   error.value = ''
@@ -135,6 +160,19 @@ async function handleSubmit() {
     error.value = t('contact.error')
   } finally {
     isSubmitting.value = false
+    await nextTick()
+    if (
+      error.value &&
+      focusedControl?.isConnected &&
+      !focusController?.signal.aborted &&
+      !focusedControl.matches(':disabled') &&
+      document.activeElement === document.body &&
+      document.hasFocus()
+    ) {
+      focusedControl.focus()
+    }
+    focusController?.abort()
+    pendingFocusController = null
   }
 }
 </script>
