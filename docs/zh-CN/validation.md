@@ -1088,7 +1088,15 @@ Explore 每次导航分别少传 26,131 / 12,525 B，但阅读首页桌面 LCP �
 
 两端修改后工作区的 `prepush-full` 均通过：根应用 3,746 项通过、1 项既有条件跳过（共 3,747 项），Next 3,652 项通过、2 项既有条件跳过（共 3,654 项）。每端的合同自检与十条静态命令全部通过。报告中的提交 SHA 是基线 `2d40f76f19bc31491639c4e382dfde3824e2441b`；这些结果验证的是提交前工作区改动，不是最终 SHA 的干净检出。证据位于 `output/validation/20261208-lint-staged-restore/main-full-v1/summary.json` 与 `apps/next/output/validation/20261208-lint-staged-restore/next-full-v1/summary.json`。
 
-唯一回执 `output/validation/20261208-lint-staged-restore/delivery-receipt.json` 记录真实 red / green、安装、独立审阅、完整门禁、正常 main 提交推送、准确 SHA 双端远端 CI 与清理；未完成项保持待定。根应用首次安装的沙箱临时目录 EBADF 及检查命令误将 Bun 锁文件交给无匹配 parser 的格式工具均保留说明，后者未执行后续测试。此批不改变产品渲染或缓存，不代表浏览器、生产或性能验收。
+唯一回执 `output/validation/20261208-lint-staged-restore/delivery-receipt.json` 记录 red / green、安装、独立审阅、完整门禁、正常 main 提交推送、准确 SHA 双端远端 CI 与清理。根应用首次安装的临时目录 EBADF 及将 Bun 锁文件交给无匹配 parser 的格式命令均保留；后者未执行后续测试。此批不改变产品渲染或缓存，也不代表浏览器、生产或性能验收。
+
+## 2026-12-08 日程详情首次日历请求
+
+日程页初次以详情路由进入时，月份 watcher 曾先请求 URL 月份，再由详情成功响应同步到活动实际日期，取消并重发一次日历查询。使用六月 URL、七月详情的测试将预期一次请求改成单次，并在两端都复现旧代码实际发出的两次请求（该断言每端 1 failed / 31 skipped）。两端各自的 `useScheduleRouteDetail` 现在向页面报告初次详情请求是否尚未完成；`SchedulePage.vue` 暂缓仅首次直达详情时的日历请求，等实时 / 快照 / fallback / 错误 / not-found 分支结束后用同步后的月份查询。普通日程页仍立即读取；月度变更的请求取消和迟到响应隔离保持不变。Next 的 Agenda、planner、详情壳与恢复语义未和主应用合并。
+
+修改后的 `SchedulePage.spec.ts` 每端 33/33 通过，覆盖六月 URL 到七月详情只发一次有效日历请求、手动重试不在 watcher 外注册清理、随后月份变更仍取消旧请求、迟到响应不覆盖路由状态，以及详情 404 后仍读取 URL 月份。取消逻辑由同步月份 watcher 注册，日历请求函数接收可选 `AbortSignal`。目标页现为 1,394 行，两端 complexity budget 与实测行数一致；格式、复杂度和严格 lint 检查通过。真实 API、浏览器 / 生产验收及实际耗时尚未测试；请求数量改善仅由 mock 集成路径证实，不作产品性能结论。本批完整门禁、hooks、提交、准确 SHA CI 与清理由 `output/validation/20261208-calendar-initial-fetch/delivery-receipt.json` 跟踪。
+
+两端工作树上的完整 `prepush-full` 均通过：根应用 395 个测试文件，3,747 项通过、1 项既有跳过；Next 389 个文件，3,653 项通过、2 项跳过。每端十项静态命令均通过，包括类型、严格 lint、复杂度、审计、构建、构建安全与 bundle budget。根应用沙箱内完整重跑保留在 `output/validation/20261208-222220/summary.md`：17 项工具夹具因不能创建 Windows 链接或解析临时 tsconfig 路径失败；受影响三个套件在沙箱外 42/42 通过，随后完整门禁也在不削弱检查的前提下通过。更早一次捕获到的测试类型断言错误保留在 `output/validation/20261208-222051/summary.md`，并已在成功门禁前修正。完整门禁摘要：`output/validation/20261208-224520/summary.md` 与 `apps/next/output/validation/20261208-225316/summary.md`。浏览器、生产和最终远端 SHA 检查仍单独登记。
 
 ## 2026-12-04 本地核验
 

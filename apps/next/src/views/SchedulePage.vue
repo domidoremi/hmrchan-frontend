@@ -814,6 +814,7 @@ const {
   detailStatus,
   detailError,
   routeScheduleId,
+  initialDetailLoadPending,
   openDetail,
   closeDetail,
   retryDetail,
@@ -1367,15 +1368,14 @@ async function fetchEvents(signal?: AbortSignal) {
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
-watch(
-  [currentYear, currentMonth],
-  () => {
-    const controller = new AbortController()
-    void fetchEvents(controller.signal)
-    onWatcherCleanup(() => controller.abort())
-  },
-  { immediate: true }
-)
+async function loadCalendar() {
+  if (initialDetailLoadPending.value) return
+  const controller = new AbortController()
+  onWatcherCleanup(() => controller.abort())
+  await fetchEvents(controller.signal)
+}
+
+watch([currentYear, currentMonth, initialDetailLoadPending], loadCalendar, { immediate: true })
 
 // Keep detail entry after calendar restoration and request watchers.
 connectRoute()

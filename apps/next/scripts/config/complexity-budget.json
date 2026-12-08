@@ -40,7 +40,7 @@
     "src/views/SchedulePage.vue": {
       "maxLines": 1394,
       "refactorQueued": true,
-      "reason": "Schedule presentation models and route-driven detail request, cancellation, recovery, retry, and return-navigation lifecycle were extracted; the page is below the hard line at the measured ceiling, while calendar request and remaining presentation orchestration stay queued above the soft line."
+      "reason": "Schedule presentation models and route-driven detail request, cancellation, recovery, retry, and return-navigation lifecycle are extracted; initial direct-detail calendar loading waits for the detail month to settle, and the month watcher owns request cancellation so manual retries remain safe. The page remains below the hard line, while remaining calendar and presentation orchestration stays queued above the soft line."
     }
   }
 }

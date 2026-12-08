@@ -34,6 +34,10 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
     const value = route.params['id']
     return typeof value === 'string' && value.trim().length > 0 ? value : null
   })
+  const initialDetailLoadSettled = ref(!routeScheduleId.value)
+  const initialDetailLoadPending = computed(
+    () => Boolean(routeScheduleId.value) && !initialDetailLoadSettled.value
+  )
 
   function applyReadyScheduleDetail(event: ScheduleResponse, source: PublicPageDataSource) {
     detailEvent.value = event
@@ -99,7 +103,10 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         detailError.value = err instanceof ApiError ? err.message : options.getErrorMessage()
       }
     } finally {
-      if (isCurrent()) detailLoading.value = false
+      if (isCurrent()) {
+        detailLoading.value = false
+        initialDetailLoadSettled.value = true
+      }
       if (detailRequest === controller) detailRequest = undefined
     }
   }
@@ -164,6 +171,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
     detailStatus,
     detailError,
     routeScheduleId,
+    initialDetailLoadPending,
     openDetail,
     closeDetail,
     retryDetail,

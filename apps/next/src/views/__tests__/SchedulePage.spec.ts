@@ -207,6 +207,25 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
   })
 
+  it('retries a failed calendar request without registering watcher cleanup from the action handler', async () => {
+    scheduleApi.calendar.mockRejectedValueOnce(new ApiError('calendar access denied', 400))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { wrapper } = await mountSchedule('/schedule')
+
+    try {
+      expect(wrapper.find('[variant="error"] button').exists()).toBe(true)
+      await wrapper.get('[variant="error"] button').trigger('click')
+      await flushPromises()
+
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('onWatcherCleanup'))
+    } finally {
+      warn.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('shows the same all-day date in the next action and the month grid', async () => {
     vi.setSystemTime(new Date(2026, 5, 30, 20))
     scheduleApi.calendar.mockResolvedValue([
@@ -598,39 +617,51 @@ describe('SchedulePage', () => {
     }
   )
 
-  it('keeps the loaded detail day when its synchronized month calendar finishes later', async () => {
-    const previousMonth = Promise.withResolvers<ScheduleCalendarItem[]>()
-    const currentMonth = Promise.withResolvers<ScheduleCalendarItem[]>()
+  it('avoids the query-month calendar request on detail entry and ignores late calendar results', async () => {
+    const detailMonthCalendar = Promise.withResolvers<ScheduleCalendarItem[]>()
+    const changedMonthCalendar = Promise.withResolvers<ScheduleCalendarItem[]>()
     const current = raceDetail('event-1', 'July detail live', 20)
     scheduleApi.calendar
-      .mockReturnValueOnce(previousMonth.promise)
-      .mockReturnValueOnce(currentMonth.promise)
+      .mockReturnValueOnce(detailMonthCalendar.promise)
+      .mockReturnValueOnce(changedMonthCalendar.promise)
     scheduleApi.getById.mockResolvedValueOnce(current)
     const { wrapper, router } = await mountSchedule(
       '/schedule/event-1?view=month&month=2026-06&date=2026-06-02&category=live'
     )
 
     try {
-      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
-      expect(scheduleApi.calendar.mock.calls[0]?.[1]?.signal.aborted).toBe(true)
+      expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+      expect(scheduleApi.calendar.mock.calls[0]?.[0]).toEqual({
+        start: new Date(2026, 5, 1).toISOString(),
+        end: new Date(2026, 8, 0).toISOString(),
+      })
+      expect(scheduleApi.calendar.mock.calls[0]?.[1]?.signal.aborted).toBe(false)
       expect(router.currentRoute.value.query).toMatchObject({
         month: '2026-07',
         date: '2026-07-20',
         category: 'live',
       })
+
+      await router.replace(
+        '/schedule/event-1?view=month&month=2026-08&date=2026-08-02&category=live'
+      )
+      await flushPromises()
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+      expect(scheduleApi.calendar.mock.calls[0]?.[1]?.signal.aborted).toBe(true)
+      expect(scheduleApi.calendar.mock.calls[1]?.[1]?.signal.aborted).toBe(false)
       const detailQuery = { ...router.currentRoute.value.query }
       const metadataCalls = vi.mocked(applyPageMeta).mock.calls.length
 
-      currentMonth.resolve([
+      changedMonthCalendar.resolve([
         {
-          id: 'other-july-event',
-          title: 'Another July day',
-          start: '2026-07-03',
+          id: 'other-august-event',
+          title: 'Another August day',
+          start: '2026-08-03',
           allDay: true,
           category: 'live',
         },
       ])
-      previousMonth.resolve([])
+      detailMonthCalendar.resolve([])
       await flushPromises()
 
       expect(scheduleApi.getById).toHaveBeenCalledOnce()
@@ -640,8 +671,8 @@ describe('SchedulePage', () => {
       expect(wrapper.get('.schedule-date-stamp').attributes('datetime')).toBe(current.start_date)
       expect(applyPageMeta).toHaveBeenCalledTimes(metadataCalls)
     } finally {
-      previousMonth.resolve([])
-      currentMonth.resolve([])
+      detailMonthCalendar.resolve([])
+      changedMonthCalendar.resolve([])
       await flushPromises()
       wrapper.unmount()
     }
@@ -899,9 +930,16 @@ describe('SchedulePage', () => {
       raceDetail('missing-event', 'Fallback missing live', 19)
     )
 
-    const { wrapper } = await mountSchedule('/schedule/missing-event')
+    const { wrapper } = await mountSchedule(
+      '/schedule/missing-event?view=month&month=2026-06&date=2026-06-02&category=live'
+    )
 
     try {
+      expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+      expect(scheduleApi.calendar.mock.calls[0]?.[0]).toEqual({
+        start: new Date(2026, 4, 1).toISOString(),
+        end: new Date(2026, 7, 0).toISOString(),
+      })
       expect(wrapper.find('.schedule-detail-shell').exists()).toBe(true)
       expect(wrapper.find('.schedule-detail-state').exists()).toBe(true)
       expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(true)
