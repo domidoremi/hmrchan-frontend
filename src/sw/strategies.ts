@@ -233,8 +233,13 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
   try {
     const preload = await withTimeout(event.preloadResponse, NAVIGATION_NETWORK_TIMEOUT_MS)
     const response = preload ?? (await fetchNavigationResponse(request))
-    // Preserve non-5xx preload responses, including manual redirects and real 404 pages.
-    if (authRoute || response.ok || (preload && response.status < 500)) {
+    // Preserve public HTTP client errors as well as non-5xx preload responses.
+    if (
+      authRoute ||
+      response.ok ||
+      (response.status >= 400 && response.status < 500) ||
+      (preload && response.status < 500)
+    ) {
       return response
     }
     if (response.status >= 500) serverError = response

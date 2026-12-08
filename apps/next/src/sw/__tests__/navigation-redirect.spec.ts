@@ -239,6 +239,24 @@ describe('navigation response redirect compatibility', () => {
     }
   )
 
+  it('preserves a public HTTP 404 from the regular navigation fetch', async () => {
+    const notFound = new Response('Not found', {
+      status: 404,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+    fetchMock.mockResolvedValue(notFound)
+    cache.match.mockResolvedValue(indexResponse.clone())
+    const { handleNavigationRequest } = await import('../strategies')
+    const event = navigationEvent('manual', '/thread/missing')
+
+    const response = await handleNavigationRequest(event)
+
+    expect(response).toBe(notFound)
+    expect(await response.text()).toBe('Not found')
+    expect(openCache).not.toHaveBeenCalled()
+    expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
+  })
+
   it.each(['preload', 'network'] as const)(
     'keeps the original public %s server error when only the offline page is cached',
     async (kind) => {
