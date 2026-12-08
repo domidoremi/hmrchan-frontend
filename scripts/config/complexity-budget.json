@@ -38,9 +38,9 @@
       "reason": "Register step titles, password strength text keys, email masking, progress visibility, login redirect target, form validation gates, Turnstile freshness, Google handoff expiry predicates, Google visual state, client challenge visibility, and back navigation intent were extracted; preserve current auth flow while tracking remaining complexity."
     },
     "src/views/SchedulePage.vue": {
-      "maxLines": 1508,
+      "maxLines": 1394,
       "refactorQueued": true,
-      "reason": "Schedule calendar grid, event indexing, weekday labels, upcoming/today lists, category breakdown, keyboard navigation index resolution, month swipe direction, planner/month step targets, today transition direction, detail link availability, lead text, host label, same-day check, description parsing/linkification, detail recovery source decisions, and detail share/link policies were extracted; the fan-site filter disclosure and runtime fallback now cross the hard line, so the remaining detail/API orchestration is queued for staged extraction."
+      "reason": "Schedule presentation models and route-driven detail request, cancellation, recovery, retry, and return-navigation lifecycle were extracted; the page is below the hard line at the measured ceiling, while calendar request and remaining presentation orchestration stay queued above the soft line."
     }
   }
 }

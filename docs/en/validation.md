@@ -881,6 +881,14 @@ Eight selected direct packages per app have matching manifest, lock and installe
 
 This iteration changes documentation without installing dependencies or refreshing locks. It reuses both independent `{}` / exit 0 audits from the previous offline batch's unchanged dependency inputs, rather than claiming a new audit or RC runtime acceptance. An initial collector failed because motion-v does not export its `package.json` subpath; reading the explicit application-owned installed manifest and resolving Vue from that owner completed the review without package changes. The canonical `output/validation/20261208-rc-peer-review/delivery-receipt.json` separately records formatting, sanitization, text style, normal hooks and final-SHA two-app CI. Coverage does not extend to all-tree peers, browser workflows, real APIs or production.
 
+## 2026-12-08 Schedule route detail lifecycle
+
+Each application extracts detail requests, cancellation, snapshot recovery, retry and return navigation into its own `useScheduleRouteDetail`. The route watcher connects at its original position. Blocked returns restart only an interrupted read; identity checks after snapshot reads/writes and unmount cancellation retain their behavior. Both pages decrease from 1,508 to 1,394 lines, with ceilings tightened by 114 lines each and a 172-line extracted module. Calendar and detail retain the existing shared source state.
+
+Seven new integration cases cover 503 cached/fallback detail, dates, metadata and source behavior after return; stale same-id retry success/failure; and calendar completion after detail-driven month synchronization. The existing 404 case now rejects snapshot/fallback reads. Next passes 32/32 page tests and 4/4 navigation tests on both the original implementation and the extraction. Main passes 83/83 focused tests across seven files, including Journal entry/return, date/model and API contracts. An independent read-only review confirms equivalent request functions and watcher order.
+
+The canonical `output/validation/20261208-schedule-route-detail/delivery-receipt.json` records full static gates, selected input stability, normal hooks, exact final-SHA two-app CI and cleanup, preserving any failures and unexecuted stages. This iteration adds no browser, real-API, production-acceptance or measured performance claims.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.

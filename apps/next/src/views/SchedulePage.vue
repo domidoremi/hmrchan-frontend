@@ -723,12 +723,12 @@ import {
   Ticket,
 } from '@lucide/vue'
 import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleService'
-import type { ScheduleCategory, ScheduleResponse } from '@/api/scheduleService'
+import type { ScheduleCategory } from '@/api/scheduleService'
 import type { PlannerView } from '@/types'
 import { useScheduleStore } from '@/stores/schedule'
 import { useToastStore } from '@/stores'
 import { ApiError } from '@/api'
-import { getFallbackScheduleById, getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
+import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import {
@@ -772,7 +772,6 @@ import {
   resolveScheduleDetailLinks,
   resolveScheduleDetailLead,
   resolveScheduleDetailPermalink,
-  resolveScheduleDetailRecoverySource,
   resolveScheduleEventMetaLabel,
   resolveScheduleEventTitleLabel,
   resolveScheduleMonthStep,
@@ -787,7 +786,7 @@ import {
   type ScheduleMonthTransitionName,
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
-import { resolveScheduleDetailDates, scheduleReturnQuery } from './schedule/scheduleDetailDates'
+import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
 import { categories, plannerViews } from './schedule/schedulePageOptions'
 
@@ -808,22 +807,28 @@ const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
 const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
 
-const detailEvent = ref<ScheduleResponse | null>(null)
-const detailDates = computed(() => resolveScheduleDetailDates(detailEvent.value))
-const detailLoading = ref(false)
-const detailStatus = ref<'idle' | 'ready' | 'not-found' | 'error'>('idle')
-const detailError = ref<string | null>(null)
-let latestFetchId = 0
-let detailRequest: AbortController | undefined
-let detailReturn: symbol | undefined
-const routeScheduleId = computed(() => {
-  if (route.name !== 'schedule-detail') return null
-  const value = route.params['id']
-  return typeof value === 'string' && value.trim().length > 0 ? value : null
+const {
+  detailEvent,
+  detailDates,
+  detailLoading,
+  detailStatus,
+  detailError,
+  routeScheduleId,
+  openDetail,
+  closeDetail,
+  retryDetail,
+  connectRoute,
+} = useScheduleRouteDetail({
+  onReady(source) {
+    eventsSource.value = source
+    syncSelectedDayWithDetail()
+  },
+  onEnter: scrollDetailPanelIntoView,
+  getErrorMessage: () => t('common.error'),
 })
+let latestFetchId = 0
 
 const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
-const SCHEDULE_DETAIL_SNAPSHOT_SCOPE = 'schedule/detail'
 
 let touchStartX = 0
 let touchStartY = 0
@@ -1189,106 +1194,6 @@ const canShareDetail = computed(() =>
   })
 )
 
-function applyReadyScheduleDetail(event: ScheduleResponse, source: PublicPageDataSource) {
-  detailEvent.value = event
-  detailStatus.value = 'ready'
-  eventsSource.value = source
-  syncSelectedDayWithDetail()
-}
-
-function cancelDetailRequest() {
-  const previous = detailRequest
-  detailRequest = undefined
-  previous?.abort()
-}
-
-async function loadDetail(eventId: string) {
-  if (detailReturn) return
-  cancelDetailRequest()
-  const controller = new AbortController()
-  detailRequest = controller
-  const isCurrent = () => detailRequest === controller && eventId === routeScheduleId.value
-
-  detailLoading.value = true
-  detailStatus.value = 'idle'
-  detailError.value = null
-  detailEvent.value = null
-  try {
-    const liveDetail = await scheduleService.getById(eventId, {
-      skipErrorToast: true,
-      signal: controller.signal,
-    })
-    if (!isCurrent()) return
-    await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
-    if (isCurrent()) applyReadyScheduleDetail(liveDetail, 'live')
-  } catch (err) {
-    if (!isCurrent()) return
-    const serviceUnavailable = isServiceUnavailableError(err)
-    const cachedDetail = serviceUnavailable
-      ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId })
-      : undefined
-    if (!isCurrent()) return
-    const fallbackDetail = serviceUnavailable ? getFallbackScheduleById(eventId) : null
-    const recoverySource = resolveScheduleDetailRecoverySource({
-      serviceUnavailable,
-      notFound: err instanceof ApiError && err.status === 404,
-      hasCachedDetail: Boolean(cachedDetail),
-      hasFallbackDetail: Boolean(fallbackDetail),
-    })
-
-    if (recoverySource === 'cached' && cachedDetail) {
-      applyReadyScheduleDetail(cachedDetail, 'cached')
-      return
-    }
-
-    if (recoverySource === 'fallback' && fallbackDetail) {
-      applyReadyScheduleDetail(fallbackDetail, 'fallback')
-      return
-    }
-
-    detailEvent.value = null
-    if (recoverySource === 'not-found') {
-      detailStatus.value = 'not-found'
-    } else {
-      detailStatus.value = 'error'
-      detailError.value = err instanceof ApiError ? err.message : t('common.error')
-    }
-  } finally {
-    if (isCurrent()) detailLoading.value = false
-    if (detailRequest === controller) detailRequest = undefined
-  }
-}
-
-async function openDetail(eventId: string) {
-  if (routeScheduleId.value === eventId) return loadDetail(eventId)
-  await router.push({ name: 'schedule-detail', params: { id: eventId }, query: route.query })
-}
-
-async function closeDetail() {
-  const eventId = routeScheduleId.value
-  if (!eventId || detailReturn) return
-
-  const returnAttempt = Symbol()
-  detailReturn = returnAttempt
-  cancelDetailRequest()
-
-  try {
-    const dates = detailEvent.value?.id === eventId ? detailDates.value : null
-    await router.replace({ name: 'schedule', query: scheduleReturnQuery(route.query, dates) })
-  } finally {
-    if (detailReturn === returnAttempt) {
-      detailReturn = undefined
-      // If the return was blocked, restart only the read it interrupted.
-      if (eventId === routeScheduleId.value && detailLoading.value) void loadDetail(eventId)
-    }
-  }
-}
-
-function retryDetail() {
-  if (!routeScheduleId.value) return
-  void loadDetail(routeScheduleId.value)
-}
-
 async function copyDetailLink() {
   if (
     !detailPermalink.value ||
@@ -1472,26 +1377,8 @@ watch(
   { immediate: true }
 )
 
-watch(
-  routeScheduleId,
-  (nextId) => {
-    if (!nextId) {
-      detailEvent.value = null
-      detailLoading.value = false
-      detailStatus.value = 'idle'
-      detailError.value = null
-      return
-    }
-
-    onWatcherCleanup(() => {
-      detailReturn = undefined
-      cancelDetailRequest()
-    })
-    scrollDetailPanelIntoView()
-    void loadDetail(nextId)
-  },
-  { immediate: true }
-)
+// Keep detail entry after calendar restoration and request watchers.
+connectRoute()
 
 watch(plannerView, () => {
   if (!selectedDay.value) {
