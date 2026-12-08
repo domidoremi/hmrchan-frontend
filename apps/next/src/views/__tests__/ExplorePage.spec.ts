@@ -9,6 +9,7 @@ const exploreMocks = vi.hoisted(() => ({
   cachePostThumbnailPreview: vi.fn(),
   getFallbackExplorePosts: vi.fn(),
   isServiceUnavailableError: vi.fn(),
+  useInfiniteScroll: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -51,7 +52,7 @@ vi.mock('@/utils/cache', () => {
 })
 
 vi.mock('@/composables/useInfiniteScroll', () => ({
-  useInfiniteScroll: vi.fn(),
+  useInfiniteScroll: exploreMocks.useInfiniteScroll,
 }))
 
 vi.mock('@/composables/usePreferredPageSize', async () => {
@@ -211,9 +212,10 @@ vi.mock('@/components/ui/LoadMoreSection.vue', async () => {
   return {
     default: defineComponent({
       name: 'LoadMoreSection',
-      props: ['count', 'total', 'hasMore', 'loading'],
+      props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
+      emits: ['load-more'],
       template:
-        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" />',
+        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)"><p v-if="errorMessage" role="status">{{ errorMessage }}</p><button data-testid="load-more-action" @click="$emit(\'load-more\')">{{ errorMessage ? \'common.retry\' : \'common.loadMore\' }}</button></div>',
     }),
   }
 })
@@ -306,6 +308,7 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
+    exploreMocks.useInfiniteScroll.mockReset()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {
@@ -397,6 +400,71 @@ describe('ExplorePage', () => {
     expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-description')).toBe(
       'boom'
     )
+  })
+
+  it('keeps loaded posts visible after a page fails, pauses automatic loading, and allows retry', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'First post', platform: 'youtube' }],
+        total: 2,
+        meta: { next_cursor: 'next-1', has_more: true },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-2', title: 'Second post', platform: 'twitter' }],
+        total: 2,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+
+    const wrapper = mount(ExplorePage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { transition: false },
+      },
+    })
+    await flushPromises()
+
+    const firstCard = wrapper.get('.post-card-stub').element
+    const loadMore = wrapper.get('[data-testid="load-more-action"]')
+    await loadMore.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    expect(wrapper.get('.post-card-stub').element).toBe(firstCard)
+    expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+    expect(wrapper.get('[data-testid="load-more-action"]').text()).toBe('common.retry')
+
+    const observerOptions = exploreMocks.useInfiniteScroll.mock.calls[0]?.[2] as
+      { enabled?: () => boolean } | undefined
+    expect(observerOptions?.enabled?.()).toBe(false)
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
+    expect(exploreMocks.getPublicPostList).toHaveBeenLastCalledWith(
+      { cursor: 'next-1', pageSize: 24 },
+      expect.any(Function),
+      expect.any(Object)
+    )
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First post',
+      'Second post',
+    ])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('requests original media for editorial and archive images', async () => {

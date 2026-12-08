@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { toValue } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const exploreMocks = vi.hoisted(() => ({
   getPublicPostList: vi.fn(),
@@ -211,9 +213,11 @@ vi.mock('@/components/ui/LoadMoreSection.vue', async () => {
   return {
     default: defineComponent({
       name: 'LoadMoreSection',
-      props: ['count', 'total', 'hasMore', 'loading'],
+      props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
+      emits: ['load-more'],
       template:
-        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" />',
+        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" :data-error-message="errorMessage ?? \'\'">' +
+        '<p v-if="errorMessage" role="status">{{ errorMessage }}</p><button @click="$emit(\'load-more\')">{{ errorMessage ? \'common.retry\' : \'common.loadMore\' }}</button></div>',
     }),
   }
 })
@@ -306,6 +310,65 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
+    vi.mocked(useInfiniteScroll).mockClear()
+  })
+
+  it('keeps loaded posts and offers a manual retry after pagination fails', async () => {
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'First post', platform: 'youtube' }],
+        total: 2,
+        meta: { next_cursor: 'next-1', has_more: true },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+      .mockRejectedValueOnce(new ApiError('next page unavailable', 500))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-2', title: 'Second post', platform: 'youtube' }],
+        total: 3,
+        meta: { next_cursor: 'next-2', has_more: true },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+    expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-error-message')).toBe(
+      'journal.browse.moreRetryHint'
+    )
+    const options = vi.mocked(useInfiniteScroll).mock.calls.at(-1)?.[2]
+    expect(options?.enabled === undefined ? true : toValue(options.enabled)).toBe(false)
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params)).toEqual([
+      { cursor: null, pageSize: 24 },
+      { cursor: 'next-1', pageSize: 24 },
+      { cursor: 'next-1', pageSize: 24 },
+    ])
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First post',
+      'Second post',
+    ])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(options?.enabled === undefined ? true : toValue(options.enabled)).toBe(true)
+    wrapper.unmount()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {

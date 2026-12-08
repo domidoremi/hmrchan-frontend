@@ -20,7 +20,15 @@
     <div class="load-more-body">
       <div v-if="hasMore" class="load-more-state">
         <div :ref="setSentinelRef" class="scroll-sentinel">
-          <Transition name="fade" mode="out-in">
+          <p
+            v-if="errorMessage !== undefined"
+            class="sentinel-error"
+            :class="{ 'sr-only': !errorMessage }"
+            role="status"
+          >
+            {{ errorMessage }}
+          </p>
+          <Transition v-if="!errorMessage" name="fade" mode="out-in">
             <div v-if="loading" class="sentinel-loading empty-surface">
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
@@ -47,7 +55,7 @@
               size="md"
               class="load-more-icon"
             />
-            {{ t('common.loadMore') }}
+            {{ t(errorMessage ? 'common.retry' : 'common.loadMore') }}
           </Button>
         </div>
       </div>
@@ -75,6 +83,7 @@ interface Props {
   total?: number | undefined
   hasMore: boolean
   loading?: boolean
+  errorMessage?: string | null
   sentinelRef?: (el: HTMLElement | null) => void
   allowManual?: boolean
 }
@@ -232,6 +241,13 @@ const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
 
 .sentinel-idle {
   background: var(--color-muted);
+}
+
+.sentinel-error {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
 }
 
 .idle-dot {
