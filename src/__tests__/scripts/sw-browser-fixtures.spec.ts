@@ -20,6 +20,11 @@ async function fixtures() {
     assets: new Map([
       ['/sw.js', { bytes: workerBytes, contentType: 'application/octet-stream' }],
       [
+        '/assets/startup.js',
+        { bytes: Buffer.from('export const ready=true'), contentType: 'text/javascript' },
+      ],
+      ['/assets/startup.css', { bytes: Buffer.from('body{}'), contentType: 'text/css' }],
+      [
         '/probe.html',
         { bytes: Buffer.from('<!doctype html><title>Probe</title>'), contentType: 'text/html' },
       ],
@@ -122,6 +127,11 @@ describe('service worker browser fixtures', () => {
       expect(worker.headers['service-worker-allowed']).toBe('/')
       expect(worker.headers['cache-control']).toBe('no-store')
       expect(worker.headers['content-length']).toBe(String(workerBytes.length))
+      for (const pathname of ['/assets/startup.js', '/assets/startup.css']) {
+        const startup = await request(fixture, pathname, { proxy })
+        expect(startup.status).toBe(200)
+        expect(startup.headers['cache-control']).toBe('public, max-age=0, must-revalidate')
+      }
       const image = await request(fixture, '/image.png', { proxy })
       expect(image.bytes).toEqual(Buffer.from([0, 1, 2, 255]))
       expect(image.headers['cache-control']).toBe('public, max-age=0')

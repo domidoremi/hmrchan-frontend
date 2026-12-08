@@ -55,7 +55,7 @@ export function createChunkReloadGuard(target: Window) {
   for (const name of resumeEvents) target.addEventListener(name, onResume, true)
 
   return {
-    canReload: () => !leaving,
+    canReload: () => !leaving && target.navigator.onLine !== false,
     dispose() {
       target.removeEventListener('click', onLinkClick)
       target.removeEventListener('submit', onSubmit)

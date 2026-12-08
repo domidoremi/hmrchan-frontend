@@ -45,6 +45,7 @@ const MIME = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
 }
 
 function assert(value, message) {
@@ -171,8 +172,22 @@ async function buildApp(app, appDir) {
       stdio: 'pipe',
     }
   )
+  const startup = JSON.parse(await readFile(path.join(outDir, 'sw-startup-assets.json'), 'utf8'))
+  assert(
+    Array.isArray(startup) &&
+      startup.length > 0 &&
+      startup.every(
+        (asset) =>
+          typeof asset === 'string' &&
+          /^\/assets\/[a-zA-Z0-9_./-]+\.(?:js|css)$/u.test(asset) &&
+          !asset.split('/').includes('..')
+      ) &&
+      new Set(startup).size === startup.length,
+    'Invalid generated startup precache list'
+  )
+  const precache = [...PRECACHE[app], ...startup]
   const assets = new Map()
-  for (const pathname of [...PRECACHE[app], '/sw.js']) {
+  for (const pathname of [...precache, '/sw.js']) {
     const file = pathname === '/' ? 'index.html' : pathname.slice(1)
     assets.set(pathname, {
       bytes: await readFile(path.join(outDir, file)),
@@ -181,6 +196,7 @@ async function buildApp(app, appDir) {
   }
   return {
     assets,
+    precache,
     manifest: [...assets].map(([pathname, item]) => ({
       pathname,
       bytes: item.bytes.length,
@@ -504,7 +520,7 @@ async function verifyApp(app, appDir, runId, media) {
       headless: true,
       httpCacheDisabled: false,
       httpCacheScope:
-        'Page and worker acknowledgments precede media consumers. Worker attachment follows target creation and may miss the earliest install requests; installation uses a fresh profile and no-store assets.',
+        'Page and worker acknowledgments precede media consumers. Worker attachment follows target creation and may miss the earliest install requests; installation uses a fresh profile, no-store shell/worker, and revalidated public startup assets.',
     }
     browser.on('targetcreated', (target) => {
       if (target.type() !== 'service_worker' || target.url() !== `${fixtures.origin}/sw.js`) return
@@ -577,8 +593,8 @@ async function verifyApp(app, appDir, runId, media) {
     report.cacheName = cacheName
     await step(report, 'precache-exact-production-bytes', async () => {
       const entries = await staticCacheState(page, staticNames[0])
-      assert(entries.length === PRECACHE[app].length, 'Unexpected precache entry count')
-      for (const pathname of PRECACHE[app]) {
+      assert(entries.length === build.precache.length, 'Unexpected precache entry count')
+      for (const pathname of build.precache) {
         const entry = entries.find((item) => item.pathname === pathname)
         const expected = build.manifest.find((item) => item.pathname === pathname)
         assert(

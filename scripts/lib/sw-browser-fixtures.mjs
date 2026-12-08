@@ -55,7 +55,12 @@ function copyRoutes(assets, media) {
         bytes: Buffer.from(entry.bytes),
         contentType: entry.contentType,
         stream: entry.stream === true,
-        cacheControl: kind === 'media' ? 'public, max-age=0' : 'no-store',
+        cacheControl:
+          kind === 'media'
+            ? 'public, max-age=0'
+            : /\.(?:js|css)$/u.test(pathname) && pathname !== '/sw.js'
+              ? 'public, max-age=0, must-revalidate'
+              : 'no-store',
       })
     }
   }

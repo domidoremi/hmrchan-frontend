@@ -6,6 +6,7 @@ import {
   MEDIA_CACHE_TAP_LIMITS,
   OFFLINE_FALLBACK,
   POST_CACHE_CONFIG,
+  STARTUP_ASSETS,
   STATIC_ASSETS,
   acceptsHtml,
   addCacheHeader,
@@ -601,6 +602,16 @@ async function cacheStaticAsset(cache: Cache, asset: string): Promise<void> {
 
   if (!response.ok) {
     throw new Error(`Request failed for ${asset} with status ${response.status}`)
+  }
+
+  if (STARTUP_ASSETS.includes(asset)) {
+    const contentType = response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase()
+    const expectedTypes = asset.endsWith('.css')
+      ? ['text/css']
+      : ['text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript']
+    if (!isCacheableResponse(response) || !contentType || !expectedTypes.includes(contentType)) {
+      throw new Error(`Invalid startup asset response: ${asset}`)
+    }
   }
 
   await cache.put(asset, response.clone())

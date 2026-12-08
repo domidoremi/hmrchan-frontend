@@ -107,6 +107,7 @@ beforeEach(() => {
   idbMocks.getMediaMetaStats.mockResolvedValue({ count: 0, totalSize: 0 })
   vi.stubGlobal('self', { location: new URL(origin) })
   vi.stubGlobal('__SW_CACHE_VERSION__', 'media-touch-test')
+  vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
   vi.stubGlobal('caches', { open: openCache })
   vi.stubGlobal('fetch', fetchMock)
 })

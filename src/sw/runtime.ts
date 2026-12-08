@@ -1,6 +1,7 @@
 import { sw } from './types'
 
 declare const __SW_CACHE_VERSION__: string
+declare const __SW_STARTUP_ASSETS__: string[]
 
 export const SW_DEBUG =
   sw.location.hostname === 'localhost' ||
@@ -35,6 +36,7 @@ export const RUNTIME_CONFIG = {
 }
 
 export const OFFLINE_FALLBACK = '/offline.html'
+export const STARTUP_ASSETS = __SW_STARTUP_ASSETS__
 export const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -42,8 +44,9 @@ export const STATIC_ASSETS = [
   '/icons/sitting-32.webp',
   '/icons/sitting-192.webp',
   OFFLINE_FALLBACK,
+  ...STARTUP_ASSETS,
 ]
-export const ESSENTIAL_STATIC_ASSETS = ['/', '/index.html', OFFLINE_FALLBACK]
+export const ESSENTIAL_STATIC_ASSETS = ['/', '/index.html', OFFLINE_FALLBACK, ...STARTUP_ASSETS]
 
 const AUTH_ROUTE_PATHS = new Set([
   '/login',

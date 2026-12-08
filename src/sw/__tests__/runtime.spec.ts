@@ -8,6 +8,7 @@ async function loadRuntime() {
 describe('service worker runtime cache policy', () => {
   beforeEach(() => {
     vi.stubGlobal('__SW_CACHE_VERSION__', 'test-v1')
+    vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
   })
 
   it.each<[string, RequestInit, RequestDestination, boolean]>([

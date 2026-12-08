@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createChunkReloadGuard } from '../chunkReloadGuard'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
@@ -8,6 +8,7 @@ afterEach(() => {
   guard?.dispose()
   guard = undefined
   for (const element of elements.splice(0)) element.remove()
+  vi.restoreAllMocks()
 })
 
 function clickLink(
@@ -33,6 +34,42 @@ describe('chunk reload navigation guard', () => {
     window.dispatchEvent(new Event('blur'))
     document.dispatchEvent(new Event('visibilitychange'))
 
+    expect(guard.canReload()).toBe(true)
+  })
+
+  it('blocks recovery while offline, including after document resume events', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    guard = createChunkReloadGuard(window)
+    expect(guard.canReload()).toBe(true)
+
+    online.mockReturnValue(false)
+    expect(guard.canReload()).toBe(false)
+    for (const name of ['pageshow', 'pointerdown', 'keydown']) {
+      window.dispatchEvent(new Event(name))
+      expect(guard.canReload()).toBe(false)
+    }
+  })
+
+  it('restores recovery when the active document returns online', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    guard = createChunkReloadGuard(window)
+    expect(guard.canReload()).toBe(false)
+
+    online.mockReturnValue(true)
+
+    expect(guard.canReload()).toBe(true)
+  })
+
+  it('keeps departure protected when the connection returns', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    guard = createChunkReloadGuard(window)
+    window.dispatchEvent(new Event('pagehide'))
+
+    online.mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    expect(guard.canReload()).toBe(false)
+
+    window.dispatchEvent(new Event('pageshow'))
     expect(guard.canReload()).toBe(true)
   })
 

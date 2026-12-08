@@ -132,6 +132,7 @@ describe('navigation response redirect compatibility', () => {
     fetchMock.mockReset().mockRejectedValue(new Error('offline'))
     vi.stubGlobal('self', { location: new URL(origin) })
     vi.stubGlobal('__SW_CACHE_VERSION__', 'navigation-redirect-test')
+    vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
     vi.stubGlobal('caches', { open: openCache })
     vi.stubGlobal('fetch', fetchMock)
   })

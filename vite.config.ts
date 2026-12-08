@@ -358,7 +358,18 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
       ...(isProd
         ? [
             criticalCSSPlugin(),
-            serviceWorkerBuildPlugin(),
+            serviceWorkerBuildPlugin({
+              startupEntries: [
+                'index.html',
+                'src/features/journal/JournalShell.vue',
+                'src/features/journal/JournalPage.vue',
+                'src/components/ui/ToastContainer.vue',
+                'src/features/journal/editions/EditorialBrowse.vue',
+                'src/i18n/locales/zh-CN.json',
+                'src/i18n/locales/zh-TW.json',
+                'src/i18n/locales/ja.json',
+              ],
+            }),
             sriPlugin(),
             staticPrerenderPlugin(),
             ...(asyncMainCss ? [asyncCssPlugin()] : []),

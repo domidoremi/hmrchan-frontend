@@ -972,6 +972,31 @@ Next v2 完整门禁最终 `passed` / exit 0：合同与十条静态命令全部
 
 最终六份源码 / 测试的本地 `prepush-full` 均为 passed / exit 0：阅读版 392 文件、3,682 passed / 1 skipped / 3,683 total；摄影版 386 文件、3,591 passed / 2 skipped / 3,593 total。两端合同自检与各 10 项静态命令全部通过，含 app / Functions / worker / tests 类型检查、严格 lint、完整单元、构建、安全和包体预算。两端单元命令分别为 577,855 / 694,573ms，Vitest 为 576.98 / 693.50 秒；本轮显式设置 `VALIDATION_STATIC_COMMAND_TIMEOUT_MS=1200000`，未改变默认超时、断言或预算。前后选定 20 项源码 / 测试、manifest / lock、类型与运行器配置的 SHA-256 一致，范围不是完整依赖闭包。上述完整运行早于本节文档追加；文档另作格式、文本风格与 sanitization 检查。hook、浏览器、受控与生产阶段不在该模式执行范围，实际交付状态以唯一回执为准。
 
+## 2026-12-08 首次安装后的离线启动
+
+本批回执为 `output/validation/20261208-first-offline/delivery-receipt.json`。两端实际生产 Vue `/explore` 在全新回环端口首次在线成功，随后于同一文档自然注册、激活并取得 SW controller；没有手动注册、补取资源或第二次在线重载。原实现两端只缓存六项 HTML / manifest / 图标 / offline 资源。停止源站并独立确认进程消失、TCP 拒绝连接后，首次离线重载的 HTML 由 SW 返回 200，但入口 JS 与五项 CSS 返回 503，Vue 未挂载，显示已有离线启动恢复提示。对照证据为 `main-v2/` 与 `next/`，不能描述为白屏。
+
+构建从本次 Vite manifest 的八个明确根收集 `imports` 与 CSS：入口、Journal Shell / Page、Toast、本版 Explore 组件和三份非英文语言包；不遍历 `dynamicImports`。去重排序后的同一清单注入 SW，并输出 `dist/sw-startup-assets.json`；缺失根、依赖或输出文件会使构建失败。启动资源成为必需 precache，404、HTML 回退、错误 MIME、禁止缓存响应或写入失败拒绝安装；现有 `no-store` / `private` / `Set-Cookie` 保护保留。
+
+第一轮候选 `main-v5/` 已能挂载，但未预缓存的延迟模块失败触发旧 chunk 恢复，实际记录两次文档导航，整轮判为失败并保留。修复将在线状态加入现有 `createChunkReloadGuard`：明确离线时禁止自动重载，恢复在线后仍允许原恢复策略，离页和 session 保护保留。两端守卫各 16/16，覆盖离线 resume、恢复联网与离页状态；不吞掉延迟请求的原始错误。
+
+最终候选阅读版 `main-v6/`、摄影版 `next-v2/` 各以全新端口重新执行首次在线与自然激活。所有初始页面响应均 `no-store`、页面 HTTP cache 禁用；只有 SW 安装的 JS/CSS fetch 使用 `public, max-age=0, must-revalidate`，逐项校验 CacheStorage 正文与当前 dist 哈希一致。停止源站后，首次离线 `/explore` 各只有一项 Document 200，所有请求到的启动 JS/CSS 均 200 且 `fromServiceWorker=true`。两端实际中文 Browse 组件均挂载，前台连续 30 秒 `timeOrigin` 不变，无模块失败或 bootstrap 恢复提示。
+
+| 候选   | 必需启动 JS/CSS | 未压缩构建字节 | 静态缓存总项 | 离线请求到的启动资源 |
+| ------ | --------------: | -------------: | -----------: | -------------------: |
+| 阅读版 |              83 |      1,279,575 |           89 |                   81 |
+| 摄影版 |              82 |      1,282,241 |           88 |                   80 |
+
+这些字节是新增启动缓存范围的 raw 文件合计，不是网络传输或性能收益。首次帖子请求发生于接管前，未因此自动补存；离线页面显示正常数据错误与可用“重试”，没有验收离线帖子内容。未预缓存的延迟模块、manifest / favicon 请求仍可失败，30 秒结果不代表所有路由、所有语言的浏览器实测、真实手机或生产验收。
+
+定向 SW 回归阅读版 200/200、摄影版 172/172，新增 fixture header 回归 7/7；构建产物回归各 8/8。新增 startup 回归在旧实现两端各 9/9 失败，原 red 保留。正式 `test:sw:browser` 的 run `cde36a05-5ae9-46cc-b5b7-c27a9d62c7e3` 两端各 12/12，源码窗口稳定，诊断及清理问题为零；精确缓存集合为原六项加本次生成资源，仍验证原生媒体与鉴权导航分流，未放宽断言。它不加载完整 Vue UI，不能替代上述实际页面实验。
+
+本地 `prepush-full` 的格式、app / Functions / worker / tests 类型及严格 lint 通过，但单元阶段两端均失败：阅读版 390 文件通过、3 文件失败，3,682 passed / 17 failed / 1 skipped；摄影版 384 文件通过、3 文件失败，3,591 passed / 17 failed / 2 skipped。六项 junction 夹具受沙箱 `EPERM` 阻断，另十一项配置发现断言收到空路径；后者不能仅据此确定根因。原始 `full-v1` 报告保留，后续命令未由该 runner 执行。获准环境整轮重跑的审批各连续两次超时，命令未启动，不记为策略拒绝或通过。剩余检查单独执行；正常 hooks、最终提交归属、远端双应用完整 CI 和清理以本批回执的实际结果为准，不沿用上一轮成功覆盖这些本地失败。
+
+随后在获准环境中原样复核三份失败文件 `clean`、`performance-runtime` 和 `vitest-tsconfig-isolation`，两端各 42/42，无失败或跳过；这支持执行环境差异，不唯一确定空路径的底层原因，也不将原整轮结果改为通过。两端各自独立补跑的七条命令全部通过：复杂度、文本风格、前端模式、构建、构建安全、包体预算和依赖 audit；`bun audit --json` 均为 exit 0、`{}`，预算未放宽。独立复审从真实 manifest 重算启动闭包与生成清单完全相符，确认两版 Browse 与延迟加载边界保留。浏览器空间已结束，网络及 HTTP cache 设置已恢复。
+
+早期无 PTY helper 在导航前退出，以及两个 helper 的响应头隔离条件失败均保留。前者不是产品启动失败；后两者不用于候选通过，未观测到明确 install rejection 的记录也不补写为已拒绝。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

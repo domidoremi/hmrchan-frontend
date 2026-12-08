@@ -26,6 +26,7 @@ vi.mock('../idb', () => ({
 async function loadStrategies() {
   vi.resetModules()
   vi.stubGlobal('__SW_CACHE_VERSION__', 'test-v1')
+  vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
   return import('../strategies')
 }
 

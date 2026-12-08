@@ -154,6 +154,7 @@ beforeEach(() => {
   fetchMock.mockRejectedValue(new Error('unexpected network request'))
   vi.stubGlobal('self', { location: new URL(origin) })
   vi.stubGlobal('__SW_CACHE_VERSION__', 'idb-write-test')
+  vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
   vi.stubGlobal('caches', { open: openCache })
   vi.stubGlobal('fetch', fetchMock)
   unhandled.length = 0
