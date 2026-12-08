@@ -909,6 +909,35 @@ The first full sandbox runs each fail 17 tests: six involve directory-junction `
 
 The fix was normally committed and pushed as `16881502`; [CI 48003957815 for that SHA](https://github.com/domidoremi/hmrchan-frontend/actions/runs/48003957815) passed both applications. The canonical `output/validation/20261208-contact-retry-focus/delivery-receipt.json` preserves original red/green results, lint failure, interrupted browser checks and approval timeouts, and separately records full gates, the complete browser rerun, selected four-file input provenance, normal hooks, exact-SHA two-app CI and cleanup. Later documentation receives separate checks, and selected hashes are not a complete dependency closure. No real contact service, actual email, screen reader, other browser, physical device, production or performance acceptance is claimed.
 
+## 2026-12-08 Home Module Split Experiment: Not Adopted
+
+Starting from `d3684dde`, each app received independent desktop/mobile cold-navigation controls for Home, Explore and Search. The candidate moved the selected Home from JournalPage's static dependencies to the existing asynchronous module boundary, explicitly retained its startup precache entry and handled favorite cards mounting after their data. Each app completed 18/18 control and 18/18 candidate samples, 72 valid samples overall. Full attribution/profile objects match within each app, and selected source/configuration/build inputs remain stable within every run. Sampling was serial, without concurrent project builds or tests.
+
+The table shows three-round simulated LCP medians (ranges), in ms. Bytes sum `transferSize` across each navigation's sampling window and are identical across devices. The canonical receipt and indexed raw LHR retain FCP, network records, selected inputs and full precision.
+
+| App / page / device             |                     Control LCP |                   Candidate LCP | Control → candidate transfer bytes |
+| ------------------------------- | ------------------------------: | ------------------------------: | ---------------------------------: |
+| Reading / home / desktop        |       181.299 (180.142–208.000) | 1,113.761 (1,112.743–1,490.000) |                    534496 → 528320 |
+| Reading / home / mobile         |       680.096 (664.792–680.948) |       666.424 (663.469–671.764) |                    534496 → 528320 |
+| Reading / explore / desktop     | 1,177.390 (1,176.335–1,185.065) | 1,207.065 (1,205.546–1,211.608) |                    561600 → 535469 |
+| Reading / explore / mobile      | 5,450.937 (5,385.958–5,527.359) | 5,219.233 (5,217.236–5,286.793) |                    561600 → 535469 |
+| Reading / search / desktop      |       177.758 (175.648–178.873) |       177.069 (176.682–208.799) |                    504786 → 505634 |
+| Reading / search / mobile       |       664.510 (615.519–673.287) |       667.717 (657.445–675.683) |                    504786 → 505634 |
+| Photography / home / desktop    | 1,111.969 (1,110.690–1,540.000) | 1,244.997 (1,240.468–1,745.000) |                    490433 → 489908 |
+| Photography / home / mobile     | 4,921.099 (4,918.735–4,926.798) | 5,227.942 (5,223.976–5,249.264) |                    490433 → 489908 |
+| Photography / explore / desktop | 1,129.846 (1,123.893–1,157.340) | 1,195.581 (1,185.948–1,197.763) |                    516594 → 504069 |
+| Photography / explore / mobile  | 5,075.498 (5,068.511–5,083.452) | 5,059.126 (4,925.433–5,073.641) |                    516594 → 504069 |
+| Photography / search / desktop  |       173.909 (171.791–174.676) |       175.161 (170.715–209.089) |                    478114 → 478960 |
+| Photography / search / mobile   |       650.619 (646.945–654.958) |       617.313 (615.670–658.658) |                    478114 → 478960 |
+
+Explore transfers 26,131 / 12,525 fewer bytes per navigation. However, reading Home desktop LCP ranges are disjoint, and photography Home mobile ranges are also disjoint and increase. Photography Home desktop has a higher median with overlapping ranges. The candidate fails the condition of no unresolved Home regression, so all six experimental source/test files were restored and this batch delivers measurement documentation. No additional prefetch mechanism or relaxed content/resource/budget assertions were introduced. Complete records and a reapplicable `rejected-candidate.patch` remain in local evidence for independent diagnosis; the rejected design is not recorded as a performance improvement.
+
+Observed request times remain separate from simulated metrics. For example, reading Home posts network start moves from a median 334.857 to 254.780ms, while primary media moves from 462.208 to 500.014ms with overlapping ranges. Desktop Explore posts moves from 246.751 to 229.637ms and its first image from 266.222 to 251.979ms. These observed times cannot be subtracted from or joined to simulated LCP. Baselines contain no LCP node, and content observations do not identify the LCP element. A future diagnosis must first establish actual elements and candidate changes before attributing the result to an image, animation or module chain.
+
+Neither app's network tables record worker/SW requests. Photography has one zero-transfer data SVG memory entry per sample; other resources use `cache=none`. This does not verify offline precaching or session-wide byte savings. Three controls precede three candidates, without randomized crossover or real-time system-load records; fixtures and emulated devices do not establish physical-device, real-API or production gains.
+
+The first reading candidate fails before sampling because Chrome's crash server cannot launch; zero samples and initially unconfirmed shutdown remain a failed run. Only after independently confirming owned processes and the port had stopped did an unchanged approved rerun produce a complete candidate. The failure record and Chrome error log remain preserved. Candidate focused checks pass 143 tests / 1 existing skip for reading and 132 / 2 existing skips for photography; four new regressions per app, types, lint and formatting pass. Photography's original evidence exists only in child-task tool output, and no persistent test report was fabricated. Full gates, actual precache closure and complete-UI offline acceptance were not run for the rejected implementation. Restored product source matches the starting commit; separate documentation checks, normal hooks, commit/push, exact-SHA two-app CI and cleanup are recorded in `output/validation/20261208-home-module-loading/delivery-receipt.json`.
+
 ## 2026-12-04 Local Verification
 
 Frozen installation, `prepush-full`, build security, and bundle budgets passed with Node 26.14.0 / Bun 1.4.5 and Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2. All 367 test files passed: 2,991 tests passed and one was skipped by an existing condition. `bun audit` found no vulnerabilities in 657 packages. These results do not include a GitHub-hosted run, browser release gates, or production acceptance.
