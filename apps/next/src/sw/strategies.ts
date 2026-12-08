@@ -138,6 +138,36 @@ function getAbortSignalWithTimeout(ms: number): AbortSignal {
   return controller.signal
 }
 
+const NAVIGATION_NETWORK_TIMEOUT_MS = 5000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Navigation response timed out')), timeoutMs)
+    }),
+  ]).finally(() => {
+    if (timeout !== undefined) clearTimeout(timeout)
+  })
+}
+
+async function fetchNavigationResponse(request: Request): Promise<Response> {
+  const controller = new AbortController()
+  const abortOnRequestSignal = () => controller.abort()
+  if (request.signal.aborted) abortOnRequestSignal()
+  else request.signal.addEventListener('abort', abortOnRequestSignal, { once: true })
+  const timeout = setTimeout(abortOnRequestSignal, NAVIGATION_NETWORK_TIMEOUT_MS)
+
+  try {
+    return await fetch(request, { signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+    request.signal.removeEventListener('abort', abortOnRequestSignal)
+  }
+}
+
 export async function precacheStaticAssets(): Promise<void> {
   const cache = await caches.open(CACHE_NAMES.static)
   const results = await Promise.allSettled(
@@ -201,8 +231,8 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
   let serverError: Response | undefined
 
   try {
-    const preload = await event.preloadResponse
-    const response = preload ?? (await fetch(request))
+    const preload = await withTimeout(event.preloadResponse, NAVIGATION_NETWORK_TIMEOUT_MS)
+    const response = preload ?? (await fetchNavigationResponse(request))
     // Preserve non-5xx preload responses, including manual redirects and real 404 pages.
     if (authRoute || response.ok || (preload && response.status < 500)) {
       return response

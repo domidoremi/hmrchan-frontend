@@ -640,7 +640,7 @@ describe('fetch media cache hit lifetime', () => {
     expect(captured.respondWith).toHaveBeenCalledTimes(1)
     await nextTurn()
     expect(captured.response.value).toBe(network)
-    expect(fetchMock).toHaveBeenCalledWith(request)
+    expect(fetchMock.mock.calls.map(([calledRequest]) => calledRequest)).toEqual([request])
   })
 
   it('keeps the eligible image stream failure response instead of a placeholder', async () => {
