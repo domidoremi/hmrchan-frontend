@@ -1076,6 +1076,20 @@ Explore 每次导航分别少传 26,131 / 12,525 B，但阅读首页桌面 LCP �
 
 本批唯一回执为 `output/validation/20261208-journal-offline/delivery-receipt.json`，索引真实 red / green、浏览器在线 / 源站不可达 / 重试恢复、选定输入与构建哈希，以及后续两端完整门禁、正常 hooks、main 提交推送、准确 SHA 远端 CI 与清理状态；未完成项目不标为通过。选定文件哈希不代表完整依赖闭包，浏览器基线早于 TTL 修复，不能用它替代修复后完整静态门禁或发布验收。
 
+## 2026-12-08 lint-staged 部分暂存恢复
+
+两端从 lint-staged 17.6.0 升至 17.7.0，采用[官方恢复修复](https://raw.githubusercontent.com/lint-staged/lint-staged/v17.7.0/CHANGELOG.md)：隐藏部分暂存文件时保留补丁上下文，三方恢复后还原任务完成时的 index，避免未暂存内容被连带提交。Git 文件清单改为 NUL 分隔 stdin，本批不据此宣称性能收益。现有 Node 26.14.0 满足 `>=22.22.1`，两端 tinyexec override 继续固定 1.4.0。
+
+每端新增三项真实 Git 回归，仅在各自 `.codex-temp` 的独立合成仓库中运行本应用实际安装的 lint-staged。文件名含中文、空格与方括号；任务只看到暂存内容，分别在前方增两行、删两行或将表达式换行，精确核对 HEAD、index、工作区与 `MM` 状态。17.6.0 的正式 red 两端各为 3 failed / 0 passed，失败均为草稿恢复位置错误；HEAD 和 index 正确，三项均未走三方恢复。探索阶段错误的 fallback 预期与兼容用例记录仍保留，不把它们记作产品修复证据。
+
+17.7.0 的首轮 green 两端各 4/4，包含既有 UTF-8 回归；增行和删行直接应用补丁，换行自然进入 `git apply --3way`，index 不含草稿且工作区位置正确。随后把该恢复路径加入明确断言，最终 v2 两端仍各 4/4。每项结束均检查并删除自有 fixture，定向严格 lint 与格式通过。真实主仓库的配置发现与 ESLint / 格式任务另由正常 hooks 核验，不以函数任务替代。
+
+两端独立冻结安装均 no changes，`bun audit --json` 均 `{}` / exit 0。manifest 与锁文件仅更新 lint-staged 及其 string-argv 0.3.2 → 0.4.0；yaml 没有版本或 optional 声明变化。按 ESM 条件从各自 lint-staged 入口解析 string-argv 0.4.0、tinyexec 1.4.0 与 yaml 2.9.1。string-argv 新版剥离单词内部引号并合并相邻片段，现有普通 Node 任务不依赖旧行为；未新增通用 shell 或 CLI 参数解析保证。
+
+两端修改后工作区的 `prepush-full` 均通过：根应用 3,746 项通过、1 项既有条件跳过（共 3,747 项），Next 3,652 项通过、2 项既有条件跳过（共 3,654 项）。每端的合同自检与十条静态命令全部通过。报告中的提交 SHA 是基线 `2d40f76f19bc31491639c4e382dfde3824e2441b`；这些结果验证的是提交前工作区改动，不是最终 SHA 的干净检出。证据位于 `output/validation/20261208-lint-staged-restore/main-full-v1/summary.json` 与 `apps/next/output/validation/20261208-lint-staged-restore/next-full-v1/summary.json`。
+
+唯一回执 `output/validation/20261208-lint-staged-restore/delivery-receipt.json` 记录真实 red / green、安装、独立审阅、完整门禁、正常 main 提交推送、准确 SHA 双端远端 CI 与清理；未完成项保持待定。根应用首次安装的沙箱临时目录 EBADF 及检查命令误将 Bun 锁文件交给无匹配 parser 的格式工具均保留说明，后者未执行后续测试。此批不改变产品渲染或缓存，不代表浏览器、生产或性能验收。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。
