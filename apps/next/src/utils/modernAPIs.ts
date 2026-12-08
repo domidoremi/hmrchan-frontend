@@ -58,10 +58,18 @@ export function scheduleTask<T>(
   const { priority = 'user-visible', delay = 0 } = options
 
   const runWithDelay = (runner: () => Promise<T>): Promise<T> => {
-    if (delay <= 0) return runner()
+    const execute = (): Promise<T> => {
+      try {
+        return runner()
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+
+    if (delay <= 0) return execute()
     return new Promise((resolve, reject) => {
       setTimeout(() => {
-        runner().then(resolve).catch(reject)
+        execute().then(resolve).catch(reject)
       }, delay)
     })
   }

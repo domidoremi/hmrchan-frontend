@@ -92,6 +92,24 @@ describe('modernAPIs', () => {
     await expect(promise).rejects.toBe(failure)
   })
 
+  it.each([0, 50])(
+    'rejects when a callback throws through the fallback runner with %ims delay',
+    async (delay) => {
+      vi.stubGlobal('scheduler', undefined)
+      const { scheduleTask } = await loadModernApis()
+      const failure = new Error('scheduled task failed')
+      const callback = vi.fn(() => {
+        throw failure
+      })
+
+      const promise = scheduleTask(callback, { delay })
+      if (delay > 0) vi.advanceTimersByTime(delay)
+
+      await expect(promise).rejects.toBe(failure)
+      expect(callback).toHaveBeenCalledOnce()
+    }
+  )
+
   it('creates observer wrappers and animation fallbacks', async () => {
     const resizeObserver = vi.fn()
     const intersectionObserver = vi.fn()
