@@ -579,6 +579,14 @@ function stopDrag() {
 
 function handleKeydown(e: KeyboardEvent) {
   if (!props.isOpen) return
+  if (
+    (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+    e.target instanceof Element &&
+    e.target.closest('.vp')
+  ) {
+    return
+  }
+
   switch (e.key) {
     case 'Escape':
       close()

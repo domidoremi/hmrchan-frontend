@@ -32,6 +32,11 @@ const mediaList = [
   { id: 'img-1', file_type: 'image' },
   { id: 'img-2', file_type: 'image' },
 ]
+const mixedMediaList = [
+  { id: 'img-1', file_type: 'image' },
+  { id: 'video-1', file_type: 'video' },
+  { id: 'img-2', file_type: 'image' },
+]
 
 function createWrapper(props: Record<string, unknown> = {}) {
   return mount(MediaLightbox, {
@@ -57,7 +62,8 @@ function createWrapper(props: Record<string, unknown> = {}) {
           template: '<button type="button" @click="$emit(\'click\', $event)"><slot /></button>',
         },
         VideoPlayer: {
-          template: '<div data-testid="video-player" />',
+          template:
+            '<div class="vp" data-testid="video-player"><button type="button" data-testid="video-player-control">Play</button></div>',
         },
       },
     },
@@ -116,6 +122,22 @@ describe('MediaLightbox', () => {
     await slider.trigger('keydown', { key: 'Escape' })
     expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('leaves arrow keys on focused video controls to the video player', async () => {
+    const wrapper = createWrapper({ mediaList: mixedMediaList, initialIndex: 1 })
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 3')
+
+    const control = wrapper.get<HTMLButtonElement>('[data-testid="video-player-control"]')
+    control.element.focus()
+
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      control.element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.lightbox-count').text()).toBe('2 / 3')
+      expect(document.activeElement).toBe(control.element)
+    }
   })
 
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
