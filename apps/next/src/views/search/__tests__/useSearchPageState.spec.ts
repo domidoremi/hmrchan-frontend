@@ -298,6 +298,129 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('retains post results and pauses load-more after failure until the user retries', async () => {
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-1', platform: 'youtube' }],
+        next_cursor: 'cursor-2',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('page unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-2', platform: 'tiktok' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      await state.loadMore()
+
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1'])
+      expect(state.hasMore.value).toBe(true)
+      expect(state.paginationFailed.value).toBe(true)
+      expect(mocks.searchPosts).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ cursor: 'cursor-2' }),
+        expect.anything()
+      )
+
+      await state.loadMore()
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+
+      await state.loadMoreManually()
+      expect(mocks.searchPosts).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ cursor: 'cursor-2' }),
+        expect.anything()
+      )
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1', 'post-2'])
+      expect(state.hasMore.value).toBe(false)
+      expect(state.paginationFailed.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('loads additional author search results with the returned cursor and deduplicates rows', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }],
+        next_cursor: 'author-cursor-2',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }, { id: 'author-2' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1'])
+      expect(state.hasMoreAuthors.value).toBe(true)
+
+      await state.loadMoreAuthors()
+
+      expect(mocks.searchAuthors).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ q: 'editorial', cursor: 'author-cursor-2', limit: 20 }),
+        expect.anything()
+      )
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1', 'author-2'])
+      expect(state.authorTotal.value).toBe(2)
+      expect(state.hasMoreAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('retains author results and retries a failed next page with the same cursor', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }],
+        next_cursor: 'author-cursor-2',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('author page unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-2' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      await state.loadMoreAuthors()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1'])
+      expect(state.hasMoreAuthors.value).toBe(true)
+      expect(state.authorsPaginationFailed.value).toBe(true)
+
+      await state.loadMoreAuthors()
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+
+      await state.loadMoreAuthorsManually()
+      expect(mocks.searchAuthors).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ q: 'editorial', cursor: 'author-cursor-2', limit: 20 }),
+        expect.anything()
+      )
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1', 'author-2'])
+      expect(state.authorTotal.value).toBe(2)
+      expect(state.hasMoreAuthors.value).toBe(false)
+      expect(state.authorsPaginationFailed.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
     authState.value = true
     mocks.searchPosts.mockResolvedValue({

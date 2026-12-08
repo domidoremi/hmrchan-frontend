@@ -67,7 +67,10 @@
         </PageToolbar>
 
         <div class="search-results">
-          <div v-if="isLoading && results.length === 0" class="results-loading">
+          <div
+            v-if="activeTab === 'posts' && isLoading && results.length === 0"
+            class="results-loading"
+          >
             <PostCardSkeleton v-for="i in 6" :key="i" />
           </div>
 
@@ -98,7 +101,8 @@
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
-              @load-more="loadMore"
+              :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreManually"
             />
 
             <div v-if="mayHaveMoreResults && results.length > 0" class="login-hint empty-surface">
@@ -146,6 +150,15 @@
                 @click="goToAuthor"
               />
             </div>
+
+            <LoadMoreSection
+              v-if="authors.length > 0 && !isLoadingAuthors"
+              :count="authors.length"
+              :has-more="hasMoreAuthors"
+              :loading="isLoadingMoreAuthors"
+              :error-message="authorsPaginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreAuthorsManually"
+            />
           </template>
         </div>
       </div>
@@ -382,21 +395,26 @@ const {
   isLoading,
   isLoadingMore,
   isLoadingAuthors,
+  isLoadingMoreAuthors,
   isDiscoverLoading,
   isHistoryLoading,
   isHistoryMutating,
   error,
   authorError,
+  paginationFailed,
+  authorsPaginationFailed,
   discoverError,
   historyError,
   hasMore,
+  hasMoreAuthors,
   topSearchQueries,
   mayHaveMoreResults,
   goBack,
   fetchDiscoverPosts,
   search,
   searchAuthors,
-  loadMore,
+  loadMoreManually,
+  loadMoreAuthorsManually,
   goToPost,
   goToAuthor,
   goToLogin,
