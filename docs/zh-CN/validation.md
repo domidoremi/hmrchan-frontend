@@ -997,6 +997,12 @@ Next v2 完整门禁最终 `passed` / exit 0：合同与十条静态命令全部
 
 早期无 PTY helper 在导航前退出，以及两个 helper 的响应头隔离条件失败均保留。前者不是产品启动失败；后两者不用于候选通过，未观测到明确 install rejection 的记录也不补写为已拒绝。
 
+## 2026-12-08 Vue 预发布依赖声明复核
+
+两应用八个选定直接包的 manifest、lock 和安装版本一致，消费者从自身 owner 解析本应用 Vue，活动 `vue/compiler-sfc` 与运行时配对。官方稳定 / RC 标签仍为 `3.5.47` / `3.6.0-rc.18`。默认 npm semver 下，摄影版的 vue-i18n `^3.0.0`、Pinia `^3.5.11`、motion-v `>=3.0.0` 不接受该 RC；Router 与 Vite 插件的范围显式接受。官方较新 i18n / motion-v 的 peer 未解决这一边界，没有对应运行缺陷依据，故保留精确配对。逐包版本、范围及来源见[技术栈记录](stack-policy.md#2026-12-08--vue-预发布-peer-复核)。
+
+本轮只读复核与文档修改，不安装依赖或刷新锁。复用首次离线批相同依赖输入的两端独立 audit `{}` / exit 0；这不等于本轮重新执行 audit，也不证明 RC 运行兼容。一次收集脚本因 motion-v 未导出 `package.json` 子路径退出，随后读取明确的应用安装目录并按该 owner 解析 Vue 完成复核；没有修改包或隐藏原失败。文档格式、净化、文本风格、正常 hooks 与最终 SHA 双端 CI 均在 `output/validation/20261208-rc-peer-review/delivery-receipt.json` 单独登记，不扩大到全树 peer、真实 API、浏览器或生产验收。
+
 ## 2026-12-04 本地核验
 
 Node 26.14.0 / Bun 1.4.5、Vue 3.5.47 / Vite 8.4.1 / Vitest 5.1.2 下，冻结安装、`prepush-full` 和构建安全与包体检查通过。367 个测试文件通过，2,991 项通过、1 项按现有条件跳过。`bun audit` 检查 657 个包，未报告漏洞。上述结果不包含 GitHub 托管运行、浏览器发布门禁或生产验收。

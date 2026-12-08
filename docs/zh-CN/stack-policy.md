@@ -75,3 +75,24 @@ jsdom 补丁影响 DOM 测试环境，Workers 类型更新影响 Functions 与�
 审计发现原锁中的工具依赖命中 7 条公告。按实际父依赖链定向刷新 `cross-spawn` 至 `7.1.2`、`glob` 至 `14.0.7`、`minimatch` 至 `11.0.10`、`ws` 至 `8.23.1`，没有执行全树 `--latest`。`typescript-estree` 的 `^10.2.2`、`editorconfig` 的 `~10.2.4` 仍需既有 minimatch 跨主版本 override，`js-beautify` 的 `glob ^13.0.6` 仍需既有 glob override；本轮只把这三条约束更新至修复版本，其他依赖通过正常锁解析更新。后续父包支持修复版本时应移除相应 override。冻结安装与 `bun audit` 已在两站重新执行，主站检查 `657` 个包、Next 检查 `659` 个包，均未报告漏洞。该结果描述当前锁的公告扫描，不能替代运行时安全测试。
 
 GitHub Actions 的冻结安装、独立依赖审计、完整本地门禁和证据保留策略，以及清理命令的缓存白名单，见[验证说明](validation.md)。本轮官方版本、peer、引擎和公告依据保留在 [2026-12-04 验证目录](../../output/validation/20261204-web-maintenance/)。本地构建与单测回执独立记录；CI 尚未推送执行，浏览器与生产验收不继承历史结果。
+
+## 2026-12-08 · Vue 预发布 peer 复核
+
+本轮核对官方 npm 元数据、两应用 manifest / lock 与实际安装解析。Vue 官方 [dist-tags](https://registry.npmjs.org/-/package/vue/dist-tags) 仍为稳定版 `3.5.47`、RC `3.6.0-rc.18`；[RC 发布页](https://github.com/vuejs/core/releases/tag/v3.6.0-rc.18) 仍标记 Pre-release。阅读版继续成对使用 Vue / compiler-sfc `3.5.47`，摄影版继续精确锁定 `3.6.0-rc.18`。八个选定直接包的声明、锁和安装结果一致；消费者均解析到自身应用的 Vue，Vite 实际使用的 `vue/compiler-sfc` 与本版运行时配对。
+
+以下范围与各安装包的官方 metadata 一致，结论使用默认 npm semver 预发布规则，不开启 `includePrerelease`：
+
+| 消费者                                                                   | 当前版本 | 官方 Vue peer                       | 阅读版稳定版 | 摄影版 RC |
+| ------------------------------------------------------------------------ | -------- | ----------------------------------- | ------------ | --------- |
+| [vue-i18n](https://registry.npmjs.org/vue-i18n/11.4.22)                  | 11.4.22  | `^3.0.0`                            | 满足         | 不满足    |
+| [Pinia](https://registry.npmjs.org/pinia/4.1.0)                          | 4.1.0    | `^3.5.11`                           | 满足         | 不满足    |
+| [Vue Router](https://registry.npmjs.org/vue-router/5.6.1)                | 5.6.1    | `^3.5.34 \|\| ^3.6.0-0 \|\| ^4.0.0` | 满足         | 满足      |
+| [motion-v](https://registry.npmjs.org/motion-v/2.12.0)                   | 2.12.0   | `>=3.0.0`                           | 满足         | 不满足    |
+| [Vue Vite 插件](https://registry.npmjs.org/%40vitejs%2Fplugin-vue/6.1.1) | 6.1.1    | `^3.2.25 \|\| ^3.6.0-rc.15`         | 满足         | 满足      |
+| [vue-tsc](https://registry.npmjs.org/vue-tsc/3.3.14)                     | 3.3.14   | 未声明 Vue peer                     | 不适用       | 不适用    |
+
+普通稳定范围默认排除 RC，即使是 `>=3.0.0`；规则见 [node-semver 预发布说明](https://github.com/npm/node-semver#prerelease-tags)。摄影版三项声明边界不等于已复现运行故障，安装或 audit 成功也不证明严格 peer 满足。`vue-tsc` 的 TypeScript peer 为 `>=5.0.0`，当前 JavaScript API `6.0.3` 满足，原生 CLI 的既有安排保留。
+
+本次官方 latest 中，vue-i18n `11.4.26`、motion-v `2.13.0` 仍使用上述 Vue peer，Pinia 仍为 `4.1.0`，单独升级这些消费者不能消除 RC 边界。当前没有对应运行缺陷依据，故保留现有精确配对，不刷新锁文件。后续若要求所有直接消费者严格满足默认 peer，应单独评估成对稳定版及摄影版实际工作流；[Vue 发布政策](https://vuejs.org/about/releases#pre-releases) 的预发布用途和生产适用性仍须分别判断。
+
+嵌套工具依赖可以合法共存：language-core 使用自己的 compiler-dom，测试工具提升的 server-renderer 也不代表产品使用该版本。Next 的 Vue 自身解析 RC 渲染器，不能按顶层包版本推断活动编译器错误。上述检查覆盖选定包与 owner 解析，不是整个依赖树或运行兼容验收。本批唯一回执为 `output/validation/20261208-rc-peer-review/delivery-receipt.json`；两端未改锁，复用前一批相同依赖输入的独立 audit `{}` / exit 0，正常 hooks 和最终 SHA 双端 CI 单独登记。
