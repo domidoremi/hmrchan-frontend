@@ -1,6 +1,7 @@
 # Frontend Comparative Engineering Audit
 
 Audit date: 2026-09-13. This is a working-tree audit, not a deployment certification.
+The F9 follow-up status was updated on 2026-12-09 in section 15.
 
 ## 1. Executive Summary
 
@@ -193,9 +194,9 @@ browser/network buffering can deliver a larger chunk before cancellation.
 Likewise, storage-denied startup verification is not a guarantee that every
 authenticated/offline feature works without storage.
 
-### Confirmed unresolved reliability defect
+### Confirmed unresolved reliability defect (at audit date)
 
-**F9 — P2, shared: offline “queued” confirmation is not a durable-write guarantee.**
+**F9 — P2, shared at audit date: offline “queued” confirmation is not a durable-write guarantee.**
 `src/utils/cache/idb.ts:310` resolves `idbSet` on the individual request's success,
 not transaction completion. `withStoreRecovery` at line 92 also converts errors
 into an undefined fallback. `src/utils/cache/offlineQueue.ts:64` treats this as a
@@ -561,7 +562,9 @@ committed regression tests.
   runtime tests do not substitute for repairing their contracts.
 - **P1 / main:** remaining media/metadata tests and quality gates need coherent
   resolution without discarding intentional original-media behavior.
-- **P2 / both:** offline enqueue/cache-reset durability defect F9 remains.
+- **P2 / both at audit date:** offline enqueue/cache-reset durability defect F9;
+  see the current follow-up in section 15. Real-browser quota and cross-tab
+  behavior remain unverified.
 - **P2 / both:** prerelease framework/i18n/formatter compatibility, duplicate
   compiler versions, config-project diagnostics and an unverified browser target
   matrix remain. Working in one Chrome build is not Safari/Firefox/mobile proof.
@@ -604,3 +607,20 @@ committed regression tests.
 Release only after the project's complete required gates and controlled/deployed
 checks pass. This audit deliberately leaves failures visible rather than
 manufacturing a production-ready verdict.
+
+## 15. Follow-up status (2026-12-09)
+
+The F9 false-confirmation path is fixed in both the root app and `apps/next`.
+Offline enqueue uses `idbAddDurable`, which requests strict transaction
+durability, waits for the IndexedDB transaction's `complete` event, and rejects
+request, transaction, or abort failures instead of returning a best-effort
+fallback. `addOfflineAction` waits for that write before returning its action ID
+or requesting background sync. `PostActionStrip` reports queued success only
+after enqueue resolves and handles rejection without a success confirmation.
+
+On 2026-12-09, the durable-write, queue, and UI regression tests passed in both
+trees: 23 tests per app across `idbDurability.spec.ts`, `offlineQueue.spec.ts`,
+and `PostActionStrip.offline.spec.ts`. These tests use mocked IndexedDB events;
+they verify abort and quota-error handling paths but do not establish real
+browser crash durability, actual quota behavior, or multi-tab offline replay.
+Those end-to-end risks remain unverified.
