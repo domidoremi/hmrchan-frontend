@@ -128,7 +128,6 @@ export function useInfiniteScroll(
       if (!getEnabled()) return
       if (!observerState.observer) return
       if (!isObserving.value) return
-      if (observerState.observedElement !== sentinel) return
 
       rearmObservedSentinel()
     } catch {

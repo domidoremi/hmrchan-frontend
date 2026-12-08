@@ -340,4 +340,40 @@ describe('useInfiniteScroll', () => {
 
     wrapper.unmount()
   })
+
+  it('加载期间替换为可见的新 sentinel 后应重新触发分页', async () => {
+    const pendingLoad = Promise.withResolvers<void | boolean>()
+    const loadMore = vi.fn(() =>
+      loadMore.mock.calls.length === 1 ? pendingLoad.promise : Promise.resolve(true)
+    )
+    const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, true)
+
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const primarySentinel = wrapper.get('[data-testid="sentinel-primary"]').element
+    observer.trigger({ isIntersecting: true, target: primarySentinel })
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    useSecondarySentinel.value = true
+    await nextTick()
+
+    const secondarySentinel = wrapper.get('[data-testid="sentinel-secondary"]').element
+    observer.trigger({ isIntersecting: true, target: secondarySentinel })
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    pendingLoad.resolve(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(observer.observe).toHaveBeenCalledTimes(3)
+    expect(observer.observe).toHaveBeenLastCalledWith(secondarySentinel)
+
+    observer.trigger({ isIntersecting: true, target: secondarySentinel })
+    await Promise.resolve()
+
+    expect(loadMore).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+  })
 })
