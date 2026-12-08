@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
 
@@ -39,6 +39,24 @@ function toError(err: unknown): Error {
   return new Error('Unknown error occurred')
 }
 
+function createRequestTracker(state: { value: FetchState }) {
+  let requestToken = 0
+  let disposed = false
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+      state.value.loading = false
+      state.value.revalidating = false
+    })
+  }
+
+  return () => {
+    const token = ++requestToken
+    return () => !disposed && token === requestToken
+  }
+}
+
 async function loadWithCache<T, P>(
   params: P,
   getCached: (
@@ -53,37 +71,50 @@ async function loadWithCache<T, P>(
   dataRef: { value: T },
   totalRef: { value: number } | null,
   options: UseCachedPostsOptions,
+  isCurrentRequest: () => boolean,
   requestConfig?: CachedLoadConfig
 ): Promise<LoadResult<T>> {
   const { revalidate = true, onStale, onUpdate, shouldUseStaleOnError } = options
 
-  state.value.error = null
-
-  const cached = await getCached(params)
-
-  if (cached) {
-    dataRef.value = cached.data
-    if (totalRef && cached.total !== undefined) {
-      totalRef.value = cached.total
+  function ensureCurrentRequest() {
+    if (!isCurrentRequest() || requestConfig?.signal?.aborted) {
+      throw new DOMException('Cached load was cancelled', 'AbortError')
     }
-    state.value.source = 'cache'
-
-    if (!revalidate) {
-      return {
-        data: dataRef.value,
-        total: totalRef?.value,
-        meta: cached.meta,
-        fromCache: true,
-      }
-    }
-
-    state.value.revalidating = true
-  } else {
-    state.value.loading = true
   }
 
+  ensureCurrentRequest()
+  state.value.error = null
+  state.value.loading = true
+  state.value.revalidating = false
+
+  let cached: Awaited<ReturnType<typeof getCached>> = null
+
   try {
+    cached = await getCached(params)
+    ensureCurrentRequest()
+
+    if (cached) {
+      dataRef.value = cached.data
+      if (totalRef && cached.total !== undefined) {
+        totalRef.value = cached.total
+      }
+      state.value.source = 'cache'
+
+      if (!revalidate) {
+        return {
+          data: cached.data,
+          total: cached.total,
+          meta: cached.meta,
+          fromCache: true,
+        }
+      }
+
+      state.value.loading = false
+      state.value.revalidating = true
+    }
+
     const result = requestConfig ? await fetchFn(params, requestConfig) : await fetchFn(params)
+    ensureCurrentRequest()
 
     dataRef.value = result.data
     if (totalRef && result.total !== undefined) {
@@ -92,24 +123,30 @@ async function loadWithCache<T, P>(
     state.value.source = 'network'
 
     await setCache(params, result.data, result.total, result.meta)
+    ensureCurrentRequest()
 
     onUpdate?.()
 
     return {
-      data: dataRef.value,
-      total: totalRef?.value,
+      data: result.data,
+      total: result.total,
       meta: result.meta,
       fromCache: false,
     }
   } catch (err) {
+    ensureCurrentRequest()
     const canUseStaleCache = shouldUseStaleOnError ? shouldUseStaleOnError(err) : true
     if (cached && canUseStaleCache) {
+      dataRef.value = cached.data
+      if (totalRef && cached.total !== undefined) {
+        totalRef.value = cached.total
+      }
       state.value.source = 'cache'
       state.value.error = null
       onStale?.()
       return {
-        data: dataRef.value,
-        total: totalRef?.value,
+        data: cached.data,
+        total: cached.total,
         meta: cached.meta,
         fromCache: true,
       }
@@ -117,8 +154,10 @@ async function loadWithCache<T, P>(
     state.value.error = toError(err)
     throw err
   } finally {
-    state.value.loading = false
-    state.value.revalidating = false
+    if (isCurrentRequest()) {
+      state.value.loading = false
+      state.value.revalidating = false
+    }
   }
 }
 
@@ -137,8 +176,13 @@ export function useCachedPostList<T>(
     error: null,
     source: null,
   })
+  const startRequest = createRequestTracker(state)
 
   async function load(params: Record<string, unknown> = {}, requestConfig?: CachedLoadConfig) {
+    if (requestConfig?.signal?.aborted) {
+      throw new DOMException('Cached load was cancelled', 'AbortError')
+    }
+
     const result = await loadWithCache(
       params,
       async (p) => {
@@ -169,6 +213,7 @@ export function useCachedPostList<T>(
       data,
       total,
       options,
+      startRequest(),
       requestConfig
     )
     return result
@@ -198,8 +243,13 @@ export function useCachedPost<T>(
     error: null,
     source: null,
   })
+  const startRequest = createRequestTracker(state)
 
   async function load(uuid: string, requestConfig?: CachedLoadConfig) {
+    if (requestConfig?.signal?.aborted) {
+      throw new DOMException('Cached load was cancelled', 'AbortError')
+    }
+
     return loadWithCache(
       uuid,
       async (id) => {
@@ -214,6 +264,7 @@ export function useCachedPost<T>(
       data as { value: T },
       null,
       options,
+      startRequest(),
       requestConfig
     )
   }

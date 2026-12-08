@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { effectScope } from 'vue'
 import {
   shouldUseStalePostDetailOnError,
   useCachedPost,
@@ -25,9 +27,13 @@ vi.mock('@/utils/cache', () => ({
   },
 }))
 
+async function expectAbortError(promise: Promise<unknown>) {
+  await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+}
+
 describe('useCachedPosts', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   describe('useCachedPostList', () => {
@@ -163,6 +169,130 @@ describe('useCachedPosts', () => {
 
       expect(postCache.clearLists).toHaveBeenCalled()
     })
+
+    it('keeps the current list loading when a superseded cache write completes', async () => {
+      const firstResult = {
+        data: [{ id: 'first' }],
+        total: 10,
+        meta: { next_cursor: 'first-cursor', has_more: true },
+      }
+      const secondResult = {
+        data: [{ id: 'second' }],
+        total: 20,
+        meta: { next_cursor: 'second-cursor', has_more: true },
+      }
+      const cacheWrite = Promise.withResolvers<void>()
+      const secondResponse = Promise.withResolvers<typeof secondResult>()
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      vi.mocked(postCache.setList).mockReturnValueOnce(cacheWrite.promise)
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(firstResult)
+        .mockReturnValueOnce(secondResponse.promise)
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const { load, data, total, state } = useCachedPostList(fetch, { onUpdate, onStale })
+
+      const first = expectAbortError(load({ cursor: 'first' }))
+      await flushPromises()
+      expect(postCache.setList).toHaveBeenCalledTimes(1)
+
+      const second = load({ cursor: 'second' })
+      await flushPromises()
+      const pendingState = { ...state.value }
+      expect(pendingState.loading).toBe(true)
+      cacheWrite.resolve()
+      await first
+
+      expect(state.value).toEqual(pendingState)
+      expect(data.value).toEqual(firstResult.data)
+      expect(total.value).toBe(firstResult.total)
+      expect(onUpdate).not.toHaveBeenCalled()
+      expect(onStale).not.toHaveBeenCalled()
+
+      secondResponse.resolve(secondResult)
+      await expect(second).resolves.toEqual({ ...secondResult, fromCache: false })
+      expect(data.value).toEqual(secondResult.data)
+      expect(total.value).toBe(secondResult.total)
+      expect(state.value).toMatchObject({ loading: false, revalidating: false, error: null })
+      expect(onUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not restore stale list data or clear loading when an older request fails', async () => {
+      const cached = { data: [{ id: 'cached' }], total: 5, fromCache: true }
+      const firstResponse = Promise.withResolvers<{ data: { id: string }[]; total: number }>()
+      const secondResponse = Promise.withResolvers<{ data: { id: string }[]; total: number }>()
+      vi.mocked(postCache.getList).mockResolvedValueOnce(cached).mockResolvedValueOnce(undefined)
+      const fetch = vi
+        .fn()
+        .mockReturnValueOnce(firstResponse.promise)
+        .mockReturnValueOnce(secondResponse.promise)
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const { load, data, total, state } = useCachedPostList(fetch, { onUpdate, onStale })
+
+      const first = expectAbortError(load({ cursor: 'first' }))
+      await flushPromises()
+      const second = load({ cursor: 'second' })
+      await flushPromises()
+      const pendingState = { ...state.value }
+      expect(pendingState.loading).toBe(true)
+      expect(pendingState.revalidating).toBe(false)
+
+      firstResponse.reject(new Error('Older request failed'))
+      await first
+      expect(state.value).toEqual(pendingState)
+      expect(data.value).toEqual(cached.data)
+      expect(total.value).toBe(cached.total)
+      expect(onStale).not.toHaveBeenCalled()
+      expect(onUpdate).not.toHaveBeenCalled()
+
+      const result = { data: [{ id: 'second' }], total: 8 }
+      secondResponse.resolve(result)
+      await expect(second).resolves.toEqual({ ...result, fromCache: false })
+      expect(data.value).toEqual(result.data)
+      expect(total.value).toBe(result.total)
+    })
+
+    it('returns request-local list data and metadata when onUpdate starts another load', async () => {
+      const firstResult = {
+        data: [{ id: 'first' }],
+        total: 10,
+        meta: { next_cursor: 'first-cursor' },
+      }
+      const secondResult = {
+        data: [{ id: 'second' }],
+        meta: { next_cursor: 'second-cursor' },
+      }
+      const secondResponse = Promise.withResolvers<typeof secondResult>()
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(firstResult)
+        .mockReturnValueOnce(secondResponse.promise)
+      let secondLoad: Promise<unknown> | undefined
+      const onUpdate = vi.fn(() => {
+        if (onUpdate.mock.calls.length === 1) secondLoad = model.load({ cursor: 'second' })
+      })
+      const model = useCachedPostList(fetch, { onUpdate })
+
+      await expect(model.load({ cursor: 'first' })).resolves.toEqual({
+        ...firstResult,
+        fromCache: false,
+      })
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(model.state.value.loading).toBe(true)
+
+      secondResponse.resolve(secondResult)
+      await expect(secondLoad).resolves.toEqual({
+        ...secondResult,
+        total: undefined,
+        fromCache: false,
+      })
+      expect(model.data.value).toEqual(secondResult.data)
+      expect(model.state.value.loading).toBe(false)
+    })
   })
 
   describe('useCachedPost', () => {
@@ -265,6 +395,201 @@ describe('useCachedPosts', () => {
       await invalidate('1')
 
       expect(postCache.deletePostEntity).toHaveBeenCalledWith('1')
+    })
+
+    it('keeps the newer post when an older network response arrives last', async () => {
+      const firstResponse = Promise.withResolvers<{ id: string }>()
+      const firstPost = { id: 'first' }
+      const secondPost = { id: 'second' }
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const fetch = vi
+        .fn()
+        .mockReturnValueOnce(firstResponse.promise)
+        .mockResolvedValueOnce(secondPost)
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const { load, data, state } = useCachedPost(fetch, { onUpdate, onStale })
+
+      const first = expectAbortError(load('first'))
+      await flushPromises()
+      await expect(load('second')).resolves.toMatchObject({ data: secondPost, fromCache: false })
+      const completedState = { ...state.value }
+      firstResponse.resolve(firstPost)
+      await first
+
+      expect(data.value).toEqual(secondPost)
+      expect(state.value).toEqual(completedState)
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith('second', secondPost)
+      expect(onUpdate).toHaveBeenCalledTimes(1)
+      expect(onStale).not.toHaveBeenCalled()
+    })
+
+    it('does not fetch an older post after its delayed cache read completes', async () => {
+      const firstCacheRead = Promise.withResolvers<unknown>()
+      const secondPost = { id: 'second' }
+      vi.mocked(postCache.getPostEntity)
+        .mockReturnValueOnce(firstCacheRead.promise)
+        .mockResolvedValueOnce(undefined)
+      const fetch = vi.fn().mockResolvedValue(secondPost)
+      const onUpdate = vi.fn()
+      const { load, data, state } = useCachedPost(fetch, { onUpdate })
+
+      const first = expectAbortError(load('first'))
+      await expect(load('second')).resolves.toMatchObject({ data: secondPost })
+      const completedState = { ...state.value }
+      firstCacheRead.resolve({ id: 'first-cached' })
+      await first
+
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('second')
+      expect(data.value).toEqual(secondPost)
+      expect(state.value).toEqual(completedState)
+      expect(onUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores a cache read that finishes after the request is aborted', async () => {
+      const cacheRead = Promise.withResolvers<unknown>()
+      vi.mocked(postCache.getPostEntity).mockReturnValue(cacheRead.promise)
+      const fetch = vi.fn()
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const controller = new AbortController()
+      const { load, data, state } = useCachedPost(fetch, { onUpdate, onStale })
+
+      const cancelled = expectAbortError(load('first', { signal: controller.signal }))
+      controller.abort()
+      cacheRead.resolve({ id: 'cached' })
+      await cancelled
+
+      expect(data.value).toBeNull()
+      expect(state.value).toEqual({
+        loading: false,
+        revalidating: false,
+        error: null,
+        source: null,
+      })
+      expect(fetch).not.toHaveBeenCalled()
+      expect(onUpdate).not.toHaveBeenCalled()
+      expect(onStale).not.toHaveBeenCalled()
+    })
+
+    it('does not supersede an active load when a new load is already aborted', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      const post = { id: 'active' }
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const fetch = vi.fn().mockReturnValue(response.promise)
+      const { load, data, state } = useCachedPost(fetch)
+
+      const activeLoad = load('active')
+      await flushPromises()
+      const activeState = { ...state.value }
+      const controller = new AbortController()
+      controller.abort()
+
+      await expectAbortError(load('cancelled', { signal: controller.signal }))
+      expect(state.value).toEqual(activeState)
+
+      response.resolve(post)
+      await expect(activeLoad).resolves.toMatchObject({ data: post, fromCache: false })
+      expect(data.value).toEqual(post)
+      expect(state.value).toMatchObject({ loading: false, revalidating: false, error: null })
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('active')
+    })
+
+    it.each(['resolve', 'reject'] as const)(
+      'does not use a cancelled revalidation that later %ss',
+      async (outcome) => {
+        const cached = { id: 'cached' }
+        const response = Promise.withResolvers<{ id: string }>()
+        vi.mocked(postCache.getPostEntity).mockResolvedValue(cached)
+        const fetch = vi.fn().mockReturnValue(response.promise)
+        const onUpdate = vi.fn()
+        const onStale = vi.fn()
+        const controller = new AbortController()
+        const { load, data, state } = useCachedPost(fetch, { onUpdate, onStale })
+
+        const cancelled = expectAbortError(load('first', { signal: controller.signal }))
+        await flushPromises()
+        expect(state.value.revalidating).toBe(true)
+        controller.abort()
+        if (outcome === 'resolve') response.resolve({ id: 'fresh' })
+        else response.reject(new Error('Request aborted'))
+        await cancelled
+
+        expect(data.value).toEqual(cached)
+        expect(state.value).toEqual({
+          loading: false,
+          revalidating: false,
+          error: null,
+          source: 'cache',
+        })
+        expect(postCache.setPostEntity).not.toHaveBeenCalled()
+        expect(onUpdate).not.toHaveBeenCalled()
+        expect(onStale).not.toHaveBeenCalled()
+      }
+    )
+
+    it('does not update a post or invoke callbacks after its effect scope stops', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const fetch = vi.fn().mockReturnValue(response.promise)
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const scope = effectScope()
+      const model = scope.run(() => useCachedPost(fetch, { onUpdate, onStale }))
+      if (!model) throw new Error('Expected a cached post instance')
+
+      try {
+        const cancelled = expectAbortError(model.load('first'))
+        await flushPromises()
+        expect(model.state.value.loading).toBe(true)
+        scope.stop()
+        const stoppedState = { ...model.state.value }
+        expect(stoppedState).toMatchObject({ loading: false, revalidating: false })
+        response.resolve({ id: 'fresh' })
+        await cancelled
+
+        expect(model.data.value).toBeNull()
+        expect(model.state.value).toEqual(stoppedState)
+        expect(postCache.setPostEntity).not.toHaveBeenCalled()
+        expect(onUpdate).not.toHaveBeenCalled()
+        expect(onStale).not.toHaveBeenCalled()
+        await expect(model.load('second')).rejects.toMatchObject({ name: 'AbortError' })
+        expect(fetch).toHaveBeenCalledTimes(1)
+      } finally {
+        scope.stop()
+      }
+    })
+
+    it('clears revalidation status when its effect scope stops', async () => {
+      const cachedPost = { id: 'cached' }
+      const response = Promise.withResolvers<{ id: string }>()
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(cachedPost)
+      const fetch = vi.fn().mockReturnValue(response.promise)
+      const onUpdate = vi.fn()
+      const onStale = vi.fn()
+      const scope = effectScope()
+      const model = scope.run(() => useCachedPost(fetch, { onUpdate, onStale }))
+      if (!model) throw new Error('Expected a cached post instance')
+
+      try {
+        const cancelled = expectAbortError(model.load('first'))
+        await flushPromises()
+        expect(model.state.value.revalidating).toBe(true)
+
+        scope.stop()
+        const stoppedState = { ...model.state.value }
+        expect(stoppedState).toMatchObject({ loading: false, revalidating: false })
+        response.resolve({ id: 'fresh' })
+        await cancelled
+
+        expect(model.data.value).toEqual(cachedPost)
+        expect(model.state.value).toEqual(stoppedState)
+        expect(postCache.setPostEntity).not.toHaveBeenCalled()
+        expect(onUpdate).not.toHaveBeenCalled()
+        expect(onStale).not.toHaveBeenCalled()
+      } finally {
+        scope.stop()
+      }
     })
   })
 })
