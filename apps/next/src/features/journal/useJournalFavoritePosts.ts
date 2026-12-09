@@ -19,6 +19,16 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
         details.clear()
         owner = userId
       }
+      const activeIds = new Set<string>(favorites.items.map((item) => item.post_id))
+      function trimDetails() {
+        const limit = Math.max(300, activeIds.size)
+        if (details.size <= limit) return
+        for (const id of details.keys()) {
+          if (details.size <= limit) break
+          if (!activeIds.has(id)) details.delete(id)
+        }
+      }
+      trimDetails()
       if (!active || !authenticated) {
         posts.value = []
         return
@@ -32,9 +42,7 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
         }
       }
       render()
-      const queue = [...new Set(favorites.items.map((item) => item.post_id))].filter(
-        (id) => !details.has(id)
-      )
+      const queue = [...activeIds].filter((id) => !details.has(id))
       async function worker() {
         while (current()) {
           const id = queue.shift()
@@ -45,8 +53,8 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
               skipErrorToast: true,
             })
             if (!current()) return
-            if (details.size >= 300) details.delete(details.keys().next().value!)
             details.set(id, detail)
+            trimDetails()
             render()
           } catch {
             // Keep a saved entry available when its public detail cannot be loaded.

@@ -29,6 +29,10 @@ const item = (id: FavoriteResponse['post_id']): FavoriteResponse => ({
   post_id: id,
   created_at: '2026-11-07T12:00:00Z',
 })
+const savedItems = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    item(assertUuidV7String(`0195fe30-6f9d-7f31-9e6f-${index.toString(16).padStart(12, '0')}`))
+  )
 function start() {
   scope = effectScope()
   return scope.run(() => useJournalFavoritePosts(ref(true)))!
@@ -80,5 +84,52 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     expect(posts.value[0]?.title).toBe('Photo with cover')
     expect(mocks.getPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps loaded details when pagination adds a 301st active favorite', async () => {
+    const saved = savedItems(301)
+    mocks.favorites.items = saved.slice(0, 300)
+    mocks.getPost.mockImplementation((id: string) => Promise.resolve({ title: `Detail ${id}` }))
+    const posts = start()
+    await flushPromises()
+    const firstPost = posts.value[0]
+    expect(firstPost?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(300)
+
+    mocks.favorites.items = saved
+    await flushPromises()
+    expect(posts.value).toHaveLength(301)
+    expect(posts.value[0]).toEqual(firstPost)
+    expect(posts.value[300]?.title).toBe(`Detail ${saved[300]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(301)
+  })
+
+  it('trims inactive details after a large active list shrinks and reuses the retained cache', async () => {
+    const saved = savedItems(302)
+    mocks.favorites.items = saved
+    mocks.getPost.mockImplementation((id: string) => Promise.resolve({ title: `Detail ${id}` }))
+    const posts = start()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+
+    mocks.favorites.items = saved.slice(0, 1)
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+    mocks.favorites.items = []
+    await flushPromises()
+    expect(posts.value).toEqual([])
+
+    mocks.favorites.items = [saved[0]!, ...saved.slice(3)]
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+    expect(posts.value.every((post) => post.title === `Detail ${post.id}`)).toBe(true)
+
+    mocks.favorites.items = saved
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(304)
+    expect(posts.value[0]?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(posts.value[1]?.title).toBe(`Detail ${saved[1]!.post_id}`)
+    expect(posts.value[2]?.title).toBe(`Detail ${saved[2]!.post_id}`)
   })
 })
