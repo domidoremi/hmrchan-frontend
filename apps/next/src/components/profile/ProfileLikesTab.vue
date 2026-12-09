@@ -164,6 +164,8 @@ let likesController: AbortController | null = null
 let likesRequestToken = 0
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
+let unlikeController: AbortController | null = null
+let unlikeRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -178,6 +180,12 @@ function cancelLikesSummary() {
   likesSummaryRequestToken += 1
   likesSummaryController?.abort()
   likesSummaryController = null
+}
+
+function cancelUnlikeRequest() {
+  unlikeRequestToken += 1
+  unlikeController?.abort()
+  unlikeController = null
 }
 
 async function fetchLikes(reset = true): Promise<boolean> {
@@ -303,20 +311,36 @@ function handleUnlike(comment: LikedComment) {
 async function confirmUnlike() {
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
+  cancelUnlikeRequest()
+  cancelLikesSummary()
+  const controller = new AbortController()
+  unlikeController = controller
+  const requestToken = unlikeRequestToken
   unlikingId.value = comment.id
 
   try {
-    await commentService.unlikeComment(String(comment.id))
+    await commentService.unlikeComment(String(comment.id), {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== unlikeRequestToken) return
     comments.value = comments.value.filter((c) => c.id !== comment.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
     toastStore.success(t('profile.unlikeSuccess'))
+    void refreshLikesSummary()
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== unlikeRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unlikingId.value = null
-    pendingUnlikeComment.value = null
+    if (requestToken === unlikeRequestToken) {
+      unlikingId.value = null
+      pendingUnlikeComment.value = null
+      if (unlikeController === controller) {
+        unlikeController = null
+      }
+    }
   }
 }
 
@@ -327,6 +351,7 @@ onMounted(() => {
 onUnmounted(() => {
   cancelLikesSummary()
   abortLikesRequest()
+  cancelUnlikeRequest()
 })
 </script>
 

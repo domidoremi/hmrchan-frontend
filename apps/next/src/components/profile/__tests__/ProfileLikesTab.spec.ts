@@ -166,7 +166,13 @@ describe('ProfileLikesTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('10')
+    expect(state.apiDelete).toHaveBeenCalledWith(
+      '10',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+    )
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -225,6 +231,117 @@ describe('ProfileLikesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores an unlike request that settles after unmount (%s)',
+    async (outcome) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyLikes.mockResolvedValue({
+        items: [
+          {
+            id: 'pending-unlike',
+            created_at: '2026-04-14T04:00:00.000Z',
+            content: 'Pending unlike',
+            post_uuid: 'post-pending-unlike',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ likes: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+
+      const wrapper = mount(ProfileLikesTab, {
+        props: { showHeader: false },
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            Heart: true,
+            MessageCircle: true,
+            HeartOff: true,
+            ConfirmDialog: {
+              props: ['isOpen'],
+              emits: ['update:isOpen', 'confirm'],
+              template: `
+                <div class="confirm-dialog-stub" :data-open="String(isOpen)">
+                  <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
+                </div>
+              `,
+            },
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+
+      const config = state.apiDelete.mock.calls[0]?.[1]
+      expect(config?.signal?.aborted).toBe(false)
+      wrapper.unmount()
+      expect(config?.signal?.aborted).toBe(true)
+
+      if (outcome === 'resolve') {
+        pending.resolve()
+      } else {
+        pending.reject(new Error('late unlike failure'))
+      }
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('refreshes the summary after unlike and ignores a superseded summary response', async () => {
+    const staleSummary = Promise.withResolvers<LikesSummary>()
+    state.getMyLikes.mockResolvedValue({
+      items: [
+        {
+          id: 'summary-race-like',
+          created_at: '2026-04-14T06:00:00.000Z',
+          content: 'Summary race',
+          post_uuid: 'post-summary-race',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary.mockReturnValueOnce(staleSummary.promise).mockResolvedValueOnce({ likes: 0 })
+    state.apiDelete.mockResolvedValueOnce(undefined)
+
+    const wrapper = mount(ProfileLikesTab, {
+      props: { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          MessageCircle: true,
+          HeartOff: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('.unlike-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
+    staleSummary.resolve({ likes: 99 })
+    await flushPromises()
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
+    expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
+    wrapper.unmount()
   })
 
   it.each(['content', 'comment_content'] as const)(
