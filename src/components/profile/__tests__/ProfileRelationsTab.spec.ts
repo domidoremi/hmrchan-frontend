@@ -1,13 +1,26 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { reactive, ref, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive, ref, toRefs } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+
+enableAutoUnmount(afterEach)
+
+type RelationMode = 'followers' | 'following' | 'blocked'
+type RelationsResponse = CursorCollectionResponse<UserListItem>
+type RelationsSummary = { followers?: number; following?: number; blocked?: number }
+type RelationsRequest = (
+  options?: { limit?: number; cursor?: string | null },
+  config?: RequestConfig
+) => Promise<RelationsResponse>
+
+const pageSize = ref(20)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
-  getFollowers: vi.fn(),
-  getFollowing: vi.fn(),
-  getBlockedUsers: vi.fn(),
-  getSummary: vi.fn(),
+  getFollowers: vi.fn<RelationsRequest>(),
+  getFollowing: vi.fn<RelationsRequest>(),
+  getBlockedUsers: vi.fn<RelationsRequest>(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<RelationsSummary>>(),
   unfollowUser: vi.fn(),
   unblockUser: vi.fn(),
   authStore: {
@@ -76,7 +89,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
@@ -109,7 +122,10 @@ vi.mock('@/components/ui/Button.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    template: '<div class="load-more-section-stub" />',
+    props: ['total', 'loading'],
+    emits: ['load-more'],
+    template:
+      '<button type="button" class="load-more-section-stub" :data-total="total" :data-loading="String(loading)" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -127,10 +143,39 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
+import { ApiError, type UserListItem } from '@/api'
 import ProfileRelationsTab from '../ProfileRelationsTab.vue'
+
+function relationPage(id = 'initial'): RelationsResponse {
+  return {
+    items: [{ id, username: id, created_at: '2026-04-14T08:00:00.000Z' }],
+    has_more: true,
+    next_cursor: `${id}-next`,
+  }
+}
+
+function mountRelationsTab(mode: RelationMode = 'followers') {
+  return mount(ProfileRelationsTab, {
+    props: { mode, showHeader: false },
+    global: { mocks: { $t: (key: string) => key } },
+  })
+}
+
+function publishedState(wrapper: ReturnType<typeof mountRelationsTab>) {
+  const users: UserListItem[] = Reflect.get(wrapper.vm, 'users')
+  return {
+    users: users.map((item) => item.id),
+    total: Reflect.get(wrapper.vm, 'total') as unknown,
+    error: Reflect.get(wrapper.vm, 'error') as unknown,
+    cursor: Reflect.get(wrapper.vm, 'nextCursor') as unknown,
+    loading: Reflect.get(wrapper.vm, 'isLoading') as unknown,
+    loadingMore: Reflect.get(wrapper.vm, 'isLoadingMore') as unknown,
+  }
+}
 
 describe('ProfileRelationsTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.getFollowers.mockReset()
     state.getFollowing.mockReset()
@@ -141,6 +186,10 @@ describe('ProfileRelationsTab', () => {
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
     state.authStore.user.id = 'self-user'
+    state.getFollowers.mockResolvedValue(relationPage())
+    state.getFollowing.mockResolvedValue(relationPage())
+    state.getBlockedUsers.mockResolvedValue(relationPage())
+    state.getSummary.mockResolvedValue({ followers: 40, following: 50, blocked: 60 })
   })
 
   it('renders followers mode with self badge and routes the current user back to /profile', async () => {
@@ -269,4 +318,199 @@ describe('ProfileRelationsTab', () => {
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unblockSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { mode: 'followers', count: 40, method: 'getFollowers' },
+    { mode: 'following', count: 50, method: 'getFollowing' },
+    { mode: 'blocked', count: 60, method: 'getBlockedUsers' },
+  ] as const)(
+    'loads $mode and its count with independent silent requests',
+    async ({ mode, count, method }) => {
+      const wrapper = mountRelationsTab(mode)
+      await flushPromises()
+
+      expect(wrapper.get('.relation-name').text()).toBe('initial')
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(String(count))
+      expect(state[method]).toHaveBeenCalledWith(
+        { limit: 20, cursor: null },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect(state.getSummary).toHaveBeenCalledWith({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state[method].mock.calls[0]?.[1]?.signal).not.toBe(
+        state.getSummary.mock.calls[0]?.[0]?.signal
+      )
+    }
+  )
+
+  it.each([
+    { failure: new ApiError('List unavailable', 503), message: 'List unavailable' },
+    { failure: new Error('Unexpected failure'), message: 'common.error' },
+  ])(
+    'shows the current initial failure as $message without a toast',
+    async ({ failure, message }) => {
+      state.getFollowers.mockRejectedValueOnce(failure)
+      const wrapper = mountRelationsTab()
+      await flushPromises()
+
+      expect(wrapper.get('.state-indicator-stub').attributes('data-description')).toBe(message)
+      expect(state.getSummary).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps loaded users and shows one pagination error, then retries the same cursor', async () => {
+    const wrapper = mountRelationsTab()
+    await flushPromises()
+    state.getFollowers.mockRejectedValueOnce(new ApiError('Next page unavailable', 503))
+
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.relation-name').text()).toBe('initial')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Next page unavailable')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-loading')).toBe('false')
+    expect(state.getFollowers).toHaveBeenLastCalledWith(
+      { limit: 20, cursor: 'initial-next' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+
+    state.getFollowers.mockResolvedValueOnce({
+      items: [...relationPage().items, ...relationPage('appended').items],
+      has_more: false,
+      next_cursor: null,
+    })
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.relation-name').map((item) => item.text())).toEqual([
+      'initial',
+      'appended',
+    ])
+    expect(state.getFollowers.mock.calls.slice(1).map(([options]) => options?.cursor)).toEqual([
+      'initial-next',
+      'initial-next',
+    ])
+    expect(state.getSummary).toHaveBeenCalledTimes(1)
+    expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('silently falls back to the loaded count when the current summary fails', async () => {
+    state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+    const wrapper = mountRelationsTab()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('1')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  describe.each(['initial', 'pagination'] as const)('with a pending %s list', (stage) => {
+    it.each(['success', 'failure'] as const)(
+      'ignores %s after unmount without starting a summary',
+      async (outcome) => {
+        const pending = Promise.withResolvers<RelationsResponse>()
+        if (stage === 'initial') state.getFollowers.mockReturnValueOnce(pending.promise)
+        const wrapper = mountRelationsTab()
+        await flushPromises()
+        if (stage === 'pagination') {
+          state.getFollowers.mockReturnValueOnce(pending.promise)
+          await wrapper.get('.load-more-section-stub').trigger('click')
+        }
+        const config = state.getFollowers.mock.lastCall?.[1]
+        wrapper.unmount()
+        const previous = publishedState(wrapper)
+
+        if (outcome === 'success') pending.resolve(relationPage('stale'))
+        else pending.reject(new ApiError('Old list failed', 503))
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual(previous)
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'initial' ? 0 : 1)
+        expect(config?.signal?.aborted).toBe(true)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each(['success', 'failure'] as const)(
+      'ignores old %s while a page size reset is loading',
+      async (outcome) => {
+        const pending = Promise.withResolvers<RelationsResponse>()
+        const current = Promise.withResolvers<RelationsResponse>()
+        if (stage === 'initial') state.getFollowers.mockReturnValueOnce(pending.promise)
+        const wrapper = mountRelationsTab()
+        await flushPromises()
+        if (stage === 'pagination') {
+          state.getFollowers.mockReturnValueOnce(pending.promise)
+          await wrapper.get('.load-more-section-stub').trigger('click')
+        }
+        const oldConfig = state.getFollowers.mock.lastCall?.[1]
+        state.getFollowers.mockReturnValueOnce(current.promise)
+        pageSize.value = 30
+        await nextTick()
+        const currentConfig = state.getFollowers.mock.lastCall?.[1]
+        const previous = publishedState(wrapper)
+
+        if (outcome === 'success') pending.resolve(relationPage('stale'))
+        else pending.reject(new ApiError('Old list failed', 503))
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual(previous)
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'initial' ? 0 : 1)
+        expect(oldConfig?.signal?.aborted).toBe(true)
+        expect(currentConfig?.signal?.aborted).toBe(false)
+
+        current.resolve(relationPage('current'))
+        await flushPromises()
+        expect(wrapper.get('.relation-name').text()).toBe('current')
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        expect(state.getFollowers).toHaveBeenLastCalledWith(
+          { limit: 30, cursor: null },
+          { signal: expect.any(AbortSignal), skipErrorToast: true }
+        )
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'initial' ? 1 : 2)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  describe.each(['unmount', 'page size reset'] as const)(
+    'with a pending summary on %s',
+    (transition) => {
+      it.each(['success', 'failure'] as const)('ignores the old summary %s', async (outcome) => {
+        const pending = Promise.withResolvers<RelationsSummary>()
+        const currentList = Promise.withResolvers<RelationsResponse>()
+        state.getSummary.mockReturnValueOnce(pending.promise)
+        const wrapper = mountRelationsTab()
+        await flushPromises()
+        const config = state.getSummary.mock.lastCall?.[0]
+
+        if (transition === 'unmount') wrapper.unmount()
+        else {
+          state.getFollowers.mockReturnValueOnce(currentList.promise)
+          pageSize.value = 30
+          await nextTick()
+        }
+        expect.soft(config?.signal?.aborted).toBe(true)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+
+        if (transition === 'page size reset') {
+          currentList.resolve(relationPage('current'))
+          await flushPromises()
+        }
+        const previous = publishedState(wrapper)
+        expect(previous.total).toBe(transition === 'unmount' ? null : 40)
+
+        if (outcome === 'success') pending.resolve({ followers: 99 })
+        else pending.reject(new Error('Old summary failed'))
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual(previous)
+        expect(state.getSummary).toHaveBeenCalledTimes(transition === 'unmount' ? 1 : 2)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      })
+    }
+  )
 })
