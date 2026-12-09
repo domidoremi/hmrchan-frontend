@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
 import SearchBar from '../SearchBar.vue'
@@ -318,6 +318,63 @@ describe('SearchBar keyboard options', () => {
     expect(input.element.value).toBe('northern')
     expect(input.attributes('aria-activedescendant')).toBeUndefined()
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
+  })
+
+  it('finishes loading when a completed query is edited and restored before the debounce', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+
+    await input.setValue('nort')
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+      options.map((item) => item.label)
+    )
+    expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(['nor', 'nor'])
+  })
+
+  it('restarts a cancelled query after its text is restored and ignores the old response', async () => {
+    const previous = Promise.withResolvers<typeof options>()
+    getSuggestions.mockReturnValueOnce(previous.promise)
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+    const previousSignal = getSuggestions.mock.calls[0]?.[1].signal as AbortSignal
+
+    await input.setValue('nort')
+    await input.setValue('nor')
+    expect(previousSignal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+      options.map((item) => item.label)
+    )
+
+    previous.resolve([{ id: 'obsolete', type: 'post', label: 'Obsolete result' }])
+    await flushPromises()
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+      options.map((item) => item.label)
+    )
+    expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(['nor', 'nor'])
+  })
+
+  it('loads suggestions when a cleared query is retyped before the debounce', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+
+    await wrapper.get('.clear-btn').trigger('click')
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+      options.map((item) => item.label)
+    )
   })
 
   it('does not navigate or select when the key belongs to IME composition', async () => {

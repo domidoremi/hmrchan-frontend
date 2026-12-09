@@ -156,14 +156,14 @@ const { t } = useI18n()
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
-const suggestionKeyword = ref('')
+const suggestionInput = ref({ keyword: '' })
 const isFocused = ref(false)
 const isExpanded = ref(false)
 const isLoading = ref(false)
 const suggestions = ref<SearchSuggestion[]>([])
 const selectedIndex = ref(-1)
-const { debounced: debouncedSuggestionKeyword, cancel: cancelSuggestionDebounce } = useDebouncedRef(
-  suggestionKeyword,
+const { debounced: debouncedSuggestionInput, cancel: cancelSuggestionDebounce } = useDebouncedRef(
+  suggestionInput,
   300
 )
 
@@ -288,7 +288,7 @@ function handleClose(event?: KeyboardEvent) {
   if (event?.isComposing || event?.keyCode === 229) return
   abortSuggestionRequest()
   query.value = ''
-  suggestionKeyword.value = ''
+  suggestionInput.value = { keyword: '' }
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
@@ -300,7 +300,7 @@ function handleClose(event?: KeyboardEvent) {
 function clearQuery() {
   abortSuggestionRequest()
   query.value = ''
-  suggestionKeyword.value = ''
+  suggestionInput.value = { keyword: '' }
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
@@ -346,7 +346,7 @@ async function fetchSuggestions(q: string) {
 
 function handleInput() {
   selectedIndex.value = -1
-  suggestionKeyword.value = query.value
+  suggestionInput.value = { keyword: query.value }
   if (!query.value.trim()) {
     abortSuggestionRequest()
     suggestions.value = []
@@ -442,7 +442,7 @@ function getSuggestionLabel(type: string) {
   }
 }
 
-watch(debouncedSuggestionKeyword, (keyword) => {
+watch(debouncedSuggestionInput, ({ keyword }) => {
   if (!isFocused.value) return
   void fetchSuggestions(keyword)
 })
