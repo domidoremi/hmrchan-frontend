@@ -106,6 +106,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let reportsController: AbortController | null = null
 let reportsRequestToken = 0
+let reportsSummaryController: AbortController | null = null
+let reportsSummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -116,9 +118,16 @@ function abortReportsRequest() {
   reportsController = null
 }
 
+function cancelReportsSummary() {
+  reportsSummaryRequestToken += 1
+  reportsSummaryController?.abort()
+  reportsSummaryController = null
+}
+
 async function fetchReports(reset = true): Promise<boolean> {
   if (reset) {
     abortReportsRequest()
+    cancelReportsSummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -180,11 +189,23 @@ async function loadMore() {
 }
 
 async function refreshReportsSummary() {
+  cancelReportsSummary()
+  const controller = new AbortController()
+  reportsSummaryController = controller
+  const requestToken = reportsSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await reportService.getSummary({ skipErrorToast: true })
+    const summary = await reportService.getSummary(config)
+    if (controller.signal.aborted || requestToken !== reportsSummaryRequestToken) return
     total.value = normalizeReportsSummaryCount(summary)
   } catch {
+    if (controller.signal.aborted || requestToken !== reportsSummaryRequestToken) return
     total.value = reports.value.length > 0 ? reports.value.length : null
+  } finally {
+    if (reportsSummaryController === controller) {
+      reportsSummaryController = null
+    }
   }
 }
 
@@ -222,6 +243,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  cancelReportsSummary()
   abortReportsRequest()
 })
 </script>
