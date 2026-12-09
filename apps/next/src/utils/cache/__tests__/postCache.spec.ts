@@ -89,6 +89,38 @@ describe('postCache', () => {
     expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
   })
 
+  it('serializes persistence writes for the same entity key', async () => {
+    const firstWrite = deferred<void>()
+    const secondWrite = deferred<void>()
+    storage.set
+      .mockReset()
+      .mockImplementationOnce(async (store, record) => {
+        await firstWrite.promise
+        storage.records.set(`${store}/${record.uuid ?? record.cache_key}`, structuredClone(record))
+      })
+      .mockImplementationOnce(async (store, record) => {
+        await secondWrite.promise
+        storage.records.set(`${store}/${record.uuid ?? record.cache_key}`, structuredClone(record))
+      })
+
+    const first = postCache.setPostEntity('post-1', { id: 'post-1', title: 'Old' })
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+    expect(storage.set).toHaveBeenCalledTimes(1)
+
+    const second = postCache.setPostEntity('post-1', { id: 'post-1', title: 'New' })
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+    expect(storage.set).toHaveBeenCalledTimes(1)
+
+    firstWrite.resolve()
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+    expect(storage.set).toHaveBeenCalledTimes(2)
+
+    secondWrite.resolve()
+    await Promise.all([first, second])
+
+    expect(storage.records.get('posts/entity:post-1')).toMatchObject({ data: { title: 'New' } })
+  })
+
   it.each(['entity read', 'summary merge'] as const)(
     'ignores an older IDB snapshot after detail is written during a pending %s',
     async (operation) => {

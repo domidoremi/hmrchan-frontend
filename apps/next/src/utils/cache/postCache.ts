@@ -16,6 +16,26 @@ export interface CachedPostList {
 let postEntityPruneTimer: ReturnType<typeof setTimeout> | null = null
 let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
 
+// Keep persistence operations for the same cache record in invocation order.
+// IndexedDB transactions are asynchronous, and an older request can otherwise
+// finish after a newer request and overwrite the newer value.
+const cacheWriteQueues = new Map<string, Promise<void>>()
+
+function enqueueCacheWrite(key: string, write: () => Promise<void>): Promise<void> {
+  const previous = cacheWriteQueues.get(key)
+  const current = previous ? previous.catch(() => undefined).then(write) : write()
+  cacheWriteQueues.set(key, current)
+
+  const cleanup = () => {
+    if (cacheWriteQueues.get(key) === current) {
+      cacheWriteQueues.delete(key)
+    }
+  }
+  void current.then(cleanup, cleanup)
+
+  return current
+}
+
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
   postEntityPruneTimer = setTimeout(() => {
@@ -101,7 +121,9 @@ export const postCache = {
 
     memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
 
-    await idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
+    await enqueueCacheWrite(`post_entity:${uuid}`, () =>
+      idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
+    )
     schedulePostEntityPrune()
     cacheStats.recordSet('POST_ENTITY')
   },
@@ -129,7 +151,7 @@ export const postCache = {
 
   async deletePostEntity(uuid: string): Promise<void> {
     memoryCache.delete(`post_entity:${uuid}`)
-    await idbDelete(STORES.POSTS, `entity:${uuid}`)
+    await enqueueCacheWrite(`post_entity:${uuid}`, () => idbDelete(STORES.POSTS, `entity:${uuid}`))
     cacheStats.recordDelete('POST_ENTITY')
   },
 
@@ -204,7 +226,7 @@ export const postCache = {
       etag,
     }
     memoryCache.set(cacheKey, listCache, CACHE_TTL.MEMORY)
-    await idbSet(STORES.POST_LISTS, listCache)
+    await enqueueCacheWrite(`post_list:${cacheKey}`, () => idbSet(STORES.POST_LISTS, listCache))
     schedulePostListPrune()
     cacheStats.recordSet('POST_LIST')
 
