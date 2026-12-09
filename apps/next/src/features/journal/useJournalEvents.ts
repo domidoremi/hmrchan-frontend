@@ -26,6 +26,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const auth = useAuthStore(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
+  let notificationEvents: { owner: string; items: Map<string, JournalEvent> } | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
   let version = 0
@@ -63,7 +64,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     })
   }
   function findEvent(id: string) {
-    return pageEvents?.get(id) ?? recentEvents.get(id)
+    return (
+      pageEvents?.get(id) ??
+      (notificationEvents?.owner === key.value ? notificationEvents.items.get(id) : undefined) ??
+      recentEvents.get(id)
+    )
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
     return item.allDay
@@ -109,11 +114,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   async function notifications() {
     const ids = [...reminders()]
     const owner = key.value
+    const snapshot = new Map<string, JournalEvent>()
+    for (const id of ids) {
+      const item = findEvent(id)
+      if (item) snapshot.set(id, item)
+    }
+    notificationEvents = { owner, items: snapshot }
     const render = (loading = false, failed = false) => {
       const selected = reminders()
       const list = ids
         .filter((id) => selected.has(id))
-        .map(findEvent)
+        .map((id) => snapshot.get(id))
         .filter((item) => item !== undefined)
       const esc = ui().escape
       notificationState = { loading, failed, count: list.length }
@@ -129,7 +140,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
       )
     }
-    const missing = ids.filter((id) => !findEvent(id))
+    const missing = ids.filter((id) => !snapshot.has(id))
     render(Boolean(missing.length))
     const request = version
     let failed = false
@@ -146,7 +157,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         if (value.status === 'fulfilled') {
           const event = value.value
           const source = resolveScheduleSourceDays(event)
-          cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
+          const item = eventModel(source ? { ...event, display_day: source.start } : event)
+          snapshot.set(item.id, item)
+          cacheEvents([item])
         } else failed = true
       }
     }

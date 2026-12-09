@@ -277,6 +277,41 @@ describe('event dialog language', () => {
     expect(document.querySelector('#dialog-title')?.textContent).toBe(chosen.title)
   })
 
+  it('loads all 301 saved events without a page snapshot and opens the earliest reminder', async () => {
+    const saved = Array.from({ length: 301 }, (_, index) => ({
+      ...item(),
+      id: `019ab001-0000-7000-8000-${(index + 1).toString(16).padStart(12, '0')}`,
+      title: `Saved event ${index + 1}`,
+    }))
+    const details = new Map(saved.map((event) => [event.id, detailItem(event)]))
+    values = JSON.stringify(saved.map((event) => event.id))
+    mocks.getById.mockImplementation(async (eventId: string) => details.get(eventId))
+
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    expect(mocks.getById).toHaveBeenCalledTimes(301)
+    expect.soft(document.querySelectorAll('.notifications-dialog .search-result')).toHaveLength(301)
+    expect
+      .soft(document.querySelector('.notification-summary')!.textContent)
+      .toBe(i18n.global.t('journal.calendar.eventCount', { count: 301 }))
+    expect(document.querySelector('.notifications-dialog [data-action="notifications"]')).toBeNull()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+
+    const earliest = saved[0]!
+    const button = document.querySelector<HTMLButtonElement>(`[data-event="${earliest.id}"]`)
+    expect(button).not.toBeNull()
+    button!.click()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe(earliest.title)
+    const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(reminder.dataset['remind']).toBe(earliest.id)
+    expect(reminder.getAttribute('aria-pressed')).toBe('true')
+    expect(reminder.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.removeReminderNamed', { title: earliest.title })
+    )
+    expect(mocks.getById).toHaveBeenCalledTimes(301)
+  })
+
   it.each([
     ['current', '2026-06-30T15:00:00Z', '2026-07-01'],
     ['stale', '2026-06-30T14:00:00Z', '2026-06-30'],
