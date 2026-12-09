@@ -34,7 +34,7 @@ export function useJournalDirectory() {
     { flush: 'sync' }
   )
   onMounted(() => {
-    desktop = window.matchMedia('(min-width: 801px)')
+    desktop = window.matchMedia('(width > 800px)')
     desktop.addEventListener('change', resizeMenu)
     document.addEventListener('keydown', escapeMenu)
     document.addEventListener('focusin', leaveMenu)

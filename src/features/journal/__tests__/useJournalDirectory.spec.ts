@@ -7,8 +7,10 @@ let wrapper: VueWrapper
 let menu: ReturnType<typeof useJournalDirectory>
 let desktop: MediaQueryList
 let resize: () => void
+let setViewportWidth: (width: number) => void
 
 beforeEach(() => {
+  let viewportWidth = 799
   desktop = {
     matches: false,
     addEventListener: vi.fn((_name, listener) => {
@@ -18,7 +20,22 @@ beforeEach(() => {
   } as unknown as MediaQueryList
   vi.stubGlobal(
     'matchMedia',
-    vi.fn(() => desktop)
+    vi.fn((query: string) => {
+      const parsed = /^\((min-width:|width\s*>)\s*(\d+(?:\.\d+)?)px\)$/.exec(query)
+      if (!parsed) throw new Error(`Unsupported media query: ${query}`)
+      const breakpoint = Number(parsed[2])
+      const matches = () =>
+        parsed[1] === 'min-width:' ? viewportWidth >= breakpoint : viewportWidth > breakpoint
+      Object.assign(desktop, { matches: matches() })
+      setViewportWidth = (width) => {
+        viewportWidth = width
+        const nextMatches = matches()
+        if (nextMatches === desktop.matches) return
+        Object.assign(desktop, { matches: nextMatches })
+        resize()
+      }
+      return desktop
+    })
   )
   wrapper = mount(
     defineComponent({
@@ -82,6 +99,20 @@ describe('mobile directory', () => {
     expect(menu.menuOpen.value).toBe(true)
     await wrapper.get('#content').trigger('pointerdown')
     expect(menu.menuOpen.value).toBe(false)
+  })
+  it('keeps the menu open at 800px and closes it at a fractional desktop width', async () => {
+    await openMenu()
+    setViewportWidth(800)
+    await nextTick()
+    expect(menu.menuOpen.value).toBe(true)
+    expect(wrapper.find('nav').exists()).toBe(true)
+    expect(document.body.classList.contains('journal-directory-open')).toBe(true)
+
+    setViewportWidth(800.5)
+    await nextTick()
+    expect(menu.menuOpen.value).toBe(false)
+    expect(wrapper.find('nav').exists()).toBe(false)
+    expect(document.body.classList.contains('journal-directory-open')).toBe(false)
   })
   it('closes at the desktop breakpoint and cleans up on unmount', async () => {
     await openMenu()
