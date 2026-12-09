@@ -267,6 +267,7 @@ async function refreshCommentFavoritesSummary() {
 function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
   return [
     item.id,
+    item.content,
     item.created_at,
     item.likes_count ?? 0,
     item.author_username ?? '',

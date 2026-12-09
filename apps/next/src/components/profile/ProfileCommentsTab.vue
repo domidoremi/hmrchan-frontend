@@ -265,6 +265,7 @@ async function refreshCommentsSummary() {
 function getUserCommentMemo(comment: UserComment) {
   return [
     comment.id,
+    comment.content,
     comment.created_at,
     comment.likes_count ?? 0,
     comment.replies_count ?? 0,

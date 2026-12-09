@@ -275,6 +275,36 @@ describe('ProfileCommentsTab', () => {
     expect(state.toastStore.success).not.toHaveBeenCalled()
   })
 
+  it('updates the rendered content for the same comment after a page-size reset', async () => {
+    const comment = {
+      id: 'comment-1',
+      content: 'Original comment',
+      created_at: '2026-04-14T01:00:00.000Z',
+      post_id: 'post-1',
+    }
+    const page = { items: [comment], has_more: false, next_cursor: null }
+    state.getMyComments.mockResolvedValueOnce(page).mockResolvedValueOnce({
+      ...page,
+      items: [{ ...comment, content: 'Updated comment' }],
+    })
+    state.getSummary.mockResolvedValue({ comments: 1 })
+    const wrapper = mount(ProfileCommentsTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: { AsyncComponentWrapper: true },
+      },
+    })
+    await flushPromises()
+    const row = wrapper.get('.timeline-item').element
+    expect(wrapper.get('.card-body').text()).toBe('Original comment')
+
+    pageSize.value = 30
+    await flushPromises()
+
+    expect(wrapper.get('.timeline-item').element).toBe(row)
+    expect(wrapper.get('.card-body').text()).toBe('Updated comment')
+  })
+
   describe('summary requests', () => {
     beforeEach(() => {
       state.getMyComments.mockResolvedValue({

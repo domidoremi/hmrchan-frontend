@@ -273,6 +273,7 @@ async function refreshLikesSummary() {
 function getLikedCommentMemo(comment: LikedComment) {
   return [
     comment.id,
+    comment.content,
     comment.created_at,
     comment.like_count ?? 0,
     comment.reply_count ?? 0,

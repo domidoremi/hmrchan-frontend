@@ -227,6 +227,40 @@ describe('ProfileLikesTab', () => {
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
   })
 
+  it.each(['content', 'comment_content'] as const)(
+    'updates the rendered %s for the same liked comment after a page-size reset',
+    async (contentField) => {
+      const comment = {
+        comment_id: 10,
+        liked_at: '2026-04-14T03:00:00.000Z',
+        [contentField]: 'Original liked comment',
+        post_id: 'post-liked',
+      }
+      const page = { items: [comment], has_more: false, next_cursor: null }
+      state.getMyLikes.mockResolvedValueOnce(page).mockResolvedValueOnce({
+        ...page,
+        items: [{ ...comment, [contentField]: 'Updated liked comment' }],
+      })
+      state.getSummary.mockResolvedValue({ likes: 1 })
+      const wrapper = mount(ProfileLikesTab, {
+        props: { showHeader: false },
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+      await flushPromises()
+      const row = wrapper.get('.timeline-item').element
+      expect(wrapper.get('.comment-text').text()).toBe('Original liked comment')
+
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(wrapper.get('.timeline-item').element).toBe(row)
+      expect(wrapper.get('.comment-text').text()).toBe('Updated liked comment')
+    }
+  )
+
   describe('summary requests', () => {
     beforeEach(() => {
       state.getMyLikes.mockResolvedValue({

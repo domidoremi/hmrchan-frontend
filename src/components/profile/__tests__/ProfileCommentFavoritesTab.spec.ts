@@ -227,6 +227,40 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
   })
 
+  it.each(['content', 'comment_content'] as const)(
+    'updates the rendered %s for the same favorited comment after a page-size reset',
+    async (contentField) => {
+      const comment = {
+        comment_id: 'fav-comment-1',
+        favorited_at: '2026-04-14T05:00:00.000Z',
+        [contentField]: 'Original favorited comment',
+        post_id: 'post-favorite',
+      }
+      const page = { items: [comment], has_more: false, next_cursor: null }
+      state.getMyCommentFavorites.mockResolvedValueOnce(page).mockResolvedValueOnce({
+        ...page,
+        items: [{ ...comment, [contentField]: 'Updated favorited comment' }],
+      })
+      state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+      const wrapper = mount(ProfileCommentFavoritesTab, {
+        props: { showHeader: false },
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+      await flushPromises()
+      const row = wrapper.get('.timeline-item').element
+      expect(wrapper.get('.card-text').text()).toBe('Original favorited comment')
+
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(wrapper.get('.timeline-item').element).toBe(row)
+      expect(wrapper.get('.card-text').text()).toBe('Updated favorited comment')
+    }
+  )
+
   describe('summary requests', () => {
     beforeEach(() => {
       state.getMyCommentFavorites.mockResolvedValue({
