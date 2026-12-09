@@ -2,6 +2,7 @@ import { computed, reactive, ref, toRefs } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { favoriteService } from '@/api/favoriteService'
 
 const testState = vi.hoisted(() => {
   let resolveFreshAuthz: ((value: boolean) => void) | null = null
@@ -172,7 +173,8 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactori
 vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
   default: {
     props: ['preview'],
-    template: '<article class="favorite-preview-stub">{{ preview.title }}</article>',
+    template:
+      '<article class="favorite-preview-stub">{{ preview.title }}<slot name="actions" /></article>',
   },
 }))
 
@@ -245,6 +247,140 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.updateFavorite.mockClear()
     testState.favoritesStore.removeFavorite.mockClear()
     testState.favoritesStore.$reset.mockClear()
+    vi.mocked(favoriteService.get).mockReset()
+  })
+
+  it('ignores stale favorite detail responses after switching the editor target', async () => {
+    testState.favoritesStore.items = createFavorites(2)
+    let resolveFirst: ((value: unknown) => void) | undefined
+    const firstDetail = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    let resolveSecond: ((value: unknown) => void) | undefined
+    vi.mocked(favoriteService.get)
+      .mockReturnValueOnce(firstDetail as never)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve
+        }) as never
+      )
+    const wrapper = await mountReadyFavorites()
+    const editButtons = wrapper.findAll('button[aria-label="common.edit"]')
+    expect(editButtons).toHaveLength(2)
+    await editButtons[0]!.trigger('click')
+    await editButtons[1]!.trigger('click')
+    resolveSecond?.({ ...testState.favoritesStore.items[1], notes: 'current' })
+    await flushPromises()
+    resolveFirst?.({ ...testState.favoritesStore.items[0], notes: 'stale' })
+    await flushPromises()
+
+    expect(
+      (wrapper.vm as unknown as { editingFavorite: { id: string; notes?: string } }).editingFavorite
+        .id
+    ).toBe('favorite-2')
+    expect((wrapper.vm as unknown as { favoriteForm: { notes: string } }).favoriteForm.notes).toBe(
+      'current'
+    )
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('cancels favorite detail loading when the editor closes or unmounts', async () => {
+    testState.favoritesStore.items = createFavorites(1)
+    const rejectDetails: Array<(reason?: unknown) => void> = []
+    vi.mocked(favoriteService.get).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectDetails.push(reject)
+        }) as never
+    )
+    const wrapper = await mountReadyFavorites()
+    await wrapper.find('button[aria-label="common.edit"]').trigger('click')
+    const closeRequestConfig = vi.mocked(favoriteService.get).mock.calls[0]?.[1]
+    expect(closeRequestConfig?.signal).toBeInstanceOf(AbortSignal)
+    const cancelButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'common.cancel')
+    expect(cancelButton).toBeDefined()
+    await cancelButton!.trigger('click')
+    rejectDetails[0]?.(new Error('aborted'))
+    await flushPromises()
+
+    expect(closeRequestConfig?.signal?.aborted).toBe(true)
+    await wrapper.find('button[aria-label="common.edit"]').trigger('click')
+    const unmountRequestConfig = vi.mocked(favoriteService.get).mock.calls[1]?.[1]
+    wrapper.unmount()
+    rejectDetails[1]?.(new Error('aborted'))
+    await flushPromises()
+
+    expect(unmountRequestConfig?.signal?.aborted).toBe(true)
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('clears and invalidates favorite detail when authentication is lost', async () => {
+    testState.favoritesStore.items = createFavorites(1)
+    let resolveDetail: ((value: unknown) => void) | undefined
+    vi.mocked(favoriteService.get).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDetail = resolve
+      }) as never
+    )
+    const wrapper = await mountReadyFavorites()
+    await wrapper.find('button[aria-label="common.edit"]').trigger('click')
+    const requestConfig = vi.mocked(favoriteService.get).mock.calls[0]?.[1]
+
+    window.dispatchEvent(new Event('auth:logout'))
+    testState.authStore.isAuthenticated = false
+    await flushPromises()
+    testState.authStore.isAuthenticated = true
+    await Promise.resolve()
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    resolveDetail?.({ ...testState.favoritesStore.items[0], notes: 'stale session notes' })
+    await flushPromises()
+
+    const pageState = wrapper.vm as unknown as {
+      showEditDialog: boolean
+      editingFavorite: unknown
+      favoriteForm: { notes: string; folderName: string }
+    }
+    expect(requestConfig?.signal?.aborted).toBe(true)
+    expect(pageState.showEditDialog).toBe(false)
+    expect(pageState.editingFavorite).toBeNull()
+    expect(pageState.favoriteForm).toEqual({ folderName: '', notes: '' })
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('ignores a favorite save response after the editor is canceled', async () => {
+    testState.favoritesStore.items = createFavorites(1)
+    let resolveSave: ((result: { success: boolean; data?: unknown }) => void) | undefined
+    vi.mocked(favoriteService.get).mockResolvedValueOnce({
+      ...testState.favoritesStore.items[0],
+      notes: 'loaded notes',
+    } as never)
+    testState.favoritesStore.updateFavorite.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve
+        })
+    )
+    const wrapper = await mountReadyFavorites()
+    await wrapper.find('button[aria-label="common.edit"]').trigger('click')
+    await flushPromises()
+
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    expect(saveButton).toBeDefined()
+    await saveButton!.trigger('click')
+    const cancelButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'common.cancel')
+    expect(cancelButton).toBeDefined()
+    await cancelButton!.trigger('click')
+    resolveSave?.({ success: true, data: testState.favoritesStore.items[0] })
+    await flushPromises()
+
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledTimes(1)
+    expect(testState.toastStore.success).not.toHaveBeenCalledWith('favorites.updated')
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
   })
 
   it('waits for auth bootstrap before loading protected favorites data', async () => {

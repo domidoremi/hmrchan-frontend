@@ -153,7 +153,7 @@
       :title="$t('favorites.editTitle')"
       :description="editingFavoriteTitle"
       size="sm"
-      @update:isOpen="showEditDialog = $event"
+      @update:isOpen="handleEditorOpenChange"
     >
       <div class="favorite-editor">
         <div class="form-group">
@@ -187,7 +187,7 @@
       </div>
 
       <template #footer>
-        <Button type="button" variant="ghost" size="sm" @click="showEditDialog = false">
+        <Button type="button" variant="ghost" size="sm" @click="handleEditorOpenChange(false)">
           {{ $t('common.cancel') }}
         </Button>
         <Button
@@ -276,6 +276,10 @@ const favoriteForm = ref({
   folderName: '',
   notes: '',
 })
+let favoriteDetailController: AbortController | null = null
+let favoriteDetailRequestToken = 0
+let editorContextToken = 0
+let saveRequestToken = 0
 
 const {
   visibleItems: visibleFavorites,
@@ -429,6 +433,13 @@ async function removeFavorite(favoriteId: string) {
 }
 
 async function openFavoriteEditor(favorite: FavoriteResponse) {
+  favoriteDetailController?.abort()
+  favoriteDetailController = null
+  favoriteDetailRequestToken += 1
+  const requestToken = favoriteDetailRequestToken
+  const contextToken = ++editorContextToken
+  const controller = new AbortController()
+  favoriteDetailController = controller
   showEditDialog.value = true
   editingFavorite.value = favorite
   favoriteForm.value = {
@@ -438,7 +449,20 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
   isLoadingFavoriteDetail.value = true
 
   try {
-    const detail = await favoriteService.get(favorite.id)
+    const detail = await favoriteService.get(favorite.id, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (
+      controller.signal.aborted ||
+      requestToken !== favoriteDetailRequestToken ||
+      contextToken !== editorContextToken ||
+      !isPageActive.value ||
+      !isAuthenticated.value ||
+      editingFavorite.value?.id !== favorite.id
+    ) {
+      return
+    }
     editingFavorite.value = {
       ...favorite,
       ...detail,
@@ -448,37 +472,82 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       notes: detail.notes ?? favorite.notes ?? '',
     }
   } catch {
-    toastStore.error(t('favorites.loadDetailFailed'))
+    if (
+      !controller.signal.aborted &&
+      requestToken === favoriteDetailRequestToken &&
+      contextToken === editorContextToken &&
+      isPageActive.value &&
+      isAuthenticated.value &&
+      editingFavorite.value?.id === favorite.id
+    ) {
+      toastStore.error(t('favorites.loadDetailFailed'))
+    }
   } finally {
-    isLoadingFavoriteDetail.value = false
+    if (requestToken === favoriteDetailRequestToken) {
+      isLoadingFavoriteDetail.value = false
+      if (favoriteDetailController === controller) favoriteDetailController = null
+    }
   }
 }
 
-async function saveFavoriteEditor() {
-  if (!editingFavorite.value || isSavingFavoriteMeta.value) return
+function resetFavoriteEditorState() {
+  editorContextToken += 1
+  saveRequestToken += 1
+  favoriteDetailRequestToken += 1
+  favoriteDetailController?.abort()
+  favoriteDetailController = null
+  showEditDialog.value = false
+  isLoadingFavoriteDetail.value = false
+  isSavingFavoriteMeta.value = false
+  editingFavorite.value = null
+  favoriteForm.value = { folderName: '', notes: '' }
+}
 
+function handleEditorOpenChange(open: boolean) {
+  if (open) {
+    showEditDialog.value = true
+    return
+  }
+  resetFavoriteEditorState()
+}
+
+async function saveFavoriteEditor() {
+  if (!editingFavorite.value || isSavingFavoriteMeta.value || isLoadingFavoriteDetail.value) return
+
+  const editor = editingFavorite.value
+  const contextToken = editorContextToken
+  const requestToken = ++saveRequestToken
   isSavingFavoriteMeta.value = true
 
   const folderName = favoriteForm.value.folderName.trim()
   const notes = favoriteForm.value.notes.trim()
 
   try {
-    const result = await favStore.updateFavorite(editingFavorite.value.id, {
+    const result = await favStore.updateFavorite(editor.id, {
       folder_name: folderName || null,
       notes: notes || null,
     })
+
+    if (
+      requestToken !== saveRequestToken ||
+      contextToken !== editorContextToken ||
+      !isPageActive.value ||
+      !isAuthenticated.value ||
+      editingFavorite.value?.id !== editor.id
+    ) {
+      return
+    }
 
     if (!result.success) {
       toastStore.error(t('favorites.updateFailed'))
       return
     }
 
-    showEditDialog.value = false
-    editingFavorite.value = result.data ?? editingFavorite.value
+    handleEditorOpenChange(false)
     toastStore.success(t('favorites.updated'))
     await Promise.all([fetchFavoriteMetadata(), fetchFavorites(true)])
   } finally {
-    isSavingFavoriteMeta.value = false
+    if (requestToken === saveRequestToken) isSavingFavoriteMeta.value = false
   }
 }
 
@@ -506,6 +575,7 @@ watch(
   async (authenticated) => {
     if (!authenticated) {
       isLogoutInvalidated.value = true
+      resetFavoriteEditorState()
       invalidateFavoritesBootstrap()
       return
     }
@@ -518,6 +588,7 @@ watch(
 
 function handleAuthLogout() {
   isLogoutInvalidated.value = true
+  resetFavoriteEditorState()
   invalidateFavoritesBootstrap()
 }
 
@@ -532,11 +603,13 @@ onActivated(() => {
 onDeactivated(() => {
   isPageActive.value = false
   window.removeEventListener('auth:logout', handleAuthLogout)
+  resetFavoriteEditorState()
 })
 
 onUnmounted(() => {
   isPageActive.value = false
   window.removeEventListener('auth:logout', handleAuthLogout)
+  resetFavoriteEditorState()
 })
 </script>
 

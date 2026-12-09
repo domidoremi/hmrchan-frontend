@@ -113,9 +113,9 @@ export const favoriteService = {
     )
   },
 
-  async get(favoriteId: PublicResourceId): Promise<FavoriteResponse> {
+  async get(favoriteId: PublicResourceId, config?: RequestConfig): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`)
+    return apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
   },
 
   async update(
