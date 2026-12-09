@@ -1,6 +1,13 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+
+enableAutoUnmount(afterEach)
+
+type HistorySummary = { history?: number | null }
+
+const pageSize = ref(20)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -10,8 +17,8 @@ const state = vi.hoisted(() => ({
     error: vi.fn(),
   },
   getBrowsingHistory: vi.fn(),
-  getStats: vi.fn(),
-  getSummary: vi.fn(),
+  getStats: vi.fn<(config?: RequestConfig) => Promise<HistorySummary>>(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<HistorySummary>>(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -47,7 +54,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/thumbnailPresentation', () => ({
@@ -61,7 +68,10 @@ vi.mock('@/components/ui/Button.vue', () => ({
   default: { template: '<button type="button" class="button-stub"><slot /></button>' },
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: { template: '<div class="load-more-section-stub" />' },
+  default: {
+    props: ['total'],
+    template: '<div class="load-more-section-stub" :data-total="total" />',
+  },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: { template: '<div class="state-indicator-stub" />' },
@@ -90,8 +100,16 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
 
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 
+function mountHistoryTab() {
+  return mount(ProfileHistoryTab, {
+    props: { showHeader: false },
+    global: { mocks: { $t: (key: string) => key } },
+  })
+}
+
 describe('ProfileHistoryTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
@@ -130,8 +148,8 @@ describe('ProfileHistoryTab', () => {
           content_preview: null,
         },
       ],
-      has_more: false,
-      next_cursor: null,
+      has_more: true,
+      next_cursor: 'next-page',
     })
   })
 
@@ -177,5 +195,111 @@ describe('ProfileHistoryTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith(
       '/post/post-1?mediaId=323e4567-e89b-12d3-a456-426614174000'
     )
+  })
+
+  it('publishes the stats count with an independent cancellable, silent request', async () => {
+    state.getStats.mockResolvedValue({ history: 12 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('12')
+    expect(state.getSummary).not.toHaveBeenCalled()
+    expect(state.getStats).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(state.getStats.mock.calls[0]?.[0]?.signal).not.toBe(
+      state.getBrowsingHistory.mock.calls[0]?.[1]?.signal
+    )
+  })
+
+  it('uses the same cancellable, silent request for the summary fallback', async () => {
+    state.getStats.mockResolvedValue({})
+    state.getSummary.mockResolvedValue({ history: 24 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('24')
+    expect(state.getStats).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(state.getSummary).toHaveBeenCalledWith(state.getStats.mock.calls[0]?.[0])
+  })
+
+  it.each(['stats', 'summary'] as const)(
+    'keeps the loaded count when the current %s request fails',
+    async (stage) => {
+      if (stage === 'stats') {
+        state.getStats.mockRejectedValueOnce(new Error('Stats unavailable'))
+      } else {
+        state.getStats.mockResolvedValueOnce({})
+        state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+      }
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+      expect(state.getSummary).toHaveBeenCalledTimes(stage === 'stats' ? 0 : 1)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  describe.each(['page size reset', 'unmount'] as const)('after %s', (transition) => {
+    it.each([
+      { stage: 'stats', outcome: 'count' },
+      { stage: 'stats', outcome: 'missing count' },
+      { stage: 'stats', outcome: 'failure' },
+      { stage: 'summary', outcome: 'count' },
+      { stage: 'summary', outcome: 'failure' },
+    ] as const)('ignores the old $stage request with $outcome', async ({ stage, outcome }) => {
+      const pending = Promise.withResolvers<HistorySummary>()
+      state.getStats.mockResolvedValue({ history: 120 })
+      if (stage === 'stats') {
+        state.getStats.mockReturnValueOnce(pending.promise)
+      } else {
+        state.getStats.mockResolvedValueOnce({})
+        state.getSummary.mockReturnValueOnce(pending.promise)
+      }
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+
+      const config =
+        stage === 'stats' ? state.getStats.mock.calls[0]?.[0] : state.getSummary.mock.calls[0]?.[0]
+      const nextList = Promise.withResolvers<unknown>()
+      if (transition === 'page size reset') {
+        state.getBrowsingHistory.mockReturnValueOnce(nextList.promise)
+        pageSize.value = 30
+        await nextTick()
+      } else {
+        wrapper.unmount()
+      }
+      expect.soft(config?.signal?.aborted).toBe(true)
+      expect(state.getStats).toHaveBeenCalledTimes(1)
+      if (transition === 'page size reset') {
+        nextList.resolve({
+          items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T12:00:00Z' }],
+          has_more: true,
+          next_cursor: 'next-reset-page',
+        })
+        await flushPromises()
+      }
+      const publishedTotal: unknown = Reflect.get(wrapper.vm, 'total')
+      expect(publishedTotal).toBe(transition === 'page size reset' ? 120 : null)
+
+      if (outcome === 'failure') {
+        pending.reject(new Error('Old request failed'))
+      } else {
+        pending.resolve(outcome === 'count' ? { history: 99 } : {})
+      }
+      await flushPromises()
+
+      expect(Reflect.get(wrapper.vm, 'total')).toBe(publishedTotal)
+      expect(state.getSummary).toHaveBeenCalledTimes(stage === 'stats' ? 0 : 1)
+      expect(state.getStats).toHaveBeenCalledTimes(transition === 'page size reset' ? 2 : 1)
+      expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+      expect(config?.signal?.aborted).toBe(true)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
   })
 })

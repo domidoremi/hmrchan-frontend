@@ -130,6 +130,8 @@ const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
 let historyController: AbortController | null = null
 let historyRequestToken = 0
+let summaryController: AbortController | null = null
+let summaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -168,6 +170,7 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
 
 async function fetchHistory(reset = true): Promise<boolean> {
   if (reset) {
+    cancelHistorySummary()
     historyController?.abort()
     historyController = null
     isLoading.value = true
@@ -232,16 +235,35 @@ async function loadMore() {
   await fetchHistory(false)
 }
 
+function cancelHistorySummary() {
+  summaryRequestToken += 1
+  summaryController?.abort()
+  summaryController = null
+}
+
 async function refreshHistorySummary() {
+  cancelHistorySummary()
+  const controller = new AbortController()
+  summaryController = controller
+  const requestToken = summaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const stats = await historyService.getStats()
+    const stats = await historyService.getStats(config)
+    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
     total.value = normalizeHistorySummaryCounts(stats).history
     if (total.value === null) {
-      const summary = await historyService.getSummary()
+      const summary = await historyService.getSummary(config)
+      if (controller.signal.aborted || requestToken !== summaryRequestToken) return
       total.value = normalizeHistorySummaryCounts(summary).history
     }
   } catch {
+    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
     total.value = history.value.length > 0 ? history.value.length : null
+  } finally {
+    if (summaryController === controller) {
+      summaryController = null
+    }
   }
 }
 
@@ -282,6 +304,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  cancelHistorySummary()
   historyController?.abort()
   historyController = null
 })
