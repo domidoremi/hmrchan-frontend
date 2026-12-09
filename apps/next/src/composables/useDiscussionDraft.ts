@@ -79,6 +79,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
+  let dirty = false
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -112,7 +113,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function save() {
     cancel()
-    if (!owner || typeof window === 'undefined') return
+    if (!dirty || !owner || typeof window === 'undefined') return
     try {
       if (hasDraft.value)
         localStorage.setItem(
@@ -120,6 +121,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
           JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
         )
       else localStorage.removeItem(draftKey(owner))
+      dirty = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
       status.value = 'failed'
@@ -130,6 +132,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     (next) => {
       if (owner) save()
       owner = next
+      dirty = false
       undoDraft.value = null
       apply(emptyDraft())
       status.value = 'idle'
@@ -150,6 +153,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     value,
     () => {
       if (hydrating || !owner) return
+      dirty = true
       undoDraft.value = null
       status.value = 'pending'
       cancel()
@@ -162,22 +166,26 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
     apply(emptyDraft())
+    dirty = true
     save()
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
     apply(undoDraft.value)
     undoDraft.value = null
+    dirty = true
     save()
   }
   function discard() {
     apply(emptyDraft())
     undoDraft.value = null
+    dirty = true
     save()
   }
   const unregister = registerPrivateSessionReset(() => {
     save()
     owner = undefined
+    dirty = false
     cancel()
     apply(emptyDraft())
     undoDraft.value = null
