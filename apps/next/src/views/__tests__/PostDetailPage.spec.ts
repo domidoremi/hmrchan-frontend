@@ -497,20 +497,26 @@ describe('PostDetailPage', () => {
     }
   )
 
-  it('redirects to not-found when the detail request returns 404', async () => {
-    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+  it.each([false, true])(
+    'redirects to not-found when the detail request returns 404 (cached: %s)',
+    async (cached) => {
+      mocks.getPostEntityMock.mockResolvedValue(cached ? basePost : null)
+      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
 
-    mountDetailPage()
+      const wrapper = mountDetailPage()
 
-    await flushPromises()
+      await flushPromises()
 
-    expect(mocks.replaceSpy).toHaveBeenCalledWith({
-      name: 'not-found',
-      params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
-      query: mocks.mockedRoute.query,
-      hash: mocks.mockedRoute.hash,
-    })
-  })
+      expect(mocks.replaceSpy).toHaveBeenCalledWith({
+        name: 'not-found',
+        params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
+        query: mocks.mockedRoute.query,
+        hash: mocks.mockedRoute.hash,
+      })
+      expect(wrapper.find('.post-title').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  )
 
   it('does not load or redirect a cached post page when another detail route changes its id', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)
@@ -526,20 +532,24 @@ describe('PostDetailPage', () => {
     wrapper.unmount()
   })
 
-  it('ignores a late not-found response after leaving the post route', async () => {
-    mocks.mockedRoute = reactive(mocks.mockedRoute)
-    const pending = createDeferred<never>()
-    mocks.loadCachedPostMock.mockReturnValue(pending.promise)
-    const wrapper = mountDetailPage()
-    await flushPromises()
-    mocks.mockedRoute.name = 'user-public-profile'
-    mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
-    await flushPromises()
-    pending.reject(new mocks.MockApiError('Post not found', 404))
-    await flushPromises()
-    expect(mocks.replaceSpy).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
+  it.each([false, true])(
+    'ignores a late not-found response after leaving the post route (cached: %s)',
+    async (cached) => {
+      mocks.getPostEntityMock.mockResolvedValue(cached ? basePost : null)
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const pending = createDeferred<never>()
+      mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      mocks.mockedRoute.name = 'user-public-profile'
+      mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
+      await flushPromises()
+      pending.reject(new mocks.MockApiError('Post not found', 404))
+      await flushPromises()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
 
   it('redirects invalid placeholder route ids to not-found instead of explore', async () => {
     mocks.mockedRoute.params.id = 'undefined'
@@ -557,32 +567,37 @@ describe('PostDetailPage', () => {
     expect(mocks.loadCachedPostMock).not.toHaveBeenCalled()
   })
 
-  it('renders a synthesized fallback when the detail request returns 404 but navigation summary exists', async () => {
-    mocks.getPostNavigationSummaryMock.mockReturnValue({
-      id: basePost.id,
-      platform: 'twitter',
-      title: 'List summary title',
-      content: 'List summary content',
-      thumbnail_url: 'https://cdn.example.com/list-thumb.jpg',
-      media_count: 1,
-      view_count: 99,
-      like_count: 12,
-      comment_count: 7,
-      author_name: 'summary author',
-      author_id: 'author-1',
-      published_at: '2026-04-14T00:00:00Z',
-      created_at: '2026-04-14T00:00:00Z',
-    })
-    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+  it.each([false, true])(
+    'renders a synthesized fallback when the detail request returns 404 but navigation summary exists (cached: %s)',
+    async (cached) => {
+      mocks.getPostEntityMock.mockResolvedValue(cached ? basePost : null)
+      mocks.getPostNavigationSummaryMock.mockReturnValue({
+        id: basePost.id,
+        platform: 'twitter',
+        title: 'List summary title',
+        content: 'List summary content',
+        thumbnail_url: 'https://cdn.example.com/list-thumb.jpg',
+        media_count: 1,
+        view_count: 99,
+        like_count: 12,
+        comment_count: 7,
+        author_name: 'summary author',
+        author_id: 'author-1',
+        published_at: '2026-04-14T00:00:00Z',
+        created_at: '2026-04-14T00:00:00Z',
+      })
+      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
 
-    const wrapper = mountDetailPage({ attachToBody: true })
-    await flushPromises()
+      const wrapper = mountDetailPage({ attachToBody: true })
+      await flushPromises()
 
-    expect(mocks.replaceSpy).not.toHaveBeenCalled()
-    expect(wrapper.find('.post-title').text()).toContain('List summary title')
-    expect(wrapper.find('.post-description').text()).toContain('List summary content')
-    expect(wrapper.find('.post-image').attributes('src')).toContain('list-thumb.jpg?resolved=1')
-  })
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      expect(wrapper.find('.post-title').text()).toContain('List summary title')
+      expect(wrapper.find('.post-description').text()).toContain('List summary content')
+      expect(wrapper.find('.post-image').attributes('src')).toContain('list-thumb.jpg?resolved=1')
+      wrapper.unmount()
+    }
+  )
 
   it('forwards loaded detail external links to the shared action strip', async () => {
     const externalLinks = [

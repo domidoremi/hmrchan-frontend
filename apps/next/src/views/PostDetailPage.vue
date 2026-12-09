@@ -1061,20 +1061,10 @@ async function fetchPost(signal?: AbortSignal) {
 
       schedulePostViewTracking(currentPostId, requestToken)
 
-      void loadCachedPost(currentPostId, signal ? { signal } : undefined)
-        .then((result) => {
-          if (signal?.aborted || requestToken !== fetchPostToken) return
-          detailFetched.value = true
-          dataSource.value = result.fromCache ? 'cached' : 'live'
-        })
-        .catch((err) => {
-          if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken)
-            return
-          const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
-          if (fallbackPost) {
-            applyFallbackPost(fallbackPost)
-          }
-        })
+      const result = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
+      if (signal?.aborted || requestToken !== fetchPostToken) return
+      detailFetched.value = true
+      dataSource.value = result.fromCache ? 'cached' : 'live'
       return
     }
 
