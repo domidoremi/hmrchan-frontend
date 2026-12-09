@@ -47,9 +47,11 @@ export const deviceService = {
   },
 
   async untrustDevice(deviceId: PublicResourceId): Promise<{ success: boolean }> {
-    return apiClient.post('/devices/untrust', {
-      device_id: assertUuidV7String(deviceId, 'device id'),
-    })
+    return apiClient.post(
+      '/devices/untrust',
+      { device_id: assertUuidV7String(deviceId, 'device id') },
+      { skipErrorToast: true }
+    )
   },
 
   async getCurrentDevice(config?: RequestConfig): Promise<Device> {
@@ -64,6 +66,7 @@ export const deviceService = {
     const verificationToken = await ensureVerificationToken('revoke_sessions')
     await apiClient.delete(`/devices/${publicDeviceId}`, {
       securityPolicy: 'sensitive',
+      skipErrorToast: true,
       headers: {
         'X-Verification-Token': verificationToken,
       },
@@ -78,6 +81,7 @@ export const deviceService = {
     const verificationToken = await ensureVerificationToken('revoke_sessions')
     return apiClient.delete('/devices', {
       securityPolicy: 'sensitive',
+      skipErrorToast: true,
       headers: {
         'X-Verification-Token': verificationToken,
       },
@@ -90,6 +94,7 @@ export const deviceService = {
       { device_id: assertUuidV7String(deviceId, 'device id') },
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
         verificationAction: 'update_security_settings',
       }
     )
@@ -107,6 +112,7 @@ export const deviceService = {
       },
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
       }
     )
   },

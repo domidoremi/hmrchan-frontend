@@ -45,12 +45,16 @@ describe('deviceService', () => {
       { device_id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
       expect.objectContaining({
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
         verificationAction: 'update_security_settings',
       })
     )
-    expect(clientMocks.post).toHaveBeenNthCalledWith(2, '/devices/untrust', {
-      device_id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001',
-    })
+    expect(clientMocks.post).toHaveBeenNthCalledWith(
+      2,
+      '/devices/untrust',
+      { device_id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
+      { skipErrorToast: true }
+    )
   })
 
   it('uses UUIDv7 device ids for revoke and rename requests', async () => {
@@ -60,10 +64,14 @@ describe('deviceService', () => {
     await deviceService.revokeDevice(deviceId)
     await deviceService.updateDeviceName(deviceId, 'My browser')
 
+    expect(verificationMocks.ensureVerificationToken).toHaveBeenCalledExactlyOnceWith(
+      'revoke_sessions'
+    )
     expect(clientMocks.delete).toHaveBeenCalledWith(
       '/devices/0195fe30-6f9d-7f31-9e6f-c9a5c478a001',
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
         headers: {
           'X-Verification-Token': 'verification-token',
         },
@@ -77,7 +85,26 @@ describe('deviceService', () => {
       },
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
       }
     )
+  })
+
+  it('verifies and revokes all other devices without automatic error toasts', async () => {
+    const response = { success: true, revoked_count: 2 }
+    clientMocks.delete.mockResolvedValue(response)
+
+    await expect(deviceService.revokeAllDevices()).resolves.toEqual(response)
+
+    expect(verificationMocks.ensureVerificationToken).toHaveBeenCalledExactlyOnceWith(
+      'revoke_sessions'
+    )
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/devices', {
+      securityPolicy: 'sensitive',
+      skipErrorToast: true,
+      headers: {
+        'X-Verification-Token': 'verification-token',
+      },
+    })
   })
 })
