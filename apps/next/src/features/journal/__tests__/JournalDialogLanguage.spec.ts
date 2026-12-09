@@ -276,6 +276,57 @@ describe('search result focus handoff', () => {
   })
 })
 
+describe('cached search results', () => {
+  it.each([
+    { state: 'all results have been evicted', pageCount: 120, selected: [0] },
+    { state: 'some results remain in the article cache', pageCount: 117, selected: [3, 0] },
+  ])(
+    'opens cached results after $state without searching again',
+    async ({ pageCount, selected }) => {
+      const cached = Array.from({ length: 6 }, (_, index) => ({
+        ...post(`Cached result ${index + 1}`),
+        id: `019ab001-0000-7000-8000-${(index + 1).toString(16).padStart(12, '0')}`,
+      }))
+      mocks.searchPosts.mockResolvedValueOnce({ items: cached, has_more: false })
+      mocks.getPost.mockImplementation(async (postId: string) => {
+        const preview = cached.find((value) => value.id === postId)!
+        return { ...preview, title: `Full ${preview.title}` }
+      })
+      dialogs.openSearch('cached result group')
+      await flushPromises()
+      runtime.UI.closeDialog(true)
+      dialogs.remember(
+        Array.from({ length: pageCount }, (_, index) => ({
+          ...post(`Page result ${index + 1}`),
+          id: `019ab001-0000-7000-8000-${(index + 100).toString(16).padStart(12, '0')}`,
+        }))
+      )
+
+      for (const [opened, index] of selected.entries()) {
+        const preview = cached[index]!
+        dialogs.openSearch('cached result group')
+        await flushPromises()
+        expect(mocks.searchPosts).toHaveBeenCalledOnce()
+        expect(
+          [...document.querySelectorAll<HTMLButtonElement>('#search-results .search-result')].map(
+            (button) => button.dataset['dialogPost']
+          )
+        ).toEqual(cached.map((value) => value.id))
+
+        document.querySelector<HTMLButtonElement>(`[data-dialog-post="${preview.id}"]`)!.click()
+        await flushPromises()
+        expect(mocks.getPost).toHaveBeenNthCalledWith(opened + 1, preview.id, {
+          signal: expect.any(AbortSignal),
+          skipErrorToast: true,
+        })
+        expect(dialog.classList.contains('detail-dialog')).toBe(true)
+        expect(document.querySelector('#dialog-title')!.textContent).toBe(`Full ${preview.title}`)
+        expect(mocks.searchPosts).toHaveBeenCalledOnce()
+      }
+    }
+  )
+})
+
 describe('imperative dialog language changes', () => {
   it('keeps search text, caret, focus, scroll and the pending request while changing control copy', async () => {
     let finish!: (value: unknown) => void

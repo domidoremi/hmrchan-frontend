@@ -150,6 +150,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       (document.querySelector<HTMLInputElement>('#global-search')?.value ?? '') === query
     const cached = searches.get(query)
     if (cached) {
+      const items = cached.items.slice(0, 6).map((item) => posts.get(item.id) ?? item)
+      for (const item of items) posts.delete(item.id)
+      remember(items)
       paintSearch(query, cached)
       return
     }
