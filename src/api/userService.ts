@@ -108,18 +108,18 @@ export const userService = {
     await apiClient.post('/account/restore', data, options)
   },
 
-  async getDeletionStatus(): Promise<{
+  async getDeletionStatus(config?: RequestConfig): Promise<{
     is_deleted: boolean
     can_restore: boolean
     deleted_at?: string
     permanent_delete_at?: string
     days_remaining?: number
   }> {
-    return apiClient.get('/account/deletion-status')
+    return apiClient.get('/account/deletion-status', config)
   },
 
-  async getDataSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get('/account/data-summary')
+  async getDataSummary(config?: RequestConfig): Promise<Record<string, unknown>> {
+    return apiClient.get('/account/data-summary', config)
   },
 
   async exportData(): Promise<void> {

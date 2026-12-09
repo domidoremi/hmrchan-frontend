@@ -148,7 +148,7 @@ vi.mock('@/components/ui/Button.vue', async () => {
       props: ['type', 'disabled', 'variant', 'size', 'loading'],
       emits: ['click'],
       template:
-        '<button :type="type || \'button\'" :disabled="disabled" @click="$emit(\'click\', $event)"><slot /></button>',
+        '<button :type="type || \'button\'" :disabled="disabled" :data-loading="loading" @click="$emit(\'click\', $event)"><slot /></button>',
     }),
   }
 })
@@ -317,6 +317,22 @@ const baseProfile = {
   identity_provider: 'local',
 }
 
+const baseDeletionStatus = {
+  is_deleted: false,
+  can_restore: false,
+  days_remaining: null,
+}
+
+const baseDataSummary = {
+  username: 'domidoremi',
+  email: 'domi@example.com',
+  created_at: '2026-04-01T00:00:00.000Z',
+  data_counts: {
+    favorites: 2,
+    comments: 3,
+  },
+}
+
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
     profileMocks.push.mockReset()
@@ -394,20 +410,8 @@ describe('ProfileSettingsPage', () => {
     authStoreState.fetchCurrentUser.mockReset()
 
     profileMocks.getProfile.mockResolvedValue({ ...baseProfile })
-    profileMocks.getDeletionStatus.mockResolvedValue({
-      is_deleted: false,
-      can_restore: false,
-      days_remaining: null,
-    })
-    profileMocks.getDataSummary.mockResolvedValue({
-      username: 'domidoremi',
-      email: 'domi@example.com',
-      created_at: '2026-04-01T00:00:00.000Z',
-      data_counts: {
-        favorites: 2,
-        comments: 3,
-      },
-    })
+    profileMocks.getDeletionStatus.mockResolvedValue({ ...baseDeletionStatus })
+    profileMocks.getDataSummary.mockResolvedValue({ ...baseDataSummary })
     profileMocks.validateUsername.mockReturnValue({ valid: true })
     profileMocks.updateProfile.mockResolvedValue({
       ...baseProfile,
@@ -454,6 +458,121 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getProfile).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the latest deletion status and summary when older requests resolve later', async () => {
+    const staleDeletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()
+    const currentDeletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()
+    const staleSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    const currentSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(staleDeletionRequest.promise)
+      .mockReturnValueOnce(currentDeletionRequest.promise)
+    profileMocks.getDataSummary
+      .mockReturnValueOnce(staleSummaryRequest.promise)
+      .mockReturnValueOnce(currentSummaryRequest.promise)
+
+    const wrapper = createWrapper()
+    await flushPromises()
+    const staleDeletionSignal = profileMocks.getDeletionStatus.mock.calls[0]?.[0]?.signal
+    const staleSummarySignal = profileMocks.getDataSummary.mock.calls[0]?.[0]?.signal
+
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(staleDeletionSignal?.aborted).toBe(true)
+    expect(staleSummarySignal?.aborted).toBe(true)
+
+    currentDeletionRequest.resolve({
+      ...baseDeletionStatus,
+      is_deleted: true,
+      can_restore: true,
+    })
+    currentSummaryRequest.resolve({
+      ...baseDataSummary,
+      username: 'latest-user',
+      data_counts: { favorites: 8, comments: 13 },
+    })
+    await flushPromises()
+
+    staleDeletionRequest.resolve({ ...baseDeletionStatus })
+    staleSummaryRequest.resolve({ ...baseDataSummary, username: 'stale-user' })
+    await flushPromises()
+
+    expect(wrapper.get('.settings-overview__meta').text()).toContain(
+      'profile.accountDeletionPending'
+    )
+    expect(wrapper.get('.account-summary-card').text()).toContain('@latest-user')
+    expect(wrapper.get('.account-summary-card').text()).not.toContain('@stale-user')
+    expect(wrapper.findAll('.account-count-value').map((item) => item.text())).toEqual(['8', '13'])
+    wrapper.unmount()
+  })
+
+  it('keeps current requests loading and ignores feedback from superseded failures', async () => {
+    const staleDeletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()
+    const currentDeletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()
+    const staleSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    const currentSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(staleDeletionRequest.promise)
+      .mockReturnValueOnce(currentDeletionRequest.promise)
+    profileMocks.getDataSummary
+      .mockResolvedValueOnce({ ...baseDataSummary })
+      .mockReturnValueOnce(staleSummaryRequest.promise)
+      .mockReturnValueOnce(currentSummaryRequest.promise)
+
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('.account-summary-card__header button').trigger('click')
+    await flushPromises()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    staleDeletionRequest.reject(new Error('stale deletion status failed'))
+    staleSummaryRequest.reject(new Error('stale data summary failed'))
+    await flushPromises()
+
+    expect(wrapper.findAll('.settings-overview__meta-value').at(-1)?.text()).toBe('common.loading')
+    expect(wrapper.get('.account-summary-card__header button').attributes('data-loading')).toBe(
+      'true'
+    )
+    expect(wrapper.get('.account-summary-card').text()).toContain('@domidoremi')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+
+    currentDeletionRequest.resolve({ ...baseDeletionStatus })
+    currentSummaryRequest.resolve({ ...baseDataSummary, username: 'latest-user' })
+    await flushPromises()
+
+    expect(wrapper.findAll('.settings-overview__meta-value').at(-1)?.text()).toBe(
+      'profile.accountActive'
+    )
+    expect(wrapper.get('.account-summary-card__header button').attributes('data-loading')).toBe(
+      'false'
+    )
+    expect(wrapper.get('.account-summary-card').text()).toContain('@latest-user')
+    wrapper.unmount()
+  })
+
+  it('cancels pending deletion status and summary requests when unmounted', async () => {
+    const deletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()
+    const summaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    profileMocks.getDeletionStatus.mockReturnValueOnce(deletionRequest.promise)
+    profileMocks.getDataSummary.mockReturnValueOnce(summaryRequest.promise)
+
+    const wrapper = createWrapper()
+    await flushPromises()
+    const deletionSignal = profileMocks.getDeletionStatus.mock.calls[0]?.[0]?.signal
+    const summarySignal = profileMocks.getDataSummary.mock.calls[0]?.[0]?.signal
+    wrapper.unmount()
+
+    expect(deletionSignal?.aborted).toBe(true)
+    expect(summarySignal?.aborted).toBe(true)
+
+    deletionRequest.resolve({ ...baseDeletionStatus })
+    summaryRequest.resolve({ ...baseDataSummary, username: 'late-user' })
+    await flushPromises()
+
+    expect(toastStoreState.error).not.toHaveBeenCalled()
   })
 
   it('saves profile updates without keeping security workflows on the settings page', async () => {

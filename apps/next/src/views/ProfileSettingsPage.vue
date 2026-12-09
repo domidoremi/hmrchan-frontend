@@ -586,6 +586,10 @@ const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
+let deletionStatusController: AbortController | null = null
+let deletionStatusToken = 0
+let dataSummaryController: AbortController | null = null
+let dataSummaryToken = 0
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -692,30 +696,57 @@ async function fetchProfile() {
 }
 
 async function fetchDeletionStatus() {
+  deletionStatusController?.abort()
+  const controller = new AbortController()
+  deletionStatusController = controller
+  const requestToken = ++deletionStatusToken
+
   isDeletionStatusLoading.value = true
   try {
-    deletionStatus.value = await userService.getDeletionStatus()
+    const status = await userService.getDeletionStatus({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== deletionStatusToken) return
+    deletionStatus.value = status
   } catch {
+    if (controller.signal.aborted || requestToken !== deletionStatusToken) return
     deletionStatus.value = null
   } finally {
-    isDeletionStatusLoading.value = false
+    if (requestToken === deletionStatusToken) {
+      isDeletionStatusLoading.value = false
+      deletionStatusController = null
+    }
   }
 }
 
 async function fetchDataSummary(options: { silent?: boolean } = {}) {
   const { silent = true } = options
+  dataSummaryController?.abort()
+  const controller = new AbortController()
+  dataSummaryController = controller
+  const requestToken = ++dataSummaryToken
+
   isDataSummaryLoading.value = true
 
   try {
-    const summary = await userService.getDataSummary()
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== dataSummaryToken) return
     dataSummary.value = summary as AccountDataSummary
   } catch {
+    if (controller.signal.aborted || requestToken !== dataSummaryToken) return
     dataSummary.value = null
     if (!silent) {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDataSummaryLoading.value = false
+    if (requestToken === dataSummaryToken) {
+      isDataSummaryLoading.value = false
+      dataSummaryController = null
+    }
   }
 }
 
@@ -907,6 +938,12 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  deletionStatusToken += 1
+  dataSummaryToken += 1
+  deletionStatusController?.abort()
+  dataSummaryController?.abort()
+  deletionStatusController = null
+  dataSummaryController = null
   profileFetchController?.abort()
   profileFetchController = null
 })
