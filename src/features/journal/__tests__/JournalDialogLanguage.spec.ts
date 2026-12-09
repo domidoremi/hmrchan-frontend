@@ -327,6 +327,71 @@ describe('cached search results', () => {
   )
 })
 
+describe('gallery opening while post details load', () => {
+  function holdPost() {
+    let finish!: (value: unknown) => void
+    mocks.getPost.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    return finish
+  }
+  const galleryResponse = () => ({
+    ...post('Full gallery'),
+    media_files: [
+      { id: 'one', file_type: 'image/jpeg' },
+      { id: 'two', file_type: 'image/png' },
+    ],
+  })
+
+  it.each([false, true])(
+    'keeps the gallery intent when the gallery response finishes first: %s',
+    async (galleryFirst) => {
+      const finishDetails = holdPost(),
+        finishGallery = holdPost()
+      const opening = dialogs.openPost(post('Preview'))
+      document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+      if (galleryFirst) finishGallery(galleryResponse())
+      else finishDetails(post('Initial detail'))
+      await flushPromises()
+      if (galleryFirst) finishDetails(post('Initial detail'))
+      else finishGallery(galleryResponse())
+      await opening
+      await flushPromises()
+
+      expect(dialog.classList.contains('journal-real-gallery')).toBe(true)
+      expect(document.querySelector('#dialog-title')!.textContent).toBe('Full gallery')
+      expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
+      expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+        '/media/one/stream'
+      )
+    }
+  )
+
+  it.each(['close', 'search'])(
+    'does not reopen a pending gallery after choosing %s',
+    async (destination) => {
+      const finishDetails = holdPost(),
+        finishGallery = holdPost()
+      const opening = dialogs.openPost(post('Preview'))
+      document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      if (destination === 'close') runtime.UI.closeDialog(true)
+      else dialogs.openSearch('another view')
+      finishGallery(galleryResponse())
+      finishDetails(post('Initial detail'))
+      await opening
+      await flushPromises()
+
+      expect(document.querySelector('.journal-real-gallery')).toBeNull()
+      expect(dialog.open).toBe(destination === 'search')
+      expect(dialog.classList.contains('search-dialog')).toBe(destination === 'search')
+    }
+  )
+})
+
 describe('imperative dialog language changes', () => {
   it('keeps search text, caret, focus, scroll and the pending request while changing control copy', async () => {
     let finish!: (value: unknown) => void

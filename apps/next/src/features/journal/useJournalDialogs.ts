@@ -331,7 +331,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function openGallery(post: JournalPost) {
     if (!post.image) return
-    const request = generation
+    const request = ++generation
     let current = post,
       images = [{ src: post.originalImage || post.image, thumb: post.image }]
     if (isUuidV7String(post.id)) {
