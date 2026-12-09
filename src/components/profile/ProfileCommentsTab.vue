@@ -141,6 +141,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentsController: AbortController | null = null
 let commentsRequestToken = 0
+let summaryController: AbortController | null = null
+let summaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -166,6 +168,7 @@ function abortCommentsRequest() {
 
 async function fetchComments(reset = true): Promise<boolean> {
   if (reset) {
+    cancelCommentsSummary()
     abortCommentsRequest()
     isLoading.value = true
     nextCursor.value = null
@@ -226,17 +229,36 @@ async function loadMore() {
   await fetchComments(false)
 }
 
+function cancelCommentsSummary() {
+  summaryRequestToken += 1
+  summaryController?.abort()
+  summaryController = null
+}
+
 async function refreshCommentsSummary() {
+  cancelCommentsSummary()
+  const controller = new AbortController()
+  summaryController = controller
+  const requestToken = summaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await historyService.getSummary({ skipErrorToast: true })
+    const summary = await historyService.getSummary(config)
+    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.comments
     if (total.value === null) {
-      const stats = await historyService.getStats()
+      const stats = await historyService.getStats(config)
+      if (controller.signal.aborted || requestToken !== summaryRequestToken) return
       total.value = normalizeHistorySummaryCounts(stats).comments
     }
   } catch {
+    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
     total.value = comments.value.length > 0 ? comments.value.length : null
+  } finally {
+    if (summaryController === controller) {
+      summaryController = null
+    }
   }
 }
 
@@ -294,6 +316,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelCommentsSummary()
   abortCommentsRequest()
 })
 </script>

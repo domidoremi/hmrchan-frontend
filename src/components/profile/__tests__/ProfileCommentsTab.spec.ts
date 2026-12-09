@@ -1,13 +1,20 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+
+enableAutoUnmount(afterEach)
+
+type CommentsSummary = { comments?: number | null }
+
+const pageSize = ref(20)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   apiDelete: vi.fn(),
   getMyComments: vi.fn(),
-  getSummary: vi.fn(),
-  getStats: vi.fn(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<CommentsSummary>>(),
+  getStats: vi.fn<(config?: RequestConfig) => Promise<CommentsSummary>>(),
   toastStore: {
     success: vi.fn(),
     error: vi.fn(),
@@ -53,7 +60,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -62,9 +69,10 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['total'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :data-total="total" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -108,6 +116,7 @@ async function invokeSetupMethod(wrapper: ReturnType<typeof mount>, method: stri
 
 describe('ProfileCommentsTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyComments.mockReset()
@@ -264,5 +273,138 @@ describe('ProfileCommentsTab', () => {
 
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
     expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  describe('summary requests', () => {
+    beforeEach(() => {
+      state.getMyComments.mockResolvedValue({
+        items: [
+          {
+            id: 'comment-1',
+            content: 'Existing comment',
+            created_at: '2026-04-14T01:00:00.000Z',
+            post_id: 'post-1',
+          },
+        ],
+        has_more: true,
+        next_cursor: 'next-page',
+      })
+      state.getSummary.mockResolvedValue({ comments: 120 })
+    })
+
+    function mountCommentsTab() {
+      return mount(ProfileCommentsTab, {
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+    }
+
+    it('publishes the summary count with an independent cancellable, silent request', async () => {
+      const wrapper = mountCommentsTab()
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('120')
+      expect(state.getStats).not.toHaveBeenCalled()
+      expect(state.getSummary).toHaveBeenCalledWith({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state.getSummary.mock.calls[0]?.[0]?.signal).not.toBe(
+        state.getMyComments.mock.calls[0]?.[1]?.signal
+      )
+    })
+
+    it('uses the same cancellable, silent request for fallback stats', async () => {
+      state.getSummary.mockResolvedValue({})
+      state.getStats.mockResolvedValue({ comments: 24 })
+      const wrapper = mountCommentsTab()
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('24')
+      expect(state.getStats).toHaveBeenCalledWith({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state.getStats.mock.calls[0]?.[0]).toBe(state.getSummary.mock.calls[0]?.[0])
+    })
+
+    it.each(['summary', 'stats'] as const)(
+      'uses the loaded count when the current %s request fails',
+      async (stage) => {
+        if (stage === 'summary') {
+          state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+        } else {
+          state.getSummary.mockResolvedValueOnce({})
+          state.getStats.mockRejectedValueOnce(new Error('Stats unavailable'))
+        }
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('1')
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'summary' ? 0 : 1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    describe.each(['page size reset', 'unmount'] as const)('after %s', (transition) => {
+      it.each([
+        { stage: 'summary', outcome: 'count' },
+        { stage: 'summary', outcome: 'missing count' },
+        { stage: 'summary', outcome: 'failure' },
+        { stage: 'stats', outcome: 'count' },
+        { stage: 'stats', outcome: 'failure' },
+      ] as const)('ignores the old $stage request with $outcome', async ({ stage, outcome }) => {
+        const pending = Promise.withResolvers<CommentsSummary>()
+        if (stage === 'summary') {
+          state.getSummary.mockReturnValueOnce(pending.promise)
+        } else {
+          state.getSummary.mockResolvedValueOnce({})
+          state.getStats.mockReturnValueOnce(pending.promise)
+        }
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+
+        const config =
+          stage === 'summary'
+            ? state.getSummary.mock.calls[0]?.[0]
+            : state.getStats.mock.calls[0]?.[0]
+        const nextList = Promise.withResolvers<unknown>()
+        if (transition === 'page size reset') {
+          state.getMyComments.mockReturnValueOnce(nextList.promise)
+          pageSize.value = 30
+          await nextTick()
+        } else {
+          wrapper.unmount()
+        }
+        expect.soft(config?.signal?.aborted).toBe(true)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+        if (transition === 'page size reset') {
+          nextList.resolve({
+            items: [{ id: 'comment-2', content: 'New comment', created_at: '2026-04-14' }],
+            has_more: true,
+            next_cursor: 'next-reset-page',
+          })
+          await flushPromises()
+        }
+        const publishedTotal: unknown = Reflect.get(wrapper.vm, 'total')
+        expect(publishedTotal).toBe(transition === 'page size reset' ? 120 : null)
+
+        if (outcome === 'failure') {
+          pending.reject(new Error('Old request failed'))
+        } else {
+          pending.resolve(outcome === 'count' ? { comments: 99 } : {})
+        }
+        await flushPromises()
+
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(publishedTotal)
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'summary' ? 0 : 1)
+        expect(state.getSummary).toHaveBeenCalledTimes(transition === 'page size reset' ? 2 : 1)
+        expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(config?.signal?.aborted).toBe(true)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      })
+    })
   })
 })
