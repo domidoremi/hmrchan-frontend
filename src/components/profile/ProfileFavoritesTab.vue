@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
@@ -161,6 +161,10 @@ const preferredPageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
 let bootstrapPromise: Promise<boolean> | null = null
+let disposed = false
+onScopeDispose(() => {
+  disposed = true
+})
 
 const {
   visibleItems: visibleFavorites,
@@ -217,7 +221,23 @@ async function loadMore(): Promise<boolean> {
     return true
   }
   if (!hasMore.value || isLoading.value) return false
-  return favStore.loadMore()
+
+  const requestRoute = router.currentRoute.value
+  const requestSearch = favoriteSearch.value
+  const owner = authStore.user?.id
+  const ok = await favStore.loadMore()
+  if (
+    ok &&
+    !disposed &&
+    isAuthenticated.value &&
+    owner === authStore.user?.id &&
+    requestRoute === router.currentRoute.value &&
+    requestSearch === favoriteSearch.value &&
+    hasMoreToRender.value
+  ) {
+    revealNextBatch()
+  }
+  return ok
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {

@@ -1,5 +1,6 @@
 import { computed, reactive, ref, toRefs } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { useRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
@@ -35,11 +36,13 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
+vi.mock('vue-router', () => {
+  const router = {
     push: state.routerPush,
-  }),
-}))
+    currentRoute: ref({ fullPath: '/profile' }),
+  }
+  return { useRouter: () => router }
+})
 
 vi.mock('pinia', async () => {
   const actual = await vi.importActual<typeof import('pinia')>('pinia')
@@ -84,14 +87,6 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => computed(() => 20),
 }))
 
-vi.mock('@/composables/useProgressiveRender', () => ({
-  useProgressiveRender: (items: { value: unknown[] }) => ({
-    visibleItems: computed(() => items.value),
-    hasMoreToRender: computed(() => false),
-    revealNextBatch: vi.fn(),
-  }),
-}))
-
 vi.mock('@/composables/useInfiniteScroll', () => ({
   useInfiniteScroll: vi.fn(),
 }))
@@ -100,7 +95,12 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: { template: '<div class="profile-tab-header-stub" />' },
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: { template: '<div class="load-more-section-stub" />' },
+  default: {
+    props: ['count'],
+    emits: ['load-more'],
+    template:
+      '<button data-testid="load-more" :data-count="count" @click="$emit(\'load-more\')">More</button>',
+  },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: { template: '<div class="state-indicator-stub" />' },
@@ -129,8 +129,19 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
 
 import ProfileFavoritesTab from '../ProfileFavoritesTab.vue'
 
+function createFavorites(count: number, start = 1) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `favorite-${start + index}`,
+    post_id: `post-${start + index}`,
+    created_at: '2026-12-01T00:00:00Z',
+    post: { id: `post-${start + index}`, title: `Post ${start + index}` },
+  }))
+}
+
 describe('ProfileFavoritesTab', () => {
   beforeEach(() => {
+    const router = useRouter()
+    router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/profile' }
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.ensureProtectedPageReady.mockReset()
@@ -138,6 +149,7 @@ describe('ProfileFavoritesTab', () => {
     state.favoritesStore.fetchFavorites.mockReset()
     state.favoritesStore.fetchFavorites.mockResolvedValue(true)
     state.favoritesStore.loadMore.mockReset()
+    state.favoritesStore.loadMore.mockResolvedValue(false)
     state.favoritesStore.removeFavorite.mockReset()
     state.favoritesStore.removeFavorite.mockResolvedValue({ success: true })
     state.favoritesStore.restoreFavorite.mockReset()
@@ -267,4 +279,89 @@ describe('ProfileFavoritesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     wrapper.unmount()
   })
+
+  it('reveals one batch after network pagination succeeds', async () => {
+    state.favoritesStore.items = createFavorites(20)
+    state.favoritesStore.hasMore = true
+    state.favoritesStore.loadMore.mockImplementation(async () => {
+      state.favoritesStore.items.push(...createFavorites(40, 21))
+      return true
+    })
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(20)
+    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(40)
+    expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps the visible count when network pagination fails', async () => {
+    state.favoritesStore.items = createFavorites(20)
+    state.favoritesStore.hasMore = true
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(20)
+    expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('reveals already loaded items without requesting another page', async () => {
+    state.favoritesStore.items = createFavorites(60)
+    state.favoritesStore.hasMore = true
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(40)
+    expect(state.favoritesStore.loadMore).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['search', 'route', 'owner'] as const)(
+    'does not expand a pending page after the %s changes',
+    async (change) => {
+      state.favoritesStore.items = createFavorites(20)
+      state.favoritesStore.hasMore = true
+      let finishPage: (() => void) | undefined
+      state.favoritesStore.loadMore.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishPage = () => {
+              state.favoritesStore.items = createFavorites(60)
+              resolve(true)
+            }
+          })
+      )
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('[data-testid="load-more"]').trigger('click')
+
+      if (change === 'search') {
+        await wrapper.get('.collection-tools input').setValue('Post')
+      } else if (change === 'owner') {
+        state.authStore.user.id = 'bob'
+      } else {
+        const router = useRouter()
+        router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/favorites' }
+      }
+      finishPage?.()
+      await flushPromises()
+
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(20)
+      expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    }
+  )
 })

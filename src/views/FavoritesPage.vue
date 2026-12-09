@@ -390,7 +390,26 @@ async function loadMore(): Promise<boolean> {
   }
 
   if (!hasMore.value || isLoading.value) return false
-  return favStore.loadMore()
+
+  const owner = authStore.user?.id
+  const requestRoute = router.currentRoute.value
+  const requestFolder = selectedFolder.value
+  const requestTag = selectedTag.value
+  const ok = await favStore.loadMore()
+  if (
+    ok &&
+    isPageActive.value &&
+    isAuthenticated.value &&
+    !isLogoutInvalidated.value &&
+    owner === authStore.user?.id &&
+    requestRoute === router.currentRoute.value &&
+    requestFolder === selectedFolder.value &&
+    requestTag === selectedTag.value &&
+    hasMoreToRender.value
+  ) {
+    revealNextBatch()
+  }
+  return ok
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {
@@ -516,6 +535,7 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  isPageActive.value = false
   window.removeEventListener('auth:logout', handleAuthLogout)
 })
 </script>

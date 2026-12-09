@@ -78,17 +78,6 @@ vi.mock('@/composables/useForwardedElementRef', async () => {
   }
 })
 
-vi.mock('@/composables/useProgressiveRender', async () => {
-  const { computed } = await import('vue')
-  return {
-    useProgressiveRender: (source: { value: unknown[] }) => ({
-      visibleItems: computed(() => source.value),
-      hasMoreToRender: { value: false },
-      revealNextBatch: vi.fn(),
-    }),
-  }
-})
-
 vi.mock('@/composables/useMasonryColumns', async () => {
   const { ref } = await import('vue')
 
@@ -289,6 +278,23 @@ function createWrapper() {
   })
 
   return { router }
+}
+
+function createPage(start = 1, count = 24) {
+  return {
+    data: Array.from({ length: count }, (_, index) => ({
+      id: `post-${start + index}`,
+      title: `Post ${start + index}`,
+      platform: 'youtube',
+      like_count: 0,
+      view_count: 0,
+    })),
+    total: 72,
+    meta: { next_cursor: `next-${start}`, has_more: true },
+    source: 'network',
+    stale: false,
+    key: 'public-content:v1:post-list',
+  }
 }
 
 describe('ExplorePage', () => {
@@ -538,4 +544,110 @@ describe('ExplorePage', () => {
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(3)
     wrapper.unmount()
   })
+
+  it.each(['grid', 'wall'])(
+    'reveals one batch after network pagination succeeds in the %s layout',
+    async (layout) => {
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce(createPage())
+        .mockResolvedValueOnce(createPage(25))
+      const { router } = createWrapper()
+      await router.push(`/explore?layout=${layout}`)
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-count')).toBe('24')
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-count')).toBe('36')
+      expect(wrapper.findAll('.post-card-stub')).toHaveLength(layout === 'wall' ? 29 : 36)
+      expect(wrapper.findAll('.post-card-stub').some((card) => card.text() === 'Post 25')).toBe(
+        true
+      )
+      expect(wrapper.findAll('.post-card-stub').some((card) => card.text() === 'Post 37')).toBe(
+        false
+      )
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    }
+  )
+
+  it('keeps the visible count when network pagination fails', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createPage())
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub')).toHaveLength(24)
+    expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-count')).toBe('24')
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('reveals already loaded items without requesting another page', async () => {
+    exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage(1, 48))
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub')).toHaveLength(30)
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it.each(['q=Post', 'source=youtube', 'sort=popular', 'layout=list'])(
+    'does not expand a pending page after the route changes to %s',
+    async (query) => {
+      let finishPage: (() => void) | undefined
+      exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage()).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishPage = () => resolve(createPage(25))
+          })
+      )
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await router.replace(`/explore?${query}`)
+      await flushPromises()
+      finishPage?.()
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-count')).toBe('24')
+      expect(wrapper.findAll('.post-card-stub')).toHaveLength(24)
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    }
+  )
 })

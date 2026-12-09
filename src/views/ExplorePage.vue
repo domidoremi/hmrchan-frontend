@@ -690,7 +690,27 @@ async function loadMore(): Promise<boolean> {
 
   if (!hasMore.value || isLoading.value || isLoadingMore.value) return false
 
-  const ok = await fetchPosts(false)
+  const requestRoute = router.currentRoute.value
+  const request = fetchPosts(false)
+  const requestToken = fetchPostsToken
+  const ok = await request
+  if (
+    ok &&
+    isActive &&
+    requestToken === fetchPostsToken &&
+    requestRoute === router.currentRoute.value &&
+    hasMoreToRender.value
+  ) {
+    revealNextBatch()
+    await nextTick()
+    if (
+      isActive &&
+      requestToken === fetchPostsToken &&
+      requestRoute === router.currentRoute.value
+    ) {
+      applyVisiblePosts(false)
+    }
+  }
   return ok
 }
 
