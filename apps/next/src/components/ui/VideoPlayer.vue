@@ -755,6 +755,7 @@ const isSeeking = ref(false)
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const selectedSubtitleLanguage = ref<string | null>(null)
+let subtitleExplicitlyDisabled = false
 const qualities = ref<string[]>(['auto'])
 const activeCueHtml = ref('')
 
@@ -848,6 +849,7 @@ function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
     selectedSubtitleLanguage.value = null
     return
   }
+  if (subtitleExplicitlyDisabled) return
   const current = selectedSubtitleLanguage.value
   if (current && tracks.some((t) => t.language === current)) return
   selectedSubtitleLanguage.value = pickDefaultSubtitle({
@@ -1086,6 +1088,7 @@ function setQuality(quality: string) {
 }
 
 function setSubtitleLanguage(language: string | null) {
+  subtitleExplicitlyDisabled = language === null
   selectedSubtitleLanguage.value = language
   showSubtitlePicker.value = false
   showSettings.value = false
@@ -1284,6 +1287,14 @@ onMounted(() => {
 watch(brightness, (val) => {
   if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
 })
+
+watch(
+  () => props.src,
+  () => {
+    subtitleExplicitlyDisabled = false
+    syncSubtitleSelection(normalizedSubtitles.value)
+  }
+)
 
 watch(
   normalizedSubtitles,

@@ -220,6 +220,64 @@ describe('VideoPlayer', () => {
   })
 
   describe('Subtitles', () => {
+    it('keeps explicit subtitle Off after fallback, then selects a default for the next video', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      await nextTick()
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (response: Response) => void
+      const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
+
+      try {
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        await nextTick()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('true')
+
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        await wrapper.get('.vp__panel--subs .vp__sub-item').trigger('click')
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        expect(preferences.settings.value.subtitleLanguage).toBeNull()
+
+        resolveRequest({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nLate subtitle'),
+        } as Response)
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        expect(preferences.settings.value.subtitleLanguage).toBeNull()
+        expect(tracks.getTrack(wrapper.get<HTMLTrackElement>('track').element.src).mode).toBe(
+          'disabled'
+        )
+
+        await wrapper.setProps({
+          src: '/next-video.mp4',
+          subtitles: [{ language: 'en', url: 'https://example.com/subtitles/next.vtt' }],
+        })
+        await flushPromises()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('true')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+
     it('loads subtitles supplied on mount and converts an SRT track once', async () => {
       const urls = mockSubtitleObjectUrls()
       const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
