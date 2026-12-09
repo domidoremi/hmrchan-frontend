@@ -774,6 +774,53 @@ describe('HomePage', () => {
     expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the newer request loading while a canceled request settles', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    mocks.loadHomepageBootstrap.mockReset()
+    mocks.loadHomepageBootstrap
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+
+    const wrapper = await mountHomePage()
+    const fetchHomeData = (wrapper.vm as unknown as { fetchHomeData: () => Promise<boolean> })
+      .fetchHomeData
+    const newerRequest = fetchHomeData()
+    await flushPromises()
+
+    resolveFirst({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await flushPromises()
+
+    expect((wrapper.vm as unknown as { isLoading: boolean }).isLoading).toBe(true)
+
+    resolveSecond({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await newerRequest
+
+    expect((wrapper.vm as unknown as { isLoading: boolean }).isLoading).toBe(false)
+  })
+
   it('invalidates queued public prewarm work during teardown', async () => {
     const wrapper = await mountHomePage()
     await flushPromises()
