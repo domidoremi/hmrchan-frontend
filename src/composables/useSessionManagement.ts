@@ -49,6 +49,7 @@ export function useSessionManagement() {
   const isRevoking = ref(false)
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
+  let disposed = false
 
   const otherSessionsCount = computed(() => sessions.value.filter((s) => !s.is_current).length)
 
@@ -58,6 +59,7 @@ export function useSessionManagement() {
   }
 
   async function fetchSessions() {
+    if (disposed) return
     abortFetchSessions()
     const controller = new AbortController()
     sessionsController = controller
@@ -98,7 +100,7 @@ export function useSessionManagement() {
       if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
       toastStore.error(t('devices.error.fetchFailed'))
     } finally {
-      if (requestToken === sessionsRequestToken) {
+      if (!disposed && requestToken === sessionsRequestToken) {
         isLoading.value = false
         if (sessionsController === controller) {
           sessionsController = null
@@ -108,35 +110,38 @@ export function useSessionManagement() {
   }
 
   async function revokeSession(sessionId: Device['id']) {
-    if (!confirm(t('devices.confirm.revoke'))) return
+    if (disposed || !confirm(t('devices.confirm.revoke'))) return
 
     try {
       await deviceService.revokeDevice(sessionId)
+      if (disposed) return
       toastStore.success(t('devices.success.revoked'))
       await fetchSessions()
     } catch (error) {
-      if (isVerificationCancelledError(error)) return
+      if (disposed || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeFailed'))
     }
   }
 
   async function revokeAllOthers() {
-    if (!confirm(t('devices.confirm.revokeAll'))) return
+    if (disposed || !confirm(t('devices.confirm.revokeAll'))) return
 
     isRevoking.value = true
     try {
       await deviceService.revokeAllDevices()
+      if (disposed) return
       toastStore.success(t('devices.success.revokedAll'))
       await fetchSessions()
     } catch (error) {
-      if (isVerificationCancelledError(error)) return
+      if (disposed || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeAllFailed'))
     } finally {
-      isRevoking.value = false
+      if (!disposed) isRevoking.value = false
     }
   }
 
   async function toggleTrust(session: Device) {
+    if (disposed) return
     try {
       if (!session.is_current) {
         toastStore.error(t('devices.error.trustCurrentOnly'))
@@ -148,17 +153,19 @@ export function useSessionManagement() {
       } else {
         await deviceService.trustDevice(session.id)
       }
+      if (disposed) return
       toastStore.success(
         session.is_trusted ? t('devices.success.untrusted') : t('devices.success.trusted')
       )
       await fetchSessions()
     } catch (error) {
-      if (isVerificationCancelledError(error)) return
+      if (disposed || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
     }
   }
 
   async function updateDeviceName(sessionId: Device['id'], deviceName: string) {
+    if (disposed) return false
     if (!deviceName.trim()) {
       toastStore.error(t('devices.error.emptyName'))
       return false
@@ -166,10 +173,12 @@ export function useSessionManagement() {
 
     try {
       await deviceService.updateDeviceName(sessionId, deviceName.trim())
+      if (disposed) return false
       toastStore.success(t('devices.success.nameUpdated'))
       await fetchSessions()
-      return true
+      return !disposed
     } catch {
+      if (disposed) return false
       toastStore.error(t('devices.error.updateNameFailed'))
       return false
     }
@@ -177,6 +186,7 @@ export function useSessionManagement() {
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
+      disposed = true
       abortFetchSessions()
     })
   }

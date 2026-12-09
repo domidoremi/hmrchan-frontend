@@ -254,4 +254,39 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('keeps a completed shared rename from changing an unmounted editor', async () => {
+    const rename = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Renamed device'
+    const sessionManagement = {
+      ...ownSessionState,
+      isRevoking: ref(false),
+      otherSessionsCount: computed(() => 0),
+      revokeAllOthers: vi.fn().mockResolvedValue(undefined),
+    }
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessionManagement,
+        sessions: [
+          {
+            id: currentDeviceId,
+            is_current: true,
+            is_trusted: false,
+            device_name: 'Old name',
+            device_type: 'desktop',
+          },
+        ],
+      },
+    })
+
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
+    wrapper.unmount()
+    rename.resolve(true)
+    await flushPromises()
+
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+  })
 })

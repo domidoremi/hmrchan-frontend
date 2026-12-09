@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, toRef } from 'vue'
+import { onMounted, onScopeDispose, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -40,6 +40,11 @@ const isLoading =
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+let disposed = false
+
+onScopeDispose(() => {
+  disposed = true
+})
 
 onMounted(() => {
   // Only fetch when the component owns the session state.
@@ -50,7 +55,7 @@ onMounted(() => {
 
 async function saveDeviceName(sessionId: Device['id']) {
   const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success) {
+  if (success && !disposed) {
     cancelEditing()
   }
 }
