@@ -185,3 +185,185 @@ describe('discussion dialog language', () => {
     expect(mocks.get).toHaveBeenCalledOnce()
   })
 })
+
+describe('discussion dialog loading', () => {
+  const reply = {
+    id: '019ab001-0000-7000-8000-000000000002',
+    discussion_id: id,
+    user: { id: 'owner', username: 'Reply author' },
+    content: 'Reply submitted while details are loading',
+    created_at: '2026-12-01T00:00:00Z',
+    like_count: 0,
+    reply_count: 0,
+  }
+
+  function delayDetails() {
+    let finish!: (value: unknown) => void
+    mocks.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    return () => finish({ ...item('Loaded discussion'), is_closed: false })
+  }
+
+  function submitReply() {
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = form.querySelector<HTMLInputElement>('input')!
+    const button = form.querySelector<HTMLButtonElement>('button')!
+    input.value = reply.content
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    return { input, button }
+  }
+
+  it.each([
+    { snapshot: 'an older empty snapshot', comments: [] },
+    { snapshot: 'a snapshot containing the same reply ID', comments: [reply] },
+  ])('retains one submitted reply when details arrive after $snapshot', async ({ comments }) => {
+    const finishDetails = delayDetails()
+    mocks.getComments.mockResolvedValueOnce({ items: comments, next_cursor: null })
+    mocks.addComment.mockResolvedValueOnce(reply)
+    discussion.open(item())
+    await flushPromises()
+
+    submitReply()
+    await flushPromises()
+
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+
+    finishDetails()
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Loaded discussion')
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
+  })
+
+  it('keeps a pending reply disabled through detail rendering and completes in the current form', async () => {
+    const finishDetails = delayDetails()
+    let finishReply!: (value: unknown) => void
+    mocks.addComment.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishReply = resolve
+      })
+    )
+    discussion.open(item())
+    await flushPromises()
+    const initial = submitReply()
+    await flushPromises()
+    expect(initial.button.disabled).toBe(true)
+
+    finishDetails()
+    await flushPromises()
+
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    const button = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Loaded discussion')
+    expect(input.value).toBe(reply.content)
+    expect.soft(button.disabled).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+
+    finishReply(reply)
+    await flushPromises()
+
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect.soft(button.disabled).toBe(false)
+    expect.soft(input.value).toBe('')
+    expect.soft(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+  })
+
+  it('keeps one reply when the initial snapshot contains its ID before the POST completes', async () => {
+    const finishDetails = delayDetails()
+    let finishReply!: (value: unknown) => void
+    mocks.getComments.mockResolvedValueOnce({ items: [{ ...reply }], next_cursor: null })
+    mocks.addComment.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishReply = resolve
+      })
+    )
+    discussion.open(item())
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+
+    finishDetails()
+    await flushPromises()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Loaded discussion')
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+
+    finishReply(reply)
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('')
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
+  })
+
+  it('ignores an old pending reply after detail rendering and switching discussions', async () => {
+    const finishDetails = delayDetails()
+    let finishOldReply!: (value: unknown) => void
+    let finishNewReply!: (value: unknown) => void
+    mocks.addComment
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishOldReply = resolve
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishNewReply = resolve
+        })
+      )
+    discussion.open(item())
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+    finishDetails()
+    await flushPromises()
+
+    const nextDiscussion = {
+      ...item('Another discussion'),
+      id: '019ab001-0000-7000-8000-000000000003',
+    }
+    mocks.get.mockResolvedValueOnce({ ...nextDiscussion, is_closed: false })
+    discussion.open(nextDiscussion)
+    await flushPromises()
+    const current = submitReply()
+    await flushPromises()
+
+    finishOldReply(reply)
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Another discussion')
+    expect(document.querySelector('#comment-form input')).toBe(current.input)
+    expect(current.input.value).toBe(reply.content)
+    expect(current.button.disabled).toBe(true)
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.addComment.mock.calls).toEqual([
+      [id, { content: reply.content }],
+      [nextDiscussion.id, { content: reply.content }],
+    ])
+
+    finishNewReply({
+      ...reply,
+      id: '019ab001-0000-7000-8000-000000000004',
+      discussion_id: nextDiscussion.id,
+    })
+    await flushPromises()
+    expect(current.input.value).toBe('')
+    expect(current.button.disabled).toBe(false)
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+  })
+})
