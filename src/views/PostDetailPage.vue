@@ -465,18 +465,9 @@ let fetchPostToken = 0
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
-const { data: cachedPost, load: loadCachedPost } = useCachedPost<PostDetailResponse>(
-  postService.getPost,
-  {
-    onUpdate: () => {
-      if (cachedPost.value) {
-        post.value = cachedPost.value
-        syncPostMeta(cachedPost.value)
-      }
-    },
-    shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-  }
-)
+const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.getPost, {
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+})
 
 const activeMediaIndex = ref(0)
 const mediaTransitionName = ref('media-fade')
@@ -1075,6 +1066,8 @@ async function fetchPost(signal?: AbortSignal) {
 
       const result = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
       if (signal?.aborted || requestToken !== fetchPostToken) return
+      post.value = result.data
+      syncPostMeta(result.data)
       detailFetched.value = true
       dataSource.value = result.fromCache ? 'cached' : 'live'
       return
