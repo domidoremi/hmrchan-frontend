@@ -1,15 +1,20 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
 
 enableAutoUnmount(afterEach)
+
+type FavoritesSummary = { commentFavorites?: number | null }
+
+const pageSize = ref(20)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   apiDelete: vi.fn(),
   getMyCommentFavorites: vi.fn(),
-  getSummary: vi.fn(),
-  getStats: vi.fn(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<FavoritesSummary>>(),
+  getStats: vi.fn<(config?: RequestConfig) => Promise<FavoritesSummary>>(),
   toastStore: {
     success: vi.fn(),
     error: vi.fn(),
@@ -55,7 +60,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -93,6 +98,7 @@ import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 
 describe('ProfileCommentFavoritesTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyCommentFavorites.mockReset()
@@ -219,5 +225,87 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+  })
+
+  describe('summary requests', () => {
+    beforeEach(() => {
+      state.getMyCommentFavorites.mockResolvedValue({
+        items: [
+          {
+            id: 'summary-favorite',
+            content: 'Summary favorite',
+            created_at: '2026-04-14T05:00:00.000Z',
+            post_uuid: 'post-summary',
+          },
+        ],
+        has_more: true,
+        next_cursor: 'summary-next',
+      })
+      state.getSummary.mockResolvedValue({ commentFavorites: 12 })
+    })
+
+    function mountCommentFavoritesTab() {
+      return mount(ProfileCommentFavoritesTab, {
+        props: { showHeader: false },
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+    }
+
+    describe.each(['page size reset', 'unmount'] as const)('after %s', (transition) => {
+      it.each([
+        { stage: 'summary', outcome: 'count' },
+        { stage: 'summary', outcome: 'failure' },
+        { stage: 'stats', outcome: 'count' },
+        { stage: 'stats', outcome: 'failure' },
+      ] as const)('ignores the old $stage request with $outcome', async ({ stage, outcome }) => {
+        const pending = Promise.withResolvers<FavoritesSummary>()
+        if (stage === 'summary') {
+          state.getSummary
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValueOnce({ commentFavorites: 12 })
+        } else {
+          state.getSummary.mockResolvedValueOnce({}).mockResolvedValueOnce({ commentFavorites: 12 })
+          state.getStats.mockReturnValueOnce(pending.promise)
+        }
+
+        const wrapper = mountCommentFavoritesTab()
+        await flushPromises()
+        const config =
+          stage === 'summary'
+            ? state.getSummary.mock.calls[0]?.[0]
+            : state.getStats.mock.calls[0]?.[0]
+        const initialSummaryCalls = state.getSummary.mock.calls.length
+
+        if (transition === 'page size reset') {
+          pageSize.value = 30
+          await nextTick()
+          await flushPromises()
+        } else {
+          wrapper.unmount()
+        }
+
+        const publishedTotal: unknown = Reflect.get(wrapper.vm, 'total')
+        expect.soft(config?.signal?.aborted).toBe(true)
+        expect(publishedTotal).toBe(transition === 'page size reset' ? 12 : null)
+
+        if (outcome === 'failure') {
+          pending.reject(new Error('Old request failed'))
+        } else {
+          pending.resolve({ commentFavorites: 99 })
+        }
+        await flushPromises()
+
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(publishedTotal)
+        expect(state.getSummary).toHaveBeenCalledTimes(
+          transition === 'page size reset' ? initialSummaryCalls + 1 : initialSummaryCalls
+        )
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'stats' ? 1 : 0)
+        expect(config?.signal?.aborted).toBe(true)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      })
+    })
   })
 })

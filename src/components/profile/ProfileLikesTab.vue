@@ -162,6 +162,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let likesController: AbortController | null = null
 let likesRequestToken = 0
+let likesSummaryController: AbortController | null = null
+let likesSummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -172,9 +174,16 @@ function abortLikesRequest() {
   likesController = null
 }
 
+function cancelLikesSummary() {
+  likesSummaryRequestToken += 1
+  likesSummaryController?.abort()
+  likesSummaryController = null
+}
+
 async function fetchLikes(reset = true): Promise<boolean> {
   if (reset) {
     abortLikesRequest()
+    cancelLikesSummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -235,16 +244,29 @@ async function loadMore() {
 }
 
 async function refreshLikesSummary() {
+  cancelLikesSummary()
+  const controller = new AbortController()
+  likesSummaryController = controller
+  const requestToken = likesSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await historyService.getSummary()
+    const summary = await historyService.getSummary(config)
+    if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.likes
     if (total.value === null) {
-      const stats = await historyService.getStats()
+      const stats = await historyService.getStats(config)
+      if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
       total.value = normalizeHistorySummaryCounts(stats).likes
     }
   } catch {
+    if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
     total.value = comments.value.length > 0 ? comments.value.length : null
+  } finally {
+    if (likesSummaryController === controller) {
+      likesSummaryController = null
+    }
   }
 }
 
@@ -302,6 +324,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelLikesSummary()
   abortLikesRequest()
 })
 </script>

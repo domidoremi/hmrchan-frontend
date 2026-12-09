@@ -151,6 +151,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
+let commentFavoritesSummaryController: AbortController | null = null
+let commentFavoritesSummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -161,9 +163,16 @@ function abortCommentFavoritesRequest() {
   commentFavoritesController = null
 }
 
+function cancelCommentFavoritesSummary() {
+  commentFavoritesSummaryRequestToken += 1
+  commentFavoritesSummaryController?.abort()
+  commentFavoritesSummaryController = null
+}
+
 async function fetchFavorites(reset = true): Promise<boolean> {
   if (reset) {
     abortCommentFavoritesRequest()
+    cancelCommentFavoritesSummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -229,16 +238,29 @@ async function loadMore() {
 }
 
 async function refreshCommentFavoritesSummary() {
+  cancelCommentFavoritesSummary()
+  const controller = new AbortController()
+  commentFavoritesSummaryController = controller
+  const requestToken = commentFavoritesSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await historyService.getSummary()
+    const summary = await historyService.getSummary(config)
+    if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.commentFavorites
     if (total.value === null) {
-      const stats = await historyService.getStats()
+      const stats = await historyService.getStats(config)
+      if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
       total.value = normalizeHistorySummaryCounts(stats).commentFavorites
     }
   } catch {
+    if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
     total.value = items.value.length > 0 ? items.value.length : null
+  } finally {
+    if (commentFavoritesSummaryController === controller) {
+      commentFavoritesSummaryController = null
+    }
   }
 }
 
@@ -296,6 +318,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelCommentFavoritesSummary()
   abortCommentFavoritesRequest()
 })
 </script>
