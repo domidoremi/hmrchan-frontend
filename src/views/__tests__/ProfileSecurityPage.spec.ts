@@ -254,4 +254,48 @@ describe('ProfileSecurityPage', () => {
       wrapper.find('[data-testid="profile-security-activity"]').attributes('data-header')
     ).toBe('false')
   })
+
+  it('cancels profile and summary requests when the page unmounts', async () => {
+    const profileRequest =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getProfile>>>()
+    const summaryRequest =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getMySecuritySummary>>>()
+    securityPageState.getProfile.mockReturnValueOnce(profileRequest.promise)
+    securityPageState.getMySecuritySummary.mockReturnValueOnce(summaryRequest.promise)
+
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+
+    const profileSignal = securityPageState.getProfile.mock.calls[0]?.[0]?.signal
+    const summarySignal = securityPageState.getMySecuritySummary.mock.calls[0]?.[1]?.signal
+    wrapper.unmount()
+
+    expect(profileSignal?.aborted).toBe(true)
+    expect(summarySignal?.aborted).toBe(true)
+
+    profileRequest.resolve({
+      username: 'late-profile',
+      full_name: 'Late profile',
+      email: 'late@example.com',
+      bio: '',
+      avatar_url: '',
+      created_at: '2026-04-01T00:00:00.000Z',
+      identity_provider: 'local',
+    })
+    summaryRequest.resolve({
+      total_logins: 99,
+      failed_logins: 99,
+      password_changes: 99,
+      new_devices: 99,
+      security_events: 99,
+    })
+    await flushPromises()
+  })
 })
