@@ -153,6 +153,8 @@ let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
+let unfavoriteController: AbortController | null = null
+let unfavoriteRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -167,6 +169,12 @@ function cancelCommentFavoritesSummary() {
   commentFavoritesSummaryRequestToken += 1
   commentFavoritesSummaryController?.abort()
   commentFavoritesSummaryController = null
+}
+
+function abortUnfavoriteRequest() {
+  unfavoriteRequestToken += 1
+  unfavoriteController?.abort()
+  unfavoriteController = null
 }
 
 async function fetchFavorites(reset = true): Promise<boolean> {
@@ -297,20 +305,36 @@ function handleUnfavorite(item: CommentFavorite) {
 async function confirmUnfavorite() {
   if (!pendingUnfavoriteItem.value) return
   const item = pendingUnfavoriteItem.value
+  abortUnfavoriteRequest()
+  cancelCommentFavoritesSummary()
+  const controller = new AbortController()
+  unfavoriteController = controller
+  const requestToken = unfavoriteRequestToken
   unfavoritingId.value = item.id
 
   try {
-    await commentService.unfavoriteComment(String(item.id))
+    await commentService.unfavoriteComment(String(item.id), {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
     items.value = items.value.filter((c) => c.id !== item.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
     toastStore.success(t('profile.unfavoriteSuccess'))
+    void refreshCommentFavoritesSummary()
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unfavoritingId.value = null
-    pendingUnfavoriteItem.value = null
+    if (requestToken === unfavoriteRequestToken) {
+      unfavoritingId.value = null
+      pendingUnfavoriteItem.value = null
+      if (unfavoriteController === controller) {
+        unfavoriteController = null
+      }
+    }
   }
 }
 
@@ -321,6 +345,7 @@ onMounted(() => {
 onUnmounted(() => {
   cancelCommentFavoritesSummary()
   abortCommentFavoritesRequest()
+  abortUnfavoriteRequest()
 })
 </script>
 

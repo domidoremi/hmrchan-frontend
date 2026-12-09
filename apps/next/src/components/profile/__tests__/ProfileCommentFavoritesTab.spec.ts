@@ -9,6 +9,16 @@ type FavoritesSummary = { commentFavorites?: number | null }
 
 const pageSize = ref(20)
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
+}
+
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   apiDelete: vi.fn(),
@@ -166,7 +176,10 @@ describe('ProfileCommentFavoritesTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('fav-comment-1')
+    expect(state.apiDelete).toHaveBeenCalledWith(
+      'fav-comment-1',
+      expect.objectContaining({ skipErrorToast: true })
+    )
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfavoriteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -225,6 +238,109 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a pending unfavorite after unmount when it %ss',
+    async (outcome) => {
+      const pending = deferred<void>()
+      state.getMyCommentFavorites.mockResolvedValue({
+        items: [
+          {
+            id: 'unmount-favorite',
+            created_at: '2026-04-14T06:00:00.000Z',
+            content: 'Pending unfavorite',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+
+      const wrapper = mount(ProfileCommentFavoritesTab, {
+        props: { showHeader: false },
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            Heart: true,
+            Bookmark: true,
+            BookmarkMinus: true,
+            ConfirmDialog: {
+              props: ['isOpen'],
+              emits: ['update:isOpen', 'confirm'],
+              template:
+                '<div><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+            },
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('.unfav-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      const config = state.apiDelete.mock.calls[0]?.[1]
+      expect(config?.signal?.aborted).toBe(false)
+
+      wrapper.unmount()
+      expect(config?.signal?.aborted).toBe(true)
+      if (outcome === 'resolve') pending.resolve()
+      else pending.reject(new Error('late unfavorite failure'))
+      await flushPromises()
+
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(Reflect.get(wrapper.vm, 'items')).toHaveLength(1)
+    }
+  )
+
+  it('refreshes the summary after unfavorite and ignores a superseded summary response', async () => {
+    const staleSummary = deferred<FavoritesSummary>()
+    state.getMyCommentFavorites.mockResolvedValue({
+      items: [
+        {
+          id: 'summary-race-favorite',
+          created_at: '2026-04-14T06:00:00.000Z',
+          content: 'Summary race',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary
+      .mockReturnValueOnce(staleSummary.promise)
+      .mockResolvedValueOnce({ commentFavorites: 0 })
+    state.apiDelete.mockResolvedValueOnce(undefined)
+
+    const wrapper = mount(ProfileCommentFavoritesTab, {
+      props: { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          Bookmark: true,
+          BookmarkMinus: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
+    staleSummary.resolve({ commentFavorites: 99 })
+    await flushPromises()
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
+    expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfavoriteSuccess')
+    wrapper.unmount()
   })
 
   it.each(['content', 'comment_content'] as const)(
