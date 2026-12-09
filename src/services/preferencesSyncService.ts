@@ -21,6 +21,14 @@ const preferenceKeys = [
   'personalized_content',
 ] as const
 
+function setPreferenceOverride<Key extends keyof UserPreferences>(
+  preferences: UserPreferences,
+  key: Key,
+  value: UserPreferences[Key]
+) {
+  preferences[key] = value
+}
+
 let loadedUserId: string | null = null
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
@@ -177,7 +185,7 @@ export function usePreferencesSyncService() {
       const localOverrides: UserPreferences = {}
       for (const key of preferenceKeys) {
         if (!Object.is(localPreferences[key], loadBaseline[key])) {
-          localOverrides[key] = localPreferences[key]
+          setPreferenceOverride(localOverrides, key, localPreferences[key])
         }
       }
       suspendRemoteSync = true
