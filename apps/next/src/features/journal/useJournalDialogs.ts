@@ -468,6 +468,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     let avatar = id ? items.find((item) => item.avatar)?.avatar : undefined,
       count: number | null = null
     const render = () => {
+      const visible = items.map((item) => posts.get(item.id) ?? item)
+      for (const item of visible) posts.delete(item.id)
+      remember(visible)
       ui().openDialog(
         `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(items, true)}</div>`,
         'author-dialog',

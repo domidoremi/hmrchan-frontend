@@ -327,6 +327,69 @@ describe('cached search results', () => {
   )
 })
 
+describe('cached author results', () => {
+  it('opens the oldest cached result after returning and keeps newer post details', async () => {
+    const uuid = (value: number) =>
+      `019ab002-0000-7000-8000-${value.toString(16).padStart(12, '0')}`
+    const first = { ...post('Cached author result'), id: uuid(1), authorId: id }
+    dialogs.remember([
+      first,
+      ...Array.from({ length: 119 }, (_, index) => ({
+        ...post(`Page result ${index + 1}`),
+        id: uuid(index + 100),
+      })),
+    ])
+    const recent = [
+      first,
+      ...Array.from({ length: 11 }, (_, index) => ({
+        ...post(`Recent author result ${index + 1}`),
+        id: uuid(index + 500),
+        authorId: id,
+      })),
+    ]
+    const second = recent[1]!
+    mocks.listAuthorPosts.mockResolvedValueOnce({ items: recent })
+    mocks.getPost.mockImplementation(async (postId: string) => {
+      const preview = recent.find((value) => value.id === postId)!
+      return { ...preview, title: `Full ${preview.title}` }
+    })
+    await dialogs.openAuthor(id, '作者原名')
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>('.author-dialog .search-result')].map(
+        (button) => button.dataset['dialogPost']
+      )
+    ).toEqual(recent.map((value) => value.id))
+
+    document.querySelector<HTMLButtonElement>(`[data-dialog-post="${second.id}"]`)!.click()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenNthCalledWith(1, second.id, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(document.querySelector('#dialog-title')!.textContent).toBe(`Full ${second.title}`)
+
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(dialog.classList.contains('author-dialog')).toBe(true)
+    expect(document.querySelectorAll('.author-dialog .search-result')).toHaveLength(12)
+    expect(mocks.getAuthor).toHaveBeenCalledOnce()
+    expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+    document.querySelector<HTMLButtonElement>(`[data-dialog-post="${first.id}"]`)!.click()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenNthCalledWith(2, first.id, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(document.querySelector('#dialog-title')!.textContent).toBe(`Full ${first.title}`)
+
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    document.querySelector<HTMLButtonElement>(`[data-dialog-post="${second.id}"]`)!.click()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe(`Full ${second.title}`)
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+  })
+})
+
 describe('gallery opening while post details load', () => {
   function holdPost() {
     let finish!: (value: unknown) => void
