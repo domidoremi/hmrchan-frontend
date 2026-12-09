@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  post: vi.fn(),
   delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    post: clientMocks.post,
     delete: clientMocks.delete,
   },
 }))
@@ -17,6 +19,38 @@ import { historyService } from '../historyService'
 describe('historyService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('records browsing with the existing arguments and suppresses error toasts by default', async () => {
+    await historyService.recordBrowsing('post', 'post-1')
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/history/browsing',
+      { content_type: 'post', content_uuid: 'post-1' },
+      { skipErrorToast: true }
+    )
+  })
+
+  it('forwards browsing cancellation without changing the recorded content options', async () => {
+    const signal = new AbortController().signal
+
+    await historyService.recordBrowsing(
+      'post',
+      'post-1',
+      { source: 'explore', duration_seconds: 0 },
+      { signal }
+    )
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/history/browsing',
+      {
+        content_type: 'post',
+        content_uuid: 'post-1',
+        source: 'explore',
+        duration_seconds: 0,
+      },
+      { skipErrorToast: true, signal }
+    )
   })
 
   it('builds cursor-based browsing history queries', async () => {
