@@ -66,6 +66,8 @@ export function usePreferencesSyncService() {
     generation: number
     operation: AuthSessionOperation
   } {
+    isLoadingPreferences.value = false
+    isSavingPreferences.value = false
     return {
       generation: ++operationGeneration,
       operation: createAuthSessionOperation(userId),
@@ -95,6 +97,46 @@ export function usePreferencesSyncService() {
     isSavingPreferences.value = false
   }
 
+  function schedulePreferencesPush() {
+    clearSyncTimer()
+    syncTimer = setTimeout(() => {
+      syncTimer = null
+      void pushPreferences()
+    }, 500)
+  }
+
+  function acceptSavedPreferences(remotePreferences: UserPreferences, snapshot: string) {
+    if (localSnapshot.value !== snapshot) {
+      lastSyncedSnapshot = snapshot
+      return
+    }
+    suspendRemoteSync = true
+    settingsStore.applyPreferences(remotePreferences)
+    lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+  }
+
+  function finishSavingPreferences(
+    userId: string,
+    generation: number,
+    operation: AuthSessionOperation,
+    snapshot: string
+  ) {
+    if (generation !== operationGeneration) return
+
+    suspendRemoteSync = false
+    isSavingPreferences.value = false
+    if (!isAuthenticated.value || currentUserId.value !== userId) return
+
+    const sessionChanged = !operation.isCurrent()
+    if (sessionChanged) lastSyncedSnapshot = ''
+    if (
+      localSnapshot.value !== lastSyncedSnapshot &&
+      (localSnapshot.value !== snapshot || sessionChanged)
+    ) {
+      schedulePreferencesPush()
+    }
+  }
+
   async function loadPreferences(options: { force?: boolean; silent?: boolean } = {}) {
     const { force = false, silent = false } = options
     const userId = currentUserId.value
@@ -107,13 +149,13 @@ export function usePreferencesSyncService() {
       return
     }
 
-    isLoadingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
       resetSyncState()
       return
     }
+    isLoadingPreferences.value = true
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
@@ -132,7 +174,7 @@ export function usePreferencesSyncService() {
         toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
       }
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
+      if (generation === operationGeneration) {
         suspendRemoteSync = false
         isLoadingPreferences.value = false
       }
@@ -143,6 +185,7 @@ export function usePreferencesSyncService() {
   async function pushPreferences() {
     const userId = currentUserId.value
     if (
+      isSavingPreferences.value ||
       !isAuthenticated.value ||
       !userId ||
       loadedUserId !== userId ||
@@ -157,21 +200,20 @@ export function usePreferencesSyncService() {
       return
     }
 
-    isSavingPreferences.value = true
+    clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
       return
     }
+    isSavingPreferences.value = true
 
     try {
       const remotePreferences = await preferencesService.update(payload, {
         signal: operation.signal,
       })
       if (!isOperationCurrent(userId, generation, operation)) return
-      suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      acceptSavedPreferences(remotePreferences, snapshot)
     } catch (error) {
       if (
         isOperationCurrent(userId, generation, operation) &&
@@ -180,10 +222,7 @@ export function usePreferencesSyncService() {
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-      }
+      finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
     }
   }
@@ -199,25 +238,22 @@ export function usePreferencesSyncService() {
       return
     }
 
+    const payload = settingsStore.exportPreferences()
+    const snapshot = serializePreferences(payload)
     clearSyncTimer()
-    isSavingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
       return
     }
+    isSavingPreferences.value = true
 
     try {
-      const remotePreferences = await preferencesService.replace(
-        settingsStore.exportPreferences(),
-        {
-          signal: operation.signal,
-        }
-      )
+      const remotePreferences = await preferencesService.replace(payload, {
+        signal: operation.signal,
+      })
       if (!isOperationCurrent(userId, generation, operation)) return
-      suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      acceptSavedPreferences(remotePreferences, snapshot)
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
@@ -225,10 +261,7 @@ export function usePreferencesSyncService() {
       }
       throw error
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-      }
+      finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
     }
   }
@@ -240,13 +273,14 @@ export function usePreferencesSyncService() {
       return
     }
 
+    const snapshot = localSnapshot.value
     clearSyncTimer()
-    isSavingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
       return
     }
+    isSavingPreferences.value = true
 
     try {
       await preferencesService.reset({ signal: operation.signal })
@@ -263,10 +297,7 @@ export function usePreferencesSyncService() {
       }
       throw error
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-      }
+      finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
     }
   }
@@ -295,10 +326,7 @@ export function usePreferencesSyncService() {
       if (!currentUserId.value || loadedUserId !== currentUserId.value) return
       if (snapshot === lastSyncedSnapshot) return
 
-      clearSyncTimer()
-      syncTimer = setTimeout(() => {
-        void pushPreferences()
-      }, 500)
+      schedulePreferencesPush()
     })
   }
 
