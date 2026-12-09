@@ -86,6 +86,7 @@ export function useSessionManagement() {
             devices = [{ ...currentDevice, is_current: true }, ...devices]
           }
         } catch (error) {
+          if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
           if (import.meta.env.DEV) {
             console.warn('[Devices] Failed to fetch current device:', error)
           }
