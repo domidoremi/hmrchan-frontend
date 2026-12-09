@@ -174,7 +174,7 @@
                   </Button>
                 </div>
 
-                <DeviceManagement :sessions="sessions" :is-loading="isLoading" />
+                <DeviceManagement :session-management="sessionManagement" />
               </section>
 
               <section
@@ -265,8 +265,8 @@ const mfaPanelRef = ref<HTMLElement | null>(null)
 const devicesPanelRef = ref<HTMLElement | null>(null)
 const activityPanelRef = ref<HTMLElement | null>(null)
 
-const { sessions, isLoading, otherSessionsCount, fetchSessions, revokeAllOthers } =
-  useSessionManagement()
+const sessionManagement = useSessionManagement()
+const { sessions, otherSessionsCount, fetchSessions, revokeAllOthers } = sessionManagement
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({

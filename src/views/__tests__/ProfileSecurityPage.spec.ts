@@ -84,9 +84,10 @@ vi.mock('@/components/profile/ProfileSecurityTab.vue', () => ({
 
 vi.mock('@/components/profile/DeviceManagement.vue', () => ({
   default: {
-    props: ['sessions', 'isLoading'],
+    name: 'DeviceManagement',
+    props: ['sessionManagement'],
     template:
-      '<div data-testid="profile-security-devices" :data-count="sessions.length" :data-loading="String(isLoading)" />',
+      '<div data-testid="profile-security-devices" :data-count="sessionManagement.sessions.value.length" :data-loading="String(sessionManagement.isLoading.value)" />',
   },
 }))
 
@@ -209,6 +210,12 @@ describe('ProfileSecurityPage', () => {
     expect(wrapper.find('[data-testid="profile-security-devices"]').attributes('data-count')).toBe(
       '2'
     )
+    expect(
+      wrapper.getComponent({ name: 'DeviceManagement' }).props('sessionManagement')
+    ).toMatchObject({
+      fetchSessions: securityPageState.fetchSessions,
+      revokeAllOthers: securityPageState.revokeAllOthers,
+    })
 
     const revokeButton = wrapper
       .findAll('button')

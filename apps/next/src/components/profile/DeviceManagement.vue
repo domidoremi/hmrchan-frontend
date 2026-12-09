@@ -24,24 +24,27 @@ import type { Device } from '@/api'
 const props = defineProps<{
   sessions?: Device[]
   isLoading?: boolean
+  sessionManagement?: ReturnType<typeof useSessionManagement>
 }>()
 
 const { t } = useI18n()
 
-const ownSession = useSessionManagement()
+const sessionManagement = props.sessionManagement ?? useSessionManagement()
 
 // If sessions are provided externally, use them; otherwise use own fetch
-const sessions = props.sessions !== undefined ? toRef(props, 'sessions') : ownSession.sessions
-const isLoading = props.isLoading !== undefined ? toRef(props, 'isLoading') : ownSession.isLoading
+const sessions =
+  props.sessions !== undefined ? toRef(props, 'sessions') : sessionManagement.sessions
+const isLoading =
+  props.isLoading !== undefined ? toRef(props, 'isLoading') : sessionManagement.isLoading
 
-const { revokeSession, toggleTrust, updateDeviceName } = ownSession
+const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 
 onMounted(() => {
-  // Only fetch if no external sessions provided
-  if (props.sessions === undefined) {
-    ownSession.fetchSessions()
+  // Only fetch when the component owns the session state.
+  if (props.sessionManagement === undefined && props.sessions === undefined) {
+    sessionManagement.fetchSessions()
   }
 })
 

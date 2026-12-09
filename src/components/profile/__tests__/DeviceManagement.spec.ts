@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Device } from '@/api/deviceService'
 import { assertUuidV7String } from '@/types/publicId'
@@ -179,5 +179,79 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
+  })
+
+  it('updates the displayed devices through the shared session controller', async () => {
+    const sessions = ref<Device[]>([
+      {
+        id: currentDeviceId,
+        is_current: true,
+        is_trusted: false,
+        device_name: 'Work Mac',
+        device_type: 'desktop',
+      },
+      {
+        id: otherDeviceId,
+        is_current: false,
+        is_trusted: false,
+        device_name: 'Phone',
+        device_type: 'mobile',
+      },
+    ])
+    const sessionManagement = {
+      sessions,
+      isLoading: ref(false),
+      isRevoking: ref(false),
+      otherSessionsCount: computed(() => sessions.value.filter((s) => !s.is_current).length),
+      fetchSessions: vi.fn().mockResolvedValue(undefined),
+      revokeAllOthers: vi.fn().mockResolvedValue(undefined),
+      revokeSession: vi.fn(async (id: Device['id']) => {
+        sessions.value = sessions.value.filter((session) => session.id !== id)
+      }),
+      toggleTrust: vi.fn(async (session: Device) => {
+        session.is_trusted = !session.is_trusted
+      }),
+      updateDeviceName: vi.fn(async (id: Device['id'], name: string) => {
+        const device = sessions.value.find((session) => session.id === id)
+        if (!device) return false
+        device.device_name = name
+        return true
+      }),
+    }
+    const wrapper = mount(DeviceManagement, {
+      props: { sessionManagement },
+    })
+    await flushPromises()
+
+    expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
+    expect(sessionManagement.fetchSessions).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.device-card')).toHaveLength(2)
+
+    await wrapper.get('.btn-trust').trigger('click')
+    await flushPromises()
+    expect(sessionManagement.toggleTrust).toHaveBeenCalledWith(sessions.value[0])
+    expect(wrapper.find('.badge-trusted').exists()).toBe(true)
+    expect(deviceMocks.toggleTrust).not.toHaveBeenCalled()
+
+    await wrapper.get('.btn-revoke').trigger('click')
+    await flushPromises()
+    expect(sessionManagement.revokeSession).toHaveBeenCalledWith(otherDeviceId)
+    expect(wrapper.findAll('.device-card')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Phone')
+    expect(sessionManagement.otherSessionsCount.value).toBe(0)
+    expect(deviceMocks.revokeSession).not.toHaveBeenCalled()
+
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Renamed Mac'
+    deviceMocks.cancelEditing.mockImplementation(() => {
+      editingState.editingSessionId.value = null
+    })
+    await wrapper.vm.$nextTick()
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await flushPromises()
+    expect(sessionManagement.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed Mac')
+    expect(wrapper.get('.device-name-display').text()).toContain('Renamed Mac')
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
