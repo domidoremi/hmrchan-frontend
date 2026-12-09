@@ -113,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, auditService, type AuditActivityItem, type SecuritySummary } from '@/api'
 import { formatRelativeTime } from '@/utils/date'
@@ -135,6 +135,8 @@ const summary = ref<SecuritySummary | null>(null)
 const activity = ref<AuditActivityItem[]>([])
 const isLoading = ref(false)
 const error = ref<string | null>(null)
+let loadController: AbortController | null = null
+let loadToken = 0
 
 function formatDate(value?: string | null) {
   if (!value) return '—'
@@ -142,25 +144,49 @@ function formatDate(value?: string | null) {
 }
 
 async function loadSecurityData() {
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
+  const requestToken = ++loadToken
   isLoading.value = true
   error.value = null
 
   try {
     const [securitySummary, activityResponse] = await Promise.all([
-      auditService.getMySecuritySummary(30),
-      auditService.getMyActivity({ days: 30, limit: 10 }),
+      auditService.getMySecuritySummary(30, {
+        signal: controller.signal,
+        skipErrorToast: true,
+      }),
+      auditService.getMyActivity(
+        { days: 30, limit: 10 },
+        {
+          signal: controller.signal,
+          skipErrorToast: true,
+        }
+      ),
     ])
+    if (controller.signal.aborted || requestToken !== loadToken) return
     summary.value = securitySummary
     activity.value = activityResponse.items
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== loadToken) return
     error.value = err instanceof ApiError ? err.message : t('common.error')
   } finally {
-    isLoading.value = false
+    if (requestToken === loadToken) {
+      isLoading.value = false
+      if (loadController === controller) loadController = null
+    }
   }
 }
 
 onMounted(() => {
   void loadSecurityData()
+})
+
+onUnmounted(() => {
+  loadToken += 1
+  loadController?.abort()
+  loadController = null
 })
 </script>
 

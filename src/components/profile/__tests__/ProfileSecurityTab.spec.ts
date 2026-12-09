@@ -93,8 +93,14 @@ describe('ProfileSecurityTab', () => {
     })
     await flushPromises()
 
-    expect(securityMocks.getMySecuritySummary).toHaveBeenCalledWith(30)
-    expect(securityMocks.getMyActivity).toHaveBeenCalledWith({ days: 30, limit: 10 })
+    expect(securityMocks.getMySecuritySummary).toHaveBeenCalledWith(
+      30,
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
+    expect(securityMocks.getMyActivity).toHaveBeenCalledWith(
+      { days: 30, limit: 10 },
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
     expect(wrapper.text()).toContain('8')
     expect(wrapper.text()).toContain('20')
     expect(wrapper.text()).toContain('Successful login')
@@ -125,5 +131,76 @@ describe('ProfileSecurityTab', () => {
 
     expect(securityMocks.getMySecuritySummary).toHaveBeenCalledTimes(2)
     expect(securityMocks.getMyActivity).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts in-flight requests when unmounted and ignores late responses', async () => {
+    const summary = Promise.withResolvers<{
+      total_logins: number
+      failed_logins: number
+      password_changes: number
+      new_devices: number
+      security_events: number
+    }>()
+    const activity = Promise.withResolvers<AuditActivityResponse>()
+    securityMocks.getMySecuritySummary.mockReturnValueOnce(summary.promise)
+    securityMocks.getMyActivity.mockReturnValueOnce(activity.promise)
+
+    const wrapper = mount(ProfileSecurityTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    const summarySignal = securityMocks.getMySecuritySummary.mock.calls[0]?.[1]?.signal
+    const activitySignal = securityMocks.getMyActivity.mock.calls[0]?.[1]?.signal
+    wrapper.unmount()
+    expect(summarySignal?.aborted).toBe(true)
+    expect(activitySignal?.aborted).toBe(true)
+
+    summary.resolve({
+      total_logins: 99,
+      failed_logins: 0,
+      password_changes: 0,
+      new_devices: 0,
+      security_events: 99,
+    })
+    activity.resolve({ items: [] })
+    await flushPromises()
+  })
+
+  it('does not let a stale response from a previous retry overwrite current state', async () => {
+    const staleSummary = Promise.withResolvers<{
+      total_logins: number
+      failed_logins: number
+      password_changes: number
+      new_devices: number
+      security_events: number
+    }>()
+    securityMocks.getMySecuritySummary.mockReturnValueOnce(staleSummary.promise)
+    securityMocks.getMyActivity.mockRejectedValueOnce(new Error('first attempt failed'))
+
+    const wrapper = mount(ProfileSecurityTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    securityMocks.getMySecuritySummary.mockResolvedValueOnce({
+      total_logins: 7,
+      failed_logins: 1,
+      password_changes: 2,
+      new_devices: 3,
+      security_events: 4,
+    })
+    securityMocks.getMyActivity.mockResolvedValueOnce({ items: [] })
+    await wrapper.get('[data-testid="state-indicator"]').trigger('click')
+    await flushPromises()
+
+    staleSummary.reject(new Error('late stale failure'))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('7')
+    expect(wrapper.find('[data-testid="state-indicator"]').attributes('data-description')).not.toBe(
+      'common.error'
+    )
+    wrapper.unmount()
   })
 })
