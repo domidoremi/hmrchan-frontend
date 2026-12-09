@@ -1,17 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
 import VideoPlayer from '../VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 
+enableAutoUnmount(afterEach)
+
 const i18n = createI18n({
   legacy: false,
   locale: 'en',
   messages: {
     en: {
-      common: { loading: 'Loading...', retry: 'Retry' },
+      common: { loading: 'Loading...', retry: 'Retry', close: 'Close' },
       error: { mediaLoadFailed: 'Media failed to load' },
       video: {
         playbackSpeed: 'Playback Speed',
@@ -32,6 +34,7 @@ const i18n = createI18n({
         loopOff: 'Off',
         subtitles: 'Subtitles',
         subtitlesOff: 'Off',
+        subtitleFontSize: 'Subtitle font size',
         subtitlePosition: 'Subtitle Position',
         subtitlePositionDefault: 'Default',
         subtitlePositionUp: 'Up',
@@ -220,6 +223,84 @@ describe('VideoPlayer', () => {
   })
 
   describe('Subtitles', () => {
+    it.each([false, true])(
+      'keeps another player from overwriting the selected subtitle preference (has subtitles: %s)',
+      async (hasSubtitles) => {
+        const { useVideoSettings } = await import('@/composables/useVideoSettings')
+        const preferences = useVideoSettings()
+        preferences.resetSettings()
+        const subtitles = [
+          { language: 'en', url: 'https://example.com/subtitles/en.vtt' },
+          { language: 'ja', url: 'https://example.com/subtitles/ja.vtt' },
+        ]
+        const other = createWrapper({
+          src: '/other-video.mp4',
+          subtitles: hasSubtitles ? subtitles : [],
+        })
+        const wrapper = createWrapper({ src: '/video.mp4', subtitles })
+
+        try {
+          await wrapper.get('.vp__btn--cc').trigger('click')
+          await wrapper.findAll('.vp__sub-item')[2]!.trigger('click')
+          expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+          expect(wrapper.get('track[srclang="ja"]').attributes('default')).toBeDefined()
+          expect(other.find('track[srclang="en"][default]').exists()).toBe(hasSubtitles)
+
+          preferences.setSubtitleLanguage('en')
+          await nextTick()
+          expect(preferences.settings.value.subtitleLanguage).toBe('en')
+          await wrapper.get('.vp__btn--cc').trigger('click')
+          await wrapper.findAll('.vp__sub-item')[2]!.trigger('click')
+          expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+          await wrapper.get('.vp__btn--cc').trigger('click')
+          await wrapper.get('.vp__sub-item').trigger('click')
+          expect(preferences.settings.value.subtitleLanguage).toBeNull()
+          expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+          expect(other.find('.vp__btn--cc[aria-pressed="true"]').exists()).toBe(hasSubtitles)
+
+          preferences.setSubtitleLanguage('en')
+          await nextTick()
+          await wrapper.get('.vp__btn--cc').trigger('click')
+          await wrapper.get('.vp__sub-item').trigger('click')
+          expect(preferences.settings.value.subtitleLanguage).toBeNull()
+        } finally {
+          other.unmount()
+          wrapper.unmount()
+          preferences.resetSettings()
+          await nextTick()
+        }
+      }
+    )
+
+    it('keeps the language preference when tracks disappear and accepts a settings reset', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      const subtitles = [{ language: 'ja', url: 'https://example.com/subtitles/ja.vtt' }]
+      const wrapper = createWrapper({ src: '/video.mp4', subtitles })
+
+      try {
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        await wrapper.findAll('.vp__sub-item')[1]!.trigger('click')
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+        await wrapper.setProps({ subtitles: [] })
+        expect(wrapper.find('.vp__btn--cc').exists()).toBe(false)
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+        await wrapper.setProps({ subtitles })
+        expect(wrapper.get('track[srclang="ja"]').attributes('default')).toBeDefined()
+        preferences.resetSettings()
+        await nextTick()
+        expect(preferences.settings.value.subtitleLanguage).toBeNull()
+      } finally {
+        wrapper.unmount()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+
     it('keeps explicit subtitle Off after fallback, then selects a default for the next video', async () => {
       const { useVideoSettings } = await import('@/composables/useVideoSettings')
       const preferences = useVideoSettings()
@@ -269,6 +350,7 @@ describe('VideoPlayer', () => {
         })
         await flushPromises()
         expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('true')
+        expect(preferences.settings.value.subtitleLanguage).toBe('en')
       } finally {
         wrapper.unmount()
         request.mockRestore()

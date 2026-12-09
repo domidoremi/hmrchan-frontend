@@ -1090,6 +1090,7 @@ function setQuality(quality: string) {
 function setSubtitleLanguage(language: string | null) {
   subtitleExplicitlyDisabled = language === null
   selectedSubtitleLanguage.value = language
+  updateSubtitleLanguage(language)
   showSubtitlePicker.value = false
   showSettings.value = false
 }
@@ -1307,8 +1308,8 @@ watch(
   { immediate: true, flush: 'post' }
 )
 
-watch([selectedSubtitleLanguage, () => videoSettings.value.subtitleLanguage], ([cur, stored]) => {
-  if (cur !== stored) updateSubtitleLanguage(cur)
+watch(selectedSubtitleLanguage, (language) => {
+  if (language) updateSubtitleLanguage(language)
   applySubtitleMode()
 })
 
