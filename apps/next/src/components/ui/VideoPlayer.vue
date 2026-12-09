@@ -656,7 +656,7 @@ import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
-import { apiClient } from '@/api/client'
+import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import {
   buildSubtitleOverlayStyle,
@@ -664,10 +664,8 @@ import {
   CONTROLS_HIDE_DELAY,
   extractActiveCueHtml,
   formatTime,
-  normalizeSubtitleFallbackText,
   normalizeVolumeInput,
   normalizeSubtitleTracks,
-  needsFetchFallback,
   pickDefaultSubtitle,
   PLAYBACK_SPEEDS,
   resolveDisplayPercent,
@@ -756,8 +754,6 @@ const showSubtitlePicker = ref(false)
 const isSeeking = ref(false)
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
-const subtitleOverrides = ref<Record<string, string>>({})
-const subtitleFallbackRequests = new Map<string, AbortController>()
 const selectedSubtitleLanguage = ref<string | null>(null)
 const qualities = ref<string[]>(['auto'])
 const activeCueHtml = ref('')
@@ -845,56 +841,7 @@ const subtitleTracks = computed<NormalizedSubtitleTrack[]>(() =>
     videoSrc: props.src,
   })
 )
-const normalizedSubtitles = computed<NormalizedSubtitleTrack[]>(() =>
-  subtitleTracks.value.map((track) => {
-    const override = subtitleOverrides.value[track.src]
-    return {
-      ...track,
-      src: override ?? track.src,
-      ...(override ? { format: 'vtt' } : {}),
-    }
-  })
-)
-
-function isLocalApiTrackSource(src: string): boolean {
-  try {
-    const resolved = new URL(src, window.location.origin)
-    return resolved.origin === window.location.origin && resolved.pathname.startsWith('/api/')
-  } catch {
-    return false
-  }
-}
-
-async function ensureVttFallback(track: NormalizedSubtitleTrack) {
-  if (!needsFetchFallback(track)) return
-  if (subtitleOverrides.value[track.src] || subtitleFallbackRequests.has(track.src)) return
-  const source = track.src
-  const controller = new AbortController()
-  subtitleFallbackRequests.set(source, controller)
-  try {
-    const rawText = isLocalApiTrackSource(track.src)
-      ? await apiClient.text(new URL(track.src, window.location.origin).toString(), {
-          signal: controller.signal,
-        })
-      : await (async () => {
-          const response = await fetch(track.src, { signal: controller.signal })
-          if (!response.ok) return ''
-          return response.text()
-        })()
-    if (controller.signal.aborted || !rawText) return
-    const vttText = normalizeSubtitleFallbackText(rawText)
-    const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }))
-    if (controller.signal.aborted) {
-      URL.revokeObjectURL(blobUrl)
-      return
-    }
-    subtitleOverrides.value = { ...subtitleOverrides.value, [source]: blobUrl }
-  } catch {
-    // silently fail
-  } finally {
-    if (subtitleFallbackRequests.get(source) === controller) subtitleFallbackRequests.delete(source)
-  }
-}
+const { normalizedSubtitles, ensureVttFallback } = useSubtitleFallback(subtitleTracks)
 
 function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
   if (!tracks.length) {
@@ -1339,28 +1286,6 @@ watch(brightness, (val) => {
 })
 
 watch(
-  subtitleTracks,
-  (tracks) => {
-    const activeSources = new Set(tracks.map((track) => track.src))
-    let nextOverrides: Record<string, string> | undefined
-    for (const [source, url] of Object.entries(subtitleOverrides.value)) {
-      if (activeSources.has(source)) continue
-      nextOverrides ??= { ...subtitleOverrides.value }
-      URL.revokeObjectURL(url)
-      delete nextOverrides[source]
-    }
-    if (nextOverrides) subtitleOverrides.value = nextOverrides
-    for (const [source, controller] of subtitleFallbackRequests) {
-      if (!activeSources.has(source)) {
-        controller.abort()
-        subtitleFallbackRequests.delete(source)
-      }
-    }
-  },
-  { flush: 'sync' }
-)
-
-watch(
   normalizedSubtitles,
   (tracks) => {
     syncSubtitleSelection(tracks)
@@ -1382,9 +1307,6 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
-  subtitleFallbackRequests.forEach((controller) => controller.abort())
-  subtitleFallbackRequests.clear()
   if (activeCueTrack) {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
     activeCueTrack = null
