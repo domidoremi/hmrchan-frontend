@@ -203,14 +203,28 @@ function normalizeDiscussionComment(raw: unknown): DiscussionComment {
   }
 }
 
-function normalizeCursorCollection<T, R>(
-  response: { items?: T[]; next_cursor?: string | null; has_more?: boolean },
-  mapper: (item: T) => R
+function normalizeCursorCollection<R>(
+  response: unknown,
+  mapper: (item: unknown) => R
 ): CursorCollectionResponse<R> {
+  if (!response || typeof response !== 'object') {
+    throw new Error('Invalid discussion page')
+  }
+  const data = response as Record<string, unknown>
+  const items = data['items']
+  const hasMore = data['has_more']
+  const nextCursor = data['next_cursor']
+  if (
+    !Array.isArray(items) ||
+    typeof hasMore !== 'boolean' ||
+    (nextCursor != null && typeof nextCursor !== 'string')
+  ) {
+    throw new Error('Invalid discussion page')
+  }
   return {
-    items: (response.items || []).map((item) => mapper(item)),
-    next_cursor: response.next_cursor ?? null,
-    has_more: Boolean(response.has_more),
+    items: items.map((item) => mapper(item)),
+    next_cursor: nextCursor ?? null,
+    has_more: hasMore,
   }
 }
 
@@ -231,10 +245,7 @@ export const discussionService = {
   ): Promise<DiscussionListResponse> {
     const query = buildCursorQuery(params)
 
-    const data = await apiClient.get<DiscussionListResponse>(
-      `/discussions?${query.toString()}`,
-      config
-    )
+    const data = await apiClient.get<unknown>(`/discussions?${query.toString()}`, config)
     return normalizeCursorCollection(data, normalizeDiscussion)
   },
 
@@ -274,7 +285,7 @@ export const discussionService = {
   ): Promise<DiscussionCommentListResponse> {
     const query = buildCursorQuery(params)
 
-    const data = await apiClient.get<DiscussionCommentListResponse>(
+    const data = await apiClient.get<unknown>(
       `/discussions/${discussionId}/comments?${query.toString()}`,
       config
     )
@@ -298,7 +309,7 @@ export const discussionService = {
     params.set('limit', String(options.limit ?? 20))
     if (options.cursor) params.set('cursor', options.cursor)
 
-    const data = await apiClient.get<DiscussionCommentListResponse>(
+    const data = await apiClient.get<unknown>(
       `/discussions/comments/${commentId}/replies?${params.toString()}`,
       config
     )
@@ -346,7 +357,7 @@ export const discussionService = {
     options: { limit?: number; cursor?: string | null } = {},
     config?: RequestConfig
   ): Promise<DiscussionListResponse> {
-    const data = await apiClient.get<DiscussionListResponse>(
+    const data = await apiClient.get<unknown>(
       `/discussions/my?${buildCursorQuery(options).toString()}`,
       config
     )
@@ -357,7 +368,7 @@ export const discussionService = {
     options: { limit?: number; cursor?: string | null } = {},
     config?: RequestConfig
   ): Promise<DiscussionCommentListResponse> {
-    const data = await apiClient.get<DiscussionCommentListResponse>(
+    const data = await apiClient.get<unknown>(
       `/discussions/my-comments?${buildCursorQuery(options).toString()}`,
       config
     )
@@ -379,10 +390,7 @@ export const discussionService = {
     const query = buildCursorQuery(params)
     query.set('q', q)
 
-    const data = await apiClient.get<DiscussionListResponse>(
-      `/discussions/search?${query.toString()}`,
-      config
-    )
+    const data = await apiClient.get<unknown>(`/discussions/search?${query.toString()}`, config)
     return normalizeCursorCollection(data, normalizeDiscussion)
   },
 
