@@ -2,6 +2,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { memoryCache } from '../memoryCache'
 import { postCache } from '../postCache'
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((complete) => {
+    resolve = complete
+  })
+  return { promise, resolve }
+}
+
 const storage = vi.hoisted(() => ({
   records: new Map<string, unknown>(),
   get: vi.fn<(store: string, key: string) => Promise<unknown>>(),
@@ -67,10 +75,48 @@ describe('postCache', () => {
     }
   )
 
+  it('preserves detail written after a summary read hits memory', async () => {
+    const summary = { id: 'post-1', title: 'Summary title' }
+    const detail = { ...summary, media_files: [{ id: 'media-1', file_path: '/video.mp4' }] }
+    await postCache.setPostEntity(summary.id, summary)
+
+    const listWrite = postCache.setPostEntities([summary])
+    const detailWrite = postCache.setPostEntity(detail.id, detail)
+    await Promise.all([listWrite, detailWrite])
+
+    expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+  })
+
+  it.each(['entity read', 'summary merge'] as const)(
+    'ignores an older IDB snapshot after detail is written during a pending %s',
+    async (operation) => {
+      const summary = { id: 'post-1', title: 'Summary title' }
+      const detail = { ...summary, media_files: [{ id: 'media-1', file_path: '/video.mp4' }] }
+      await postCache.setPostEntity(summary.id, summary)
+      memoryCache.clear()
+      const staleSnapshot = structuredClone(storage.records.get(`posts/entity:${summary.id}`))
+      const pendingRead = deferred<unknown>()
+      storage.get.mockReturnValueOnce(pendingRead.promise)
+
+      const reading =
+        operation === 'entity read'
+          ? postCache.getPostEntity(summary.id)
+          : postCache.setPostEntities([summary])
+      await postCache.setPostEntity(detail.id, detail)
+      pendingRead.resolve(staleSnapshot)
+      const result = await reading
+
+      expect(result).toEqual(operation === 'entity read' ? detail : undefined)
+      expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+    }
+  )
+
   it('stores list entities when no detail has been cached', async () => {
-    const summary = { id: 'post-1', title: 'List title' } as Parameters<
-      typeof postCache.setList
-    >[1][number]
+    const summary = { id: 'post-1', title: 'List title' }
 
     await postCache.setList({ limit: 20 }, [summary], 1)
 

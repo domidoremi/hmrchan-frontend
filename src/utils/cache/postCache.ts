@@ -51,7 +51,8 @@ export const postCache = {
         return memCached.data
       }
 
-      const idbCached = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
+      const stored = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
+      const idbCached = memoryCache.get<CachedPostEntity>(memKey) ?? stored
       if (idbCached) {
         if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
           memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
@@ -110,14 +111,16 @@ export const postCache = {
       posts.map((post) => {
         const uuid = post.uuid || post.id
         if (uuid && typeof uuid === 'string') {
-          return this.getPostEntity(uuid).then((cached) =>
-            this.setPostEntity(
+          return this.getPostEntity(uuid).then((loaded) => {
+            const latest = memoryCache.get<CachedPostEntity>(`post_entity:${uuid}`)
+            const cached = latest ? latest.data : loaded
+            return this.setPostEntity(
               uuid,
               cached !== null && typeof cached === 'object' && !Array.isArray(cached)
                 ? { ...cached, ...post }
                 : post
             )
-          )
+          })
         }
         return Promise.resolve()
       })
