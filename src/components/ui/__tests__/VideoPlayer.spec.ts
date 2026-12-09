@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { apiClient } from '@/api/client'
 import VideoPlayer from '../VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 
@@ -60,6 +62,86 @@ function pendingPlayback() {
     reject = fail
   })
   return { promise, reject }
+}
+
+function mockSubtitleObjectUrls() {
+  const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+  const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+  const create = vi.fn(() => 'blob:subtitle-1')
+  const revoke = vi.fn()
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revoke })
+  return {
+    create,
+    revoke,
+    restore() {
+      if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+      else Reflect.deleteProperty(URL, 'createObjectURL')
+      if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+      else Reflect.deleteProperty(URL, 'revokeObjectURL')
+    },
+  }
+}
+
+type MockSubtitleTextTrack = TextTrack & {
+  emitCueChange: () => void
+  setCues: (cues: ArrayLike<{ text: string }>) => void
+}
+
+function mockVideoTextTracks(video: HTMLVideoElement) {
+  let readyState = HTMLMediaElement.HAVE_NOTHING
+  const tracksBySource = new Map<string, MockSubtitleTextTrack>()
+  Object.defineProperty(video, 'readyState', {
+    configurable: true,
+    get: () => readyState,
+  })
+  Object.defineProperty(video, 'textTracks', {
+    configurable: true,
+    get: () => {
+      const source = video.querySelector('track')?.getAttribute('src')
+      return source ? [getTrack(source)] : []
+    },
+  })
+
+  function getTrack(source: string): MockSubtitleTextTrack {
+    const existing = tracksBySource.get(source)
+    if (existing) return existing
+
+    let activeCues: TextTrackCueList | null = null
+    const listeners = new Set<EventListenerOrEventListenerObject>()
+    const track = {
+      language: 'en',
+      mode: 'disabled' as TextTrackMode,
+      get activeCues() {
+        return activeCues
+      },
+      addEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'cuechange') listeners.add(listener)
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'cuechange') listeners.delete(listener)
+      }),
+      setCues(cues: ArrayLike<{ text: string }>) {
+        activeCues = cues as TextTrackCueList
+      },
+      emitCueChange() {
+        const event = new Event('cuechange')
+        listeners.forEach((listener) => {
+          if (typeof listener === 'function') listener.call(track as unknown as TextTrack, event)
+          else listener.handleEvent(event)
+        })
+      },
+    } as unknown as MockSubtitleTextTrack
+    tracksBySource.set(source, track)
+    return track
+  }
+
+  return {
+    getTrack,
+    markMetadataReady() {
+      readyState = HTMLMediaElement.HAVE_METADATA
+    },
+  }
 }
 
 describe('VideoPlayer', () => {
@@ -134,6 +216,252 @@ describe('VideoPlayer', () => {
       })
       const video = wrapper.find('video')
       expect(video.attributes('loop')).toBeDefined()
+    })
+  })
+
+  describe('Subtitles', () => {
+    it('loads subtitles supplied on mount and converts an SRT track once', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        text: () => Promise.resolve('1\r\n00:00:01,000 --> 00:00:02,000\r\nHello'),
+      } as Response)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+
+      try {
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('track').attributes('default')).toBeDefined()
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+        expect(urls.create).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('aborts an in-flight fallback and ignores its late result after unmount', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (text: string) => void
+      const pendingRequest = new Promise<Response>((resolve) => {
+        resolveRequest = (text) =>
+          resolve({ ok: true, text: () => Promise.resolve(text) } as Response)
+      })
+      const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(pendingRequest)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const signal = request.mock.calls[0]?.[1]?.signal
+
+      try {
+        expect(signal).toBeInstanceOf(AbortSignal)
+        wrapper.unmount()
+        expect(signal?.aborted).toBe(true)
+
+        resolveRequest('1\n00:00:01.000 --> 00:00:02.000\nLate subtitle')
+        await flushPromises()
+
+        expect(urls.create).not.toHaveBeenCalled()
+      } finally {
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('releases a converted subtitle when its source track is replaced', async () => {
+      const urls = mockSubtitleObjectUrls()
+      urls.create.mockReturnValueOnce('blob:subtitle-old').mockReturnValueOnce('blob:subtitle-new')
+      const request = vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () =>
+          ({
+            ok: true,
+            text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nSubtitle'),
+          }) as Response
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/old.srt', format: 'srt' }],
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-old')
+
+        await wrapper.setProps({
+          subtitles: [{ language: 'ja', url: 'https://example.com/new.srt', format: 'srt' }],
+        })
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-new')
+        expect(urls.revoke).toHaveBeenCalledExactlyOnceWith('blob:subtitle-old')
+      } finally {
+        wrapper.unmount()
+        expect(urls.revoke).toHaveBeenCalledWith('blob:subtitle-new')
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('restarts a fallback when its track is removed and immediately restored', async () => {
+      const urls = mockSubtitleObjectUrls()
+      urls.create.mockReturnValueOnce('blob:subtitle-current')
+      let resolveOldRequest!: (response: Response) => void
+      const oldRequest = new Promise<Response>((resolve) => {
+        resolveOldRequest = resolve
+      })
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockReturnValueOnce(oldRequest)
+        .mockResolvedValueOnce({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nCurrent'),
+        } as Response)
+      const subtitles = [{ language: 'en', url: 'https://example.com/reload.srt', format: 'srt' }]
+      const wrapper = createWrapper({ src: '/video.mp4', subtitles })
+
+      try {
+        expect(request).toHaveBeenCalledTimes(1)
+        const oldSignal = request.mock.calls[0]?.[1]?.signal
+
+        await wrapper.setProps({ subtitles: [] })
+        await wrapper.setProps({ subtitles })
+        await flushPromises()
+
+        expect(oldSignal?.aborted).toBe(true)
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-current')
+
+        resolveOldRequest({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nStale'),
+        } as Response)
+        await flushPromises()
+
+        expect(urls.create).toHaveBeenCalledTimes(1)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-current')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('rebinds the active text track when fallback finishes after video metadata', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (response: Response) => void
+      const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
+      const originalTrack = tracks.getTrack(wrapper.get('track').attributes('src'))
+
+      try {
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        expect(originalTrack.mode).toBe('hidden')
+
+        resolveRequest({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nLate subtitle'),
+        } as Response)
+        await flushPromises()
+
+        const fallbackSource = wrapper.get('track').attributes('src')
+        const fallbackTrack = tracks.getTrack(fallbackSource)
+        expect(fallbackSource).toBe('blob:subtitle-1')
+        expect(originalTrack.removeEventListener).toHaveBeenCalledOnce()
+        expect(fallbackTrack.mode).toBe('hidden')
+        expect(fallbackTrack.addEventListener).toHaveBeenCalledOnce()
+
+        fallbackTrack.setCues([{ text: 'Late subtitle' }])
+        fallbackTrack.emitCueChange()
+        await nextTick()
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Late subtitle')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('applies subtitle mode when metadata arrives after fallback finishes', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nEarly subtitle'),
+      } as Response)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
+
+      try {
+        await flushPromises()
+        const fallbackTrack = tracks.getTrack(wrapper.get('track').attributes('src'))
+        expect(fallbackTrack.mode).toBe('disabled')
+
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        expect(fallbackTrack.mode).toBe('hidden')
+        expect(fallbackTrack.addEventListener).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('passes cancellation to local API subtitle requests and ignores late results', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (text: string) => void
+      const request = vi.spyOn(apiClient, 'text').mockReturnValue(
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', url: '/api/v1/media/abc123/subtitle?language=en', format: 'srt' },
+        ],
+      })
+
+      try {
+        await nextTick()
+        const signal = request.mock.calls[0]?.[1]?.signal
+        expect(request).toHaveBeenCalledOnce()
+        expect(request.mock.calls[0]?.[0]).toBe(
+          `${window.location.origin}/api/v1/media/abc123/subtitle?language=en`
+        )
+        expect(signal).toBeInstanceOf(AbortSignal)
+
+        await wrapper.setProps({ subtitles: [] })
+        expect(signal?.aborted).toBe(true)
+
+        resolveRequest('1\n00:00:01.000 --> 00:00:02.000\nLate API subtitle')
+        await flushPromises()
+        expect(urls.create).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
     })
   })
 

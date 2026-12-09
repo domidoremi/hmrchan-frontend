@@ -757,6 +757,7 @@ const isSeeking = ref(false)
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const subtitleOverrides = ref<Record<string, string>>({})
+const subtitleFallbackRequests = new Map<string, AbortController>()
 const selectedSubtitleLanguage = ref<string | null>(null)
 const qualities = ref<string[]>(['auto'])
 const activeCueHtml = ref('')
@@ -837,12 +838,21 @@ const displayPercent = computed(() => {
 
 const supportsPiP = computed(() => document.pictureInPictureEnabled)
 
-const normalizedSubtitles = computed<NormalizedSubtitleTrack[]>(() =>
+const subtitleTracks = computed<NormalizedSubtitleTrack[]>(() =>
   normalizeSubtitleTracks({
     tracks: props.subtitles,
     apiBaseUrl: apiBaseUrl.value,
     videoSrc: props.src,
-    overrides: subtitleOverrides.value,
+  })
+)
+const normalizedSubtitles = computed<NormalizedSubtitleTrack[]>(() =>
+  subtitleTracks.value.map((track) => {
+    const override = subtitleOverrides.value[track.src]
+    return {
+      ...track,
+      src: override ?? track.src,
+      ...(override ? { format: 'vtt' } : {}),
+    }
   })
 )
 
@@ -857,21 +867,32 @@ function isLocalApiTrackSource(src: string): boolean {
 
 async function ensureVttFallback(track: NormalizedSubtitleTrack) {
   if (!needsFetchFallback(track)) return
-  if (subtitleOverrides.value[track.src]) return
+  if (subtitleOverrides.value[track.src] || subtitleFallbackRequests.has(track.src)) return
+  const source = track.src
+  const controller = new AbortController()
+  subtitleFallbackRequests.set(source, controller)
   try {
     const rawText = isLocalApiTrackSource(track.src)
-      ? await apiClient.text(new URL(track.src, window.location.origin).toString())
+      ? await apiClient.text(new URL(track.src, window.location.origin).toString(), {
+          signal: controller.signal,
+        })
       : await (async () => {
-          const response = await fetch(track.src)
+          const response = await fetch(track.src, { signal: controller.signal })
           if (!response.ok) return ''
           return response.text()
         })()
-    if (!rawText) return
+    if (controller.signal.aborted || !rawText) return
     const vttText = normalizeSubtitleFallbackText(rawText)
     const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }))
-    subtitleOverrides.value = { ...subtitleOverrides.value, [track.src]: blobUrl }
+    if (controller.signal.aborted) {
+      URL.revokeObjectURL(blobUrl)
+      return
+    }
+    subtitleOverrides.value = { ...subtitleOverrides.value, [source]: blobUrl }
   } catch {
     // silently fail
+  } finally {
+    if (subtitleFallbackRequests.get(source) === controller) subtitleFallbackRequests.delete(source)
   }
 }
 
@@ -1317,10 +1338,38 @@ watch(brightness, (val) => {
   if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
 })
 
-watch(normalizedSubtitles, (tracks) => {
-  syncSubtitleSelection(tracks)
-  tracks.forEach((t) => void ensureVttFallback(t))
-})
+watch(
+  subtitleTracks,
+  (tracks) => {
+    const activeSources = new Set(tracks.map((track) => track.src))
+    let nextOverrides: Record<string, string> | undefined
+    for (const [source, url] of Object.entries(subtitleOverrides.value)) {
+      if (activeSources.has(source)) continue
+      nextOverrides ??= { ...subtitleOverrides.value }
+      URL.revokeObjectURL(url)
+      delete nextOverrides[source]
+    }
+    if (nextOverrides) subtitleOverrides.value = nextOverrides
+    for (const [source, controller] of subtitleFallbackRequests) {
+      if (!activeSources.has(source)) {
+        controller.abort()
+        subtitleFallbackRequests.delete(source)
+      }
+    }
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  normalizedSubtitles,
+  (tracks) => {
+    syncSubtitleSelection(tracks)
+    tracks.forEach((track) => void ensureVttFallback(track))
+    if (videoRef.value && videoRef.value.readyState >= HTMLMediaElement.HAVE_METADATA)
+      applySubtitleMode()
+  },
+  { immediate: true, flush: 'post' }
+)
 
 watch([selectedSubtitleLanguage, () => videoSettings.value.subtitleLanguage], ([cur, stored]) => {
   if (cur !== stored) updateSubtitleLanguage(cur)
@@ -1334,6 +1383,8 @@ watch(
 
 onBeforeUnmount(() => {
   Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
+  subtitleFallbackRequests.forEach((controller) => controller.abort())
+  subtitleFallbackRequests.clear()
   if (activeCueTrack) {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
     activeCueTrack = null
