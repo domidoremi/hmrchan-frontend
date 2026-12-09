@@ -110,7 +110,14 @@ export const postCache = {
       posts.map((post) => {
         const uuid = post.uuid || post.id
         if (uuid && typeof uuid === 'string') {
-          return this.setPostEntity(uuid, post)
+          return this.getPostEntity(uuid).then((cached) =>
+            this.setPostEntity(
+              uuid,
+              cached !== null && typeof cached === 'object' && !Array.isArray(cached)
+                ? { ...cached, ...post }
+                : post
+            )
+          )
         }
         return Promise.resolve()
       })
