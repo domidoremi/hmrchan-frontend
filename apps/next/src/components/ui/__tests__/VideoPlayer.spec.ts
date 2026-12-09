@@ -89,7 +89,7 @@ type MockSubtitleTextTrack = TextTrack & {
 }
 
 function mockVideoTextTracks(video: HTMLVideoElement) {
-  let readyState = HTMLMediaElement.HAVE_NOTHING
+  let readyState: number = HTMLMediaElement.HAVE_NOTHING
   const tracksBySource = new Map<string, MockSubtitleTextTrack>()
   Object.defineProperty(video, 'readyState', {
     configurable: true,
@@ -107,7 +107,7 @@ function mockVideoTextTracks(video: HTMLVideoElement) {
     const existing = tracksBySource.get(source)
     if (existing) return existing
 
-    let activeCues: TextTrackCueList | null = null
+    let activeCues: ArrayLike<{ text: string }> | null = null
     const listeners = new Set<EventListenerOrEventListenerObject>()
     const track = {
       language: 'en',
@@ -122,7 +122,7 @@ function mockVideoTextTracks(video: HTMLVideoElement) {
         if (type === 'cuechange') listeners.delete(listener)
       }),
       setCues(cues: ArrayLike<{ text: string }>) {
-        activeCues = cues as TextTrackCueList
+        activeCues = cues
       },
       emitCueChange() {
         const event = new Event('cuechange')
@@ -367,7 +367,7 @@ describe('VideoPlayer', () => {
       })
       const video = wrapper.get('video')
       const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
-      const originalTrack = tracks.getTrack(wrapper.get('track').attributes('src'))
+      const originalTrack = tracks.getTrack(wrapper.get<HTMLTrackElement>('track').element.src)
 
       try {
         tracks.markMetadataReady()
@@ -380,7 +380,7 @@ describe('VideoPlayer', () => {
         } as Response)
         await flushPromises()
 
-        const fallbackSource = wrapper.get('track').attributes('src')
+        const fallbackSource = wrapper.get<HTMLTrackElement>('track').element.src
         const fallbackTrack = tracks.getTrack(fallbackSource)
         expect(fallbackSource).toBe('blob:subtitle-1')
         expect(originalTrack.removeEventListener).toHaveBeenCalledOnce()
@@ -413,7 +413,7 @@ describe('VideoPlayer', () => {
 
       try {
         await flushPromises()
-        const fallbackTrack = tracks.getTrack(wrapper.get('track').attributes('src'))
+        const fallbackTrack = tracks.getTrack(wrapper.get<HTMLTrackElement>('track').element.src)
         expect(fallbackTrack.mode).toBe('disabled')
 
         tracks.markMetadataReady()
