@@ -9,6 +9,18 @@ const isLoadingPreferences = ref(false)
 const isSavingPreferences = ref(false)
 const hasLoadedPreferences = ref(false)
 
+const preferenceKeys = [
+  'show_hero_section',
+  'enable_animations',
+  'posts_per_page',
+  'cookie_consent',
+  'analytics_enabled',
+  'functional_cookies_enabled',
+  'performance_cookies_enabled',
+  'data_collection',
+  'personalized_content',
+] as const
+
 let loadedUserId: string | null = null
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
@@ -156,15 +168,26 @@ export function usePreferencesSyncService() {
       return
     }
     isLoadingPreferences.value = true
+    const loadBaseline = settingsStore.exportPreferences()
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      const localPreferences = settingsStore.exportPreferences()
+      const localOverrides: UserPreferences = {}
+      for (const key of preferenceKeys) {
+        if (!Object.is(localPreferences[key], loadBaseline[key])) {
+          localOverrides[key] = localPreferences[key]
+        }
+      }
       suspendRemoteSync = true
       settingsStore.applyPreferences(remotePreferences)
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      const hasLocalEdits = Object.keys(localOverrides).length > 0
+      if (hasLocalEdits) settingsStore.applyPreferences(localOverrides)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      if (hasLocalEdits) schedulePreferencesPush()
     } catch (error) {
       if (
         isOperationCurrent(userId, generation, operation) &&

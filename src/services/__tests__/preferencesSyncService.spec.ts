@@ -113,6 +113,51 @@ describe('preferencesSyncService', () => {
     expect(settingsStore.exportPreferences().show_hero_section).toBe(true)
   })
 
+  it('preserves edits made while the initial load is pending and resaves them', async () => {
+    const response = Promise.withResolvers<UserPreferences>()
+    preferencesMocks.get.mockReturnValueOnce(response.promise)
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+
+    const authStore = runtime.useAuthStore()
+    const settingsStore = runtime.useSettingsStore()
+    runtime.transitionAuthSessionScope('user-a')
+    authStore.$patch({ user: { id: 'user-a' } as never })
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+    await nextTick()
+
+    settingsStore.updateSetting('postsPerPage', 60)
+    response.resolve({ posts_per_page: 20, show_hero_section: false })
+    await flushPromises()
+
+    expect(settingsStore.settings.postsPerPage).toBe(60)
+    expect(settingsStore.settings.showHeroSection).toBe(false)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({ posts_per_page: 60, show_hero_section: false }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  })
+
+  it('does not save again after a load with no local edits', async () => {
+    preferencesMocks.get.mockResolvedValueOnce({ posts_per_page: 40 })
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+
+    const authStore = runtime.useAuthStore()
+    const settingsStore = runtime.useSettingsStore()
+    runtime.transitionAuthSessionScope('user-a')
+    authStore.$patch({ user: { id: 'user-a' } as never })
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+    await flushPromises()
+
+    expect(settingsStore.settings.postsPerPage).toBe(40)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
   it.each(['pushPreferences', 'replacePreferences'] as const)(
     'preserves later edits while %s is pending and sends them on the next save',
     async (method) => {
