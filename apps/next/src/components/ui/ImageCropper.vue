@@ -26,14 +26,19 @@
       <div class="cropper-body">
         <div class="crop-container" ref="containerRef">
           <img
+            :key="imageSrc"
             ref="imageRef"
             :src="imageSrc"
             :alt="$t('common.cropPreview')"
             class="crop-image"
             :style="{ '--image-transform': imageTransform }"
             @load="onImageLoad"
+            @error="onImageError"
           />
+          <p v-if="imageLoadFailed" role="alert">{{ $t('error.mediaLoadFailed') }}</p>
+          <p v-else-if="!imageReady" role="status">{{ $t('common.loading') }}</p>
           <div
+            v-if="imageReady"
             class="crop-overlay"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
@@ -49,7 +54,7 @@
               @touchstart.prevent.stop="startResize($event, handle)"
             />
           </div>
-          <div class="crop-grid" aria-hidden="true">
+          <div v-if="imageReady" class="crop-grid" aria-hidden="true">
             <span v-for="line in 2" :key="`v-${line}`" class="grid-line vertical" />
             <span v-for="line in 2" :key="`h-${line}`" class="grid-line horizontal" />
           </div>
@@ -117,7 +122,7 @@
         <Button variant="secondary" @click="cancel">
           {{ $t('common.cancel') }}
         </Button>
-        <Button @click="crop">
+        <Button :disabled="!imageReady" :loading="isCropping" @click="crop">
           {{ $t('common.confirm') }}
         </Button>
       </footer>
@@ -126,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
 import { X, Circle, Square } from '@lucide/vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import Button from './Button.vue'
@@ -153,6 +158,10 @@ const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const dialogRef = useTemplateRef<HTMLElement>('dialogRef')
 const titleId = `${useId()}-title`
 const shape = ref<'circle' | 'square'>('circle')
+const imageReady = ref(false)
+const imageLoadFailed = ref(false)
+const isCropping = ref(false)
+let cropGeneration = 0
 
 const imageSize = ref({ width: 0, height: 0 })
 const imageOffset = ref({ x: 0, y: 0 })
@@ -178,13 +187,28 @@ const imageTransform = computed(
   () => `translate(-50%, -50%) scale(${zoom.value}) rotate(${rotation.value}deg)`
 )
 
-function onImageLoad() {
-  if (!imageRef.value || !containerRef.value) return
-
+function getCurrentImage(event: Event) {
   const img = imageRef.value
+  return img && event.currentTarget === img && img.getAttribute('src') === props.imageSrc
+    ? img
+    : null
+}
+
+function onImageLoad(event: Event) {
+  const img = getCurrentImage(event)
   const container = containerRef.value
+  if (!img || !container) return
 
   const containerRect = container.getBoundingClientRect()
+  if (
+    img.naturalWidth <= 0 ||
+    img.naturalHeight <= 0 ||
+    containerRect.width <= 0 ||
+    containerRect.height <= 0
+  ) {
+    onImageError(event)
+    return
+  }
   const scale = Math.min(
     containerRect.width / img.naturalWidth,
     containerRect.height / img.naturalHeight,
@@ -212,6 +236,21 @@ function onImageLoad() {
     y: (displayHeight - initialSize) / 2,
     size: initialSize,
   }
+  imageLoadFailed.value = false
+  imageReady.value = true
+}
+
+function invalidateCrop() {
+  cropGeneration += 1
+  isCropping.value = false
+}
+
+function onImageError(event: Event) {
+  if (!getCurrentImage(event)) return
+  imageReady.value = false
+  imageLoadFailed.value = true
+  invalidateCrop()
+  onMouseUp()
 }
 
 function getEventPosition(e: MouseEvent | TouchEvent) {
@@ -302,7 +341,7 @@ function onMouseUp() {
 }
 
 function crop() {
-  if (!imageRef.value) return
+  if (!imageReady.value || isCropping.value || !imageRef.value) return
 
   const canvas = document.createElement('canvas')
   canvas.width = props.outputSize
@@ -339,8 +378,12 @@ function crop() {
   )
   ctx.restore()
 
+  const generation = ++cropGeneration
+  isCropping.value = true
   canvas.toBlob(
     (blob) => {
+      if (generation !== cropGeneration) return
+      isCropping.value = false
       if (blob) {
         emit('crop', blob)
       }
@@ -351,6 +394,7 @@ function crop() {
 }
 
 function cancel() {
+  invalidateCrop()
   emit('cancel')
 }
 
@@ -381,6 +425,18 @@ function resetAdjustments() {
   rotation.value = 0
 }
 
+watch(
+  () => props.imageSrc,
+  () => {
+    invalidateCrop()
+    imageReady.value = false
+    imageLoadFailed.value = false
+    onMouseUp()
+    resetAdjustments()
+  },
+  { flush: 'sync' }
+)
+
 onMounted(() => {
   lockBodyScroll()
   document.addEventListener('mousemove', onMouseMove)
@@ -390,6 +446,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  invalidateCrop()
   unlockBodyScroll()
   document.removeEventListener('mousemove', onMouseMove)
   document.removeEventListener('mouseup', onMouseUp)
