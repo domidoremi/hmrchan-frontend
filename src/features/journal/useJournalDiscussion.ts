@@ -129,12 +129,17 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         cursor = response.next_cursor ?? null
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
         const value = field?.value || '',
-          focused = field === document.activeElement
+          focused = field === document.activeElement,
+          selectionStart = field?.selectionStart,
+          selectionEnd = field?.selectionEnd,
+          selectionDirection = field?.selectionDirection
         render()
         const restored = document.querySelector<HTMLInputElement>('#comment-form input')
         if (restored) {
           restored.value = value
           if (focused) restored.focus({ preventScroll: true })
+          if (selectionStart != null && selectionEnd != null)
+            restored.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? 'none')
         }
       })
       .catch(() => {

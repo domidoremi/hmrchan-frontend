@@ -217,6 +217,36 @@ describe('discussion dialog loading', () => {
   }
 
   it.each([
+    { start: 4, end: 4, direction: 'none' as const, focused: true },
+    { start: 2, end: 7, direction: 'backward' as const, focused: true },
+    { start: 1, end: 5, direction: 'forward' as const, focused: false },
+  ])(
+    'preserves the draft selection when details arrive: $direction, focused=$focused',
+    async ({ start, end, direction, focused }) => {
+      const finishDetails = delayDetails()
+      discussion.open(item())
+      const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+      const draft = 'An unfinished reply'
+      input.value = draft
+      input.focus()
+      input.setSelectionRange(start, end, direction)
+      if (!focused) host.dialog.querySelector<HTMLButtonElement>('[data-close]')!.focus()
+
+      finishDetails()
+      await flushPromises()
+
+      const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
+      expect(restored.value).toBe(draft)
+      expect([restored.selectionStart, restored.selectionEnd, restored.selectionDirection]).toEqual(
+        [start, end, direction]
+      )
+      expect(document.activeElement).toBe(
+        focused ? restored : host.dialog.querySelector('[data-close]')
+      )
+    }
+  )
+
+  it.each([
     { snapshot: 'an older empty snapshot', comments: [] },
     { snapshot: 'a snapshot containing the same reply ID', comments: [reply] },
   ])('retains one submitted reply when details arrive after $snapshot', async ({ comments }) => {
