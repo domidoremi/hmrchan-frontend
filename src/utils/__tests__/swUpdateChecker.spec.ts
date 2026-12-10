@@ -214,6 +214,46 @@ describe('sw-update-checker', () => {
     )
   })
 
+  it('does not let an outdated update check release a newer check lock', async () => {
+    const updateResolvers: Array<() => void> = []
+    const registration: MockRegistration = {
+      waiting: null,
+      update: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            updateResolvers.push(resolve)
+          })
+      ),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(registration, 'https://momichan.com/sw.js')
+    vi.stubGlobal('navigator', { serviceWorker })
+
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(1)
+
+    swUpdateChecker.disposeSwUpdateChecker()
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(2)
+
+    updateResolvers[0]?.()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(2)
+
+    updateResolvers[1]?.()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(3)
+    updateResolvers[2]?.()
+    await flushMicrotasks()
+  })
+
   it.each([
     { name: 'a draft blocker', routeMode: 'auto', strategy: 'public-idle-refresh', blocker: true },
     {

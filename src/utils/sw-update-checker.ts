@@ -457,11 +457,13 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
 
 async function checkForUpdates(showToast: boolean): Promise<void> {
   if (isChecking || !('serviceWorker' in navigator)) return
+  const token = initToken
   isChecking = true
 
   try {
     const registration =
       (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
+    if (!isInitialized || token !== initToken) return
     if (!registration) return
     if (!registration.active && !registration.installing && !registration.waiting) return
 
@@ -474,6 +476,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       }
       throw error
     }
+    if (!isInitialized || token !== initToken) return
 
     if (!registration.waiting) {
       if (!pendingActivationMode) {
@@ -509,12 +512,16 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       }
     }
   } catch (error) {
-    if (SW_UPDATE_DEBUG) {
-      console.error('[SW Update] Check failed:', error)
+    if (isInitialized && token === initToken) {
+      if (SW_UPDATE_DEBUG) {
+        console.error('[SW Update] Check failed:', error)
+      }
+      reportClientError('sw.update.check_failed', error)
     }
-    reportClientError('sw.update.check_failed', error)
   } finally {
-    isChecking = false
+    if (isInitialized && token === initToken) {
+      isChecking = false
+    }
   }
 }
 
