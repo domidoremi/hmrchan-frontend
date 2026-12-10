@@ -254,6 +254,10 @@ import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import CommentForm from './CommentForm.vue'
 import { commentTreeContextKey } from './commentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -316,6 +320,7 @@ const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
+let cardDisposed = false
 
 async function moveReplyFocus(id: string | null) {
   const button = repliesAction.value
@@ -484,12 +489,21 @@ async function handleFavorite() {
     return
   }
 
-  if (props.comment.is_favorited) {
-    await commentsStore.unfavoriteComment(props.comment.id)
-  } else {
-    await commentsStore.favoriteComment(props.comment.id)
-    toastStore.success(t('comment.favoriteSuccess'))
+  const session = captureAuthSessionSnapshot()
+  const wasFavorited = props.comment.is_favorited
+  const result = wasFavorited
+    ? await commentsStore.unfavoriteComment(props.comment.id)
+    : await commentsStore.favoriteComment(props.comment.id)
+  if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
+
+  if (!result.success) {
+    const errorKey = wasFavorited
+      ? 'comment.error.unfavoriteFailed'
+      : 'comment.error.favoriteFailed'
+    toastStore.error(t(result.error || errorKey))
+    return
   }
+  if (!wasFavorited) toastStore.success(t('comment.favoriteSuccess'))
 }
 
 function handleReply() {
@@ -573,6 +587,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  cardDisposed = true
   fetchRepliesController?.abort()
 })
 </script>

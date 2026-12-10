@@ -2,13 +2,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Comment, CommentAttachment } from '@/types'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 const state = vi.hoisted(() => ({
   likeComment: vi.fn().mockResolvedValue(undefined),
   unlikeComment: vi.fn().mockResolvedValue(undefined),
-  favoriteComment: vi.fn().mockResolvedValue(undefined),
-  unfavoriteComment: vi.fn().mockResolvedValue(undefined),
+  favoriteComment: vi.fn().mockResolvedValue({ success: true }),
+  unfavoriteComment: vi.fn().mockResolvedValue({ success: true }),
   deleteComment: vi.fn().mockResolvedValue({ success: true }),
   reportComment: vi.fn().mockResolvedValue({ success: true }),
   fetchReplies: vi.fn().mockResolvedValue({ success: true }),
@@ -245,6 +246,11 @@ function createReplies(count: number) {
   )
 }
 
+const favoriteActions = [
+  { action: 'favoriteComment', favorited: false, error: 'comment.error.favoriteFailed' },
+  { action: 'unfavoriteComment', favorited: true, error: 'comment.error.unfavoriteFailed' },
+] as const
+
 describe('CommentCard', () => {
   beforeEach(() => {
     state.authStore.user = {
@@ -253,10 +259,11 @@ describe('CommentCard', () => {
       roles: [],
     }
     state.authStore.isAuthenticated = true
+    transitionAuthSessionScope('viewer-1')
     state.likeComment.mockReset().mockResolvedValue(undefined)
     state.unlikeComment.mockReset().mockResolvedValue(undefined)
-    state.favoriteComment.mockReset().mockResolvedValue(undefined)
-    state.unfavoriteComment.mockReset().mockResolvedValue(undefined)
+    state.favoriteComment.mockReset().mockResolvedValue({ success: true })
+    state.unfavoriteComment.mockReset().mockResolvedValue({ success: true })
     state.deleteComment.mockReset().mockResolvedValue({ success: true })
     state.reportComment.mockReset().mockResolvedValue({ success: true })
     state.fetchReplies.mockReset().mockResolvedValue({
@@ -385,6 +392,52 @@ describe('CommentCard', () => {
     await guestWrapper.findAll('.menu-item')[0]!.trigger('click')
     expect(state.toastStore.warning).toHaveBeenCalledWith('comment.loginRequired')
   })
+
+  it.each(favoriteActions)(
+    'reports a current $action failure without a success toast',
+    async ({ action, favorited, error }) => {
+      state[action].mockResolvedValueOnce({ success: false, error })
+      const { wrapper } = mountCommentCard({ comment: createComment({ is_favorited: favorited }) })
+
+      await wrapper.find('.menu-btn').trigger('click')
+      await wrapper.findAll('.menu-item')[0]!.trigger('click')
+      await flushPromises()
+
+      expect(state[action]).toHaveBeenCalledExactlyOnceWith('comment-1')
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(error)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(
+    favoriteActions.flatMap((action) =>
+      (['account switch', 'same account return', 'unmount'] as const).flatMap((change) =>
+        (['success', 'failure'] as const).map((outcome) => ({ ...action, change, outcome }))
+      )
+    )
+  )(
+    'ignores a stale $action $outcome after $change',
+    async ({ action, favorited, error, change, outcome }) => {
+      const pending = Promise.withResolvers<{ success: boolean; error?: string }>()
+      state[action].mockReturnValueOnce(pending.promise)
+      const { wrapper } = mountCommentCard({ comment: createComment({ is_favorited: favorited }) })
+      await wrapper.find('.menu-btn').trigger('click')
+      await wrapper.findAll('.menu-item')[0]!.trigger('click')
+      expect(state[action]).toHaveBeenCalledExactlyOnceWith('comment-1')
+
+      if (change === 'unmount') {
+        wrapper.unmount()
+      } else {
+        transitionAuthSessionScope('viewer-2')
+        if (change === 'same account return') transitionAuthSessionScope('viewer-1')
+      }
+      pending.resolve(outcome === 'success' ? { success: true } : { success: false, error })
+      await flushPromises()
+
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+    }
+  )
 
   it('shares a direct comment link and reports copy failures', async () => {
     const { wrapper } = mountCommentCard()
