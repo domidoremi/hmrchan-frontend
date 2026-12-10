@@ -1,16 +1,12 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { computed } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { computed, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRouter, createMemoryHistory } from 'vue-router'
 
 const securityPageState = vi.hoisted(() => ({
-  sessions: [
-    { id: 'current', is_trusted: true },
-    { id: 'other', is_trusted: false },
-  ],
-  isLoading: false,
   otherSessionsCount: 1,
   fetchSessions: vi.fn().mockResolvedValue(undefined),
+  resetSessionState: vi.fn(),
   revokeAllOthers: vi.fn().mockResolvedValue(undefined),
   getProfile: vi.fn().mockResolvedValue({
     username: 'domi',
@@ -31,11 +27,22 @@ const securityPageState = vi.hoisted(() => ({
     last_password_change: '2026-04-21T00:00:00.000Z',
   }),
   authUser: {
+    id: 'user-a',
     username: 'domi',
     email: 'domi@example.com',
     identity_provider: 'local',
   },
 }))
+
+const authSessionState = reactive({
+  user: { ...securityPageState.authUser },
+  isLoggingOut: false,
+})
+
+const deviceSessionState = reactive<{
+  sessions: { id: string; is_trusted: boolean }[]
+  isLoading: boolean
+}>({ sessions: [], isLoading: false })
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -45,10 +52,11 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('@/composables/useSessionManagement', () => ({
   useSessionManagement: () => ({
-    sessions: computed(() => securityPageState.sessions),
-    isLoading: computed(() => securityPageState.isLoading),
+    sessions: computed(() => deviceSessionState.sessions),
+    isLoading: computed(() => deviceSessionState.isLoading),
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
     fetchSessions: securityPageState.fetchSessions,
+    resetSessionState: securityPageState.resetSessionState,
     revokeAllOthers: securityPageState.revokeAllOthers,
   }),
 }))
@@ -87,7 +95,7 @@ vi.mock('@/components/profile/DeviceManagement.vue', () => ({
     name: 'DeviceManagement',
     props: ['sessionManagement'],
     template:
-      '<div data-testid="profile-security-devices" :data-count="sessionManagement.sessions.value.length" :data-loading="String(sessionManagement.isLoading.value)" />',
+      '<div data-testid="profile-security-devices" :data-count="sessionManagement.sessions.value.length" :data-session-ids="sessionManagement.sessions.value.map((session) => session.id)" :data-loading="String(sessionManagement.isLoading.value)" />',
   },
 }))
 
@@ -129,12 +137,12 @@ vi.mock('@/api', () => {
 })
 
 vi.mock('@/stores', () => ({
-  useAuthStore: () => ({
-    user: securityPageState.authUser,
-  }),
+  useAuthStore: () => authSessionState,
 }))
 
 import ProfileSecurityPage from '../ProfileSecurityPage.vue'
+
+enableAutoUnmount(afterEach)
 
 function createTestRouter(initialPath = '/profile/security') {
   const router = createRouter({
@@ -150,7 +158,27 @@ function createTestRouter(initialPath = '/profile/security') {
 
 describe('ProfileSecurityPage', () => {
   beforeEach(() => {
+    deviceSessionState.sessions = [
+      { id: 'user-a-current', is_trusted: true },
+      { id: 'user-a-other', is_trusted: false },
+    ]
+    deviceSessionState.isLoading = false
+    authSessionState.user = { ...securityPageState.authUser }
+    authSessionState.isLoggingOut = false
     securityPageState.fetchSessions.mockClear()
+    securityPageState.fetchSessions.mockImplementation(async () => {
+      if (!authSessionState.isLoggingOut) {
+        deviceSessionState.sessions = [
+          { id: `${authSessionState.user.id}-current`, is_trusted: true },
+          { id: `${authSessionState.user.id}-other`, is_trusted: false },
+        ]
+      }
+    })
+    securityPageState.resetSessionState.mockClear()
+    securityPageState.resetSessionState.mockImplementation(() => {
+      deviceSessionState.sessions = []
+      deviceSessionState.isLoading = false
+    })
     securityPageState.revokeAllOthers.mockClear()
     securityPageState.getProfile.mockClear()
     securityPageState.getMySecuritySummary.mockClear()
@@ -185,6 +213,163 @@ describe('ProfileSecurityPage', () => {
     expect(wrapper.find('[data-testid="profile-security-credentials"]').exists()).toBe(true)
     expect(securityPageState.fetchSessions).toHaveBeenCalledTimes(1)
     expect(securityPageState.getProfile).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('clears the previous account and ignores its late security responses after switching accounts', async () => {
+    const staleProfile =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getProfile>>>()
+    const staleSummary =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getMySecuritySummary>>>()
+    const currentProfile =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getProfile>>>()
+    const currentSummary =
+      Promise.withResolvers<Awaited<ReturnType<typeof securityPageState.getMySecuritySummary>>>()
+    securityPageState.getProfile.mockResolvedValueOnce({
+      username: 'account-a',
+      full_name: 'Account A',
+      email: 'account-a@example.com',
+      bio: '',
+      avatar_url: '',
+      created_at: '2026-04-01T00:00:00.000Z',
+      identity_provider: 'local',
+    })
+
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Account A')
+    const initialSummary = await securityPageState.getMySecuritySummary.mock.results[0]?.value
+
+    securityPageState.getProfile
+      .mockReturnValueOnce(staleProfile.promise)
+      .mockReturnValueOnce(currentProfile.promise)
+    securityPageState.getMySecuritySummary
+      .mockReturnValueOnce(staleSummary.promise)
+      .mockReturnValueOnce(currentSummary.promise)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('common.refresh'))!
+      .trigger('click')
+    await flushPromises()
+
+    const staleProfileSignal = securityPageState.getProfile.mock.calls[1]?.[0]?.signal
+    const staleSummarySignal = securityPageState.getMySecuritySummary.mock.calls[1]?.[1]?.signal
+    authSessionState.user.id = 'user-b'
+
+    expect(staleProfileSignal?.aborted).toBe(true)
+    expect(staleSummarySignal?.aborted).toBe(true)
+    expect(securityPageState.resetSessionState).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('Account A')
+
+    staleProfile.resolve({
+      username: 'user-a',
+      full_name: 'Stale account A',
+      email: 'user-a@example.com',
+      bio: '',
+      avatar_url: '',
+      created_at: '2026-04-01T00:00:00.000Z',
+      identity_provider: 'local',
+    })
+    staleSummary.resolve({ ...initialSummary, failed_logins: 99 })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale account A')
+    expect(wrapper.text()).not.toContain('99')
+
+    currentProfile.resolve({
+      username: 'user-b',
+      full_name: 'Current account B',
+      email: 'user-b@example.com',
+      bio: '',
+      avatar_url: '',
+      created_at: '2026-04-01T00:00:00.000Z',
+      identity_provider: 'local',
+    })
+    currentSummary.resolve({ ...initialSummary, failed_logins: 2 })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Current account B')
+    expect(wrapper.text()).not.toContain('Stale account A')
+    expect(
+      wrapper.get('[data-testid="profile-security-devices"]').attributes('data-session-ids')
+    ).toBe('user-b-current,user-b-other')
+    wrapper.unmount()
+  })
+
+  it('clears account data and blocks refresh requests while logout is pending', async () => {
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+    const profileRequestCount = securityPageState.getProfile.mock.calls.length
+    const summaryRequestCount = securityPageState.getMySecuritySummary.mock.calls.length
+
+    authSessionState.isLoggingOut = true
+    expect(securityPageState.resetSessionState).toHaveBeenCalledTimes(2)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('common.refresh'))!
+      .trigger('click')
+    await flushPromises()
+
+    expect(securityPageState.getProfile).toHaveBeenCalledTimes(profileRequestCount)
+    expect(securityPageState.getMySecuritySummary).toHaveBeenCalledTimes(summaryRequestCount)
+    expect(securityPageState.fetchSessions).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="profile-security-credentials"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the latest account state when switching back before the original reads reject', async () => {
+    const originalProfile = Promise.withResolvers<never>()
+    const originalSummary = Promise.withResolvers<never>()
+    const currentProfile = {
+      username: 'user-a',
+      full_name: 'Current account A',
+      email: 'user-a@example.com',
+      identity_provider: 'local',
+    }
+    securityPageState.getProfile
+      .mockReturnValueOnce(originalProfile.promise)
+      .mockResolvedValueOnce({ ...currentProfile, full_name: 'Account B' })
+      .mockResolvedValueOnce(currentProfile)
+    securityPageState.getMySecuritySummary
+      .mockReturnValueOnce(originalSummary.promise)
+      .mockResolvedValueOnce({ failed_logins: 1 })
+      .mockResolvedValueOnce({ failed_logins: 2 })
+
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+    authSessionState.user.id = 'user-b'
+    authSessionState.user.id = 'user-a'
+    await flushPromises()
+    expect(wrapper.text()).toContain('Current account A')
+
+    originalProfile.reject(new Error('Old profile failed'))
+    originalSummary.reject(new Error('Old summary failed'))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Current account A')
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    expect(securityPageState.getProfile).toHaveBeenCalledTimes(3)
+    expect(securityPageState.getMySecuritySummary).toHaveBeenCalledTimes(3)
   })
 
   it('opens the devices workspace and keeps revoke-all wired', async () => {
@@ -224,6 +409,7 @@ describe('ProfileSecurityPage', () => {
     await revokeButton?.trigger('click')
 
     expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
   it('switches workspace when activity hash is requested', async () => {
@@ -253,6 +439,7 @@ describe('ProfileSecurityPage', () => {
     expect(
       wrapper.find('[data-testid="profile-security-activity"]').attributes('data-header')
     ).toBe('false')
+    wrapper.unmount()
   })
 
   it('cancels profile and summary requests when the page unmounts', async () => {

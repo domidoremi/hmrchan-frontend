@@ -179,6 +179,52 @@ describe('useSessionManagement', () => {
     expect(sessionMocks.error).not.toHaveBeenCalled()
   })
 
+  it('clears and ignores an in-flight device list after the session is reset', async () => {
+    const list = Promise.withResolvers<{ items: Device[] }>()
+    sessionMocks.getDevices.mockReturnValueOnce(list.promise)
+
+    const pending = session.fetchSessions()
+    await flushPromises()
+    const signal = sessionMocks.getDevices.mock.calls[0]?.[0]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    session.resetSessionState()
+    expect(signal?.aborted).toBe(true)
+    expect(session.sessions.value).toEqual([])
+    expect(session.isLoading.value).toBe(false)
+
+    list.resolve({ items: [otherDevice] })
+    await pending
+
+    expect(session.sessions.value).toEqual([])
+    expect(session.otherSessionsCount.value).toBe(0)
+    expect(sessionMocks.error).not.toHaveBeenCalled()
+  })
+
+  it('does not start device operations while logging out', async () => {
+    let sessionActive = true
+    scope.stop()
+    scope = effectScope()
+    const instance = scope.run(() => useSessionManagement({ isSessionActive: () => sessionActive }))
+    if (!instance) throw new Error('Expected a session management instance')
+    session = instance
+
+    sessionActive = false
+    session.resetSessionState()
+    await session.fetchSessions()
+    for (const operation of mutationCases) {
+      await operation.run()
+      expect(operation.request).not.toHaveBeenCalled()
+    }
+
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+    expect(sessionMocks.success).not.toHaveBeenCalled()
+    expect(sessionMocks.error).not.toHaveBeenCalled()
+    expect(session.sessions.value).toEqual([])
+    expect(session.isRevoking.value).toBe(false)
+  })
+
   it('keeps the fetched list when the current request cannot look up its current device', async () => {
     sessionMocks.getDevices.mockResolvedValueOnce({ items: [otherDevice] })
     sessionMocks.getCurrentDevice.mockRejectedValueOnce(new Error('Current device unavailable'))
@@ -215,6 +261,83 @@ describe('useSessionManagement', () => {
     expect(sessionMocks.success).not.toHaveBeenCalled()
     expect(sessionMocks.getDevices).not.toHaveBeenCalled()
     expect(session.isRevoking.value).toBe(false)
+  })
+
+  it.each(mutationCases)(
+    'ignores a completed $name after the session is reset',
+    async (operation) => {
+      const write = Promise.withResolvers<void>()
+      deferMutations(write.promise)
+      const pending = operation.run()
+      expect(operation.request).toHaveBeenCalledOnce()
+
+      session.resetSessionState()
+      write.resolve()
+      const result = await pending
+
+      expect(sessionMocks.success).not.toHaveBeenCalled()
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+      expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+      expect(session.sessions.value).toEqual([])
+      expect(session.isLoading.value).toBe(false)
+      expect(session.isRevoking.value).toBe(false)
+      expect(result).toBe(operation.request === sessionMocks.updateDeviceName ? false : undefined)
+    }
+  )
+
+  it.each(mutationCases)(
+    'ignores a rejected $name after the session is reset',
+    async (operation) => {
+      const write = Promise.withResolvers<void>()
+      deferMutations(write.promise)
+      const pending = operation.run()
+      expect(operation.request).toHaveBeenCalledOnce()
+
+      session.resetSessionState()
+      write.reject(new Error('Device update failed'))
+      const result = await pending
+
+      expect(sessionMocks.success).not.toHaveBeenCalled()
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+      expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+      expect(session.sessions.value).toEqual([])
+      expect(session.isLoading.value).toBe(false)
+      expect(session.isRevoking.value).toBe(false)
+      expect(result).toBe(operation.request === sessionMocks.updateDeviceName ? false : undefined)
+    }
+  )
+
+  it('keeps a new revoke-all operation pending when the previous session write completes', async () => {
+    const previousWrite = Promise.withResolvers<{ success: boolean }>()
+    const currentWrite = Promise.withResolvers<{ success: boolean }>()
+    sessionMocks.revokeAllDevices
+      .mockReturnValueOnce(previousWrite.promise)
+      .mockReturnValueOnce(currentWrite.promise)
+
+    const previousPending = session.revokeAllOthers()
+    expect(session.isRevoking.value).toBe(true)
+    session.resetSessionState()
+    expect(session.isRevoking.value).toBe(false)
+
+    const currentPending = session.revokeAllOthers()
+    expect(sessionMocks.revokeAllDevices).toHaveBeenCalledTimes(2)
+    expect(session.isRevoking.value).toBe(true)
+
+    previousWrite.resolve({ success: true })
+    await previousPending
+
+    expect(session.isRevoking.value).toBe(true)
+    expect(sessionMocks.success).not.toHaveBeenCalled()
+    expect(sessionMocks.error).not.toHaveBeenCalled()
+    expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+
+    currentWrite.resolve({ success: true })
+    await currentPending
+
+    expect(session.isRevoking.value).toBe(false)
+    expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith('devices.success.revokedAll')
+    expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+    expect(session.sessions.value).toEqual([currentDevice])
   })
 
   it.each(mutationCases)('ignores a completed $name after its scope stops', async (operation) => {
@@ -268,6 +391,29 @@ describe('useSessionManagement', () => {
     expect(await pending).toBe(false)
     expect(session.sessions.value).toEqual([])
     expect(session.isLoading.value).toBe(true)
+  })
+
+  it('does not finish editing when the session is reset during the rename refresh', async () => {
+    const list = Promise.withResolvers<{ items: Device[] }>()
+    sessionMocks.getDevices.mockReturnValueOnce(list.promise)
+
+    const pending = session.updateDeviceName(otherDevice.id, 'Renamed browser')
+    await flushPromises()
+    expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+
+    session.resetSessionState()
+    expect(sessionMocks.getDevices.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+    await session.fetchSessions()
+    expect(session.sessions.value).toEqual([currentDevice])
+
+    list.resolve({ items: [otherDevice] })
+
+    expect(await pending).toBe(false)
+    expect(session.sessions.value).toEqual([currentDevice])
+    expect(session.isLoading.value).toBe(false)
+    expect(sessionMocks.getDevices).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith('devices.success.nameUpdated')
+    expect(sessionMocks.error).not.toHaveBeenCalled()
   })
 
   it('does not start new operations after its scope stops', async () => {

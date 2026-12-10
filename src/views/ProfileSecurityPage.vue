@@ -210,13 +210,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRoute, useRouter } from 'vue-router'
 import { Fingerprint, History, Mail, Monitor, RefreshCw, Shield } from '@lucide/vue'
-import { ApiError, auditService, userService, type SecuritySummary, type UserProfile } from '@/api'
-import { useSessionManagement } from '@/composables/useSessionManagement'
+import { useProfileSecurityData } from '@/views/profile-security/useProfileSecurityData'
 import { useAuthStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Button from '@/components/ui/Button.vue'
@@ -233,14 +232,12 @@ import {
   resolveProfileDisplayName,
 } from '@/views/profile-settings/profileSettingsModel'
 import {
-  buildSecurityRefreshTasks,
   buildSecurityPanelCards,
   formatSecurityCount,
   getSecurityPanelHash,
   hasSecurityRiskSignals,
   resolveActiveSecurityPanelCard,
   resolveLastLoginLabel,
-  resolveSecurityLoadErrorMessage,
   resolveSecurityPanelFromHash,
   shouldReplaceSecurityPanelHash,
   type SecurityPanelId,
@@ -253,25 +250,23 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 
-const profile = ref<UserProfile | null>(null)
-const profileError = ref<string | null>(null)
-const isProfileLoading = ref(false)
-const securitySummary = ref<SecuritySummary | null>(null)
-const securitySummaryError = ref<string | null>(null)
 const activePanel = ref<SecurityPanelId>('credentials')
-
-let profileFetchController: AbortController | null = null
-let profileFetchToken = 0
-let securitySummaryController: AbortController | null = null
-let securitySummaryToken = 0
+const {
+  profile,
+  profileError,
+  isProfileLoading,
+  securitySummary,
+  securitySummaryError,
+  sessionManagement,
+  fetchProfile,
+  refreshSecurityCenter,
+} = useProfileSecurityData()
+const { sessions, otherSessionsCount, revokeAllOthers } = sessionManagement
 
 const credentialsPanelRef = ref<HTMLElement | null>(null)
 const mfaPanelRef = ref<HTMLElement | null>(null)
 const devicesPanelRef = ref<HTMLElement | null>(null)
 const activityPanelRef = ref<HTMLElement | null>(null)
-
-const sessionManagement = useSessionManagement()
-const { sessions, otherSessionsCount, fetchSessions, revokeAllOthers } = sessionManagement
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({
@@ -389,76 +384,6 @@ async function selectPanel(panelId: SecurityPanelId) {
   }
 }
 
-async function fetchProfile() {
-  profileFetchController?.abort()
-  const controller = new AbortController()
-  profileFetchController = controller
-  const requestToken = ++profileFetchToken
-  isProfileLoading.value = true
-  profileError.value = null
-
-  try {
-    const nextProfile = await userService.getProfile({
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    profile.value = nextProfile
-  } catch (err) {
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    profile.value = null
-    profileError.value = resolveSecurityLoadErrorMessage({
-      error: err,
-      isApiError: (error): error is ApiError => error instanceof ApiError,
-      fallbackMessage: 'common.error',
-    })
-  } finally {
-    if (requestToken === profileFetchToken) {
-      isProfileLoading.value = false
-      if (profileFetchController === controller) profileFetchController = null
-    }
-  }
-}
-
-async function fetchSecuritySummary() {
-  securitySummaryController?.abort()
-  const controller = new AbortController()
-  securitySummaryController = controller
-  const requestToken = ++securitySummaryToken
-  securitySummaryError.value = null
-
-  try {
-    const nextSummary = await auditService.getMySecuritySummary(30, {
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
-    if (controller.signal.aborted || requestToken !== securitySummaryToken) return
-    securitySummary.value = nextSummary
-  } catch (err) {
-    if (controller.signal.aborted || requestToken !== securitySummaryToken) return
-    securitySummary.value = null
-    securitySummaryError.value = resolveSecurityLoadErrorMessage({
-      error: err,
-      isApiError: (error): error is ApiError => error instanceof ApiError,
-      fallbackMessage: t('common.error'),
-    })
-  } finally {
-    if (requestToken === securitySummaryToken) {
-      if (securitySummaryController === controller) securitySummaryController = null
-    }
-  }
-}
-
-async function refreshSecurityCenter() {
-  await Promise.allSettled(
-    buildSecurityRefreshTasks({
-      fetchProfile,
-      fetchSessions,
-      fetchSecuritySummary,
-    })
-  )
-}
-
 watch(
   () => route.hash,
   (hash, previousHash) => {
@@ -466,19 +391,6 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  void refreshSecurityCenter()
-})
-
-onUnmounted(() => {
-  profileFetchToken += 1
-  securitySummaryToken += 1
-  profileFetchController?.abort()
-  securitySummaryController?.abort()
-  profileFetchController = null
-  securitySummaryController = null
-})
 </script>
 
 <style scoped>

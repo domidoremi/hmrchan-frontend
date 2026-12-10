@@ -9,6 +9,7 @@ const otherDeviceId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a002')
 
 const deviceMocks = vi.hoisted(() => ({
   fetchSessions: vi.fn(),
+  resetSessionState: vi.fn(),
   revokeSession: vi.fn(),
   toggleTrust: vi.fn(),
   updateDeviceName: vi.fn(),
@@ -22,6 +23,7 @@ const ownSessionState = {
   sessions: ref<Device[]>([]),
   isLoading: ref(false),
   fetchSessions: deviceMocks.fetchSessions,
+  resetSessionState: deviceMocks.resetSessionState,
   revokeSession: deviceMocks.revokeSession,
   toggleTrust: deviceMocks.toggleTrust,
   updateDeviceName: deviceMocks.updateDeviceName,
@@ -70,6 +72,7 @@ import DeviceManagement from '../DeviceManagement.vue'
 describe('DeviceManagement', () => {
   beforeEach(() => {
     deviceMocks.fetchSessions.mockReset()
+    deviceMocks.resetSessionState.mockReset()
     deviceMocks.revokeSession.mockReset()
     deviceMocks.toggleTrust.mockReset()
     deviceMocks.updateDeviceName.mockReset()
@@ -204,6 +207,7 @@ describe('DeviceManagement', () => {
       isRevoking: ref(false),
       otherSessionsCount: computed(() => sessions.value.filter((s) => !s.is_current).length),
       fetchSessions: vi.fn().mockResolvedValue(undefined),
+      resetSessionState: vi.fn(),
       revokeAllOthers: vi.fn().mockResolvedValue(undefined),
       revokeSession: vi.fn(async (id: Device['id']) => {
         sessions.value = sessions.value.filter((session) => session.id !== id)
