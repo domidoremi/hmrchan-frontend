@@ -1,4 +1,4 @@
-import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
 
@@ -236,7 +236,7 @@ export function useCachedPost<T>(
   fetchFn: (uuid: string, config?: CachedLoadConfig) => Promise<T>,
   options: UseCachedPostsOptions = {}
 ) {
-  const data = shallowRef<T | null>(null)
+  const data: ShallowRef<T | null> = shallowRef<T | null>(null)
   const state = ref<FetchState>({
     loading: false,
     revalidating: false,

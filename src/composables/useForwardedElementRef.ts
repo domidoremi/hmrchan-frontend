@@ -1,7 +1,7 @@
-import { shallowRef, type ComponentPublicInstance } from 'vue'
+import { shallowRef, type ComponentPublicInstance, type ShallowRef } from 'vue'
 
 export function useForwardedElementRef<T extends HTMLElement = HTMLElement>() {
-  const elementRef = shallowRef<T | null>(null)
+  const elementRef: ShallowRef<T | null> = shallowRef<T | null>(null)
 
   const setElementRef = (el: Element | ComponentPublicInstance | null) => {
     elementRef.value = el instanceof HTMLElement ? (el as T) : null
