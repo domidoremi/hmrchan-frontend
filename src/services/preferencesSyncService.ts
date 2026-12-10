@@ -21,12 +21,16 @@ const preferenceKeys = [
   'personalized_content',
 ] as const
 
-function setPreferenceOverride<Key extends keyof UserPreferences>(
-  preferences: UserPreferences,
-  key: Key,
-  value: UserPreferences[Key]
-) {
-  preferences[key] = value
+function getLocalChanges<State extends object>(
+  baseline: State,
+  current: State,
+  keys: readonly (keyof State)[] = Object.keys(baseline) as (keyof State)[]
+): Partial<State> {
+  const changes: Partial<State> = {}
+  for (const key of keys) {
+    if (!Object.is(current[key], baseline[key])) changes[key] = current[key]
+  }
+  return changes
 }
 
 let loadedUserId: string | null = null
@@ -181,13 +185,11 @@ export function usePreferencesSyncService() {
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
-      const localPreferences = settingsStore.exportPreferences()
-      const localOverrides: UserPreferences = {}
-      for (const key of preferenceKeys) {
-        if (!Object.is(localPreferences[key], loadBaseline[key])) {
-          setPreferenceOverride(localOverrides, key, localPreferences[key])
-        }
-      }
+      const localOverrides = getLocalChanges(
+        loadBaseline,
+        settingsStore.exportPreferences(),
+        preferenceKeys
+      )
       suspendRemoteSync = true
       settingsStore.applyPreferences(remotePreferences)
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
@@ -304,7 +306,8 @@ export function usePreferencesSyncService() {
       return
     }
 
-    const snapshot = localSnapshot.value
+    let snapshot = localSnapshot.value
+    const resetBaseline = { ...settingsStore.settings }
     clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
@@ -316,9 +319,22 @@ export function usePreferencesSyncService() {
     try {
       await preferencesService.reset({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      const localSettings = settingsStore.settings
+      const localOverrides = getLocalChanges(resetBaseline, localSettings)
+      if (
+        localOverrides.analyticsEnabled === true ||
+        localOverrides.performanceCookiesEnabled === true
+      ) {
+        localOverrides.cookieConsent = localSettings.cookieConsent
+      }
+      if (localOverrides.animationIntensity !== undefined) {
+        localOverrides.enableAnimations = localSettings.enableAnimations
+      }
       suspendRemoteSync = true
       settingsStore.resetSettings()
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      snapshot = lastSyncedSnapshot
+      settingsStore.applySettings(localOverrides)
       loadedUserId = userId
       hasLoadedPreferences.value = true
     } catch (error) {

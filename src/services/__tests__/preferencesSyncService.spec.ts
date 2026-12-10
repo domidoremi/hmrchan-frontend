@@ -77,6 +77,24 @@ describe('preferencesSyncService', () => {
     return { settingsStore, sync }
   }
 
+  function deferReset(sync: ReturnType<typeof runtime.usePreferencesSyncService>) {
+    const response = Promise.withResolvers<void>()
+    preferencesMocks.reset.mockReturnValueOnce(response.promise)
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+    const resetting = sync.resetPreferences()
+    return async () => {
+      response.resolve()
+      await resetting
+      await nextTick()
+    }
+  }
+
+  async function consumeResetDebounce() {
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  }
+
   it('does not apply a deferred response after the authenticated principal changes', async () => {
     const {
       useAuthStore,
@@ -333,6 +351,207 @@ describe('preferencesSyncService', () => {
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       )
       expect(settingsStore.settings.postsPerPage).toBe(20)
+    }
+  )
+
+  it('preserves mixed edits through a successful reset and saves the final remote preferences once', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const defaults = { ...settingsStore.settings }
+    const defaultPreferences = settingsStore.exportPreferences()
+    settingsStore.updateSetting('showHeroSection', false)
+    settingsStore.updateSetting('postsPerPage', 40)
+    settingsStore.setAppearancePreset('fluent-workspace')
+    await nextTick()
+
+    const completeReset = deferReset(sync)
+    settingsStore.updateSetting('postsPerPage', 60)
+    settingsStore.toggleSetting('enableSwipeNavigation')
+    settingsStore.setAnimationIntensity('reduced')
+    await consumeResetDebounce()
+    await completeReset()
+
+    const expected = {
+      ...defaults,
+      postsPerPage: 60,
+      enableSwipeNavigation: false,
+      animationIntensity: 'reduced',
+    }
+    expect(settingsStore.settings).toEqual(expected)
+    expect(sync.isSavingPreferences.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+    expect(preferencesMocks.update).toHaveBeenCalledWith(
+      { ...defaultPreferences, posts_per_page: 60 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(settingsStore.settings).toEqual(expected)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores every default after a successful reset without later edits and does not save again', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const defaults = { ...settingsStore.settings }
+    settingsStore.$patch({
+      settings: {
+        showHeroSection: false,
+        enableAnimations: false,
+        enableSwipeNavigation: false,
+        postsPerPage: 40,
+        cookieConsent: true,
+        analyticsEnabled: true,
+        functionalCookiesEnabled: false,
+        performanceCookiesEnabled: true,
+        dataCollection: true,
+        personalizedContent: true,
+        defaultSort: 'popular',
+        animationIntensity: 'reduced',
+        postDetailViewMode: 'data',
+        appearancePreset: 'fluent-workspace',
+        appUpdateStrategy: 'prompt-only',
+        homeQuickNavSide: 'left',
+      },
+    })
+    await nextTick()
+
+    const completeReset = deferReset(sync)
+    await consumeResetDebounce()
+    await completeReset()
+
+    expect(settingsStore.settings).toEqual(defaults)
+    expect(sync.isSavingPreferences.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
+  it('treats edits reverted to the reset baseline as no net change', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const defaults = { ...settingsStore.settings }
+    settingsStore.updateSetting('postsPerPage', 40)
+    settingsStore.toggleSetting('enableSwipeNavigation')
+    settingsStore.setAnimationIntensity('reduced')
+    await nextTick()
+
+    const completeReset = deferReset(sync)
+    settingsStore.updateSetting('postsPerPage', 60)
+    settingsStore.toggleSetting('enableSwipeNavigation')
+    settingsStore.setAnimationIntensity('none')
+    await nextTick()
+    settingsStore.updateSetting('postsPerPage', 40)
+    settingsStore.toggleSetting('enableSwipeNavigation')
+    settingsStore.setAnimationIntensity('reduced')
+    await consumeResetDebounce()
+    await completeReset()
+
+    expect(settingsStore.settings).toEqual(defaults)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
+  it('preserves only local edits during a successful reset without an unnecessary remote save', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const defaults = { ...settingsStore.settings }
+    const completeReset = deferReset(sync)
+    settingsStore.toggleSetting('enableSwipeNavigation')
+    settingsStore.setAnimationIntensity('reduced')
+    settingsStore.setHomeQuickNavSide('left')
+    await consumeResetDebounce()
+    await completeReset()
+
+    expect(settingsStore.settings).toEqual({
+      ...defaults,
+      enableSwipeNavigation: false,
+      animationIntensity: 'reduced',
+      homeQuickNavSide: 'left',
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
+  it.each(['analyticsEnabled', 'performanceCookiesEnabled'] as const)(
+    'preserves a newly enabled %s and its existing consent after a successful reset',
+    async (setting) => {
+      const { settingsStore, sync } = await loadPreferences()
+      const defaults = { ...settingsStore.settings }
+      const defaultPreferences = settingsStore.exportPreferences()
+      settingsStore.setCookieConsent(true)
+      await nextTick()
+
+      const completeReset = deferReset(sync)
+      if (setting === 'analyticsEnabled') settingsStore.setAnalyticsEnabled(true)
+      else settingsStore.setPerformanceCookiesEnabled(true)
+      await consumeResetDebounce()
+      await completeReset()
+
+      expect(settingsStore.settings).toEqual({ ...defaults, cookieConsent: true, [setting]: true })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(preferencesMocks.update).toHaveBeenCalledWith(
+        {
+          ...defaultPreferences,
+          cookie_consent: true,
+          analytics_enabled: setting === 'analyticsEnabled',
+          performance_cookies_enabled: setting === 'performanceCookiesEnabled',
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    }
+  )
+
+  it('preserves revoked consent and disabled telemetry after a successful reset', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const defaults = { ...settingsStore.settings }
+    const defaultPreferences = settingsStore.exportPreferences()
+    settingsStore.setAnalyticsEnabled(true)
+    settingsStore.setPerformanceCookiesEnabled(true)
+    await nextTick()
+
+    const completeReset = deferReset(sync)
+    settingsStore.setCookieConsent(false)
+    await consumeResetDebounce()
+    await completeReset()
+
+    expect(settingsStore.settings).toEqual({ ...defaults, cookieConsent: false })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+    expect(preferencesMocks.update).toHaveBeenCalledWith(
+      { ...defaultPreferences, cookie_consent: false },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  })
+
+  it.each([
+    { intensity: 'none', toggleAfter: false, enabled: false },
+    { intensity: 'normal', toggleAfter: true, enabled: false },
+    { intensity: 'none', toggleAfter: true, enabled: true },
+  ] as const)(
+    'preserves the final animation pair $intensity/$enabled after a successful reset',
+    async ({ intensity, toggleAfter, enabled }) => {
+      const { settingsStore, sync } = await loadPreferences()
+      const defaults = { ...settingsStore.settings }
+      const defaultPreferences = settingsStore.exportPreferences()
+      settingsStore.toggleSetting('enableAnimations')
+      await nextTick()
+      const baseline = settingsStore.exportPreferences()
+
+      const completeReset = deferReset(sync)
+      settingsStore.toggleSetting('enableAnimations')
+      settingsStore.setAnimationIntensity(intensity)
+      if (toggleAfter) settingsStore.toggleSetting('enableAnimations')
+      await consumeResetDebounce()
+      await completeReset()
+
+      expect(settingsStore.settings).toEqual({
+        ...defaults,
+        animationIntensity: intensity,
+        enableAnimations: enabled,
+      })
+      expect(settingsStore.exportPreferences()).toEqual(enabled ? defaultPreferences : baseline)
+      await vi.advanceTimersByTimeAsync(500)
+      const requestOptions = expect.objectContaining({ signal: expect.any(AbortSignal) })
+      expect(preferencesMocks.update.mock.calls).toEqual(
+        enabled ? [] : [[baseline, requestOptions]]
+      )
     }
   )
 

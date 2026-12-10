@@ -237,10 +237,19 @@ export const useSettingsStore = defineStore(
       settings.value.homeQuickNavSide = side
     }
 
-    function applyPreferences(preferences: UserPreferences) {
+    function applySettings(overrides: Partial<Settings>) {
       const nextSettings = {
         ...settings.value,
+        ...overrides,
       }
+
+      normalizePrivacySettings(nextSettings)
+      normalizeAppearanceSettings(nextSettings)
+      settings.value = nextSettings
+    }
+
+    function applyPreferences(preferences: UserPreferences) {
+      const nextSettings: Partial<Settings> = {}
 
       if (typeof preferences.show_hero_section === 'boolean') {
         nextSettings.showHeroSection = preferences.show_hero_section
@@ -281,9 +290,7 @@ export const useSettingsStore = defineStore(
         nextSettings.personalizedContent = preferences.personalized_content
       }
 
-      normalizePrivacySettings(nextSettings)
-      normalizeAppearanceSettings(nextSettings)
-      settings.value = nextSettings
+      applySettings(nextSettings)
     }
 
     function exportPreferences(): UserPreferences {
@@ -319,6 +326,7 @@ export const useSettingsStore = defineStore(
       setPerformanceCookiesEnabled,
       setAppUpdateStrategy,
       setHomeQuickNavSide,
+      applySettings,
       applyPreferences,
       exportPreferences,
       resetSettings,
