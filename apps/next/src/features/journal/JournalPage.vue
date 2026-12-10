@@ -19,7 +19,11 @@
       :platform="platform"
       :sort="sort"
       :month="month"
-      v-bind="designEdition === 'archive' ? { query, layout, hasMore, retry: retryBrowse } : {}"
+      v-bind="
+        designEdition === 'archive'
+          ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
+          : {}
+      "
       v-on="designEdition === 'archive' ? { change, reset: resetFilters } : {}"
       @save="save"
       @open="dialogs.openPost($event)"

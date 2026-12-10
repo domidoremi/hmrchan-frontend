@@ -666,6 +666,46 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(wrapper.find('.load-more button').exists()).toBe(false)
   })
 
+  it.runIf(edition === 'archive')(
+    'uses one retry control for a failed home continuation',
+    async () => {
+      const data = controlledData()
+      data.posts.value = [post('first'), post('second')]
+      data.hasMore.value = true
+      finishRequest(data, 'ready')
+      const failure = deferred()
+      const recovery = deferred()
+      mocks.route.query['q'] = 'home continuation'
+      mocks.load.mockImplementationOnce((more = false) => {
+        beginRequest(data, more)
+        return failure.promise
+      })
+      mocks.load.mockImplementationOnce((more = false) => {
+        beginRequest(data, more)
+        return recovery.promise
+      })
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const button = wrapper.get<HTMLButtonElement>('.load-more button')
+      await button.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+
+      finishRequest(data, 'error')
+      failure.complete()
+      await flushPromises()
+      expect(wrapper.findAll('.load-more button')).toHaveLength(1)
+      expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+      expect(button.text()).toContain(i18n.global.t('common.retry'))
+
+      await button.trigger('click')
+      expect(mocks.load.mock.calls).toEqual([[true], [true]])
+      data.hasMore.value = false
+      finishRequest(data, 'ready')
+      recovery.complete()
+      await flushPromises()
+      expect(wrapper.find('.load-more button').exists()).toBe(false)
+    }
+  )
+
   const paginationCases = [
     ['/explore', 'list'],
     ['/profile/favorites', 'list'],

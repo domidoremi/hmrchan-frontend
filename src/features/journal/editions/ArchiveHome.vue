@@ -33,7 +33,8 @@
         :layout="layout"
         :has-more="hasMore"
         :state="states.posts"
-        v-bind="retry ? { retry } : {}"
+        :load-more="loadMore"
+        :retry="retry"
         @change="change"
         @reset="resetFilters"
         @retry="$emit('retry')"
@@ -172,6 +173,7 @@ const props = withDefaults(
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
   }>(),
   { query: '', layout: 'list', hasMore: false }
 )
