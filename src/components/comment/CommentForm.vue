@@ -94,6 +94,7 @@
               type="button"
               variant="ghost"
               size="sm"
+              :disabled="isSubmitting"
               @click="$emit('cancel')"
             >
               {{ t('common.cancel') }}

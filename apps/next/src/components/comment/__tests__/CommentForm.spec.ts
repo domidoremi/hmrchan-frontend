@@ -381,6 +381,31 @@ describe('CommentForm', () => {
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   })
 
+  it('disables cancel while a reply submission is pending', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+
+    const wrapper = mountCommentForm({
+      replyTo: 'comment-1',
+      replyToUsername: 'alice',
+    })
+
+    await wrapper.find('.textarea-stub').setValue('hello reply')
+    await wrapper.find('form').trigger('submit.prevent')
+    await nextTick()
+
+    const cancel = wrapper
+      .findAll('.button-stub')
+      .find((button) => button.text() === 'common.cancel')
+    expect(cancel?.attributes('disabled')).toBeDefined()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+
+    pending.resolve({ success: true })
+    await flushPromises()
+
+    expect(wrapper.emitted('submitted')).toHaveLength(1)
+  })
+
   it('exposes focus and setContent helpers for reply orchestration', async () => {
     const wrapper = mountCommentForm()
     const textarea = wrapper.find('.textarea-stub').element as HTMLTextAreaElement
