@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { reactive, type ComponentPublicInstance } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UploadQueueItem } from '@/types'
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -13,6 +14,7 @@ const profileMocks = vi.hoisted(() => ({
   exportData: vi.fn(),
   deleteAccount: vi.fn(),
   uploadAvatar: vi.fn(),
+  clearAvatarUploader: vi.fn(),
   ensureVerificationToken: vi.fn(),
   isVerificationCancelledError: vi.fn(() => false),
   refreshAvatarCache: vi.fn(),
@@ -268,6 +270,9 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
       name: 'SketchDropUploader',
       props: ['modelValue'],
       emits: ['update:modelValue', 'selected', 'error'],
+      setup(_, { expose }) {
+        expose({ clear: profileMocks.clearAvatarUploader })
+      },
       template: '<div data-testid="uploader" />',
     }),
   }
@@ -276,6 +281,7 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
 vi.mock('@/components/ui/ImageCropper.vue', async () => {
   const { defineComponent } = await import('vue')
   return {
+    __esModule: true,
     default: defineComponent({
       name: 'ImageCropper',
       props: ['imageSrc'],
@@ -286,6 +292,79 @@ vi.mock('@/components/ui/ImageCropper.vue', async () => {
 })
 
 import ProfileSettingsPage from '../ProfileSettingsPage.vue'
+
+type AvatarReadEvents = {
+  load: (result: FileReader['result']) => void
+  error: () => void
+  abort: () => void
+}
+
+function createReaderEvent(type: string, reader: ControlledFileReader): ProgressEvent<FileReader> {
+  return Object.defineProperty(new ProgressEvent(type), 'target', {
+    value: reader,
+  }) as ProgressEvent<FileReader>
+}
+
+class ControlledFileReader {
+  static readonly EMPTY = 0
+  static readonly LOADING = 1
+  static readonly DONE = 2
+  static instances: ControlledFileReader[] = []
+
+  readonly EMPTY = ControlledFileReader.EMPTY
+  readonly LOADING = ControlledFileReader.LOADING
+  readonly DONE = ControlledFileReader.DONE
+  readyState: FileReader['readyState'] = ControlledFileReader.EMPTY
+  result: FileReader['result'] = null
+  error: DOMException | null = null
+  onload: FileReader['onload'] = null
+  onerror: FileReader['onerror'] = null
+  onabort: FileReader['onabort'] = null
+
+  constructor() {
+    ControlledFileReader.instances.push(this)
+  }
+
+  readAsDataURL = vi.fn<(file: Blob) => void>(() => {
+    this.readyState = ControlledFileReader.LOADING
+    this.result = null
+    this.error = null
+  })
+
+  abort = vi.fn(() => {
+    const wasLoading = this.readyState === ControlledFileReader.LOADING
+    this.readyState = ControlledFileReader.DONE
+    this.result = null
+    if (wasLoading) {
+      this.onabort?.call(this as unknown as FileReader, createReaderEvent('abort', this))
+    }
+  })
+
+  captureEvents(): AvatarReadEvents {
+    const target = this as unknown as FileReader
+    const onload = this.onload
+    const onerror = this.onerror
+    const onabort = this.onabort
+    return {
+      load: (result) => {
+        this.readyState = ControlledFileReader.DONE
+        this.result = result
+        onload?.call(target, createReaderEvent('load', this))
+      },
+      error: () => {
+        this.readyState = ControlledFileReader.DONE
+        this.result = null
+        this.error = new DOMException('Avatar read failed', 'NotReadableError')
+        onerror?.call(target, createReaderEvent('error', this))
+      },
+      abort: () => {
+        onabort?.call(target, createReaderEvent('abort', this))
+      },
+    }
+  }
+}
+
+const cropperSelector = '[data-testid="image-cropper"], [data-testid="async-component-wrapper"]'
 
 function createWrapper() {
   return mount(ProfileSettingsPage, {
@@ -298,6 +377,7 @@ function createWrapper() {
         transition: false,
         AsyncComponentWrapper: {
           props: ['isOpen', 'action', 'targetEmail', 'verificationToken', 'imageSrc'],
+          emits: ['crop', 'cancel'],
           template:
             '<div data-testid="async-component-wrapper" :data-open="String(isOpen)" :data-action="action" :data-target-email="targetEmail" :data-token="verificationToken" :data-image-src="imageSrc" />',
         },
@@ -307,6 +387,31 @@ function createWrapper() {
       },
     },
   })
+}
+
+async function selectAvatar(wrapper: ReturnType<typeof createWrapper>, name: string) {
+  const file = new File([name], name, { type: 'image/png' })
+  const readerIndex = ControlledFileReader.instances.length
+  const item: UploadQueueItem = {
+    id: `avatar-${readerIndex}`,
+    file,
+    name: file.name,
+    size: file.size,
+    mimeType: file.type,
+    status: 'ready',
+    progress: 0,
+    previewUrl: null,
+    remoteId: null,
+    remoteUrl: null,
+    thumbnailUrl: null,
+    error: null,
+  }
+  wrapper.getComponent({ name: 'SketchDropUploader' }).vm.$emit('selected', [item])
+  await flushPromises()
+  const reader = ControlledFileReader.instances[readerIndex]
+  if (!reader) throw new Error('Avatar selection did not start a file read')
+  expect(reader.readAsDataURL).toHaveBeenCalledExactlyOnceWith(file)
+  return { file, reader, events: reader.captureEvents() }
 }
 
 const baseProfile = {
@@ -337,6 +442,8 @@ const baseDataSummary = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    ControlledFileReader.instances = []
+    vi.stubGlobal('FileReader', ControlledFileReader)
     profileMocks.push.mockReset()
     profileMocks.replace.mockReset()
     profileMocks.getProfile.mockReset()
@@ -347,6 +454,7 @@ describe('ProfileSettingsPage', () => {
     profileMocks.exportData.mockReset()
     profileMocks.deleteAccount.mockReset()
     profileMocks.uploadAvatar.mockReset()
+    profileMocks.clearAvatarUploader.mockReset()
     profileMocks.ensureVerificationToken.mockReset()
     profileMocks.isVerificationCancelledError.mockReset()
     profileMocks.isVerificationCancelledError.mockReturnValue(false)
@@ -430,6 +538,7 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -644,6 +753,210 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('cancels the previous avatar read and keeps the latest selection when reads finish out of order', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const first = await selectAvatar(wrapper, 'first.png')
+    const latest = await selectAvatar(wrapper, 'latest.png')
+
+    expect(first.reader.abort).toHaveBeenCalledTimes(1)
+    expect(first.reader.readyState).toBe(FileReader.DONE)
+    expect(latest.reader.readyState).toBe(FileReader.LOADING)
+    expect(profileMocks.clearAvatarUploader).toHaveBeenCalledTimes(2)
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+
+    latest.events.load('data:image/png;base64,latest')
+    await flushPromises()
+    first.events.load('data:image/png;base64,first')
+    await flushPromises()
+
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,latest'
+    )
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('closes the previous cropper while a new avatar selection is being read', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const first = await selectAvatar(wrapper, 'first.png')
+    first.events.load('data:image/png;base64,first')
+    await flushPromises()
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,first'
+    )
+
+    const latest = await selectAvatar(wrapper, 'latest.png')
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+    expect(first.reader.abort).not.toHaveBeenCalled()
+
+    latest.events.load('data:image/png;base64,latest')
+    await flushPromises()
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,latest'
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps a cancelled cropper closed when old file reads report late results', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const first = await selectAvatar(wrapper, 'first.png')
+    const latest = await selectAvatar(wrapper, 'latest.png')
+    latest.events.load('data:image/png;base64,latest')
+    await flushPromises()
+
+    wrapper.getComponent<ComponentPublicInstance>(cropperSelector).vm.$emit('cancel')
+    await flushPromises()
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+
+    first.events.load('data:image/png;base64,first')
+    latest.events.load('data:image/png;base64,latest')
+    first.events.error()
+    latest.events.error()
+    first.events.abort()
+    await flushPromises()
+
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+    expect(first.reader.abort).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reports only the current avatar read failure and allows a new selection afterward', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const first = await selectAvatar(wrapper, 'first.png')
+    const latest = await selectAvatar(wrapper, 'latest.png')
+    first.events.error()
+    first.events.abort()
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+
+    latest.events.error()
+    await flushPromises()
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('error.mediaLoadFailed')
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+
+    latest.events.error()
+    const retry = await selectAvatar(wrapper, 'retry.png')
+    retry.events.load('data:image/png;base64,retry')
+    await flushPromises()
+
+    expect(toastStoreState.error).toHaveBeenCalledTimes(1)
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,retry'
+    )
+    wrapper.unmount()
+  })
+
+  it.each(['account switch', 'unmount'] as const)(
+    'cancels pending avatar reads on %s and ignores late success, failure, and abort events',
+    async (action) => {
+      const wrapper = createWrapper()
+      await flushPromises()
+      const pending = await selectAvatar(wrapper, 'pending.png')
+
+      if (action === 'account switch') {
+        authStoreState.user.id = 'user-b'
+        await flushPromises()
+      } else {
+        wrapper.unmount()
+      }
+      expect(pending.reader.abort).toHaveBeenCalledTimes(1)
+
+      pending.events.load('data:image/png;base64,late')
+      pending.events.error()
+      pending.events.abort()
+      await flushPromises()
+
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+      expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+      expect(wrapper.find(cropperSelector).exists()).toBe(false)
+      if (action === 'account switch') {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('opens a successfully read avatar and uploads the cropped PNG', async () => {
+    profileMocks.uploadAvatar.mockResolvedValue({ url: '/avatars/updated.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const selected = await selectAvatar(wrapper, 'original.png')
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+    selected.events.load('data:image/png;base64,original')
+    await flushPromises()
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,original'
+    )
+
+    const croppedImage = new Blob(['cropped avatar'], { type: 'image/png' })
+    wrapper.getComponent<ComponentPublicInstance>(cropperSelector).vm.$emit('crop', croppedImage)
+    await flushPromises()
+
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
+    const uploadedFile = profileMocks.uploadAvatar.mock.calls[0]?.[0]
+    expect(uploadedFile).toBeInstanceOf(File)
+    expect(uploadedFile).not.toBe(selected.file)
+    expect(uploadedFile).toMatchObject({
+      name: 'avatar.png',
+      type: 'image/png',
+      size: croppedImage.size,
+    })
+    expect(authStoreState.user.avatar_url).toBe('/avatars/updated.png')
+    expect(profileMocks.refreshAvatarCache).toHaveBeenCalledTimes(1)
+    expect(authStoreState.fetchCurrentUser).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.success).toHaveBeenCalledWith('profile.avatarUpdated')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([
+    { name: 'null', result: null },
+    { name: 'ArrayBuffer', result: new ArrayBuffer(1) },
+  ])('rejects a $name avatar read result without opening the cropper', async ({ result }) => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const selected = await selectAvatar(wrapper, 'invalid-result.png')
+    selected.events.load(result)
+    await flushPromises()
+
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('error.mediaLoadFailed')
+    expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('ignores an empty uploader selection without replacing the current avatar', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    const selected = await selectAvatar(wrapper, 'selected.png')
+    selected.events.load('data:image/png;base64,selected')
+    await flushPromises()
+
+    wrapper.getComponent({ name: 'SketchDropUploader' }).vm.$emit('selected', [])
+    await flushPromises()
+
+    expect(ControlledFileReader.instances).toHaveLength(1)
+    expect(selected.reader.abort).not.toHaveBeenCalled()
+    expect(wrapper.get(cropperSelector).attributes('data-image-src')).toBe(
+      'data:image/png;base64,selected'
+    )
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('saves profile updates without keeping security workflows on the settings page', async () => {

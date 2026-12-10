@@ -584,6 +584,7 @@ const privacySettingsCategories: Array<'privacy'> = ['privacy']
 const showCropper = ref(false)
 const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
+let avatarReader: FileReader | null = null
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
 let deletionStatusController: AbortController | null = null
@@ -695,8 +696,7 @@ function clearAccountSettingsState() {
   isDeletingAccount.value = false
   showDeleteAccountDialog.value = false
   deleteAccountReason.value = ''
-  showCropper.value = false
-  cropImageSrc.value = ''
+  closeCropper()
   avatarUploaderRef.value?.clear?.()
 }
 
@@ -991,11 +991,25 @@ function openAvatarCropper(file: File) {
     return
   }
 
+  closeCropper()
   const reader = new FileReader()
-  reader.onload = (e) => {
-    if (!isCurrentSettingsSession(userId, generation)) return
-    cropImageSrc.value = e.target?.result as string
+  avatarReader = reader
+  const isCurrentRead = () =>
+    avatarReader === reader && isCurrentSettingsSession(userId, generation)
+  reader.onload = () => {
+    if (!isCurrentRead()) return
+    avatarReader = null
+    if (typeof reader.result !== 'string') {
+      toastStore.error(t('error.mediaLoadFailed'))
+      return
+    }
+    cropImageSrc.value = reader.result
     showCropper.value = true
+  }
+  reader.onerror = () => {
+    if (!isCurrentRead()) return
+    avatarReader = null
+    toastStore.error(t('error.mediaLoadFailed'))
   }
   reader.readAsDataURL(file)
 }
@@ -1008,6 +1022,9 @@ function handleAvatarQueueSelected(items: UploadQueueItem[]) {
 }
 
 function closeCropper() {
+  const reader = avatarReader
+  avatarReader = null
+  if (reader?.readyState === FileReader.LOADING) reader.abort()
   showCropper.value = false
   cropImageSrc.value = ''
 }
@@ -1017,7 +1034,7 @@ async function handleCroppedImage(blob: Blob) {
   const generation = settingsSessionGeneration
   if (!isCurrentSettingsSession(userId, generation)) return
 
-  showCropper.value = false
+  closeCropper()
 
   const file = new File([blob], 'avatar.png', { type: 'image/png' })
 
