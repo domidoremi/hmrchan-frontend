@@ -473,6 +473,70 @@ describe('ExplorePage', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['repeats the previous cursor', 'next-1'],
+    ['returns no cursor', null],
+  ])(
+    'stops pagination when the next page %s while more pages are reported',
+    async (_, nextCursor) => {
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce(createPage(1, 1))
+        .mockResolvedValueOnce({
+          data: [],
+          total: 1,
+          meta: { next_cursor: nextCursor, has_more: true },
+          source: 'network',
+          stale: false,
+          key: 'public-content:v1:post-list',
+        })
+        .mockResolvedValueOnce({
+          data: [{ id: 'post-2', title: 'Second post', platform: 'youtube' }],
+          total: 2,
+          meta: { next_cursor: null, has_more: false },
+          source: 'network',
+          stale: false,
+          key: 'public-content:v1:post-list',
+        })
+
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+
+      const wrapper = mount(ExplorePage, {
+        global: {
+          plugins: [router],
+          mocks: { $t: (key: string) => key },
+          stubs: { transition: false },
+        },
+      })
+      await flushPromises()
+
+      await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['Post 1'])
+      expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+      const observerOptions = exploreMocks.useInfiniteScroll.mock.calls[0]?.[2] as
+        { enabled?: () => boolean } | undefined
+      expect(observerOptions?.enabled?.()).toBe(false)
+
+      await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+      await flushPromises()
+
+      expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params)).toEqual([
+        { cursor: null, pageSize: 24 },
+        { cursor: 'next-1', pageSize: 24 },
+        { cursor: 'next-1', pageSize: 24 },
+      ])
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+        'Post 1',
+        'Second post',
+      ])
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  )
+
   it('requests original media for editorial and archive images', async () => {
     const mediaId = '123e4567-e89b-12d3-a456-426614174000'
     exploreMocks.getPublicPostList.mockResolvedValue({

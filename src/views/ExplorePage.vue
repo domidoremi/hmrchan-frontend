@@ -317,6 +317,7 @@ const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 const nextCursor = ref<string | null>(null)
 const hasMoreFromCursor = ref(false)
+const seenCursors = new Set<string>()
 
 const total = ref(0)
 let fetchPostsToken = 0
@@ -530,6 +531,16 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
+function canContinueFromCursor(next: string | null, hasMore: boolean): boolean {
+  return !hasMore || Boolean(next?.trim() && !seenCursors.has(next))
+}
+
+function rememberCursor(next: string | null, hasMore: boolean): void {
+  if (hasMore && next?.trim()) {
+    seenCursors.add(next)
+  }
+}
+
 function abortFetchPostsRequest() {
   fetchPostsController?.abort()
   fetchPostsController = null
@@ -571,6 +582,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     total.value = 0
     nextCursor.value = null
     hasMoreFromCursor.value = false
+    seenCursors.clear()
     if (!hadData) {
       posts.value = []
     }
@@ -600,8 +612,13 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
           : null,
       has_more: Boolean(meta['has_more']),
     })
+    const responseHasMore = Boolean(meta['has_more'])
 
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
+      return false
+    }
+    if (!reset && !canContinueFromCursor(cursorState.nextCursor, responseHasMore)) {
+      paginationFailed.value = true
       return false
     }
 
@@ -615,6 +632,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     }
     nextCursor.value = cursorState.nextCursor
     hasMoreFromCursor.value = cursorState.hasMore
+    rememberCursor(cursorState.nextCursor, cursorState.hasMore)
 
     await nextTick()
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
@@ -636,6 +654,12 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
         limit: pageSize.value,
       })
       const fallbackCursorState = extractExploreCursorState(fallbackResult)
+      const fallbackHasMore = Boolean(fallbackResult.has_more)
+
+      if (!reset && !canContinueFromCursor(fallbackCursorState.nextCursor, fallbackHasMore)) {
+        paginationFailed.value = true
+        return false
+      }
 
       dataSource.value = 'fallback'
       error.value = null
@@ -647,6 +671,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
       }
       nextCursor.value = fallbackCursorState.nextCursor
       hasMoreFromCursor.value = fallbackCursorState.hasMore
+      rememberCursor(fallbackCursorState.nextCursor, fallbackCursorState.hasMore)
 
       await nextTick()
       if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
