@@ -133,6 +133,12 @@ describe('ProfileSecurityMfaSection', () => {
     testState.twoFactorService.getStatus.mockResolvedValue(statusResponse())
     testState.twoFactorService.updateWebAuthnCredential.mockResolvedValue(passkeyCredential)
     testState.twoFactorService.deleteWebAuthnCredential.mockResolvedValue({ success: true })
+    testState.twoFactorService.regenerateBackupCodes.mockReset().mockResolvedValue({
+      backup_codes: ['new-backup-code'],
+    })
+    testState.twoFactorService.disable
+      .mockReset()
+      .mockResolvedValue({ enabled: false, methods: [] })
     testState.toastStore.success.mockReset()
     testState.toastStore.error.mockReset()
     testState.toastStore.warning.mockReset()
@@ -154,6 +160,112 @@ describe('ProfileSecurityMfaSection', () => {
     expect(button).toBeDefined()
     return button!
   }
+
+  async function prepareRecoveryForms(wrapper: ReturnType<typeof mountSection>) {
+    const forms = {
+      regenerate: wrapper.get('.two-factor-management-grid form:nth-child(1)'),
+      disable: wrapper.get('.two-factor-management-grid form:nth-child(2)'),
+    }
+    await forms.regenerate.get('input').setValue(' 123456 ')
+    await forms.disable.get('input').setValue(' 654321 ')
+    return forms
+  }
+
+  it.each(['regenerate', 'disable'] as const)(
+    'blocks recovery changes during %s and its status refresh',
+    async (action) => {
+      const pendingMutation = Promise.withResolvers<unknown>()
+      const pendingStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+      const mutations = {
+        regenerate: testState.twoFactorService.regenerateBackupCodes,
+        disable: testState.twoFactorService.disable,
+      }
+      const otherAction = action === 'regenerate' ? 'disable' : 'regenerate'
+      mutations[action].mockReturnValueOnce(pendingMutation.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      const forms = await prepareRecoveryForms(wrapper)
+      testState.twoFactorService.getStatus.mockReturnValueOnce(pendingStatus.promise)
+
+      await forms[action].trigger('submit')
+      expect(forms.regenerate.get('button').attributes('disabled')).toBeDefined()
+      expect(forms.disable.get('button').attributes('disabled')).toBeDefined()
+      await forms[otherAction].get('button').trigger('click')
+      await forms[otherAction].trigger('submit')
+      await forms[action].trigger('submit')
+      expect(mutations[action]).toHaveBeenCalledExactlyOnceWith(
+        action === 'regenerate' ? '123456' : '654321',
+        undefined
+      )
+      expect(mutations[otherAction]).not.toHaveBeenCalled()
+
+      pendingMutation.resolve(
+        action === 'regenerate'
+          ? { backup_codes: ['new-backup-code'] }
+          : { enabled: false, methods: [] }
+      )
+      await flushPromises()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+      expect(forms.regenerate.get('button').attributes('disabled')).toBeDefined()
+      expect(forms.disable.get('button').attributes('disabled')).toBeDefined()
+      await forms[otherAction].trigger('submit')
+      expect(mutations[otherAction]).not.toHaveBeenCalled()
+
+      pendingStatus.resolve(
+        action === 'regenerate'
+          ? statusResponse({ has_backup_codes: true })
+          : statusResponse({ enabled: false, methods: [], webauthn_credentials: [] })
+      )
+      await flushPromises()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.toastStore.warning).not.toHaveBeenCalled()
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(
+        action === 'regenerate'
+          ? 'profile.twoFactorBackupCodesRegenerated'
+          : 'profile.twoFactorDisabledSuccess'
+      )
+      expect(wrapper.find('.two-factor-management-grid').exists()).toBe(action === 'regenerate')
+      expect(wrapper.find('.two-factor-backup-box').exists()).toBe(action === 'regenerate')
+    }
+  )
+
+  it.each(['regenerate', 'disable'] as const)(
+    'allows the other recovery change after %s fails',
+    async (action) => {
+      const pendingMutation = Promise.withResolvers<unknown>()
+      const mutations = {
+        regenerate: testState.twoFactorService.regenerateBackupCodes,
+        disable: testState.twoFactorService.disable,
+      }
+      const otherAction = action === 'regenerate' ? 'disable' : 'regenerate'
+      mutations[action].mockReturnValueOnce(pendingMutation.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      const forms = await prepareRecoveryForms(wrapper)
+      await forms[action].trigger('submit')
+      await forms[otherAction].trigger('submit')
+      expect(mutations[otherAction]).not.toHaveBeenCalled()
+
+      pendingMutation.reject(new Error('Recovery change failed'))
+      await flushPromises()
+      expect(forms.regenerate.get('button').attributes('disabled')).toBeUndefined()
+      expect(forms.disable.get('button').attributes('disabled')).toBeUndefined()
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(testState.toastStore.warning).not.toHaveBeenCalled()
+      await forms[otherAction].trigger('submit')
+      await flushPromises()
+
+      expect(mutations[otherAction]).toHaveBeenCalledExactlyOnceWith(
+        otherAction === 'regenerate' ? '123456' : '654321',
+        undefined
+      )
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(
+        otherAction === 'regenerate'
+          ? 'profile.twoFactorBackupCodesRegenerated'
+          : 'profile.twoFactorDisabledSuccess'
+      )
+    }
+  )
 
   it('does not restore a deleted passkey when an older status refresh completes', async () => {
     const oldRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()

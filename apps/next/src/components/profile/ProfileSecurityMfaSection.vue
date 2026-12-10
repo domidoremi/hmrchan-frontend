@@ -249,7 +249,11 @@
             />
           </div>
 
-          <Button type="submit" :loading="isRegeneratingBackupCodes" :disabled="!canSubmitRecovery">
+          <Button
+            type="submit"
+            :loading="isRegeneratingBackupCodes"
+            :disabled="isUpdatingMfaRecovery || !canSubmitRecovery"
+          >
             {{ $t('profile.twoFactorRegenerateAction') }}
           </Button>
         </form>
@@ -286,7 +290,7 @@
             type="submit"
             variant="danger"
             :loading="isDisablingMfa"
-            :disabled="!canDisableMfa"
+            :disabled="isUpdatingMfaRecovery || !canDisableMfa"
           >
             {{ $t('profile.twoFactorDisableAction') }}
           </Button>
@@ -444,6 +448,10 @@ const mfaStatusHint = computed(() =>
     enabledHint: (values) => t('profile.twoFactorEnabledHint', values),
     disabledHint: t('profile.twoFactorDisabledHint'),
   })
+)
+
+const isUpdatingMfaRecovery = computed(
+  () => isRegeneratingBackupCodes.value || isDisablingMfa.value
 )
 
 const canDisableMfa = computed(() =>
@@ -738,6 +746,7 @@ async function handleRegisterPasskey() {
 }
 
 async function handleRegenerateBackupCodes() {
+  if (isUpdatingMfaRecovery.value) return
   if (!canSubmitRecovery.value) {
     toastStore.warning(t('profile.twoFactorRecoveryVerificationRequired'))
     return
@@ -766,6 +775,7 @@ async function handleRegenerateBackupCodes() {
 }
 
 async function handleDisableMfa() {
+  if (isUpdatingMfaRecovery.value) return
   if (!canDisableMfa.value) {
     toastStore.warning(t('profile.twoFactorRecoveryVerificationRequired'))
     return
