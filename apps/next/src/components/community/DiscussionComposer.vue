@@ -283,6 +283,7 @@ const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
 const isSubmitting = ref(false)
+let disposed = false
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -344,10 +345,21 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   }
 }, 300)
 
-onUnmounted(() => {
+function cancelMentionSearch() {
+  mentionSearchToken += 1
   mentionSearchController?.abort()
   mentionSearchController = null
   debouncedSearchPosts.cancel?.()
+  isSearching.value = false
+  searchResults.value = []
+  showMentions.value = false
+}
+
+watch(content, cancelMentionSearch, { flush: 'sync' })
+
+onUnmounted(() => {
+  disposed = true
+  cancelMentionSearch()
 })
 
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
@@ -369,12 +381,9 @@ function handleInput() {
       showMentions.value = true
       debouncedSearchPosts(query)
     } else {
-      mentionSearchController?.abort()
       showMentions.value = true
-      searchResults.value = []
     }
   } else {
-    mentionSearchController?.abort()
     showMentions.value = false
   }
 }
@@ -392,7 +401,7 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     selectMention(searchResults.value[selectedIndex.value]!)
   } else if (e.key === 'Escape') {
-    showMentions.value = false
+    cancelMentionSearch()
   }
 }
 
@@ -413,6 +422,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
+  cancelMentionSearch()
   if (!selectedPosts.value.some((p) => p.id === post.id)) {
     selectedPosts.value.push(post)
   }
@@ -424,7 +434,6 @@ function selectMention(post: PostReference) {
     content.value = before + `@${post.title} ` + after
   }
 
-  showMentions.value = false
   selectedIndex.value = 0
   textareaRef.value?.el?.focus()
 }
@@ -465,9 +474,10 @@ function removeTag(tag: string) {
 }
 
 async function handleSubmit() {
-  if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
+  if (disposed || !canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
   const submittingOwner = authStore.user.id
+  const isCurrentSubmission = () => !disposed && authStore.user?.id === submittingOwner
   const readForm = () =>
     JSON.stringify([
       title.value,
@@ -501,13 +511,13 @@ async function handleSubmit() {
   try {
     const discussion = await discussionService.create(payload)
 
-    if (authStore.user?.id !== submittingOwner) return
+    if (!isCurrentSubmission()) return
     if (readForm() === submittedForm) draft.discard()
 
     toastStore.success(t('community.publishSuccess'))
     emit('created', discussion)
   } catch (err) {
-    if (authStore.user?.id !== submittingOwner) return
+    if (!isCurrentSubmission()) return
     const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
     const canRetry = status === 422 && (payload.tags?.length || payload.referenced_post_id)
     if (canRetry) {
@@ -519,13 +529,14 @@ async function handleSubmit() {
         }
         const discussion = await discussionService.create(fallbackPayload)
 
-        if (authStore.user?.id !== submittingOwner) return
+        if (!isCurrentSubmission()) return
         if (readForm() === submittedForm) draft.discard()
 
         toastStore.success(t('community.publishSuccess'))
         emit('created', discussion)
         return
       } catch {
+        if (!isCurrentSubmission()) return
         // fall through to error handling
       }
     }
@@ -538,7 +549,7 @@ async function handleSubmit() {
       toastStore.error(t('community.publishFailed'))
     }
   } finally {
-    isSubmitting.value = false
+    if (!disposed) isSubmitting.value = false
   }
 }
 

@@ -1,13 +1,19 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decodeDiscussionDraft } from '@/composables/useDiscussionDraft'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), success: vi.fn(), error: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  searchPosts: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+}))
 const auth = reactive({ user: { id: 'alice' } })
 vi.mock('@/api', () => ({
   discussionService: { create: mocks.create },
-  searchService: { searchPosts: vi.fn() },
+  searchService: { searchPosts: mocks.searchPosts },
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
@@ -27,12 +33,6 @@ const makeWrapper = () => {
           template:
             '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
-        Textarea: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
         Button: { template: '<button class="submit-draft"><slot /></button>' },
         PlainTextToolbar: true,
         ThumbnailImage: true,
@@ -46,9 +46,13 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
   vi.clearAllMocks()
+  mocks.create.mockReset()
+  mocks.searchPosts.mockReset().mockResolvedValue({ items: [] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  vi.useRealTimers()
 })
 describe('discussion publishing with a saved draft', () => {
   it('retains edits made while an earlier version is publishing', async () => {
@@ -88,5 +92,178 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
     expect(mocks.error).toHaveBeenCalled()
+  })
+
+  it('clears the submitted draft when the fallback publish succeeds', async () => {
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('unsupported tags'), { status: 422 }))
+      .mockResolvedValueOnce({ id: 'discussion-1' })
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Ready to publish')
+    await wrapper.get('textarea').setValue('A complete discussion body. #topic')
+    await wrapper.get('.submit-draft').trigger('click')
+    await flushPromises()
+
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create).toHaveBeenLastCalledWith({
+      title: 'Ready to publish',
+      content: 'A complete discussion body. #topic',
+      category: 'general',
+    })
+    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith('community.publishSuccess')
+    expect(wrapper.emitted('created')).toHaveLength(1)
+  })
+
+  it.each(['original', 'fallback'] as const)(
+    'preserves a new saved draft when an unmounted %s publish succeeds',
+    async (requestType) => {
+      const request = Promise.withResolvers<{ id: string }>()
+      if (requestType === 'fallback') {
+        mocks.create.mockRejectedValueOnce(
+          Object.assign(new Error('unsupported tags'), { status: 422 })
+        )
+      }
+      mocks.create.mockReturnValueOnce(request.promise)
+      const previous = makeWrapper()
+      await previous.get('input').setValue('Original title')
+      await previous.get('textarea').setValue('The original discussion body. #topic')
+      await previous.get('.submit-draft').trigger('click')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledTimes(requestType === 'fallback' ? 2 : 1)
+      previous.unmount()
+
+      const current = makeWrapper()
+      await current.get('input').setValue('A new saved draft')
+      await current.get('textarea').setValue('This newer body must survive a reload.')
+      vi.advanceTimersByTime(350)
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      expect(decodeDiscussionDraft(saved)?.title).toBe('A new saved draft')
+
+      request.resolve({ id: 'discussion-1' })
+      await flushPromises()
+
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+      expect(mocks.success).not.toHaveBeenCalled()
+      expect(previous.emitted('created')).toBeUndefined()
+      current.unmount()
+      const restored = makeWrapper()
+      expect(restored.get<HTMLInputElement>('input').element.value).toBe('A new saved draft')
+    }
+  )
+
+  it.each(['original', 'fallback'] as const)(
+    'ignores a failed %s publish after the composer unmounts',
+    async (requestType) => {
+      const request = Promise.withResolvers<unknown>()
+      if (requestType === 'fallback') {
+        mocks.create.mockRejectedValueOnce(
+          Object.assign(new Error('unsupported tags'), { status: 422 })
+        )
+      }
+      mocks.create.mockReturnValueOnce(request.promise)
+      const wrapper = makeWrapper()
+      await wrapper.get('input').setValue('Original title')
+      await wrapper.get('textarea').setValue('The original discussion body. #topic')
+      await wrapper.get('.submit-draft').trigger('click')
+      await flushPromises()
+      wrapper.unmount()
+
+      request.reject(Object.assign(new Error('unsupported tags'), { status: 422 }))
+      await flushPromises()
+
+      expect(mocks.create).toHaveBeenCalledTimes(requestType === 'fallback' ? 2 : 1)
+      expect(mocks.success).not.toHaveBeenCalled()
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(wrapper.emitted('created')).toBeUndefined()
+    }
+  )
+})
+
+describe('discussion post mentions', () => {
+  it('cancels the keyword search when the draft is cleared', async () => {
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    const wrapper = makeWrapper()
+    await wrapper.get('textarea').setValue('@alpha')
+    vi.advanceTimersByTime(100)
+
+    await wrapper.get('.draft-strip button').trigger('click')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+  })
+
+  it.each(['@', 'plain text'])(
+    'cancels the pending keyword search when the input becomes %s',
+    async (replacement) => {
+      mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+      const wrapper = makeWrapper()
+      const textarea = wrapper.get('textarea')
+      await textarea.setValue('@alpha')
+      vi.advanceTimersByTime(100)
+
+      await textarea.setValue(replacement)
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      expect(wrapper.find('.mention-item').exists()).toBe(false)
+      await textarea.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.find('.selected-post-tag').exists()).toBe(false)
+    }
+  )
+
+  it('discards an earlier response while a new keyword waits for its debounce', async () => {
+    const previous = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'beta-post', title: 'Beta post' }] })
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('@alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    const signal = mocks.searchPosts.mock.calls[0]?.[1].signal as AbortSignal
+
+    await textarea.setValue('@beta')
+    expect(signal.aborted).toBe(true)
+    previous.resolve({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    await flushPromises()
+    expect(wrapper.find('.mention-item').exists()).toBe(false)
+
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts).toHaveBeenLastCalledWith(
+      { q: 'beta', cursor: null, limit: 5 },
+      expect.anything()
+    )
+    expect(wrapper.get('.mention-item').text()).toContain('Beta post')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.selected-post-tag').text()).toContain('@Beta post')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('@Beta post ')
+  })
+
+  it('clears the loading state when an in-flight keyword is removed', async () => {
+    const request = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('@alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(wrapper.find('.mentions-loading').exists()).toBe(true)
+    const signal = mocks.searchPosts.mock.calls[0]?.[1].signal as AbortSignal
+
+    await textarea.setValue('@')
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.mentions-loading').exists()).toBe(false)
+    request.resolve({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    await flushPromises()
+    expect(wrapper.find('.mention-item').exists()).toBe(false)
   })
 })
