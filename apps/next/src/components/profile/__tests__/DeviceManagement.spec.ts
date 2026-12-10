@@ -253,7 +253,9 @@ describe('DeviceManagement', () => {
     editingState.editingDeviceName.value = 'Unsaved name'
     const wrapper = mount(DeviceManagement, {
       props: {
-        sessions: [{ id: currentDeviceId, is_current: true, is_trusted: false }],
+        sessions: [
+          { id: currentDeviceId, is_current: true, is_trusted: false, device_type: 'desktop' },
+        ],
       },
     })
 
