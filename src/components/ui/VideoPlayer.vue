@@ -1279,6 +1279,7 @@ onMounted(() => {
     videoRef.value.volume = videoSettings.value.volume
     videoRef.value.muted = videoSettings.value.muted
     videoRef.value.playbackRate = videoSettings.value.playbackRate
+    videoRef.value.style.filter = `brightness(${videoSettings.value.brightness})`
     playbackRate.value = videoSettings.value.playbackRate
   }
   currentVolume.value = videoSettings.value.volume

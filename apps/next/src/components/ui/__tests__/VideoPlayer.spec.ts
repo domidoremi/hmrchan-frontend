@@ -222,6 +222,59 @@ describe('VideoPlayer', () => {
     })
   })
 
+  describe('Brightness', () => {
+    it('applies saved brightness on mount and follows later updates and a settings reset', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      preferences.setBrightness(0.4)
+      await nextTick()
+      const wrapper = createWrapper({ src: '/video.mp4' })
+      const video = wrapper.get('video').element
+
+      try {
+        expect(video.style.filter).toBe('brightness(0.4)')
+
+        preferences.setBrightness(0.65)
+        await nextTick()
+        expect(video.style.filter).toBe('brightness(0.65)')
+
+        preferences.resetSettings()
+        await nextTick()
+        expect(video.style.filter).toBe('brightness(1)')
+      } finally {
+        wrapper.unmount()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+
+    it('restores the current brightness after the player is unmounted and mounted again', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      await nextTick()
+      const previous = createWrapper({ src: '/previous-video.mp4' })
+
+      try {
+        preferences.setBrightness(0.35)
+        await nextTick()
+        expect(previous.get('video').element.style.filter).toBe('brightness(0.35)')
+      } finally {
+        previous.unmount()
+      }
+
+      const current = createWrapper({ src: '/current-video.mp4' })
+      try {
+        expect(current.get('video').element.style.filter).toBe('brightness(0.35)')
+      } finally {
+        current.unmount()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+  })
+
   describe('Subtitles', () => {
     it.each([false, true])(
       'keeps another player from overwriting the selected subtitle preference (has subtitles: %s)',
