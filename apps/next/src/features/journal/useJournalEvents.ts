@@ -99,11 +99,14 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     try {
       localStorage.setItem(key.value, JSON.stringify([...selected]))
       document.dispatchEvent(new Event('journalreminderschange'))
-      for (const button of document.querySelectorAll<HTMLElement>('[data-remind]')) {
-        const saved = selected.has(button.dataset['remind']!)
-        button.classList.toggle('is-set', saved)
-        button.setAttribute('aria-pressed', String(saved))
-        button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}${button.classList.contains('remind') ? '' : `<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`}`
+      const dialog = document.querySelector<HTMLElement>('#app-dialog[open].event-dialog')
+      if (dialog) {
+        for (const button of dialog.querySelectorAll<HTMLElement>('[data-remind]')) {
+          const saved = selected.has(button.dataset['remind']!)
+          button.classList.toggle('is-set', saved)
+          button.setAttribute('aria-pressed', String(saved))
+          button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`
+        }
       }
       refreshLocalizedControls()
       ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))

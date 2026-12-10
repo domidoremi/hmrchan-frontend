@@ -1,4 +1,13 @@
-import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
+import {
+  defineComponent,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+} from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -9,6 +18,7 @@ import type { JournalEvent } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
 import { journalDateLabel } from '../localizedDate'
+import JournalEventCard from '../JournalEventCard.vue'
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, isAuthenticated: true },
@@ -466,5 +476,61 @@ describe('event dialog language', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false')
     expect(values).toBe('[]')
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+  })
+
+  it('keeps a page reminder translated after saving, changing language and cancelling', async () => {
+    const page = mount(
+      defineComponent({
+        setup() {
+          const saved = ref(false)
+          const readReminders = () => {
+            saved.value = JSON.parse(values).includes(id)
+          }
+          onMounted(() => document.addEventListener('journalreminderschange', readReminders))
+          onBeforeUnmount(() =>
+            document.removeEventListener('journalreminderschange', readReminders)
+          )
+          return () => h(JournalEventCard, { event: item(), saved: saved.value })
+        },
+      }),
+      {
+        attachTo: document.body,
+        global: { plugins: [i18n], stubs: { JournalIcon: true } },
+      }
+    )
+
+    try {
+      openEvent()
+      const pageReminder = page.get<HTMLButtonElement>('[data-remind]')
+      const dialogReminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+
+      dialogReminder.click()
+      await nextTick()
+
+      expect(JSON.parse(values)).toEqual([id])
+      expect(pageReminder.attributes('aria-pressed')).toBe('true')
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.reminded'))
+
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+
+      expect(page.get('[data-remind]').element).toBe(pageReminder.element)
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.reminded'))
+      expect(pageReminder.attributes('aria-label')).toBe(
+        i18n.global.t('journal.actions.removeReminderNamed', { title: item().title })
+      )
+
+      dialogReminder.click()
+      await nextTick()
+
+      expect(JSON.parse(values)).toEqual([])
+      expect(pageReminder.attributes('aria-pressed')).toBe('false')
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.remind'))
+      expect(pageReminder.attributes('aria-label')).toBe(
+        i18n.global.t('journal.actions.remindNamed', { title: item().title })
+      )
+    } finally {
+      page.unmount()
+    }
   })
 })
