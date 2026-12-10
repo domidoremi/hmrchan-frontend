@@ -61,7 +61,7 @@
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? $t('profile.unlike') : $t('post.likes')"
           :aria-pressed="comment.is_liked"
-          :disabled="!isAuthenticated"
+          :disabled="!isAuthenticated || isLiking"
           @click="handleLike"
         >
           <AnimatedIcon
@@ -199,6 +199,10 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -236,6 +240,7 @@ const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, nul
 const showMenu = ref(false)
 const showReplyForm = ref(false)
 const showReplies = ref(false)
+const isLiking = ref(false)
 const isLoadingReplies = ref(false)
 const repliesNextCursor = ref<string | null>(null)
 const repliesCursorReady = ref(false)
@@ -251,6 +256,7 @@ const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>(
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
+let cardDisposed = false
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
@@ -317,33 +323,38 @@ function closeMenu() {
 }
 
 async function handleLike() {
+  if (isLiking.value) return
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
+  const session = captureAuthSessionSnapshot()
+  const wasLiked = props.comment.is_liked
+  isLiking.value = true
   try {
-    if (props.comment.is_liked) {
+    if (wasLiked) {
       await discussionService.unlikeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: false,
-        likeCount: Math.max(0, likeCount.value - 1),
-      })
     } else {
       await discussionService.likeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: true,
-        likeCount: likeCount.value + 1,
-      })
     }
+    if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
+    discussionCommentTreeContext?.onLikeUpdated({
+      commentId: String(props.comment.id),
+      isLiked: !wasLiked,
+      likeCount: wasLiked
+        ? Math.max(0, likeCount.value - (props.comment.is_liked ? 1 : 0))
+        : likeCount.value + (props.comment.is_liked ? 0 : 1),
+    })
   } catch (err) {
+    if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.likeFailed'))
     }
+  } finally {
+    isLiking.value = false
   }
 }
 
@@ -486,6 +497,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  cardDisposed = true
   abortFetchReplies()
 })
 </script>

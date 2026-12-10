@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
 const state = vi.hoisted(() => {
@@ -252,6 +253,11 @@ function mountDiscussionCommentCard({
   return { wrapper, context }
 }
 
+const likeActions = [
+  { action: 'likeComment', initiallyLiked: false, confirmedCount: 5 },
+  { action: 'unlikeComment', initiallyLiked: true, confirmedCount: 3 },
+] as const
+
 describe('DiscussionCommentCard', () => {
   beforeEach(() => {
     state.authStore.user = {
@@ -260,6 +266,7 @@ describe('DiscussionCommentCard', () => {
       roles: [],
     }
     state.authStore.isAuthenticated = true
+    transitionAuthSessionScope('viewer-1')
     state.copyToClipboard.mockReset().mockResolvedValue(true)
     state.replyFormFocus.mockReset()
     state.replyFormSetContent.mockReset()
@@ -337,6 +344,113 @@ describe('DiscussionCommentCard', () => {
     ;(guestWrapper.vm as unknown as { handleReply: () => void }).handleReply()
     expect(state.toastStore.warning).toHaveBeenCalledWith('comment.loginRequired')
   })
+
+  it.each(likeActions)(
+    'keeps the refreshed count when a pending $action is already reflected in the comment',
+    async ({ action, initiallyLiked, confirmedCount }) => {
+      const pending = Promise.withResolvers<void>()
+      state.discussionService[action].mockReturnValueOnce(pending.promise)
+      const { wrapper, context } = mountDiscussionCommentCard({
+        comment: createComment({ is_liked: initiallyLiked, like_count: 4, likes_count: 4 }),
+      })
+      await wrapper.get('button[aria-pressed]').trigger('click')
+      await wrapper.setProps({
+        comment: createComment({
+          is_liked: !initiallyLiked,
+          like_count: confirmedCount,
+          likes_count: confirmedCount,
+        }),
+      })
+      pending.resolve()
+      await flushPromises()
+
+      expect(context.onLikeUpdated).toHaveBeenCalledExactlyOnceWith({
+        commentId: 'discussion-comment-1',
+        isLiked: !initiallyLiked,
+        likeCount: confirmedCount,
+      })
+      wrapper.unmount()
+    }
+  )
+
+  it.each(likeActions)(
+    'sends a single $action while the button is waiting',
+    async ({ action, initiallyLiked }) => {
+      const pending = Promise.withResolvers<void>()
+      state.discussionService[action].mockReturnValueOnce(pending.promise)
+      const { wrapper, context } = mountDiscussionCommentCard({
+        comment: createComment({ is_liked: initiallyLiked }),
+      })
+      const button = wrapper.get<HTMLButtonElement>('button[aria-pressed]')
+      await Promise.all([button.trigger('click'), button.trigger('click')])
+      const disabledWhilePending = button.element.disabled
+      pending.resolve()
+      await flushPromises()
+
+      expect(disabledWhilePending).toBe(true)
+      expect(state.discussionService[action]).toHaveBeenCalledExactlyOnceWith(
+        'discussion-comment-1'
+      )
+      expect(context.onLikeUpdated).toHaveBeenCalledTimes(1)
+      expect(button.element.disabled).toBe(false)
+      wrapper.unmount()
+    }
+  )
+
+  it.each(likeActions)(
+    'allows retrying a current $action failure',
+    async ({ action, initiallyLiked }) => {
+      const pending = Promise.withResolvers<void>()
+      state.discussionService[action].mockReturnValueOnce(pending.promise)
+      const { wrapper, context } = mountDiscussionCommentCard({
+        comment: createComment({ is_liked: initiallyLiked }),
+      })
+      const button = wrapper.get<HTMLButtonElement>('button[aria-pressed]')
+      await button.trigger('click')
+      pending.reject(new state.ApiError('Request failed'))
+      await flushPromises()
+
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Request failed')
+      expect(context.onLikeUpdated).not.toHaveBeenCalled()
+      expect(button.element.disabled).toBe(false)
+      await button.trigger('click')
+      await flushPromises()
+      expect(state.discussionService[action]).toHaveBeenCalledTimes(2)
+      expect(context.onLikeUpdated).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    }
+  )
+
+  it.each(
+    likeActions.flatMap((action) =>
+      (['account switch', 'same account return', 'unmount'] as const).flatMap((change) =>
+        (['success', 'failure'] as const).map((outcome) => ({ ...action, change, outcome }))
+      )
+    )
+  )(
+    'ignores a stale $action $outcome after $change',
+    async ({ action, initiallyLiked, change, outcome }) => {
+      const pending = Promise.withResolvers<void>()
+      state.discussionService[action].mockReturnValueOnce(pending.promise)
+      const { wrapper, context } = mountDiscussionCommentCard({
+        comment: createComment({ is_liked: initiallyLiked }),
+      })
+      await wrapper.get('button[aria-pressed]').trigger('click')
+
+      if (change === 'unmount') wrapper.unmount()
+      else {
+        transitionAuthSessionScope('viewer-2')
+        if (change === 'same account return') transitionAuthSessionScope('viewer-1')
+      }
+      if (outcome === 'success') pending.resolve()
+      else pending.reject(new Error('Request failed'))
+      await flushPromises()
+
+      expect(context.onLikeUpdated).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      if (change !== 'unmount') wrapper.unmount()
+    }
+  )
 
   it('shares, deletes, reports, and propagates request failures', async () => {
     state.authStore.user = {
