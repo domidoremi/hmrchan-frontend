@@ -43,19 +43,38 @@ beforeEach(() => {
         menu = useJournalDirectory()
         return () =>
           h('div', [
-            h(
-              'button',
-              {
-                ref: menu.menuButton,
-                id: 'trigger',
-                onClick: () => {
-                  menu.menuOpen.value = !menu.menuOpen.value
+            h('header', { ref: menu.header }, [
+              h('a', { href: '/', id: 'brand' }, 'MomiChan'),
+              h('a', { href: '/schedule', id: 'desktop-schedule' }, 'Schedule'),
+              h('a', { href: '/profile', id: 'desktop-account' }, 'Account'),
+              h('button', { 'data-action': 'search', id: 'desktop-search' }, 'Search'),
+              h('button', { 'data-action': 'notifications', id: 'desktop-reminders' }, 'Reminders'),
+              h('button', { class: 'appearance-trigger', id: 'desktop-appearance' }, 'Appearance'),
+              h(
+                'button',
+                {
+                  ref: menu.menuButton,
+                  id: 'trigger',
+                  onClick: () => {
+                    menu.menuOpen.value = !menu.menuOpen.value
+                  },
                 },
-              },
-              'Menu'
-            ),
+                'Menu'
+              ),
+            ]),
             menu.menuOpen.value
-              ? h('nav', { ref: menu.directory }, [h('a', { href: '#content' }, 'Content')])
+              ? h('nav', { ref: menu.directory }, [
+                  h('a', { href: '/schedule', id: 'menu-schedule' }, 'Schedule'),
+                  h('a', { href: '/profile', id: 'menu-account' }, 'Account'),
+                  h('a', { href: 'https://next.momichan.com', id: 'menu-external' }, 'Archive'),
+                  h('button', { 'data-action': 'search', id: 'menu-search' }, 'Search'),
+                  h(
+                    'button',
+                    { 'data-action': 'notifications', id: 'menu-reminders' },
+                    'Reminders'
+                  ),
+                  h('button', { class: 'appearance-trigger', id: 'menu-appearance' }, 'Appearance'),
+                ])
               : null,
             h('button', { id: 'content' }, 'Outside'),
           ])
@@ -72,7 +91,7 @@ afterEach(() => {
 })
 async function openMenu() {
   await wrapper.get('#trigger').trigger('click')
-  wrapper.get<HTMLAnchorElement>('nav a').element.focus()
+  wrapper.get<HTMLAnchorElement>('#menu-schedule').element.focus()
   expect(menu.menuOpen.value).toBe(true)
 }
 
@@ -95,7 +114,7 @@ describe('mobile directory', () => {
   })
   it('keeps inside clicks open and dismisses outside pointer presses', async () => {
     await openMenu()
-    await wrapper.get('nav a').trigger('pointerdown')
+    await wrapper.get('#menu-schedule').trigger('pointerdown')
     expect(menu.menuOpen.value).toBe(true)
     await wrapper.get('#content').trigger('pointerdown')
     expect(menu.menuOpen.value).toBe(false)
@@ -113,6 +132,41 @@ describe('mobile directory', () => {
     expect(menu.menuOpen.value).toBe(false)
     expect(wrapper.find('nav').exists()).toBe(false)
     expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+  })
+  it.each([
+    ['menu-schedule', 'desktop-schedule'],
+    ['menu-account', 'desktop-account'],
+    ['menu-search', 'desktop-search'],
+    ['menu-reminders', 'desktop-reminders'],
+    ['menu-appearance', 'desktop-appearance'],
+    ['menu-external', 'brand'],
+    ['trigger', 'brand'],
+  ])('moves focus from %s to %s when the mobile menu disappears', async (source, destination) => {
+    await openMenu()
+    wrapper.get<HTMLElement>(`#${source}`).element.focus()
+    setViewportWidth(801)
+    await nextTick()
+
+    expect(document.activeElement?.id).toBe(destination)
+    expect(menu.menuOpen.value).toBe(false)
+    expect(wrapper.find('nav').exists()).toBe(false)
+    expect(document.body.classList.contains('journal-directory-open')).toBe(false)
+  })
+  it('preserves focus when the closed menu trigger becomes hidden on desktop', async () => {
+    wrapper.get<HTMLButtonElement>('#trigger').element.focus()
+    setViewportWidth(801)
+    await nextTick()
+
+    expect(document.activeElement?.id).toBe('brand')
+    expect(menu.menuOpen.value).toBe(false)
+  })
+  it('keeps outside focus when crossing the desktop breakpoint', async () => {
+    await openMenu()
+    wrapper.get<HTMLButtonElement>('#content').element.focus()
+    setViewportWidth(801)
+    await nextTick()
+
+    expect(document.activeElement?.id).toBe('content')
   })
   it('closes at the desktop breakpoint and cleans up on unmount', async () => {
     await openMenu()

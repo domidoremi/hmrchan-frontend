@@ -2,6 +2,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
   const menuOpen = ref(false)
+  const header = ref<HTMLElement>()
   const menuButton = ref<HTMLButtonElement | null>(null)
   const directory = ref<HTMLElement | null>(null)
   let desktop: MediaQueryList | undefined
@@ -23,7 +24,29 @@ export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
     closeMenu()
   }
   function resizeMenu() {
-    if (desktop?.matches) closeMenu()
+    if (!desktop?.matches) return
+    const active = document.activeElement
+    const target =
+      active instanceof HTMLElement &&
+      (directory.value?.contains(active) || menuButton.value?.contains(active))
+        ? desktopTarget(active)
+        : null
+    closeMenu()
+    target?.focus({ preventScroll: true })
+  }
+  function desktopTarget(active: HTMLElement) {
+    const controls = Array.from(
+      header.value?.querySelectorAll<HTMLElement>('a[href], button') ?? []
+    )
+    for (const attribute of ['href', 'data-action']) {
+      const value = active.getAttribute(attribute)
+      const match = value && controls.find((element) => element.getAttribute(attribute) === value)
+      if (match) return match
+    }
+    if (active.classList.contains('appearance-trigger')) {
+      return header.value?.querySelector<HTMLElement>('.appearance-trigger')
+    }
+    return header.value?.querySelector<HTMLAnchorElement>('a[href]')
   }
   watch(
     menuOpen,
@@ -47,5 +70,5 @@ export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
     document.removeEventListener('pointerdown', leaveMenu)
     document.body.classList.remove('journal-directory-open')
   })
-  return { menuOpen, menuButton, directory }
+  return { menuOpen, header, menuButton, directory }
 }

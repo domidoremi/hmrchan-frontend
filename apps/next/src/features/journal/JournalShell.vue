@@ -2,7 +2,11 @@
   <div class="journal-shell" :class="isNext ? 'edition-archive' : 'edition-editorial'">
     <div class="edition-workspace">
       <NextAtmosphere v-if="isNext" />
-      <header class="edition-header" :class="isNext ? 'idol-header' : 'liquid-surface'">
+      <header
+        ref="header"
+        class="edition-header"
+        :class="isNext ? 'idol-header' : 'liquid-surface'"
+      >
         <RouterLink v-if="!isNext" class="edition-logo" to="/" tabindex="0" aria-label="MomiChan">
           <img :src="'/journal/mascot.webp'" alt="" width="40" height="40" />
           <span class="edition-brand-name">MomiChan</span>
@@ -246,7 +250,7 @@ const isAuthRoute = computed(() => authRoutes.has(String(route.name)))
 const runtime = shallowRef<JournalRuntime | null>(null)
 const appearanceOpen = ref(false)
 const displayLifetime = new AbortController()
-const { menuOpen, menuButton, directory } = useJournalDirectory(
+const { menuOpen, header, menuButton, directory } = useJournalDirectory(
   isNext ? '(width > 59rem)' : undefined
 )
 provide(journalKey, runtime)
