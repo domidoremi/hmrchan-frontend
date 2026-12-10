@@ -94,7 +94,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           )
           .then((response) => {
             if (!isCurrent()) return
-            comments.push(...response.items)
+            const seen = new Set(comments.map((comment) => comment.id))
+            for (const comment of response.items) {
+              if (seen.has(comment.id)) continue
+              seen.add(comment.id)
+              comments.push(comment)
+            }
             cursor = response.next_cursor ?? null
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()

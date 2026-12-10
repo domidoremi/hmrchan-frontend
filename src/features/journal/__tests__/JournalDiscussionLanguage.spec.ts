@@ -339,6 +339,40 @@ describe('discussion dialog loading', () => {
     expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
   })
 
+  it('keeps one copy of loaded and submitted replies across overlapping comment pages', async () => {
+    const first = { ...reply, id: 'first-reply', content: 'Already loaded reply' }
+    const next = { ...reply, id: 'next-reply', content: 'Next page reply' }
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'next-page' })
+      .mockResolvedValueOnce({
+        items: [first, { ...reply, content: 'Older reply snapshot' }, next, next],
+        has_more: false,
+        next_cursor: null,
+      })
+    mocks.addComment.mockResolvedValueOnce(reply)
+    discussion.open(item())
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(2)
+
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    await flushPromises()
+
+    expect(mocks.getComments).toHaveBeenNthCalledWith(
+      2,
+      id,
+      { limit: 20, cursor: 'next-page' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    expect(
+      [...document.querySelectorAll('#journal-comments .comment-entry p')].map(
+        (node) => node.textContent
+      )
+    ).toEqual([first.content, reply.content, next.content])
+    expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(true)
+  })
+
   it('ignores an old pending reply after detail rendering and switching discussions', async () => {
     const finishDetails = delayDetails()
     let finishOldReply!: (value: unknown) => void
