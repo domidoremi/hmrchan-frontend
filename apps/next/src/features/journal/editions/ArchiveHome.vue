@@ -15,7 +15,7 @@
         :has-more="!showFeature && hasMore"
         :state="states.posts"
         :heading="t('journal.home.latest')"
-        :load-more="loadMore"
+        v-bind="loadMore ? { loadMore } : {}"
         :retry="retry"
         @change="change"
         @reset="resetFilters"

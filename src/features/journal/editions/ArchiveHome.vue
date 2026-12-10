@@ -33,7 +33,7 @@
         :layout="layout"
         :has-more="hasMore"
         :state="states.posts"
-        :load-more="loadMore"
+        v-bind="loadMore ? { loadMore } : {}"
         :retry="retry"
         @change="change"
         @reset="resetFilters"
