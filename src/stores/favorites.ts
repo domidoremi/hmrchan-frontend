@@ -25,6 +25,12 @@ function feedbackRequestConfig(
 
 const CHECKED_POST_CACHE_LIMIT = 300
 
+interface FavoritesListRead {
+  deletedFavoriteIds: Set<string>
+  deletedPostIds: Set<string>
+  confirmedPostIds: Set<string>
+}
+
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
   const items = ref<FavoriteResponse[]>([])
@@ -49,6 +55,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const currentTag = ref<string | undefined>(undefined)
   let fetchFavoritesController: AbortController | null = null
   let fetchFavoritesToken = 0
+  let activeFavoritesRead: FavoritesListRead | null = null
   let restoreSessionVersion = 0
   let fetchFoldersController: AbortController | null = null
   let fetchFoldersToken = 0
@@ -58,8 +65,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const hasMore = computed(() => hasMoreState.value)
 
   function abortFetchFavorites() {
+    const read = activeFavoritesRead
     fetchFavoritesController?.abort()
     fetchFavoritesController = null
+    if (activeFavoritesRead === read) activeFavoritesRead = null
   }
 
   function abortFetchFolders() {
@@ -85,6 +94,21 @@ export const useFavoritesStore = defineStore('favorites', () => {
     cache.set(postId, value)
   }
 
+  function matchesCurrentFilter(item: FavoriteResponse): boolean {
+    return (
+      (currentFolder.value === undefined || currentFolder.value === item.folder_name) &&
+      (currentTag.value === undefined || item.tags?.includes(currentTag.value) === true)
+    )
+  }
+
+  function recordConfirmedFavorite(item: FavoriteResponse): void {
+    const read = activeFavoritesRead
+    if (!read) return
+    read.deletedFavoriteIds.delete(item.id)
+    read.deletedPostIds.delete(item.post_id)
+    read.confirmedPostIds.add(item.post_id)
+  }
+
   async function fetchFavorites(reset = false): Promise<boolean> {
     if (reset) {
       abortFetchFavorites()
@@ -95,6 +119,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const controller = new AbortController()
     fetchFavoritesController = controller
     const requestToken = ++fetchFavoritesToken
+    const read: FavoritesListRead = {
+      deletedFavoriteIds: new Set(),
+      deletedPostIds: new Set(),
+      confirmedPostIds: new Set(),
+    }
+    activeFavoritesRead = read
 
     isLoading.value = true
     error.value = null
@@ -113,11 +143,22 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
+      const incomingItems = res.items.filter(
+        (item) =>
+          !read.deletedFavoriteIds.has(item.id) &&
+          !read.deletedPostIds.has(item.post_id) &&
+          !read.confirmedPostIds.has(item.post_id)
+      )
       if (reset) {
-        items.value = res.items
+        items.value.forEach((item, index) => {
+          if (read.confirmedPostIds.has(item.post_id) && matchesCurrentFilter(item)) {
+            incomingItems.splice(Math.min(index, incomingItems.length), 0, item)
+          }
+        })
+        items.value = incomingItems
       } else {
         const existingIds = new Set(items.value.map((f) => f.id))
-        const newItems = res.items.filter((f) => !existingIds.has(f.id))
+        const newItems = incomingItems.filter((f) => !existingIds.has(f.id))
         items.value = [...items.value, ...newItems]
       }
 
@@ -132,6 +173,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       error.value = 'favorite.error.fetchFailed'
       return false
     } finally {
+      if (activeFavoritesRead === read) activeFavoritesRead = null
       if (requestToken === fetchFavoritesToken) {
         isLoading.value = false
         if (fetchFavoritesController === controller) {
@@ -232,6 +274,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      recordConfirmedFavorite(res)
       items.value.unshift(res)
       if (typeof total.value === 'number') {
         total.value += 1
@@ -261,11 +304,9 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      recordConfirmedFavorite(restored)
       const alreadyPresent = items.value.some((item) => item.post_id === restored.post_id)
-      const matchesFolder =
-        currentFolder.value === undefined || currentFolder.value === restored.folder_name
-      const matchesTag = currentTag.value === undefined || restored.tags?.includes(currentTag.value)
-      if (!alreadyPresent && matchesFolder && matchesTag) {
+      if (!alreadyPresent && matchesCurrentFilter(restored)) {
         items.value.splice(Math.min(position, items.value.length), 0, {
           ...restored,
           ...(restored.post || !original.post ? {} : { post: original.post }),
@@ -292,6 +333,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const item = items.value.find((f) => f.id === favoriteId)
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      activeFavoritesRead?.deletedFavoriteIds.add(favoriteId)
+      if (item) activeFavoritesRead?.deletedPostIds.add(item.post_id)
       items.value = items.value.filter((f) => f.id !== favoriteId)
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
@@ -313,6 +356,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
       else await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      activeFavoritesRead?.deletedPostIds.add(postId)
       items.value = items.value.filter((f) => f.post_id !== postId)
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)

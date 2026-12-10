@@ -1,7 +1,8 @@
-import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore } from '../favorites'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 const favoriteServiceMocks = vi.hoisted(() => ({
   check: vi.fn(),
@@ -19,14 +20,59 @@ vi.mock('@/api/favoriteService', () => ({
   favoriteService: favoriteServiceMocks,
 }))
 
-const postId = (index: number) => `01900000-0000-7000-8000-${String(index).padStart(12, '0')}`
+const postId = (index: number) =>
+  assertUuidV7String(`01900000-0000-7000-8000-${String(index).padStart(12, '0')}`)
+
+type FavoritePage = {
+  items: FavoriteResponse[]
+  next_cursor: string | null
+  has_more: boolean
+}
+
+function favoriteFixture(
+  favoriteIndex: number,
+  postIndex: number,
+  overrides: Partial<FavoriteResponse> = {}
+): FavoriteResponse {
+  return {
+    id: postId(favoriteIndex),
+    post_id: postId(postIndex),
+    created_at: '2026-12-11T00:00:00.000Z',
+    folder_name: 'Tour',
+    tags: ['live'],
+    notes: `Favorite ${favoriteIndex}`,
+    post: { id: postId(postIndex), title: `Post ${postIndex}` },
+    ...overrides,
+  }
+}
+
+async function seedFavorites(items: FavoriteResponse[]) {
+  const store = useFavoritesStore()
+  favoriteServiceMocks.list.mockResolvedValueOnce({
+    items,
+    next_cursor: 'opaque:initial-page',
+    has_more: true,
+  })
+  favoriteServiceMocks.getSummary.mockResolvedValue({ total: items.length })
+  favoriteServiceMocks.remove.mockResolvedValue(undefined)
+  favoriteServiceMocks.removeByPostId.mockResolvedValue(undefined)
+  expect(await store.fetchFavorites(true)).toBe(true)
+  return store
+}
+
+let pinia: ReturnType<typeof createPinia>
 
 describe('favorites store', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    pinia = createPinia()
+    setActivePinia(pinia)
     for (const mock of Object.values(favoriteServiceMocks)) {
       mock.mockReset()
     }
+  })
+
+  afterEach(() => {
+    disposePinia(pinia)
   })
 
   it('bounds checked post cache and evicts the oldest entries', async () => {
@@ -152,5 +198,357 @@ describe('favorites store', () => {
     expect(await store.restoreFavorite(original)).toEqual({ success: true })
     expect(store.items).toEqual([])
     expect(store.total).toBe(1)
+  })
+
+  it.each([
+    { mode: 'reset', method: 'favoriteId' },
+    { mode: 'reset', method: 'postId' },
+    { mode: 'append', method: 'favoriteId' },
+    { mode: 'append', method: 'postId' },
+  ] as const)(
+    'keeps a confirmed $method removal when an older $mode page settles',
+    async ({ mode, method }) => {
+      const original = favoriteFixture(10, 1)
+      const cachedOnly = favoriteFixture(20, 2)
+      const serverFirst = favoriteFixture(30, 3, { notes: 'Server first' })
+      const serverLast = favoriteFixture(40, 4, { notes: 'Server last' })
+      const store = await seedFavorites([original, cachedOnly])
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = mode === 'reset' ? store.fetchFavorites(true) : store.loadMore()
+
+      expect(
+        await (method === 'favoriteId'
+          ? store.removeFavorite(original.id)
+          : store.removeFavoriteByPostId(original.post_id))
+      ).toEqual({ success: true })
+      expect(store.items).toEqual([cachedOnly])
+
+      page.resolve({
+        items: [serverFirst, { ...original, notes: 'Old snapshot' }, serverLast],
+        next_cursor: 'opaque:after-removal==',
+        has_more: true,
+      })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual(
+        mode === 'reset' ? [serverFirst, serverLast] : [cachedOnly, serverFirst, serverLast]
+      )
+      expect(await store.checkFavorited(original.post_id)).toBe(false)
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+      expect(store.nextCursor).toBe('opaque:after-removal==')
+      expect(store.hasMore).toBe(true)
+      expect(store.isLoading).toBe(false)
+      expect(store.error).toBeNull()
+    }
+  )
+
+  it('omits a removed post from an unloaded page and follows its opaque cursor even when empty', async () => {
+    const retained = favoriteFixture(20, 2)
+    const unloaded = favoriteFixture(10, 1)
+    const nextRow = favoriteFixture(30, 3, { notes: 'Next server page' })
+    const store = await seedFavorites([retained])
+    const page = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+    const read = store.loadMore()
+
+    expect(await store.removeFavoriteByPostId(unloaded.post_id)).toEqual({ success: true })
+    page.resolve({
+      items: [unloaded],
+      next_cursor: 'opaque:past-unloaded-target==',
+      has_more: true,
+    })
+    expect(await read).toBe(true)
+    const filteredPage = [...store.items]
+    const cursorAfterFiltering = store.nextCursor
+    const moreAfterFiltering = store.hasMore
+
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [nextRow],
+      next_cursor: null,
+      has_more: false,
+    })
+    expect(await store.loadMore()).toBe(true)
+    expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'opaque:past-unloaded-target==' }),
+      expect.objectContaining({ skipErrorToast: true })
+    )
+    expect({ filteredPage, cursorAfterFiltering, moreAfterFiltering }).toEqual({
+      filteredPage: [retained],
+      cursorAfterFiltering: 'opaque:past-unloaded-target==',
+      moreAfterFiltering: true,
+    })
+    expect(store.items).toEqual([retained, nextRow])
+    expect(await store.checkFavorited(unloaded.post_id)).toBe(false)
+    expect(store.hasMore).toBe(false)
+  })
+
+  it.each([
+    { mode: 'reset', method: 'favoriteId' },
+    { mode: 'append', method: 'postId' },
+  ] as const)(
+    'accepts the server $mode page after a failed $method removal',
+    async ({ mode, method }) => {
+      const original = favoriteFixture(10, 1)
+      const cachedOnly = favoriteFixture(20, 2)
+      const serverRow = favoriteFixture(30, 3, { notes: 'Server row' })
+      const refreshedOriginal = { ...original, notes: 'Authoritative server notes' }
+      const store = await seedFavorites([original, cachedOnly])
+      favoriteServiceMocks.check.mockResolvedValueOnce({ is_favorited: true })
+      expect(await store.checkFavorited(original.post_id)).toBe(true)
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = mode === 'reset' ? store.fetchFavorites(true) : store.loadMore()
+      const removeMock =
+        method === 'favoriteId' ? favoriteServiceMocks.remove : favoriteServiceMocks.removeByPostId
+      removeMock.mockRejectedValueOnce(new Error('Expected removal failure'))
+
+      expect(
+        await (method === 'favoriteId'
+          ? store.removeFavorite(original.id)
+          : store.removeFavoriteByPostId(original.post_id))
+      ).toEqual({ success: false, error: 'favorite.error.removeFailed' })
+      page.resolve({
+        items: [serverRow, refreshedOriginal],
+        next_cursor: 'opaque:after-failure',
+        has_more: true,
+      })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual(
+        mode === 'reset' ? [serverRow, refreshedOriginal] : [original, cachedOnly, serverRow]
+      )
+      expect(await store.checkFavorited(original.post_id)).toBe(true)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(1)
+      expect(store.nextCursor).toBe('opaque:after-failure')
+      expect(store.hasMore).toBe(true)
+    }
+  )
+
+  it.each([
+    { action: 'add', identity: 'new', mode: 'reset' },
+    { action: 'add', identity: 'reused', mode: 'append' },
+    { action: 'restore', identity: 'new', mode: 'append' },
+    { action: 'restore', identity: 'reused', mode: 'reset' },
+  ] as const)(
+    'keeps only the confirmed $action row with a $identity ID when an older $mode page settles',
+    async ({ action, identity, mode }) => {
+      const original = favoriteFixture(10, 1)
+      const cachedOnly = favoriteFixture(20, 2)
+      const cachedTail = favoriteFixture(50, 5)
+      const serverFirst = favoriteFixture(30, 3, { notes: 'Server first' })
+      const serverLast = favoriteFixture(40, 4, { notes: 'Server last' })
+      const confirmed = favoriteFixture(identity === 'new' ? 11 : 10, 1, {
+        notes: 'Confirmed notes',
+        tags: ['confirmed'],
+        post: { id: original.post_id, title: 'Confirmed preview' },
+        author: { id: postId(90), username: 'Confirmed author' },
+      })
+      const store = await seedFavorites([original, cachedOnly, cachedTail])
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = mode === 'reset' ? store.fetchFavorites(true) : store.loadMore()
+
+      expect(await store.removeFavorite(original.id)).toEqual({ success: true })
+      favoriteServiceMocks.create.mockResolvedValueOnce(confirmed)
+      expect(
+        await (action === 'add'
+          ? store.addFavorite(original.post_id, { notes: 'Confirmed notes' })
+          : store.restoreFavorite(original, 1))
+      ).toMatchObject({ success: true })
+      const confirmedLocalRows =
+        action === 'add' ? [confirmed, cachedOnly, cachedTail] : [cachedOnly, confirmed, cachedTail]
+      expect(store.items).toEqual(confirmedLocalRows)
+
+      page.resolve({
+        items: [serverFirst, { ...original, notes: 'Old notes' }, serverLast],
+        next_cursor: 'opaque:after-recreation==',
+        has_more: true,
+      })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual(
+        mode === 'append'
+          ? [...confirmedLocalRows, serverFirst, serverLast]
+          : action === 'add'
+            ? [confirmed, serverFirst, serverLast]
+            : [serverFirst, confirmed, serverLast]
+      )
+      expect(store.items.filter((item) => item.post_id === original.post_id)).toEqual([confirmed])
+      expect(await store.checkFavorited(original.post_id)).toBe(true)
+      expect(store.nextCursor).toBe('opaque:after-recreation==')
+      expect(store.hasMore).toBe(true)
+    }
+  )
+
+  it('protects a restored row as soon as create succeeds while its summary is still pending', async () => {
+    const original = favoriteFixture(10, 1)
+    const retained = favoriteFixture(20, 2)
+    const serverFirst = favoriteFixture(30, 3)
+    const serverLast = favoriteFixture(40, 4)
+    const confirmed = favoriteFixture(11, 1, { notes: 'Confirmed before summary' })
+    const store = await seedFavorites([original, retained])
+    const page = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+    const read = store.loadMore()
+    expect(await store.removeFavorite(original.id)).toEqual({ success: true })
+    const summary = Promise.withResolvers<{ total: number }>()
+    favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+    favoriteServiceMocks.create.mockResolvedValueOnce(confirmed)
+    let restoreFinished = false
+    const restoration = store.restoreFavorite(original).then((result) => {
+      restoreFinished = true
+      return result
+    })
+    await Promise.resolve()
+    expect(favoriteServiceMocks.getSummary).toHaveBeenCalledTimes(2)
+
+    page.resolve({
+      items: [serverFirst, original, serverLast],
+      next_cursor: 'opaque:summary-pending',
+      has_more: true,
+    })
+    const readSucceeded = await read
+    const beforeSummary = {
+      items: [...store.items],
+      readSucceeded,
+      restoreFinished,
+      checked: await store.checkFavorited(original.post_id),
+      cursor: store.nextCursor,
+    }
+    summary.resolve({ total: 4 })
+    expect(await restoration).toEqual({ success: true })
+    expect(beforeSummary).toEqual({
+      items: [confirmed, retained, serverFirst, serverLast],
+      readSucceeded: true,
+      restoreFinished: false,
+      checked: true,
+      cursor: 'opaque:summary-pending',
+    })
+    expect(store.total).toBe(4)
+  })
+
+  it.each([
+    { mismatch: 'folder', favoriteIndex: 11, folder: 'Archive', tags: ['live'] },
+    { mismatch: 'tag', favoriteIndex: 10, folder: 'Tour', tags: ['studio'] },
+  ] as const)(
+    'omits the old matching row after restoring outside the active $mismatch filter',
+    async ({ mismatch, favoriteIndex, folder, tags }) => {
+      const original = favoriteFixture(10, 1)
+      const retained = favoriteFixture(20, 2)
+      const serverFirst = favoriteFixture(30, 3, { notes: 'First matching server row' })
+      const serverLast = favoriteFixture(40, 4, { notes: 'Last matching server row' })
+      const restored = favoriteFixture(favoriteIndex, 1, {
+        folder_name: folder,
+        tags: [...tags],
+        notes: 'Confirmed outside the active filter',
+      })
+      const store = await seedFavorites([original, retained])
+      store.currentFolder = 'Tour'
+      store.currentTag = 'live'
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = store.fetchFavorites(true)
+      expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: null, folder_name: 'Tour', tag: 'live' }),
+        expect.objectContaining({ skipErrorToast: true })
+      )
+      expect(await store.removeFavorite(original.id)).toEqual({ success: true })
+      favoriteServiceMocks.create.mockResolvedValueOnce(restored)
+      expect(await store.restoreFavorite(original, 1)).toEqual({ success: true })
+      expect(store.items).toEqual([retained])
+
+      page.resolve({
+        items: [serverFirst, original, serverLast],
+        next_cursor: `opaque:filtered-${mismatch}==`,
+        has_more: true,
+      })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual([serverFirst, serverLast])
+      expect(await store.checkFavorited(original.post_id)).toBe(true)
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+      expect(store.nextCursor).toBe(`opaque:filtered-${mismatch}==`)
+      expect(store.hasMore).toBe(true)
+    }
+  )
+
+  it('keeps the current read protections when an aborted older read finally settles', async () => {
+    const firstRemoved = favoriteFixture(10, 1)
+    const secondRemoved = favoriteFixture(20, 2)
+    const retained = favoriteFixture(30, 3)
+    const serverRow = favoriteFixture(40, 4, { notes: 'Current server row' })
+    const store = await seedFavorites([firstRemoved, secondRemoved, retained])
+    const oldPage = Promise.withResolvers<FavoritePage>()
+    const currentPage = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list
+      .mockReturnValueOnce(oldPage.promise)
+      .mockReturnValueOnce(currentPage.promise)
+    const oldRead = store.fetchFavorites(true)
+    const currentRead = store.fetchFavorites(true)
+    expect(await store.removeFavorite(firstRemoved.id)).toEqual({ success: true })
+
+    oldPage.resolve({
+      items: [firstRemoved, secondRemoved],
+      next_cursor: 'opaque:aborted',
+      has_more: true,
+    })
+    expect(await oldRead).toBe(false)
+    expect(store.isLoading).toBe(true)
+    expect(favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal.aborted).toBe(true)
+    expect(favoriteServiceMocks.list.mock.calls[2]?.[1]?.signal.aborted).toBe(false)
+    expect(await store.removeFavoriteByPostId(secondRemoved.post_id)).toEqual({ success: true })
+    currentPage.resolve({
+      items: [firstRemoved, serverRow, secondRemoved, retained],
+      next_cursor: 'opaque:current-read',
+      has_more: true,
+    })
+    expect(await currentRead).toBe(true)
+    expect(store.items).toEqual([serverRow, retained])
+    expect(await store.checkFavorited(firstRemoved.post_id)).toBe(false)
+    expect(await store.checkFavorited(secondRemoved.post_id)).toBe(false)
+    expect(store.nextCursor).toBe('opaque:current-read')
+    expect(store.isLoading).toBe(false)
+  })
+
+  it('allows a subsequent authoritative read to include a previously removed post', async () => {
+    const original = favoriteFixture(10, 1)
+    const retained = favoriteFixture(20, 2)
+    const authoritative = { ...original, notes: 'Later server state' }
+    const store = await seedFavorites([original, retained])
+    const page = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+    const read = store.fetchFavorites(true)
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    page.resolve({ items: [original, retained], next_cursor: null, has_more: false })
+    expect(await read).toBe(true)
+    const afterOldRead = [...store.items]
+
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [authoritative, retained],
+      next_cursor: null,
+      has_more: false,
+    })
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect({ afterOldRead, afterNewRead: store.items }).toEqual({
+      afterOldRead: [retained],
+      afterNewRead: [authoritative, retained],
+    })
+  })
+
+  it('keeps a confirmed removal when restoring it fails before the old page settles', async () => {
+    const original = favoriteFixture(10, 1)
+    const retained = favoriteFixture(20, 2)
+    const serverRow = favoriteFixture(30, 3)
+    const store = await seedFavorites([original, retained])
+    const page = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+    const read = store.fetchFavorites(true)
+    expect(await store.removeFavorite(original.id)).toEqual({ success: true })
+    favoriteServiceMocks.create.mockRejectedValueOnce(new Error('Expected restore failure'))
+    expect(await store.restoreFavorite(original)).toEqual({ success: false })
+
+    page.resolve({ items: [serverRow, original], next_cursor: null, has_more: false })
+    expect(await read).toBe(true)
+    expect(store.items).toEqual([serverRow])
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(store.nextCursor).toBeNull()
+    expect(store.hasMore).toBe(false)
   })
 })
