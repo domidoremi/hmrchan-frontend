@@ -149,6 +149,144 @@ describe('ProfileSecurityMfaSection', () => {
     return button!
   }
 
+  function actionButton(wrapper: ReturnType<typeof mountSection>, label: string) {
+    const button = wrapper.findAll('button').find((item) => item.text().includes(label))
+    expect(button).toBeDefined()
+    return button!
+  }
+
+  it('does not restore a deleted passkey when an older status refresh completes', async () => {
+    const oldRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    const newRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    const wrapper = mountSection()
+    await flushPromises()
+    testState.twoFactorService.getStatus
+      .mockReturnValueOnce(oldRefresh.promise)
+      .mockReturnValueOnce(newRefresh.promise)
+
+    await actionButton(wrapper, 'common.refresh').trigger('click')
+    const oldSignal = testState.twoFactorService.getStatus.mock.calls[1]?.[0]?.signal
+    await actionButton(wrapper, 'common.delete').trigger('click')
+    await flushPromises()
+    const newSignal = testState.twoFactorService.getStatus.mock.calls[2]?.[0]?.signal
+    expect(oldSignal.aborted).toBe(true)
+    expect(newSignal.aborted).toBe(false)
+
+    newRefresh.resolve(statusResponse({ webauthn_credentials: [] }))
+    await flushPromises()
+    expect(wrapper.find('.passkey-item').exists()).toBe(false)
+
+    oldRefresh.resolve(statusResponse())
+    await flushPromises()
+    expect(wrapper.find('.passkey-item').exists()).toBe(false)
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(testState.twoFactorService.getStatus).toHaveBeenNthCalledWith(3, {
+      signal: newSignal,
+      skipErrorToast: true,
+    })
+  })
+
+  it.each([false, true])(
+    'ignores an older status result while a newer refresh is pending (reject: %s)',
+    async (reject) => {
+      const oldRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+      const newRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+      const wrapper = mountSection()
+      await flushPromises()
+      testState.twoFactorService.getStatus
+        .mockReturnValueOnce(oldRefresh.promise)
+        .mockReturnValueOnce(newRefresh.promise)
+      const refreshButton = actionButton(wrapper, 'common.refresh')
+
+      await refreshButton.trigger('click')
+      await actionButton(wrapper, 'common.delete').trigger('click')
+      await flushPromises()
+      if (reject) oldRefresh.reject(new Error('Old status failed'))
+      else oldRefresh.resolve(statusResponse({ webauthn_credentials: [] }))
+      await flushPromises()
+
+      expect(refreshButton.attributes('disabled')).toBeDefined()
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      expect(wrapper.get('.passkey-item__name').text()).toBe('Laptop')
+
+      newRefresh.reject(new Error('Current status failed'))
+      await flushPromises()
+      expect(refreshButton.attributes('disabled')).toBeUndefined()
+      expect(wrapper.get('.field-error').text()).toBe('common.error')
+      await refreshButton.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(4)
+    }
+  )
+
+  it.each(
+    (['account switch', 'logout', 'session transition'] as const).flatMap((change) =>
+      [false, true].map((reject) => ({ change, reject }))
+    )
+  )('cancels a pending status read on $change (reject: $reject)', async ({ change, reject }) => {
+    const pendingStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    const wrapper = mountSection()
+    await flushPromises()
+    testState.twoFactorService.getStatus.mockReturnValueOnce(pendingStatus.promise)
+    const refreshButton = actionButton(wrapper, 'common.refresh')
+    await refreshButton.trigger('click')
+    const signal = testState.twoFactorService.getStatus.mock.calls[1]?.[0]?.signal
+
+    if (change === 'account switch') authSessionState.user.id = 'user-b'
+    else if (change === 'logout') authSessionState.isLoggingOut = true
+    else transitionAuthSessionScope('user-a')
+    expect(signal.aborted).toBe(true)
+    if (reject) pendingStatus.reject(new Error('Status failed after session change'))
+    else pendingStatus.resolve(statusResponse({ webauthn_credentials: [] }))
+    await flushPromises()
+
+    expect(wrapper.get('.passkey-item__name').text()).toBe('Laptop')
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(refreshButton.attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([false, true])(
+    'cancels the initial status read on unmount (reject: %s)',
+    async (reject) => {
+      const pendingStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+      testState.twoFactorService.getStatus.mockReturnValueOnce(pendingStatus.promise)
+      const wrapper = mountSection()
+      const signal = testState.twoFactorService.getStatus.mock.calls[0]?.[0]?.signal
+
+      wrapper.unmount()
+      expect(signal.aborted).toBe(true)
+      if (reject) pendingStatus.reject(new Error('Status failed after unmount'))
+      else pendingStatus.resolve(statusResponse())
+      await flushPromises()
+
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('does not start a status refresh from a late write completion after unmount', async () => {
+    const pendingDelete = Promise.withResolvers<{ success: boolean }>()
+    testState.twoFactorService.deleteWebAuthnCredential.mockReturnValueOnce(pendingDelete.promise)
+    const wrapper = mountSection()
+    await flushPromises()
+    await actionButton(wrapper, 'common.delete').trigger('click')
+
+    wrapper.unmount()
+    pendingDelete.resolve({ success: true })
+    await flushPromises()
+
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not load status while logout is pending', async () => {
+    authSessionState.isLoggingOut = true
+    mountSection()
+    await flushPromises()
+
+    expect(testState.twoFactorService.getStatus).not.toHaveBeenCalled()
+  })
+
   it('registers a passkey with one cancellation signal through every step', async () => {
     const wrapper = mountSection()
     await flushPromises()

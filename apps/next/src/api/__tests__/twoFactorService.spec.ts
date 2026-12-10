@@ -3,8 +3,9 @@ import type { SerializedPublicKeyCredential } from '@/utils/webauthn'
 import type { ensureVerificationToken } from '../verificationBridge'
 
 const post = vi.hoisted(() => vi.fn())
+const get = vi.hoisted(() => vi.fn())
 const verifySecurity = vi.hoisted(() => vi.fn<typeof ensureVerificationToken>())
-vi.mock('../client', () => ({ apiClient: { post } }))
+vi.mock('../client', () => ({ apiClient: { post, get } }))
 vi.mock('../verificationBridge', () => ({ ensureVerificationToken: verifySecurity }))
 import { twoFactorService } from '../twoFactorService'
 
@@ -19,7 +20,21 @@ const registrationCredential: SerializedPublicKeyCredential = {
 describe('MFA request cancellation', () => {
   beforeEach(() => {
     post.mockReset()
+    get.mockReset()
     verifySecurity.mockReset().mockResolvedValue('registration-verification-token')
+  })
+
+  it('passes status request configuration and retains calls without options', async () => {
+    const controller = new AbortController()
+    await twoFactorService.getStatus({ signal: controller.signal, skipErrorToast: true })
+    await twoFactorService.getStatus()
+
+    expect(get.mock.calls).toEqual([
+      ['/2fa/status', { signal: controller.signal, skipErrorToast: true }],
+      ['/2fa/status', undefined],
+    ])
+    expect(verifySecurity).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
   })
 
   it('passes cancellation through code verification while retaining the authenticated request policy', async () => {

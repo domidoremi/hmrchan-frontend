@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { apiClient, type RequestConfig } from './client'
 import type { SerializedPublicKeyCredential } from '@/utils/webauthn'
 import type {
   AuthResponse,
@@ -71,8 +71,8 @@ export interface WebAuthnAuthenticationOptionsResponse {
 }
 
 export const twoFactorService = {
-  async getStatus(): Promise<TwoFactorStatusResponse> {
-    return apiClient.get('/2fa/status')
+  async getStatus(config?: RequestConfig): Promise<TwoFactorStatusResponse> {
+    return apiClient.get('/2fa/status', config)
   },
 
   async setup(): Promise<TwoFactorSetupResponse> {

@@ -381,6 +381,7 @@ const passkeyDeviceName = ref('')
 const passkeyDraftNames = ref<Record<string, string>>({})
 const passkeyBusyId = ref<string | null>(null)
 let registrationController: AbortController | null = null
+let statusController: AbortController | null = null
 let disposed = false
 
 function cancelPasskeyRegistration() {
@@ -389,14 +390,21 @@ function cancelPasskeyRegistration() {
   isRegisteringPasskey.value = false
 }
 
-watch([() => authStore.user?.id, () => authStore.isLoggingOut], cancelPasskeyRegistration, {
+function cancelMfaRequests() {
+  cancelPasskeyRegistration()
+  statusController?.abort()
+  statusController = null
+  isRefreshingStatus.value = false
+}
+
+watch([() => authStore.user?.id, () => authStore.isLoggingOut], cancelMfaRequests, {
   flush: 'sync',
 })
-const stopSessionObservation = subscribeAuthSessionScope(cancelPasskeyRegistration)
+const stopSessionObservation = subscribeAuthSessionScope(cancelMfaRequests)
 
 onBeforeUnmount(() => {
   disposed = true
-  cancelPasskeyRegistration()
+  cancelMfaRequests()
   stopSessionObservation()
 })
 
@@ -503,11 +511,28 @@ function canRenamePasskey(credential: WebAuthnCredentialSummary): boolean {
 }
 
 async function fetchStatus() {
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut) return
+
+  statusController?.abort()
+  const controller = new AbortController()
+  statusController = controller
+  const isCurrent = () =>
+    !disposed &&
+    statusController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRefreshingStatus.value = true
   statusError.value = ''
 
   try {
-    status.value = await twoFactorService.getStatus()
+    const nextStatus = await twoFactorService.getStatus({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
+    status.value = nextStatus
     for (const credential of status.value.webauthn_credentials ?? []) {
       if (passkeyDraftNames.value[credential.id] === undefined) {
         passkeyDraftNames.value = {
@@ -520,9 +545,13 @@ async function fetchStatus() {
       showTotpSetup.value = true
     }
   } catch (error) {
+    if (!isCurrent()) return
     statusError.value = error instanceof ApiError ? error.message : t('common.error')
   } finally {
-    isRefreshingStatus.value = false
+    if (statusController === controller) {
+      statusController = null
+      isRefreshingStatus.value = false
+    }
   }
 }
 
