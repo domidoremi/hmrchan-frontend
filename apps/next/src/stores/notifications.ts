@@ -446,8 +446,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
       )
       if (signal.aborted) return false
 
-      await fetchPreferences(true)
-      return !signal.aborted
+      const refresh = fetchPreferences(true)
+      const refreshToken = fetchPreferencesToken
+      const refreshed = await refresh
+      return !signal.aborted && (refreshed || refreshToken !== fetchPreferencesToken)
     } catch {
       if (!signal.aborted) preferencesError.value = 'notification.error.preferencesFailed'
       return false

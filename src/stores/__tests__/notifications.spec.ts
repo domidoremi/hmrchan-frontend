@@ -461,6 +461,86 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('reports a refresh failure after a successful preference save without replacing the cached preferences', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences(true)
+    const previousPreferences = store.preferences
+    const refresh = Promise.withResolvers<InboxPreferencesResponse>()
+    vi.mocked(inboxService.getInboxPreferences).mockReturnValueOnce(refresh.promise)
+
+    const pending = store.savePreferences('interaction', { email_enabled: true })
+    await flushPromises()
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+    expect(store.savingPreferences.interaction).toBe(true)
+
+    refresh.reject(new Error('Preference refresh failed'))
+
+    await expect(pending).resolves.toBe(false)
+    expect(store.preferences).toBe(previousPreferences)
+    expect(store.preferencesByCategory.interaction.email_enabled).toBe(false)
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.savingPreferences.interaction).toBe(false)
+    expect(store.isPreferencesLoading).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'does not misreport a replaced preference refresh when the newer category save ends with %s',
+    async (outcome) => {
+      const previousRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentPreferences: InboxPreferencesResponse = {
+        items: [
+          { category: 'interaction', inbox_enabled: true, email_enabled: true },
+          { category: 'security', inbox_enabled: false, email_enabled: false },
+          { category: 'system', inbox_enabled: true, email_enabled: true },
+        ],
+      }
+      vi.mocked(inboxService.getInboxPreferences)
+        .mockReturnValueOnce(previousRefresh.promise)
+        .mockReturnValueOnce(currentRefresh.promise)
+
+      const store = useNotificationsStore()
+      const previousPreferences = store.preferences
+      const previousSave = store.savePreferences('interaction', { email_enabled: true })
+      await flushPromises()
+      const previousSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[0]?.[0]?.signal
+      const currentSave = store.savePreferences('security', { inbox_enabled: false })
+      await flushPromises()
+      const currentSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[1]?.[0]?.signal
+
+      expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(2)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+      expect(previousSignal?.aborted).toBe(true)
+      expect(currentSignal?.aborted).toBe(false)
+
+      previousRefresh.resolve({
+        items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+      })
+
+      await expect(previousSave).resolves.toBe(true)
+      expect(store.preferences).toBe(previousPreferences)
+      expect(store.preferencesError).toBeNull()
+      expect(store.savingPreferences.interaction).toBe(false)
+      expect(store.savingPreferences.security).toBe(true)
+      expect(store.isPreferencesLoading).toBe(true)
+
+      if (outcome === 'success') currentRefresh.resolve(currentPreferences)
+      else currentRefresh.reject(new Error('Current preference refresh failed'))
+
+      await expect(currentSave).resolves.toBe(outcome === 'success')
+      expect(store.preferences).toEqual(
+        outcome === 'success' ? currentPreferences.items : previousPreferences
+      )
+      expect(store.preferences === previousPreferences).toBe(outcome === 'failure')
+      expect(store.preferencesError).toBe(
+        outcome === 'success' ? null : 'notification.error.preferencesFailed'
+      )
+      expect(store.savingPreferences.interaction).toBe(false)
+      expect(store.savingPreferences.security).toBe(false)
+      expect(store.isPreferencesLoading).toBe(false)
+    }
+  )
+
   it.each(['success', 'failure'] as const)(
     'ignores a previous session preference save that finishes with %s while the current save is pending',
     async (outcome) => {
