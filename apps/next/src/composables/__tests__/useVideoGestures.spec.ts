@@ -379,4 +379,20 @@ describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input
       expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
     })
   })
+
+  it('媒体时长尚未读取时不会提交无效跳转时间', async () => {
+    await withGestureHost(input, (host) => {
+      Object.defineProperty(host.video, 'duration', { configurable: true, value: Number.NaN })
+      host.send('start', { x: 160, y: 120 })
+      host.send('move', { x: 200, y: 120 })
+
+      expect(host.onSeek).not.toHaveBeenCalled()
+
+      Object.defineProperty(host.video, 'duration', { configurable: true, value: 120 })
+      host.send('move', { x: 210, y: 120 })
+
+      expect(host.onSeek).toHaveBeenCalledTimes(1)
+      expect(host.onSeek).toHaveBeenCalledWith(31.2)
+    })
+  })
 })

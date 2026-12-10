@@ -254,11 +254,19 @@ export function useVideoGestures(options: GestureOptions) {
     } else if (touchState.value.gestureAxis === 'horizontal') {
       const seekChange = deltaX * SEEK_STEP
       const currentTime = videoElement.currentTime
-      const newTime = Math.max(0, Math.min(videoElement.duration, currentTime + seekChange))
-      seekDirection.value = seekChange > 0 ? 'forward' : 'backward'
-      onSeek?.(newTime)
-      const indicatorValue = Math.max(1, Math.round(Math.abs(seekChange)))
-      showIndicator('seek', indicatorValue)
+      const duration = videoElement.duration
+
+      // Media duration remains NaN until metadata is available. Avoid forwarding
+      // an invalid time to the player while still tracking this pointer movement.
+      if (!Number.isNaN(duration) && Number.isFinite(currentTime) && Number.isFinite(seekChange)) {
+        const newTime = Math.max(0, Math.min(duration, currentTime + seekChange))
+        if (Number.isFinite(newTime)) {
+          seekDirection.value = seekChange > 0 ? 'forward' : 'backward'
+          onSeek?.(newTime)
+          const indicatorValue = Math.max(1, Math.round(Math.abs(seekChange)))
+          showIndicator('seek', indicatorValue)
+        }
+      }
     }
 
     touchState.value.lastX = x
