@@ -1022,6 +1022,39 @@ describe('PostDetailPage', () => {
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the lightbox closed when media returns after an empty detail refresh', async () => {
+    const refreshedPost = reactive({
+      ...galleryPost,
+      media_count: 0,
+      media_files: [] as typeof galleryPost.media_files,
+    })
+    const pending = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValue(galleryPost)
+    mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+
+    try {
+      await flushPromises()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+
+      pending.resolve({ data: refreshedPost, fromCache: false })
+      await flushPromises()
+      expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
+
+      refreshedPost.media_count = galleryPost.media_count
+      refreshedPost.media_files = [...galleryPost.media_files]
+      await flushPromises()
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+    } finally {
+      pending.resolve({ data: refreshedPost, fromCache: false })
+      wrapper.unmount()
+    }
+  })
+
   it('supports media selection, lightbox opening, and full-text modal dismissal flows', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {

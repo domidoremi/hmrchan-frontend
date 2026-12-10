@@ -1164,6 +1164,13 @@ watch(
   { flush: 'post' }
 )
 
+watch(
+  () => post.value?.media_files?.length ?? 0,
+  (count) => {
+    if (count === 0) isLightboxOpen.value = false
+  }
+)
+
 watch([hasMultipleMedia, isImageSequence, isLightboxOpen, isLoading], () => {
   if (isLightboxOpen.value) {
     stopAutoPlay()

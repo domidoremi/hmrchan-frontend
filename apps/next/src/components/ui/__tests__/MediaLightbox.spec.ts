@@ -144,6 +144,112 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
   })
 
+  it('keeps displaying valid media when the open list shrinks past the selected index', async () => {
+    const wrapper = createWrapper({ initialIndex: 1 })
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-2')
+
+    await wrapper.setProps({ mediaList: mediaList.slice(0, 1) })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
+    expect(wrapper.find('.lightbox-nav').exists()).toBe(false)
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('preserves the current selection when list length changes within its valid range', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+
+    await wrapper.setProps({
+      mediaList: [...mediaList, { id: 'img-3', file_type: 'image' }],
+    })
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 3')
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-2')
+
+    await wrapper.setProps({ mediaList })
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-2')
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('clamps a stale initial index when reopened after the closed list shrinks', async () => {
+    const wrapper = createWrapper({ isOpen: false, initialIndex: 1 })
+
+    await wrapper.setProps({ mediaList: mediaList.slice(0, 1) })
+    await wrapper.setProps({ isOpen: true })
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it.each([
+    { index: -1, expectedId: 'img-1' },
+    { index: 9, expectedId: 'img-2' },
+    { index: 1.8, expectedId: 'img-2' },
+    { index: Number.NaN, expectedId: 'img-1' },
+  ])('normalizes an initial index of $index on opening', async ({ index, expectedId }) => {
+    const wrapper = createWrapper({ isOpen: false, initialIndex: index })
+
+    await wrapper.setProps({ isOpen: true })
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain(expectedId)
+  })
+
+  it.each([
+    { index: -1, expectedId: 'img-1' },
+    { index: 9, expectedId: 'img-2' },
+    { index: 1.8, expectedId: 'img-2' },
+    { index: Number.NaN, expectedId: 'img-1' },
+  ])('normalizes an initial index update of $index while open', async ({ index, expectedId }) => {
+    const wrapper = createWrapper()
+
+    await wrapper.setProps({ initialIndex: index })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain(expectedId)
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+  })
+
+  it('requests closing when the open media list becomes empty', async () => {
+    const wrapper = createWrapper()
+
+    await wrapper.setProps({ mediaList: [] })
+
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ isOpen: false })
+
+    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])(
+    'requests closing when opened empty (initially open: %s)',
+    async (isOpen) => {
+      const wrapper = createWrapper({ isOpen, mediaList: [] })
+      if (!isOpen) await wrapper.setProps({ isOpen: true })
+
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+      expect(mediaMocks.lockBodyScroll).not.toHaveBeenCalled()
+    }
+  )
+
+  it('requests closing only once when opening and clearing media in the same update', async () => {
+    const wrapper = createWrapper({ isOpen: false })
+
+    await wrapper.setProps({ isOpen: true, mediaList: [] })
+
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    expect(mediaMocks.lockBodyScroll).not.toHaveBeenCalled()
+  })
+
   it('keeps horizontal arrow keys on the zoom slider from changing images', async () => {
     const wrapper = createWrapper()
     const slider = wrapper.get<HTMLInputElement>('input[type="range"]')

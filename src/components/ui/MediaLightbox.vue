@@ -256,7 +256,12 @@ useFocusTrap(containerRef, isLightboxOpen, {
   initialFocus: '.lightbox-shell',
 })
 
-const currentIndex = ref(props.initialIndex)
+function normalizeMediaIndex(index: number) {
+  const integerIndex = Number.isFinite(index) ? Math.trunc(index) : 0
+  return Math.max(0, Math.min(integerIndex, props.mediaList.length - 1))
+}
+
+const currentIndex = ref(normalizeMediaIndex(props.initialIndex))
 const isLoaded = ref(false)
 const hasError = ref(false)
 const imageReloadToken = ref(0)
@@ -321,11 +326,16 @@ const mediaStyle = computed(() => {
 })
 
 watch(
-  () => props.isOpen,
-  (open) => {
+  [() => props.isOpen, () => props.mediaList.length],
+  ([open, mediaCount], [wasOpen]) => {
+    if (open && mediaCount === 0) {
+      close()
+      return
+    }
     if (open) {
+      currentIndex.value = normalizeMediaIndex(wasOpen ? currentIndex.value : props.initialIndex)
+      if (wasOpen) return
       bindGlobalEvents()
-      currentIndex.value = props.initialIndex
       resetZoom()
       swipeOffsetX.value = 0
       swipeOffsetY.value = 0
@@ -359,7 +369,7 @@ watch(
   () => props.initialIndex,
   (idx) => {
     if (props.isOpen) {
-      currentIndex.value = idx
+      currentIndex.value = normalizeMediaIndex(idx)
     }
   }
 )
