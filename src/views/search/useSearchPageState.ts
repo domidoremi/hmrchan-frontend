@@ -514,10 +514,8 @@ export function useSearchPageState() {
   })
 
   watch(activeTab, (tab) => {
-    const controller = new AbortController()
-    onWatcherCleanup(() => controller.abort())
-    if (tab === 'authors' && authors.value.length === 0 && query.value) {
-      void searchAuthors(controller.signal)
+    if (tab === 'authors' && !isLoadingAuthors.value && authors.value.length === 0 && query.value) {
+      void searchAuthors()
     }
   })
 

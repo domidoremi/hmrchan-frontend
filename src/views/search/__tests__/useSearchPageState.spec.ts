@@ -205,6 +205,108 @@ describe('useSearchPageState', () => {
     void state
   })
 
+  it('keeps the initial author request when the authors tab opens', async () => {
+    const request = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchAuthors.mockReturnValueOnce(request.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      const signal = mocks.searchAuthors.mock.calls[0]?.[1].signal as AbortSignal
+      state.activeTab.value = 'authors'
+      await flushAsync()
+
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+      expect(signal.aborted).toBe(false)
+      expect(state.isLoadingAuthors.value).toBe(true)
+
+      request.resolve({ items: [{ id: 'initial-author' }] })
+      await flushAsync()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['initial-author'])
+      expect(state.authorTotal.value).toBe(1)
+      expect(state.isLoadingAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps an author tab request running through rapid tab switches', async () => {
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const request = deferred<{ items: Array<{ id: string }> }>()
+      mocks.searchAuthors.mockReturnValueOnce(request.promise)
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      const signal = mocks.searchAuthors.mock.calls[1]?.[1].signal as AbortSignal
+
+      state.activeTab.value = 'posts'
+      await nextTick()
+      state.activeTab.value = 'authors'
+      await flushAsync()
+
+      expect(signal.aborted).toBe(false)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+      expect(state.isLoadingAuthors.value).toBe(true)
+
+      request.resolve({ items: [{ id: 'retried-author' }] })
+      await flushAsync()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['retried-author'])
+      expect(state.isLoadingAuthors.value).toBe(false)
+      expect(state.authorError.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['query', 'page size'] as const)(
+    'replaces a pending author request when the %s changes',
+    async (condition) => {
+      const first = deferred<{ items: Array<{ id: string }> }>()
+      const replacement = deferred<{ items: Array<{ id: string }> }>()
+      mocks.searchAuthors
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(replacement.promise)
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        const firstSignal = mocks.searchAuthors.mock.calls[0]?.[1].signal as AbortSignal
+        state.activeTab.value = 'authors'
+        await flushAsync()
+
+        if (condition === 'query') routeState.query = { q: 'updated' }
+        else pageSizeState.value = 10
+        await flushAsync()
+
+        expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+        expect(mocks.searchAuthors).toHaveBeenLastCalledWith(
+          {
+            q: condition === 'query' ? 'updated' : 'editorial',
+            limit: condition === 'page size' ? 10 : 20,
+            cursor: null,
+          },
+          expect.anything()
+        )
+        expect(firstSignal.aborted).toBe(true)
+
+        first.resolve({ items: [{ id: 'stale-author' }] })
+        await flushAsync()
+        expect(state.authors.value).toEqual([])
+        expect(state.isLoadingAuthors.value).toBe(true)
+
+        replacement.resolve({ items: [{ id: 'current-author' }] })
+        await flushAsync()
+        expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+        expect(state.isLoadingAuthors.value).toBe(false)
+        expect(state.authorError.value).toBeNull()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it.each([
     ['a repeated query', ['first', 'second']],
     ['a bare query', null],
