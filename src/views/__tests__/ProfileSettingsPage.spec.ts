@@ -268,7 +268,7 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
   return {
     default: defineComponent({
       name: 'SketchDropUploader',
-      props: ['modelValue'],
+      props: ['modelValue', 'disabled', 'selectLabel'],
       emits: ['update:modelValue', 'selected', 'error'],
       setup(_, { expose }) {
         expose({ clear: profileMocks.clearAvatarUploader })
@@ -389,11 +389,10 @@ function createWrapper() {
   })
 }
 
-async function selectAvatar(wrapper: ReturnType<typeof createWrapper>, name: string) {
+function emitAvatarSelection(wrapper: ReturnType<typeof createWrapper>, name: string) {
   const file = new File([name], name, { type: 'image/png' })
-  const readerIndex = ControlledFileReader.instances.length
   const item: UploadQueueItem = {
-    id: `avatar-${readerIndex}`,
+    id: `avatar-${ControlledFileReader.instances.length}`,
     file,
     name: file.name,
     size: file.size,
@@ -407,11 +406,31 @@ async function selectAvatar(wrapper: ReturnType<typeof createWrapper>, name: str
     error: null,
   }
   wrapper.getComponent({ name: 'SketchDropUploader' }).vm.$emit('selected', [item])
+  return file
+}
+
+async function selectAvatar(wrapper: ReturnType<typeof createWrapper>, name: string) {
+  const readerIndex = ControlledFileReader.instances.length
+  const file = emitAvatarSelection(wrapper, name)
   await flushPromises()
   const reader = ControlledFileReader.instances[readerIndex]
   if (!reader) throw new Error('Avatar selection did not start a file read')
   expect(reader.readAsDataURL).toHaveBeenCalledExactlyOnceWith(file)
   return { file, reader, events: reader.captureEvents() }
+}
+
+async function readAvatarForCrop(wrapper: ReturnType<typeof createWrapper>, name: string) {
+  const selected = await selectAvatar(wrapper, name)
+  selected.events.load(`data:image/png;base64,${name}`)
+  await flushPromises()
+  return wrapper.getComponent<ComponentPublicInstance>(cropperSelector)
+}
+
+function expectAvatarUploaderBusy(wrapper: ReturnType<typeof createWrapper>, busy: boolean) {
+  expect(wrapper.getComponent({ name: 'SketchDropUploader' }).props()).toMatchObject({
+    disabled: busy,
+    selectLabel: busy ? 'common.loading' : 'uploader.select',
+  })
 }
 
 const baseProfile = {
@@ -921,6 +940,201 @@ describe('ProfileSettingsPage', () => {
     expect(toastStoreState.error).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('blocks duplicate crops and selections until both avatar upload and user refresh finish', async () => {
+    const upload = Promise.withResolvers<{ url: string }>()
+    const refresh = Promise.withResolvers<void>()
+    profileMocks.uploadAvatar
+      .mockReturnValueOnce(upload.promise)
+      .mockResolvedValue({ url: '/avatars/retry.png' })
+    authStoreState.fetchCurrentUser
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValue(undefined)
+    const wrapper = createWrapper()
+    await flushPromises()
+    expectAvatarUploaderBusy(wrapper, false)
+
+    const cropper = await readAvatarForCrop(wrapper, 'first.png')
+    const croppedImage = new Blob(['cropped avatar'], { type: 'image/png' })
+    cropper.vm.$emit('crop', croppedImage)
+    cropper.vm.$emit('crop', croppedImage)
+    emitAvatarSelection(wrapper, 'blocked-during-upload.png')
+
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
+    expect(ControlledFileReader.instances).toHaveLength(1)
+    expect(profileMocks.clearAvatarUploader).toHaveBeenCalledTimes(2)
+    await flushPromises()
+    expectAvatarUploaderBusy(wrapper, true)
+    expect(wrapper.find(cropperSelector).exists()).toBe(false)
+
+    upload.resolve({ url: '/avatars/first.png' })
+    await flushPromises()
+    expect(authStoreState.fetchCurrentUser).toHaveBeenCalledTimes(1)
+    expectAvatarUploaderBusy(wrapper, true)
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+
+    emitAvatarSelection(wrapper, 'blocked-during-refresh.png')
+    await flushPromises()
+    expect(ControlledFileReader.instances).toHaveLength(1)
+    expect(profileMocks.clearAvatarUploader).toHaveBeenCalledTimes(3)
+    expectAvatarUploaderBusy(wrapper, true)
+
+    refresh.resolve()
+    await flushPromises()
+    expectAvatarUploaderBusy(wrapper, false)
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+
+    const retryCropper = await readAvatarForCrop(wrapper, 'retry.png')
+    retryCropper.vm.$emit('crop', croppedImage)
+    await flushPromises()
+
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
+    expect(authStoreState.fetchCurrentUser).toHaveBeenCalledTimes(2)
+    expect(ControlledFileReader.instances).toHaveLength(2)
+    expect(authStoreState.user.avatar_url).toBe('/avatars/retry.png')
+    expect(toastStoreState.success).toHaveBeenCalledTimes(2)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expectAvatarUploaderBusy(wrapper, false)
+    wrapper.unmount()
+  })
+
+  it.each(['upload', 'refresh'] as const)(
+    'releases the avatar uploader after a %s failure and accepts a retry',
+    async (stage) => {
+      const upload = Promise.withResolvers<{ url: string }>()
+      const refresh = Promise.withResolvers<void>()
+      profileMocks.uploadAvatar
+        .mockReturnValueOnce(upload.promise)
+        .mockResolvedValue({ url: '/avatars/retry.png' })
+      authStoreState.fetchCurrentUser.mockResolvedValue(undefined)
+      if (stage === 'refresh') {
+        authStoreState.fetchCurrentUser.mockReturnValueOnce(refresh.promise)
+      }
+      const wrapper = createWrapper()
+      await flushPromises()
+      const cropper = await readAvatarForCrop(wrapper, 'first.png')
+      const croppedImage = new Blob(['cropped avatar'], { type: 'image/png' })
+      cropper.vm.$emit('crop', croppedImage)
+      await flushPromises()
+      expectAvatarUploaderBusy(wrapper, true)
+
+      if (stage === 'upload') {
+        upload.reject(new Error('Avatar upload failed'))
+      } else {
+        upload.resolve({ url: '/avatars/first.png' })
+        await flushPromises()
+        refresh.reject(new Error('User refresh failed'))
+      }
+      await flushPromises()
+
+      expectAvatarUploaderBusy(wrapper, false)
+      expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+
+      const retryCropper = await readAvatarForCrop(wrapper, 'retry.png')
+      retryCropper.vm.$emit('crop', croppedImage)
+      await flushPromises()
+
+      expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
+      expect(authStoreState.fetchCurrentUser).toHaveBeenCalledTimes(stage === 'refresh' ? 2 : 1)
+      expect(ControlledFileReader.instances).toHaveLength(2)
+      expect(authStoreState.user.avatar_url).toBe('/avatars/retry.png')
+      expect(toastStoreState.error).toHaveBeenCalledTimes(1)
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+      expectAvatarUploaderBusy(wrapper, false)
+      wrapper.unmount()
+    }
+  )
+
+  it.each([
+    { action: 'account switch', stage: 'upload', outcome: 'success' },
+    { action: 'account switch', stage: 'upload', outcome: 'failure' },
+    { action: 'account switch', stage: 'refresh', outcome: 'success' },
+    { action: 'account switch', stage: 'refresh', outcome: 'failure' },
+    { action: 'unmount', stage: 'upload', outcome: 'success' },
+    { action: 'unmount', stage: 'upload', outcome: 'failure' },
+    { action: 'unmount', stage: 'refresh', outcome: 'success' },
+    { action: 'unmount', stage: 'refresh', outcome: 'failure' },
+  ] as const)(
+    'keeps the new session busy after stale $stage $outcome on $action',
+    async ({ action, stage, outcome }) => {
+      const oldUpload = Promise.withResolvers<{ url: string }>()
+      const oldRefresh = Promise.withResolvers<void>()
+      const currentUpload = Promise.withResolvers<{ url: string }>()
+      profileMocks.uploadAvatar
+        .mockReturnValueOnce(oldUpload.promise)
+        .mockReturnValueOnce(currentUpload.promise)
+      authStoreState.fetchCurrentUser.mockResolvedValue(undefined)
+      if (stage === 'refresh') {
+        authStoreState.fetchCurrentUser.mockReturnValueOnce(oldRefresh.promise)
+      }
+      const oldWrapper = createWrapper()
+      await flushPromises()
+      const oldCropper = await readAvatarForCrop(oldWrapper, 'old.png')
+      const croppedImage = new Blob(['cropped avatar'], { type: 'image/png' })
+      oldCropper.vm.$emit('crop', croppedImage)
+      await flushPromises()
+      expectAvatarUploaderBusy(oldWrapper, true)
+
+      if (stage === 'refresh') {
+        oldUpload.resolve({ url: '/avatars/old.png' })
+        await flushPromises()
+      }
+      if (action === 'unmount') oldWrapper.unmount()
+      profileMocks.getProfile.mockResolvedValue({
+        ...baseProfile,
+        username: 'user-b',
+        avatar_url: '/avatars/user-b.png',
+      })
+      authStoreState.user = {
+        id: 'user-b',
+        identity_provider: 'local',
+        avatar_url: '/avatars/user-b.png',
+      }
+      const wrapper = action === 'unmount' ? createWrapper() : oldWrapper
+      await flushPromises()
+      expectAvatarUploaderBusy(wrapper, false)
+
+      const currentCropper = await readAvatarForCrop(wrapper, 'current.png')
+      currentCropper.vm.$emit('crop', croppedImage)
+      await flushPromises()
+      expectAvatarUploaderBusy(wrapper, true)
+
+      if (outcome === 'failure') {
+        const error = new Error('Stale avatar operation failed')
+        if (stage === 'upload') oldUpload.reject(error)
+        else oldRefresh.reject(error)
+      } else if (stage === 'upload') {
+        oldUpload.resolve({ url: '/avatars/stale.png' })
+      } else {
+        oldRefresh.resolve()
+      }
+      await flushPromises()
+
+      expectAvatarUploaderBusy(wrapper, true)
+      expect(authStoreState.user.avatar_url).toBe('/avatars/user-b.png')
+      expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/user-b.png')
+      expect(profileMocks.refreshAvatarCache).toHaveBeenCalledTimes(stage === 'refresh' ? 1 : 0)
+      expect(authStoreState.fetchCurrentUser).toHaveBeenCalledTimes(stage === 'refresh' ? 1 : 0)
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+
+      emitAvatarSelection(wrapper, 'blocked.png')
+      await flushPromises()
+      expect(ControlledFileReader.instances).toHaveLength(2)
+      expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
+
+      currentUpload.resolve({ url: '/avatars/current.png' })
+      await flushPromises()
+
+      expectAvatarUploaderBusy(wrapper, false)
+      expect(authStoreState.user.avatar_url).toBe('/avatars/current.png')
+      expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/current.png')
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
 
   it.each([
     { name: 'null', result: null },

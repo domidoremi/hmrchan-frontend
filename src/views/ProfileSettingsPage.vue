@@ -150,12 +150,13 @@
                           class="avatar-uploader"
                           :title="$t('profile.uploadAvatar')"
                           :description="$t('profile.avatarSectionHint')"
-                          :select-label="$t('uploader.select')"
+                          :select-label="$t(isAvatarBusy ? 'common.loading' : 'uploader.select')"
                           :hint="$t('profile.avatarMetaHint')"
                           accept="image/jpeg,image/png,image/gif,image/webp"
                           :multiple="false"
                           :max-files="1"
                           :auto-upload="false"
+                          :disabled="isAvatarBusy"
                           :validate-fn="validateAvatarUpload"
                           @error="toastStore.error($event)"
                           @selected="handleAvatarQueueSelected"
@@ -582,6 +583,7 @@ const isDeletingAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 const showCropper = ref(false)
+const isAvatarBusy = ref(false)
 const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let avatarReader: FileReader | null = null
@@ -696,6 +698,7 @@ function clearAccountSettingsState() {
   isDeletingAccount.value = false
   showDeleteAccountDialog.value = false
   deleteAccountReason.value = ''
+  isAvatarBusy.value = false
   closeCropper()
   avatarUploaderRef.value?.clear?.()
 }
@@ -1017,7 +1020,7 @@ function openAvatarCropper(file: File) {
 function handleAvatarQueueSelected(items: UploadQueueItem[]) {
   const selectedItem = items[0]
   if (!selectedItem) return
-  openAvatarCropper(selectedItem.file)
+  if (!isAvatarBusy.value) openAvatarCropper(selectedItem.file)
   avatarUploaderRef.value?.clear()
 }
 
@@ -1032,8 +1035,9 @@ function closeCropper() {
 async function handleCroppedImage(blob: Blob) {
   const userId = authStore.user?.id
   const generation = settingsSessionGeneration
-  if (!isCurrentSettingsSession(userId, generation)) return
+  if (isAvatarBusy.value || !isCurrentSettingsSession(userId, generation)) return
 
+  isAvatarBusy.value = true
   closeCropper()
 
   const file = new File([blob], 'avatar.png', { type: 'image/png' })
@@ -1063,6 +1067,8 @@ async function handleCroppedImage(blob: Blob) {
     } else {
       toastStore.error(t('common.error'))
     }
+  } finally {
+    if (isCurrentSettingsSession(userId, generation)) isAvatarBusy.value = false
   }
 }
 
