@@ -437,7 +437,8 @@ function favoriteChanged(event: Event) {
   confirmedSaves.value.set(value.id, value.saved)
 }
 function storage(event: StorageEvent) {
-  if (event.key === reminderKey.value) readReminders()
+  if (event.storageArea === localStorage && (event.key === null || event.key === reminderKey.value))
+    readReminders()
 }
 watch(
   [visiblePosts, () => auth.user?.id],

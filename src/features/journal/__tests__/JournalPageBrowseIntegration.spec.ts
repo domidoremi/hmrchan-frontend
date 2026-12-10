@@ -198,7 +198,7 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
             ? edition === 'archive'
               ? '.archive-home'
               : '.editorial-home'
-            : `.${edition}-${path === '/community' ? 'community' : 'browse'}`
+            : `.${edition}-${['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'}`
         )
         .exists()
     ).toBe(true)
@@ -473,6 +473,117 @@ afterEach(() => {
   localStorage.removeItem('momichan-journal:archive-density')
   document.body.innerHTML = ''
 })
+
+describe.each(['editorial', 'archive'] as const)(
+  'JournalPage → %s Schedule reminders',
+  (edition) => {
+    const reminderKey = 'momichan-journal:reminders:reader'
+    const eventIds = ['first', 'second']
+    let stored: string | null
+
+    beforeEach(() => {
+      mocks.auth.user = { id: 'reader' }
+      stored = JSON.stringify(['first'])
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) =>
+        key === reminderKey ? stored : null
+      )
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    async function schedule(savedOnly = false) {
+      const data = controlledData()
+      data.events.value = eventIds.map((id, index) => ({
+        id,
+        title: `Schedule ${id}`,
+        day: 15 + index,
+        month: 11,
+        date: `2026-11-${15 + index}`,
+        week: 'Sun',
+        time: '18:00',
+        venue: 'Test venue',
+        type: 'Live',
+        tone: 'live',
+        description: '',
+        url: null,
+      }))
+      data.resourceStates.value.events = 'ready'
+      if (savedOnly) mocks.route.query['saved'] = '1'
+      return renderPage(edition, '/schedule', data)
+    }
+
+    async function storage(key: string | null, storageArea: Storage | null = localStorage) {
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea, newValue: stored }))
+      await nextTick()
+    }
+
+    function expectSaved(
+      wrapper: VueWrapper,
+      i18n: ReturnType<typeof createJournalTestI18n>,
+      savedOnly: boolean,
+      selected: string[]
+    ) {
+      expect(wrapper.get('[data-action="notifications"]').text()).toBe(
+        `${i18n.global.t('journal.nav.savedSchedule')} ${selected.length}`
+      )
+      const cards = wrapper.findAll('[data-remind]')
+      expect(cards.map((card) => card.attributes('data-remind'))).toEqual(
+        savedOnly ? selected : eventIds
+      )
+      for (const card of cards)
+        expect(card.attributes('aria-pressed')).toBe(
+          String(selected.includes(card.attributes('data-remind')))
+        )
+    }
+
+    it.each([false, true])(
+      'synchronizes changed, removed and cleared reminders with saved-only %s',
+      async (savedOnly) => {
+        const { wrapper, i18n } = await schedule(savedOnly)
+        expectSaved(wrapper, i18n, savedOnly, ['first'])
+
+        stored = JSON.stringify(['second'])
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, ['second'])
+
+        stored = null
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, [])
+
+        stored = JSON.stringify(['first'])
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, ['first'])
+
+        stored = null
+        await storage(null)
+        expectSaved(wrapper, i18n, savedOnly, [])
+        expect(wrapper.find('.empty-state').exists()).toBe(savedOnly)
+      }
+    )
+
+    it('ignores unrelated storage and stops reading reminders after unmount', async () => {
+      const { wrapper, i18n } = await schedule()
+      stored = null
+      for (const [key, area] of [
+        ['unrelated-setting', localStorage],
+        ['momichan-journal:reminders:other-reader', localStorage],
+        [reminderKey, sessionStorage],
+        [null, sessionStorage],
+        [reminderKey, null],
+        [null, null],
+      ] as const) {
+        await storage(key, area)
+        expectSaved(wrapper, i18n, false, ['first'])
+      }
+
+      wrapper.unmount()
+      wrappers.splice(wrappers.indexOf(wrapper), 1)
+      const getItem = vi.mocked(Storage.prototype.getItem).mockClear()
+      await storage(reminderKey)
+      await storage(null)
+      expect(getItem).not.toHaveBeenCalled()
+    })
+  }
+)
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
