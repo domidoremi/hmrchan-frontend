@@ -716,6 +716,44 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   )
 
+  it.runIf(edition === 'archive').each(['loading', 'error'] as const)(
+    'finishes home pagination while another section is %s',
+    async (state) => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      data.hasMore.value = true
+      data.resourceStates.value = { posts: 'ready', events: state, discussions: 'ready' }
+      data.loading.value = state === 'loading'
+      data.error.value = state === 'error' ? 'Calendar unavailable' : ''
+      const request = deferred()
+      mocks.load.mockImplementationOnce(() => {
+        data.resourceStates.value.posts = 'loading'
+        return request.promise
+      })
+      mocks.route.query = { q: 'home continuation', view: 'list' }
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const button = wrapper.get<HTMLButtonElement>('.load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+
+      data.posts.value = [...data.posts.value, post('second')]
+      data.hasMore.value = false
+      data.resourceStates.value.posts = 'ready'
+      request.complete()
+      await flushPromises()
+
+      expect(data.resourceStates.value.events).toBe(state)
+      expect(wrapper.find('.load-more button').exists()).toBe(false)
+      const status = wrapper.find('.browse-pagination-status')
+      expect(status.exists()).toBe(true)
+      expect(status.text()).toBe(i18n.global.t('common.noMoreItems'))
+      expect(document.activeElement).toBe(
+        wrapper.get('button.archive-result-row[data-select-post="second"]').element
+      )
+    }
+  )
+
   const paginationCases = [
     ['/explore', 'list'],
     ['/profile/favorites', 'list'],

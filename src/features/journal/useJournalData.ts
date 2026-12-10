@@ -76,8 +76,9 @@ export function useJournalData(page: Ref<string>) {
     error = ref(''),
     hasMore = ref(false)
   let cursor: string | null = null,
-    controller: AbortController | null = null,
-    generation = 0
+    controller = new AbortController(),
+    generation = 0,
+    activeLoads = 0
   const feedCursors = new Set<string>()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
@@ -102,27 +103,41 @@ export function useJournalData(page: Ref<string>) {
     cursor = next
     hasMore.value = next !== null
   }
+  function syncError() {
+    error.value = Object.values(resourceStates.value).includes('error')
+      ? '暂时无法加载，请重试'
+      : ''
+  }
   async function load(more = false) {
-    if (more && (loading.value || !hasMore.value)) return
-    controller?.abort()
-    const current = new AbortController()
-    controller = current
-    const request = ++generation
+    const feed = page.value === 'community' ? 'discussions' : 'posts'
+    if (more && (resourceStates.value[feed] === 'loading' || !hasMore.value)) return
+    if (!more) {
+      controller.abort()
+      controller = new AbortController()
+      generation++
+      activeLoads = 0
+    }
+    const current = controller
+    const request = generation
     const valid = () => request === generation && !current.signal.aborted
     const config = { signal: current.signal, skipErrorToast: true }
     async function track(resource: JournalResource, task: () => Promise<void>) {
       resourceStates.value[resource] = 'loading'
+      syncError()
       try {
         await task()
         if (valid()) resourceStates.value[resource] = 'ready'
       } catch (cause) {
         if (valid()) resourceStates.value[resource] = 'error'
         throw cause
+      } finally {
+        if (valid()) syncError()
       }
     }
+    activeLoads++
     loading.value = true
-    error.value = ''
     if (!more) {
+      error.value = ''
       feedCursors.clear()
       cursor = null
       hasMore.value = false
@@ -263,13 +278,14 @@ export function useJournalData(page: Ref<string>) {
             if (paginated) applyFeedCursor(next)
           })
         )
-      const results = await Promise.allSettled(jobs)
-      if (valid() && results.some((result) => result.status === 'rejected'))
-        error.value = '暂时无法加载，请重试'
+      await Promise.allSettled(jobs)
     } catch {
       if (valid()) error.value = '暂时无法加载，请重试'
     } finally {
-      if (request === generation) loading.value = false
+      if (request === generation) {
+        activeLoads--
+        loading.value = activeLoads > 0
+      }
     }
   }
   watch(
@@ -295,7 +311,7 @@ export function useJournalData(page: Ref<string>) {
   )
   onScopeDispose(() => {
     generation++
-    controller?.abort()
+    controller.abort()
   })
   return {
     posts,

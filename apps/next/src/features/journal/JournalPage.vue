@@ -207,7 +207,7 @@ async function loadBrowseMore() {
     route.path === path &&
     route.query === query &&
     (!isFavorites || auth.user?.id === account) &&
-    browseState.value === 'ready'
+    resourceStates.value.posts === 'ready'
   )
 }
 async function loadCommunityMore() {

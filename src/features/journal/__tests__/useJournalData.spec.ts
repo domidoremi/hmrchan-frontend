@@ -29,12 +29,19 @@ vi.mock('../models', () => ({
 }))
 let scope: EffectScope
 const response = (id: string) => ({ items: [{ id }], has_more: false, next_cursor: null })
+function heldPage<T = ReturnType<typeof response>>() {
+  let complete!: (value: T) => void
+  const promise = new Promise<T>((resolve) => {
+    complete = resolve
+  })
+  return { promise, complete }
+}
 function start(name: string) {
   scope = effectScope()
   return scope.run(() => useJournalData(ref(name)))!
 }
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   mocks.route = reactive({ query: {} })
   mocks.auth = reactive({ user: undefined, isAuthenticated: false })
   mocks.favorites = reactive({
@@ -256,6 +263,177 @@ describe('journal live data', () => {
     expect(mocks.schedules).toHaveBeenCalledTimes(initialScheduleCalls)
   })
 
+  it.each(['posts first', 'other sections first'])(
+    'loads another home post page while other sections are pending (%s)',
+    async (order) => {
+      mocks.route.query['month'] = '2026-07'
+      const nextPosts = heldPage()
+      const events = heldPage<ReturnType<typeof projectedPage>>()
+      const discussions = heldPage()
+      mocks.posts
+        .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+        .mockReturnValueOnce(nextPosts.promise)
+      mocks.schedules.mockReturnValueOnce(events.promise)
+      mocks.discussions.mockReturnValueOnce(discussions.promise)
+      const data = start('home')
+      await flushPromises()
+      expect(data.resourceStates.value.posts).toBe('ready')
+      expect(data.loading.value).toBe(true)
+
+      const pagination = data.load(true)
+      await data.load(true)
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+      expect(mocks.posts.mock.calls[1]![0].cursor).toBe('post-cursor')
+      const signal = mocks.posts.mock.calls[0]![1].signal
+      expect(mocks.posts.mock.calls[1]![1].signal).toBe(signal)
+      expect(mocks.schedules.mock.calls[0]![1].signal).toBe(signal)
+      expect(mocks.discussions.mock.calls[0]![1].signal).toBe(signal)
+      expect(signal.aborted).toBe(false)
+
+      if (order === 'posts first') {
+        nextPosts.complete(response('second'))
+        await pagination
+      } else {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        discussions.complete(response('discussion'))
+        await flushPromises()
+      }
+      expect(data.resourceStates.value.posts).toBe(order === 'posts first' ? 'ready' : 'loading')
+      expect(data.resourceStates.value.events).toBe(order === 'posts first' ? 'loading' : 'ready')
+      expect(data.loading.value).toBe(true)
+
+      if (order === 'posts first') {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        discussions.complete(response('discussion'))
+        await flushPromises()
+      } else {
+        nextPosts.complete(response('second'))
+        await pagination
+      }
+
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.events.value.map(({ id }) => id)).toEqual(['calendar'])
+      expect(data.discussions.value.map(({ id }) => id)).toEqual(['discussion'])
+      expect(data.resourceStates.value).toEqual({
+        posts: 'ready',
+        events: 'ready',
+        discussions: 'ready',
+      })
+      expect(data.loading.value).toBe(false)
+      expect(data.hasMore.value).toBe(false)
+      expect(mocks.schedules).toHaveBeenCalledOnce()
+      expect(mocks.discussions).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('retains another home section error while posts continue successfully', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+      .mockResolvedValueOnce(response('second'))
+    mocks.schedules.mockRejectedValueOnce(new Error('calendar unavailable'))
+    const data = start('home')
+    await flushPromises()
+    expect(data.error.value).toBeTruthy()
+
+    const pagination = data.load(true)
+    expect(data.error.value).toBeTruthy()
+    await pagination
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.resourceStates.value.events).toBe('error')
+    expect(data.error.value).toBeTruthy()
+    expect(data.loading.value).toBe(false)
+  })
+
+  it.each([false, true])(
+    'clears a home pagination error on retry (other sections pending: %s)',
+    async (pending) => {
+      mocks.route.query['month'] = '2026-07'
+      const events = heldPage<ReturnType<typeof projectedPage>>()
+      mocks.posts
+        .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+        .mockRejectedValueOnce(new Error('next page unavailable'))
+        .mockResolvedValueOnce(response('second'))
+      mocks.schedules.mockReturnValueOnce(events.promise)
+      const data = start('home')
+      await flushPromises()
+
+      await data.load(true)
+      expect(data.resourceStates.value.posts).toBe('error')
+      expect(data.error.value).toBeTruthy()
+      expect(data.loading.value).toBe(true)
+      if (!pending) {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        await flushPromises()
+      }
+      expect(data.loading.value).toBe(pending)
+      expect(data.error.value).toBeTruthy()
+
+      await data.load(true)
+      expect(mocks.posts.mock.calls[2]![0].cursor).toBe('post-cursor')
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.error.value).toBe('')
+      expect(data.loading.value).toBe(pending)
+      if (pending) {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        await flushPromises()
+      }
+      expect(data.loading.value).toBe(false)
+      expect(data.error.value).toBe('')
+    }
+  )
+
+  it('isolates a reload from pending home sections and pagination', async () => {
+    mocks.route.query['month'] = '2026-07'
+    const oldPosts = heldPage()
+    const oldEvents = heldPage<ReturnType<typeof projectedPage>>()
+    const oldDiscussions = heldPage()
+    const newPosts = heldPage()
+    mocks.posts
+      .mockResolvedValueOnce({
+        ...response('old-first'),
+        has_more: true,
+        next_cursor: 'old-cursor',
+      })
+      .mockReturnValueOnce(oldPosts.promise)
+      .mockReturnValueOnce(newPosts.promise)
+    mocks.schedules
+      .mockReturnValueOnce(oldEvents.promise)
+      .mockResolvedValueOnce(projectedPage('2026-07', 'new-calendar', '2026-07-01'))
+    mocks.discussions
+      .mockReturnValueOnce(oldDiscussions.promise)
+      .mockResolvedValueOnce(response('new-discussion'))
+    const data = start('home')
+    await flushPromises()
+    const pagination = data.load(true)
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    const oldSignal = mocks.posts.mock.calls[0]![1].signal
+
+    const reload = data.load()
+    expect(oldSignal.aborted).toBe(true)
+    const newSignal = mocks.posts.mock.calls[2]![1].signal
+    expect(newSignal.aborted).toBe(false)
+    oldPosts.complete(response('old-next'))
+    oldEvents.complete(projectedPage('2026-07', 'old-calendar', '2026-07-01'))
+    oldDiscussions.complete(response('old-discussion'))
+    await pagination
+    await flushPromises()
+    expect(data.posts.value).toEqual([])
+    expect(data.events.value.map(({ id }) => id)).toEqual(['new-calendar'])
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['new-discussion'])
+    expect(data.resourceStates.value.posts).toBe('loading')
+    expect(data.loading.value).toBe(true)
+    expect(data.hasMore.value).toBe(false)
+    expect(data.error.value).toBe('')
+
+    newPosts.complete(response('new-post'))
+    await reload
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['new-post'])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.loading.value).toBe(false)
+  })
+
   it('distinguishes a successful empty section from a failed section and resets on retry', async () => {
     mocks.posts.mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
     mocks.schedules.mockRejectedValueOnce(new Error('offline'))
@@ -332,27 +510,36 @@ describe('journal live data', () => {
     expect(data.hasMore.value).toBe(false)
   })
 
-  it('ignores another next-page request while the current page is pending', async () => {
-    let finish!: (value: ReturnType<typeof response>) => void
-    mocks.posts
-      .mockResolvedValueOnce({ items: [{ id: 'first' }], has_more: true, next_cursor: 'cursor-2' })
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          finish = resolve
+  it.each(['explore', 'community'])(
+    'ignores another next-page request while the current %s page is pending',
+    async (page) => {
+      let finish!: (value: ReturnType<typeof response>) => void
+      const service = page === 'community' ? mocks.discussions : mocks.posts
+      service
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }],
+          has_more: true,
+          next_cursor: 'cursor-2',
         })
-      )
-    const data = start('explore')
-    await flushPromises()
-    const pending = data.load(true)
-    const signal = mocks.posts.mock.calls[1]![1].signal
-    await data.load(true)
-    expect(mocks.posts).toHaveBeenCalledTimes(2)
-    expect(signal.aborted).toBe(false)
-    expect(data.posts.value.map((post) => post.id)).toEqual(['first'])
-    finish(response('second'))
-    await pending
-    expect(data.posts.value.map((post) => post.id)).toEqual(['first', 'second'])
-  })
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve
+          })
+        )
+      const data = start(page)
+      await flushPromises()
+      const pending = data.load(true)
+      const signal = service.mock.calls[1]![1].signal
+      await data.load(true)
+      expect(service).toHaveBeenCalledTimes(2)
+      expect(signal.aborted).toBe(false)
+      const items = page === 'community' ? data.discussions : data.posts
+      expect(items.value.map((item) => item.id)).toEqual(['first'])
+      finish(response('second'))
+      await pending
+      expect(items.value.map((item) => item.id)).toEqual(['first', 'second'])
+    }
+  )
 
   it.each([
     { label: 'explore', page: 'explore', resource: 'posts', service: mocks.posts },

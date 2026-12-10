@@ -200,7 +200,7 @@ async function loadBrowseMore() {
   browseContinuationStarted.value = true
   await load(true)
   return (
-    browseState.value === 'ready' &&
+    resourceStates.value.posts === 'ready' &&
     route.path === path &&
     route.query === query &&
     (page.value !== 'favorites' || auth.user?.id === account)
