@@ -425,3 +425,154 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.findAll('.dropdown-item')).toHaveLength(0)
   })
 })
+
+describe('SearchBar with unavailable history storage', () => {
+  const teardown: Array<() => void> = []
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    push.mockReset()
+    getSuggestions.mockReset().mockResolvedValue([])
+    route.query = {}
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    teardown.splice(0).forEach((unmount) => unmount())
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  function mountBar() {
+    const wrapper = mount(SearchBar, {
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+    teardown.push(() => wrapper.unmount())
+    return wrapper
+  }
+
+  it('initializes from the route and permits searching when the storage getter is denied', async () => {
+    route.query = { q: 'initial query' }
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+
+    const wrapper = mountBar()
+    await nextTick()
+    const input = wrapper.get<HTMLInputElement>('input')
+    expect(input.element.value).toBe('initial query')
+    await input.setValue('new query')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'new query' } })
+    expect(input.element.value).toBe('')
+
+    await input.setValue('another query')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await input.trigger('focus')
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual([
+      'another query',
+      'new query',
+    ])
+  })
+
+  it('retains migrated history in memory when writing the legacy format fails', async () => {
+    localStorage.setItem('search_history', JSON.stringify(['saved query']))
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exhausted', 'QuotaExceededError')
+    })
+
+    const wrapper = mountBar()
+    await wrapper.get('input').trigger('focus')
+
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(['saved query'])
+    await wrapper.get('.dropdown-item').trigger('click')
+    await flushPromises()
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'saved query' } })
+  })
+
+  it('updates the visible history and permits clearing it when persistence fails', async () => {
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify([{ term: 'previous query', timestamp: Date.now() }])
+    )
+    const wrapper = mountBar()
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exhausted', 'QuotaExceededError')
+    })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    const input = wrapper.get('input')
+    await input.setValue('new query')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await input.trigger('focus')
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'new query' } })
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual([
+      'new query',
+      'previous query',
+    ])
+    await input.setValue('another query')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await input.trigger('focus')
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual([
+      'another query',
+      'new query',
+      'previous query',
+    ])
+
+    await wrapper.get('.clear-history-btn').trigger('click')
+    expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+
+    await input.setValue('after clearing')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await input.trigger('focus')
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(['after clearing'])
+  })
+
+  it('discards invalid history even when removing the stored value fails', async () => {
+    localStorage.setItem('search_history', '{incomplete')
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+
+    const wrapper = mountBar()
+    await wrapper.get('input').trigger('focus')
+    expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+  })
+
+  it('loads usable legacy and current history while removing expired or invalid records', async () => {
+    const timestamp = Date.now() - 60_000
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify([
+        'legacy query',
+        { term: 'recent query', timestamp },
+        { term: 'expired query', timestamp: Date.now() - 31 * 24 * 60 * 60 * 1000 },
+        null,
+        { term: 123, timestamp },
+        { term: 'missing timestamp' },
+      ])
+    )
+    const wrapper = mountBar()
+    await wrapper.get('input').trigger('focus')
+
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual([
+      'legacy query',
+      'recent query',
+    ])
+    expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+      { term: 'legacy query', timestamp: Date.now() },
+      { term: 'recent query', timestamp },
+    ])
+  })
+})

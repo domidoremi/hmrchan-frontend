@@ -125,6 +125,7 @@ import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
+import { optionalLocalStorage } from '@/utils/optionalStorage'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -176,12 +177,14 @@ interface HistoryItem {
   timestamp: number
 }
 
-const searchHistory = ref<string[]>([])
+const searchHistory = ref<HistoryItem[]>([])
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
 )
-const visibleHistory = computed(() => (query.value ? [] : searchHistory.value.slice(0, 5)))
+const visibleHistory = computed(() =>
+  query.value ? [] : searchHistory.value.slice(0, 5).map((item) => item.term)
+)
 const visibleSuggestions = computed(() => (query.value ? suggestions.value : []))
 const visibleOptions = computed(() => [
   ...visibleHistory.value,
@@ -200,69 +203,51 @@ const activeOptionId = computed(() =>
 
 function loadHistory() {
   try {
-    const saved = localStorage.getItem(HISTORY_KEY)
+    const saved = optionalLocalStorage.getItem(HISTORY_KEY)
     if (saved) {
-      const parsed = JSON.parse(saved)
+      const parsed: unknown = JSON.parse(saved)
       const now = Date.now()
       const expiryMs = HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000
 
       if (Array.isArray(parsed)) {
-        if (parsed.length > 0 && typeof parsed[0] === 'string') {
-          const migrated: HistoryItem[] = parsed.map((term: string) => ({
-            term,
-            timestamp: now,
-          }))
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
-          searchHistory.value = parsed.slice(0, MAX_HISTORY)
-        } else {
-          const validItems = (parsed as HistoryItem[]).filter(
-            (item) => now - item.timestamp < expiryMs
-          )
-          searchHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
+        const validItems = parsed
+          .map((item: unknown): HistoryItem | null => {
+            if (typeof item === 'string') return { term: item, timestamp: now }
+            if (typeof item !== 'object' || item === null) return null
+            const { term, timestamp } = item as Partial<HistoryItem>
+            return typeof term === 'string' &&
+              typeof timestamp === 'number' &&
+              Number.isFinite(timestamp)
+              ? { term, timestamp }
+              : null
+          })
+          .filter((item): item is HistoryItem => item !== null && now - item.timestamp < expiryMs)
+        searchHistory.value = validItems.slice(0, MAX_HISTORY)
 
-          if (validItems.length < parsed.length) {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
-          }
+        if (parsed.some((item) => typeof item === 'string') || validItems.length < parsed.length) {
+          optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
         }
       }
     }
   } catch {
     searchHistory.value = []
-    localStorage.removeItem(HISTORY_KEY)
+    optionalLocalStorage.removeItem(HISTORY_KEY)
   }
 }
 
 function saveHistory(term: string) {
   if (!term.trim()) return
 
-  try {
-    const saved = localStorage.getItem(HISTORY_KEY)
-    let items: HistoryItem[] = []
-
-    if (saved) {
-      const parsed = JSON.parse(saved)
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        if (typeof parsed[0] === 'object') {
-          items = parsed as HistoryItem[]
-        }
-      }
-    }
-
-    items = items.filter((item) => item.term !== term)
-
-    items.unshift({ term, timestamp: Date.now() })
-
-    items = items.slice(0, MAX_HISTORY)
-
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(items))
-    searchHistory.value = items.map((item) => item.term)
-  } catch {}
+  const items = searchHistory.value.filter((item) => item.term !== term)
+  items.unshift({ term, timestamp: Date.now() })
+  searchHistory.value = items.slice(0, MAX_HISTORY)
+  optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
 }
 
 function clearHistory() {
   selectedIndex.value = -1
   searchHistory.value = []
-  localStorage.removeItem(HISTORY_KEY)
+  optionalLocalStorage.removeItem(HISTORY_KEY)
 }
 
 function handleFocus() {
