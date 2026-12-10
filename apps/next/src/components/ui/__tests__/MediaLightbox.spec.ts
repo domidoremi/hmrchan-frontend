@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mediaMocks = vi.hoisted(() => ({
@@ -21,12 +21,18 @@ vi.mock('@/composables/useFocusTrap', () => ({
   useFocusTrap: mediaMocks.useFocusTrap,
 }))
 
-vi.mock('@/utils/bodyScrollLock', () => ({
-  lockBodyScroll: mediaMocks.lockBodyScroll,
-  unlockBodyScroll: mediaMocks.unlockBodyScroll,
-}))
+vi.mock('@/utils/bodyScrollLock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/bodyScrollLock')>()
+  return {
+    ...actual,
+    lockBodyScroll: mediaMocks.lockBodyScroll.mockImplementation(actual.lockBodyScroll),
+    unlockBodyScroll: mediaMocks.unlockBodyScroll.mockImplementation(actual.unlockBodyScroll),
+  }
+})
 
 import MediaLightbox from '../MediaLightbox.vue'
+
+enableAutoUnmount(afterEach)
 
 const mediaList = [
   { id: 'img-1', file_type: 'image' },
@@ -73,6 +79,7 @@ function createWrapper(props: Record<string, unknown> = {}) {
 describe('MediaLightbox', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     mediaMocks.getMediaStreamUrl.mockClear()
     mediaMocks.warmDecodedImage.mockClear()
     mediaMocks.useFocusTrap.mockClear()
@@ -81,8 +88,41 @@ describe('MediaLightbox', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     document.body.innerHTML = ''
+  })
+
+  it('does not release a scroll lock when mounted and unmounted while closed', () => {
+    const wrapper = createWrapper({ isOpen: false })
+
+    expect(mediaMocks.lockBodyScroll).not.toHaveBeenCalled()
+    expect(mediaMocks.unlockBodyScroll).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+
+    expect(mediaMocks.unlockBodyScroll).not.toHaveBeenCalled()
+  })
+
+  it('releases only its own scroll lock when unmounted while open', () => {
+    mediaMocks.lockBodyScroll()
+    try {
+      const wrapper = createWrapper()
+
+      expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(2)
+      expect(document.body.style.position).toBe('fixed')
+
+      wrapper.unmount()
+
+      expect(mediaMocks.unlockBodyScroll).toHaveBeenCalledTimes(1)
+      expect(document.body.style.position).toBe('fixed')
+      expect(document.documentElement.style.overflow).toBe('hidden')
+    } finally {
+      mediaMocks.unlockBodyScroll()
+    }
+
+    expect(document.body.style.position).toBe('')
+    expect(document.documentElement.style.overflow).toBe('')
   })
 
   it('locks body scroll on open, supports navigation, and closes from UI / keyboard', async () => {
@@ -203,10 +243,12 @@ describe('MediaLightbox', () => {
     expect(clickMock).toHaveBeenCalledTimes(1)
 
     await wrapper.setProps({ isOpen: false })
-    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalled()
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.body.style.position).toBe('')
 
     wrapper.unmount()
-    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalled()
+    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalledTimes(1)
 
     createElementSpy.mockRestore()
   })
