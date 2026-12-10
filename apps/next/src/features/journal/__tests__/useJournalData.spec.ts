@@ -241,18 +241,19 @@ describe('journal live data', () => {
     expect(data.loading.value).toBe(false)
   })
 
-  it('does not pass the home post cursor to the non-paginated discussion list', async () => {
+  it('only fetches another post page when loading more on home', async () => {
     mocks.posts
       .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
       .mockResolvedValueOnce(response('next'))
     const data = start('home')
     await flushPromises()
+    const initialScheduleCalls = mocks.schedules.mock.calls.length
 
-    expect(mocks.discussions.mock.calls[0]![0]).toEqual({ limit: 20 })
     await data.load(true)
 
     expect(mocks.posts.mock.calls[1]![0].cursor).toBe('post-cursor')
-    expect(mocks.discussions.mock.calls[1]![0]).toEqual({ limit: 20 })
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(mocks.schedules).toHaveBeenCalledTimes(initialScheduleCalls)
   })
 
   it('distinguishes a successful empty section from a failed section and resets on retry', async () => {

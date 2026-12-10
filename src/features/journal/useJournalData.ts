@@ -178,7 +178,7 @@ export function useJournalData(page: Ref<string>) {
             hasMore.value = favorites.hasMore
           })
         )
-      if (page.value === 'schedule' || page.value === 'home')
+      if (page.value === 'schedule' || (page.value === 'home' && !more))
         jobs.push(
           track('events', async () => {
             const selectedMonth = month.value
@@ -243,7 +243,7 @@ export function useJournalData(page: Ref<string>) {
             events.value = collected
           })
         )
-      if (page.value === 'community' || page.value === 'home')
+      if (page.value === 'community' || (page.value === 'home' && !more))
         jobs.push(
           track('discussions', async () => {
             const response = await discussionService.list(
