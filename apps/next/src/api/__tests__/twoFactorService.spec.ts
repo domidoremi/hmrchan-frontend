@@ -1,11 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SerializedPublicKeyCredential } from '@/utils/webauthn'
+import type { ensureVerificationToken } from '../verificationBridge'
 
 const post = vi.hoisted(() => vi.fn())
+const verifySecurity = vi.hoisted(() => vi.fn<typeof ensureVerificationToken>())
 vi.mock('../client', () => ({ apiClient: { post } }))
+vi.mock('../verificationBridge', () => ({ ensureVerificationToken: verifySecurity }))
 import { twoFactorService } from '../twoFactorService'
 
+const registrationCredential: SerializedPublicKeyCredential = {
+  id: 'test-credential',
+  rawId: 'dGVzdC1jcmVkZW50aWFs',
+  type: 'public-key',
+  response: { clientDataJSON: 'e30', attestationObject: 'e30' },
+  clientExtensionResults: {},
+}
+
 describe('MFA request cancellation', () => {
-  beforeEach(() => post.mockReset())
+  beforeEach(() => {
+    post.mockReset()
+    verifySecurity.mockReset().mockResolvedValue('registration-verification-token')
+  })
 
   it('passes cancellation through code verification while retaining the authenticated request policy', async () => {
     const controller = new AbortController()
@@ -48,5 +63,99 @@ describe('MFA request cancellation', () => {
         { signal: controller.signal, skipAuth: true, skipErrorToast: true },
       ],
     ])
+  })
+
+  it('passes cancellation through WebAuthn registration while retaining verification and request policy', async () => {
+    const controller = new AbortController()
+    await twoFactorService.beginWebAuthnRegistration('Browser', { signal: controller.signal })
+    await twoFactorService.finishWebAuthnRegistration(
+      'ceremony',
+      registrationCredential,
+      'Browser',
+      { signal: controller.signal }
+    )
+
+    expect(verifySecurity).toHaveBeenCalledExactlyOnceWith('update_security_settings')
+    expect(post.mock.calls).toEqual([
+      [
+        '/2fa/webauthn/register/options',
+        { device_name: 'Browser' },
+        {
+          signal: controller.signal,
+          securityPolicy: 'sensitive',
+          headers: { 'X-Verification-Token': 'registration-verification-token' },
+          skipErrorToast: true,
+        },
+      ],
+      [
+        '/2fa/webauthn/register/verify',
+        { ceremony_id: 'ceremony', credential: registrationCredential, device_name: 'Browser' },
+        { signal: controller.signal, securityPolicy: 'sensitive', skipErrorToast: true },
+      ],
+    ])
+  })
+
+  it('supports WebAuthn registration without optional device names or request options', async () => {
+    await twoFactorService.beginWebAuthnRegistration()
+    await twoFactorService.finishWebAuthnRegistration('ceremony', registrationCredential)
+
+    expect(verifySecurity).toHaveBeenCalledExactlyOnceWith('update_security_settings')
+    expect(post.mock.calls).toEqual([
+      [
+        '/2fa/webauthn/register/options',
+        {},
+        {
+          securityPolicy: 'sensitive',
+          headers: { 'X-Verification-Token': 'registration-verification-token' },
+          skipErrorToast: true,
+        },
+      ],
+      [
+        '/2fa/webauthn/register/verify',
+        { ceremony_id: 'ceremony', credential: registrationCredential },
+        { securityPolicy: 'sensitive', skipErrorToast: true },
+      ],
+    ])
+  })
+
+  it.each([
+    {
+      name: 'preparation',
+      run: (signal: AbortSignal) =>
+        twoFactorService.beginWebAuthnRegistration('Browser', { signal }),
+    },
+    {
+      name: 'completion',
+      run: (signal: AbortSignal) =>
+        twoFactorService.finishWebAuthnRegistration('ceremony', registrationCredential, 'Browser', {
+          signal,
+        }),
+    },
+  ])('does not start registration $name with an aborted signal', async ({ run }) => {
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(run(controller.signal)).rejects.toBe(controller.signal.reason)
+
+    expect(verifySecurity).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('does not request registration options after cancellation during verification', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    verifySecurity.mockReturnValueOnce(verification.promise)
+
+    const pending = twoFactorService.beginWebAuthnRegistration('Browser', {
+      signal: controller.signal,
+    })
+    expect(verifySecurity).toHaveBeenCalledExactlyOnceWith('update_security_settings')
+    expect(post).not.toHaveBeenCalled()
+
+    controller.abort()
+    verification.resolve('late-verification-token')
+
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(post).not.toHaveBeenCalled()
   })
 })

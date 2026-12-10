@@ -158,13 +158,17 @@ export const twoFactorService = {
   },
 
   async beginWebAuthnRegistration(
-    deviceName?: string
+    deviceName?: string,
+    options: { signal?: AbortSignal } = {}
   ): Promise<WebAuthnRegistrationOptionsResponse> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('update_security_settings')
+    options.signal?.throwIfAborted()
     return apiClient.post<WebAuthnRegistrationOptionsResponse>(
       '/2fa/webauthn/register/options',
       deviceName ? { device_name: deviceName } : {},
       {
+        ...options,
         securityPolicy: 'sensitive',
         headers: {
           'X-Verification-Token': verificationToken,
@@ -177,8 +181,10 @@ export const twoFactorService = {
   async finishWebAuthnRegistration(
     ceremonyId: string,
     credential: SerializedPublicKeyCredential,
-    deviceName?: string
+    deviceName?: string,
+    options: { signal?: AbortSignal } = {}
   ): Promise<WebAuthnRegistrationVerifyResponse> {
+    options.signal?.throwIfAborted()
     return apiClient.post<WebAuthnRegistrationVerifyResponse>(
       '/2fa/webauthn/register/verify',
       {
@@ -187,6 +193,7 @@ export const twoFactorService = {
         ...(deviceName ? { device_name: deviceName } : {}),
       },
       {
+        ...options,
         securityPolicy: 'sensitive',
         skipErrorToast: true,
       }

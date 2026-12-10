@@ -297,7 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Shield } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
@@ -310,7 +310,8 @@ import {
   twoFactorService,
   ApiError,
 } from '@/api'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import {
   createWebAuthnCredential,
   isWebAuthnSupported,
@@ -356,6 +357,7 @@ const props = withDefaults(
 )
 
 const { t, locale } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
 
 const status = ref<Awaited<ReturnType<typeof twoFactorService.getStatus>> | null>(null)
@@ -378,6 +380,25 @@ const recoveryPassword = ref('')
 const passkeyDeviceName = ref('')
 const passkeyDraftNames = ref<Record<string, string>>({})
 const passkeyBusyId = ref<string | null>(null)
+let registrationController: AbortController | null = null
+let disposed = false
+
+function cancelPasskeyRegistration() {
+  registrationController?.abort()
+  registrationController = null
+  isRegisteringPasskey.value = false
+}
+
+watch([() => authStore.user?.id, () => authStore.isLoggingOut], cancelPasskeyRegistration, {
+  flush: 'sync',
+})
+const stopSessionObservation = subscribeAuthSessionScope(cancelPasskeyRegistration)
+
+onBeforeUnmount(() => {
+  disposed = true
+  cancelPasskeyRegistration()
+  stopSessionObservation()
+})
 
 const linkedProvidersLabel = computed(() =>
   buildLinkedIdentityProviderLabel({
@@ -628,37 +649,62 @@ async function handleVerifyTotpSetup() {
 }
 
 async function handleRegisterPasskey() {
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || registrationController) return
   if (!isWebAuthnSupported()) {
     toastStore.error(t('auth.error.webauthnUnsupported'))
     return
   }
 
+  const controller = new AbortController()
+  registrationController = controller
+  const isCurrent = () =>
+    !disposed &&
+    registrationController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRegisteringPasskey.value = true
   statusError.value = ''
 
   try {
     const deviceName = buildPasskeyRegistrationDeviceName(passkeyDeviceName.value)
-    const options = await twoFactorService.beginWebAuthnRegistration(deviceName)
-    const credential = await createWebAuthnCredential(options.options)
-    if (!(credential instanceof PublicKeyCredential)) {
+    const options = await twoFactorService.beginWebAuthnRegistration(deviceName, {
+      signal: controller.signal,
+    })
+    if (!isCurrent()) return
+    const credential = await createWebAuthnCredential(options.options, {
+      signal: controller.signal,
+    })
+    if (!isCurrent()) return
+    if (
+      typeof PublicKeyCredential === 'undefined' ||
+      !(credential instanceof PublicKeyCredential)
+    ) {
       throw new Error('Failed to create WebAuthn credential')
     }
 
     await twoFactorService.finishWebAuthnRegistration(
       options.ceremony_id,
       serializePublicKeyCredential(credential),
-      deviceName
+      deviceName,
+      { signal: controller.signal }
     )
+    if (!isCurrent()) return
 
     passkeyDeviceName.value = buildPasskeyRegistrationSuccessState().deviceName
     toastStore.success(t('profile.passkeyAddSuccess'))
     await fetchStatus()
   } catch (error) {
+    if (!isCurrent()) return
     toastStore.error(
       error instanceof ApiError ? error.message : t('auth.error.webauthnRegistrationFailed')
     )
   } finally {
-    isRegisteringPasskey.value = false
+    if (registrationController === controller) {
+      registrationController = null
+      isRegisteringPasskey.value = false
+    }
   }
 }
 
