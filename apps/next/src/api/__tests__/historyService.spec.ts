@@ -76,6 +76,14 @@ describe('historyService', () => {
     )
   })
 
+  it('forwards component-owned error handling when clearing browsing history', async () => {
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/history/browsing', {
+      skipErrorToast: true,
+    })
+  })
+
   it('builds cursor-based profile history queries', async () => {
     vi.mocked(clientMocks.get)
       .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })

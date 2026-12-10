@@ -2,7 +2,13 @@
   <div class="history-tab" data-testid="profile-history-tab">
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.history')" :count="displayTotal">
       <template #actions>
-        <Button v-if="history.length > 0" variant="ghost" size="sm" @click="clearHistory">
+        <Button
+          v-if="history.length > 0"
+          variant="ghost"
+          size="sm"
+          :loading="isClearing"
+          @click="clearHistory"
+        >
           <Trash2 :size="14" />
           {{ $t('profile.clearHistory') }}
         </Button>
@@ -73,6 +79,7 @@
       :title="$t('profile.confirmClearHistoryTitle')"
       :message="$t('profile.confirmClearHistory')"
       :confirm-text="$t('common.confirm')"
+      :loading="isClearing"
       variant="warning"
       @confirm="confirmClearHistory"
     />
@@ -128,6 +135,8 @@ const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
+const isClearing = ref(false)
+let disposed = false
 let historyController: AbortController | null = null
 let historyRequestToken = 0
 let summaryController: AbortController | null = null
@@ -272,15 +281,28 @@ function clearHistory() {
 }
 
 async function confirmClearHistory() {
+  if (disposed || isClearing.value) return
+  isClearing.value = true
   try {
-    await historyService.clearBrowsingHistory()
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+    if (disposed) return
+    cancelHistorySummary()
+    historyRequestToken += 1
+    historyController?.abort()
+    historyController = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    error.value = null
     history.value = []
     total.value = 0
     nextCursor.value = null
     hasMoreState.value = false
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
+    if (disposed) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+  } finally {
+    if (!disposed) isClearing.value = false
   }
 }
 
@@ -304,6 +326,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   cancelHistorySummary()
   historyController?.abort()
   historyController = null
