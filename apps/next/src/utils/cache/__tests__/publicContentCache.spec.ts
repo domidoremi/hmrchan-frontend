@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PostListItem } from '@/api/postService'
 import {
+  getPublicPostDetail,
   getPublicPostList,
   isPublicCacheableUrl,
   shouldBypassPublicCache,
@@ -12,6 +13,8 @@ vi.mock('../postCache', () => ({
   postCache: {
     getList: vi.fn(),
     setList: vi.fn(),
+    getPostEntity: vi.fn(),
+    setPostEntity: vi.fn(),
   },
 }))
 
@@ -103,6 +106,31 @@ describe('publicContentCache', () => {
     expect(result.source).toBe('snapshot')
     expect(result.stale).toBe(true)
     expect(result.data).toEqual([firstPost])
+  })
+
+  it('does not let an older detail refresh overwrite the latest cached entity', async () => {
+    const cachedPost = { ...firstPost, title: 'Cached' }
+    const stalePost = { ...firstPost, title: 'Older response' }
+    const freshPost = { ...firstPost, title: 'Latest response' }
+    let resolveOlder!: (post: typeof stalePost) => void
+    const olderResponse = new Promise<typeof stalePost>((resolve) => {
+      resolveOlder = resolve
+    })
+    vi.mocked(postCache.getPostEntity).mockResolvedValue(cachedPost)
+    vi.mocked(postCache.setPostEntity).mockResolvedValue(undefined)
+    const fetcher = vi.fn().mockReturnValueOnce(olderResponse).mockResolvedValueOnce(freshPost)
+
+    await getPublicPostDetail(firstPost.id, fetcher)
+    await getPublicPostDetail(firstPost.id, fetcher)
+    await vi.waitFor(() =>
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
+    )
+
+    resolveOlder(stalePost)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
   })
 
   it('keeps public cache boundaries away from private endpoints and no-store requests', () => {

@@ -32,6 +32,7 @@ interface CachedLoadConfig {
 
 const PUBLIC_CACHE_VERSION_PREFIX = 'public-content:v1'
 const HOME_BOOTSTRAP_SCOPE = 'home/bootstrap'
+const postDetailRefreshes = new Map<string, symbol>()
 
 const PRIVATE_PATH_PATTERNS = [
   /^\/api\/v1\/auth(?:\/|$)/i,
@@ -206,27 +207,44 @@ export async function getPublicPostDetail(
   config?: CachedLoadConfig
 ): Promise<PublicCacheResult<PostDetailResponse>> {
   const key = keyFor('post-detail', { postId })
-  const cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+  const refreshToken = Symbol(postId)
+  postDetailRefreshes.set(postId, refreshToken)
+
+  const refreshAndCache = async () => {
+    try {
+      const fresh = await fetcher(postId, config)
+      if (postDetailRefreshes.get(postId) === refreshToken && isCacheablePublicData(fresh)) {
+        await postCache.setPostEntity(postId, fresh)
+      }
+      return fresh
+    } finally {
+      if (postDetailRefreshes.get(postId) === refreshToken) {
+        postDetailRefreshes.delete(postId)
+      }
+    }
+  }
+
+  let cached: PostDetailResponse | undefined
+  try {
+    cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+  } catch (error) {
+    if (postDetailRefreshes.get(postId) === refreshToken) {
+      postDetailRefreshes.delete(postId)
+    }
+    throw error
+  }
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
     if (!config?.signal?.aborted) {
-      void fetcher(postId, config)
-        .then((fresh) => {
-          if (isCacheablePublicData(fresh)) {
-            return postCache.setPostEntity(postId, fresh)
-          }
-          return undefined
-        })
-        .catch(() => undefined)
+      void refreshAndCache().catch(() => undefined)
+    } else if (postDetailRefreshes.get(postId) === refreshToken) {
+      postDetailRefreshes.delete(postId)
     }
     return { data: cached, source: 'cache', stale: false, key }
   }
 
-  const fresh = await fetcher(postId, config)
-  if (isCacheablePublicData(fresh)) {
-    await postCache.setPostEntity(postId, fresh)
-  }
+  const fresh = await refreshAndCache()
   cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }
