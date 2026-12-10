@@ -234,6 +234,10 @@ import {
 } from '@lucide/vue'
 import { useNotificationsStore, useToastStore } from '@/stores'
 import type { InboxCategory } from '@/api/inboxService'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { ControlButton, ControlGroup } from '@/components/appearance'
 import ProfileNotificationsTab from '@/components/profile/ProfileNotificationsTab.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
@@ -247,6 +251,7 @@ const toastStore = useToastStore()
 const preferencesOpen = ref(false)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
+let pageDisposed = false
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -368,6 +373,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  pageDisposed = true
   notifStore.stopStream()
 })
 
@@ -434,14 +440,18 @@ async function handleRetryStream() {
 }
 
 async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
+  if (pageDisposed || !isAuthSessionSnapshotCurrent(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
 }
 
 async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { email_enabled: value })
+  if (pageDisposed || !isAuthSessionSnapshotCurrent(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }

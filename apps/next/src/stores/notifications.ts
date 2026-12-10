@@ -413,6 +413,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       email_enabled?: boolean
     }
   ): Promise<boolean> {
+    const { signal } = writeSession
     const current = preferencesByCategory.value[inboxCategory]
     const normalized = {
       inbox_enabled: patch.inbox_enabled ?? current.inbox_enabled,
@@ -438,19 +439,23 @@ export const useNotificationsStore = defineStore('notifications', () => {
           [inboxCategory]: normalized,
         },
         {
+          signal,
           skipErrorToast: true,
         }
       )
+      if (signal.aborted) return false
 
       await fetchPreferences(true)
-      return true
+      return !signal.aborted
     } catch {
-      preferencesError.value = 'notification.error.preferencesFailed'
+      if (!signal.aborted) preferencesError.value = 'notification.error.preferencesFailed'
       return false
     } finally {
-      savingPreferences.value = {
-        ...savingPreferences.value,
-        [inboxCategory]: false,
+      if (!signal.aborted) {
+        savingPreferences.value = {
+          ...savingPreferences.value,
+          [inboxCategory]: false,
+        }
       }
     }
   }

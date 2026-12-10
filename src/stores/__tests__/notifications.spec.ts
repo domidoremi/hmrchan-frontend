@@ -36,6 +36,7 @@ import {
   type InboxListResponse,
   type InboxMessage,
   type InboxMessageActionResponse,
+  type InboxPreferencesResponse,
   type InboxStreamEvent,
   type InboxSummary,
 } from '@/api/inboxService'
@@ -458,6 +459,133 @@ describe('useNotificationsStore', () => {
       },
       expect.objectContaining({ skipErrorToast: true })
     )
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a previous session preference save that finishes with %s while the current save is pending',
+    async (outcome) => {
+      const previousPatch = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentPatch = Promise.withResolvers<InboxPreferencesResponse>()
+      const savedPreference = {
+        category: 'interaction' as const,
+        inbox_enabled: false,
+        email_enabled: false,
+      }
+      vi.mocked(inboxService.patchInboxPreferences)
+        .mockReturnValueOnce(previousPatch.promise)
+        .mockReturnValueOnce(currentPatch.promise)
+      vi.mocked(inboxService.getInboxPreferences).mockResolvedValue({ items: [savedPreference] })
+
+      const store = useNotificationsStore()
+      const previousSave = store.savePreferences('interaction', { email_enabled: true })
+      const previousSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]
+        ?.signal
+      store.$reset()
+      const resetPreferences = store.preferences
+      const currentSave = store.savePreferences('interaction', { inbox_enabled: false })
+      const currentSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[1]?.[1]?.signal
+
+      if (outcome === 'success') previousPatch.resolve({ items: [] })
+      else previousPatch.reject(new Error('Previous session save failed'))
+      const previousResult = await previousSave
+      const stateAfterPreviousSave = {
+        refreshCount: vi.mocked(inboxService.getInboxPreferences).mock.calls.length,
+        preferences: store.preferences,
+        error: store.preferencesError,
+        saving: store.savingPreferences.interaction,
+      }
+
+      currentPatch.resolve({ items: [savedPreference] })
+      const currentResult = await currentSave
+
+      expect(previousSignal).toBeInstanceOf(AbortSignal)
+      expect(previousSignal?.aborted).toBe(true)
+      expect(currentSignal).toBeInstanceOf(AbortSignal)
+      expect(currentSignal).not.toBe(previousSignal)
+      expect(currentSignal?.aborted).toBe(false)
+      expect(previousResult).toBe(false)
+      expect(stateAfterPreviousSave).toEqual({
+        refreshCount: 0,
+        preferences: resetPreferences,
+        error: null,
+        saving: true,
+      })
+      expect(currentResult).toBe(true)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+      expect(store.preferencesByCategory.interaction).toEqual(savedPreference)
+      expect(store.preferencesError).toBeNull()
+      expect(store.savingPreferences.interaction).toBe(false)
+    }
+  )
+
+  it('ignores a previous session preference refresh without releasing the current save', async () => {
+    const previousRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+    const currentPatch = Promise.withResolvers<InboxPreferencesResponse>()
+    const savedPreference = {
+      category: 'interaction' as const,
+      inbox_enabled: false,
+      email_enabled: false,
+    }
+    vi.mocked(inboxService.patchInboxPreferences)
+      .mockResolvedValueOnce({ items: [] })
+      .mockReturnValueOnce(currentPatch.promise)
+    vi.mocked(inboxService.getInboxPreferences)
+      .mockReturnValueOnce(previousRefresh.promise)
+      .mockResolvedValueOnce({ items: [savedPreference] })
+
+    const store = useNotificationsStore()
+    const previousSave = store.savePreferences('interaction', { email_enabled: true })
+    await flushPromises()
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+    const previousPatchSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]
+      ?.signal
+    const previousRefreshSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[0]?.[0]
+      ?.signal
+
+    store.$reset()
+    const resetPreferences = store.preferences
+    const currentSave = store.savePreferences('interaction', { inbox_enabled: false })
+    previousRefresh.resolve({
+      items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+    })
+    const previousResult = await previousSave
+    const stateAfterPreviousSave = {
+      preferences: store.preferences,
+      error: store.preferencesError,
+      saving: store.savingPreferences.interaction,
+    }
+
+    currentPatch.resolve({ items: [savedPreference] })
+    const currentResult = await currentSave
+
+    expect(previousPatchSignal?.aborted).toBe(true)
+    expect(previousRefreshSignal?.aborted).toBe(true)
+    expect(previousResult).toBe(false)
+    expect(stateAfterPreviousSave).toEqual({
+      preferences: resetPreferences,
+      error: null,
+      saving: true,
+    })
+    expect(currentResult).toBe(true)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+    expect(store.preferencesByCategory.interaction).toEqual(savedPreference)
+    expect(store.preferencesError).toBeNull()
+    expect(store.savingPreferences.interaction).toBe(false)
+  })
+
+  it('reports a current preference save failure and releases its saving state', async () => {
+    const patch = Promise.withResolvers<InboxPreferencesResponse>()
+    vi.mocked(inboxService.patchInboxPreferences).mockReturnValueOnce(patch.promise)
+    const store = useNotificationsStore()
+    const pending = store.savePreferences('security', { inbox_enabled: false })
+    expect(store.savingPreferences.security).toBe(true)
+
+    patch.reject(new Error('Preference save failed'))
+
+    await expect(pending).resolves.toBe(false)
+    expect(inboxService.getInboxPreferences).not.toHaveBeenCalled()
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.savingPreferences.security).toBe(false)
   })
 
   it('applies stream message updates by id and refreshes summary from snapshot events', async () => {

@@ -1,5 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { captureAuthSessionSnapshot, transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const testState = vi.hoisted(() => ({
   store: {
@@ -101,12 +102,13 @@ vi.mock('@/components/ui/Button.vue', () => ({
 
 vi.mock('@/components/ui/Switch.vue', () => ({
   default: {
-    props: ['modelValue'],
+    props: ['modelValue', 'disabled'],
     emits: ['update:modelValue'],
     template: `
       <button
         type="button"
         class="switch-stub"
+        :disabled="disabled"
         @click="$emit('update:modelValue', !modelValue)"
       >
         {{ modelValue }}
@@ -128,8 +130,47 @@ const globalConfig = {
   },
 }
 
+const preferenceControls = [
+  {
+    channel: 'inbox',
+    label: 'profile.notificationInApp',
+    update: { inbox_enabled: false },
+  },
+  {
+    channel: 'email',
+    label: 'profile.notificationEmail',
+    update: { email_enabled: true },
+  },
+] as const
+
+async function mountPreferencesPage() {
+  const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+  const preferencesButton = wrapper
+    .findAll('button')
+    .find((button) => button.text().includes('profile.notificationPreferences'))
+  if (!preferencesButton) throw new Error('Notification preferences action was not rendered')
+  await preferencesButton.trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
+function getPreferenceSwitch(wrapper: VueWrapper, label: string) {
+  const toggle = wrapper
+    .get('.notification-preference-row')
+    .findAll('.notification-preference-toggle')
+    .find((item) => item.text().includes(label))
+  if (!toggle) throw new Error(`Notification preference switch was not rendered: ${label}`)
+  return toggle.get('.switch-stub')
+}
+
+enableAutoUnmount(afterEach)
+
 describe('ProfileNotificationsPage', () => {
+  let previousPrincipalId: string | null
+
   beforeEach(() => {
+    previousPrincipalId = captureAuthSessionSnapshot().principalId
+    transitionAuthSessionScope('user-a')
     testState.store.status = 'all'
     testState.store.category = 'all'
     testState.store.unreadCount = 99
@@ -153,7 +194,7 @@ describe('ProfileNotificationsPage', () => {
     testState.store.fetchPreferences.mockClear()
     testState.store.markAllAsRead.mockClear()
     testState.store.archiveRead.mockClear()
-    testState.store.savePreferences.mockClear()
+    testState.store.savePreferences.mockReset().mockResolvedValue(true)
     testState.store.setStatus.mockClear()
     testState.store.setCategory.mockClear()
     testState.toastStore.success.mockClear()
@@ -161,6 +202,7 @@ describe('ProfileNotificationsPage', () => {
   })
 
   afterEach(() => {
+    transitionAuthSessionScope(previousPrincipalId)
     vi.restoreAllMocks()
   })
 
@@ -199,6 +241,81 @@ describe('ProfileNotificationsPage', () => {
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
   })
+
+  it.each(preferenceControls)(
+    'saves the current $channel preference without an error toast on success',
+    async ({ label, update }) => {
+      const wrapper = await mountPreferencesPage()
+
+      await getPreferenceSwitch(wrapper, label).trigger('click')
+      await flushPromises()
+
+      expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', update)
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(preferenceControls)(
+    'reports a current $channel preference save failure',
+    async ({ label, update }) => {
+      testState.store.savePreferences.mockResolvedValue(false)
+      const wrapper = await mountPreferencesPage()
+
+      await getPreferenceSwitch(wrapper, label).trigger('click')
+      await flushPromises()
+
+      expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', update)
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        'notification.error.preferencesFailed'
+      )
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(
+    preferenceControls.flatMap((control) =>
+      (['account switch', 'same account return', 'unmount'] as const).map((change) => ({
+        ...control,
+        change,
+      }))
+    )
+  )(
+    'ignores a stale $channel failure after $change and still reports a new failure',
+    async ({ label, update, change }) => {
+      const pendingSave = Promise.withResolvers<boolean>()
+      testState.store.savePreferences
+        .mockReturnValueOnce(pendingSave.promise)
+        .mockResolvedValue(false)
+      const wrapper = await mountPreferencesPage()
+      await getPreferenceSwitch(wrapper, label).trigger('click')
+
+      expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', update)
+
+      if (change === 'unmount') {
+        wrapper.unmount()
+      } else {
+        transitionAuthSessionScope('user-b')
+        if (change === 'same account return') transitionAuthSessionScope('user-a')
+      }
+      pendingSave.resolve(false)
+      await flushPromises()
+
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+
+      const currentWrapper = change === 'unmount' ? await mountPreferencesPage() : wrapper
+      await getPreferenceSwitch(currentWrapper, label).trigger('click')
+      await flushPromises()
+
+      expect(testState.store.savePreferences).toHaveBeenCalledTimes(2)
+      expect(testState.store.savePreferences).toHaveBeenLastCalledWith('interaction', update)
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        'notification.error.preferencesFailed'
+      )
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+    }
+  )
 
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'
