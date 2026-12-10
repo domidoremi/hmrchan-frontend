@@ -118,6 +118,7 @@ const hasMorePosts = ref(false)
 const isLoadingMore = ref(false)
 const postsError = ref('')
 let paginationController: AbortController | null = null
+const seenPostCursors = new Set<string>()
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
@@ -179,16 +180,25 @@ async function loadMorePosts() {
   isLoadingMore.value = true
   postsError.value = ''
   try {
+    const requestCursor = postsCursor.value
     const response = await authorService.listAuthorPosts(
       targetId,
-      { cursor: postsCursor.value, limit: 24 },
+      { cursor: requestCursor, limit: 24 },
       { signal: controller.signal, skipErrorToast: true }
     )
     if (controller.signal.aborted || targetId !== authorId.value) return
+    const nextCursor = response.next_cursor ?? null
+    const responseHasMore = Boolean(response.has_more)
+    if (responseHasMore && (!nextCursor?.trim() || seenPostCursors.has(nextCursor))) {
+      postsError.value = t('common.error')
+      return
+    }
+
     const seen = new Set(posts.value.map((post) => post.id))
     posts.value = [...posts.value, ...response.items.filter((post) => !seen.has(post.id))]
-    postsCursor.value = response.next_cursor ?? null
-    hasMorePosts.value = Boolean(response.has_more && postsCursor.value)
+    postsCursor.value = nextCursor
+    hasMorePosts.value = Boolean(responseHasMore && nextCursor?.trim())
+    if (hasMorePosts.value && nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
     if (!controller.signal.aborted && targetId === authorId.value)
       postsError.value = err instanceof ApiError ? err.message : t('common.error')
@@ -218,6 +228,7 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
   postsError.value = ''
   hasMorePosts.value = false
   postsCursor.value = null
+  seenPostCursors.clear()
 
   const cached = await authorCache.getAuthor(targetAuthorId)
   if (requestSignal?.aborted || requestId !== latestRequestId) return
@@ -245,7 +256,8 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
     author.value = authorRes
     posts.value = postsRes.items
     postsCursor.value = postsRes.next_cursor ?? null
-    hasMorePosts.value = Boolean(postsRes.has_more && postsCursor.value)
+    hasMorePosts.value = Boolean(postsRes.has_more && postsCursor.value?.trim())
+    if (hasMorePosts.value && postsCursor.value) seenPostCursors.add(postsCursor.value)
     dataSource.value = 'live'
     syncAuthorMeta(authorRes)
 

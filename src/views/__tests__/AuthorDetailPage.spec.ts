@@ -167,4 +167,49 @@ describe('author detail pagination', () => {
     expect(wrapper.get('.author-load-more button').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it.each([
+    ['repeats the current cursor', 'cursor-two'],
+    ['returns no cursor', null],
+    ['returns a blank cursor', '  '],
+  ])(
+    'keeps the cursor and loaded posts when a page %s while more data is reported',
+    async (_, nextCursor) => {
+      mocks.posts
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-two', title: 'Second item' }],
+          next_cursor: nextCursor,
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-two', title: 'Second item' }],
+          next_cursor: 'cursor-three',
+          has_more: true,
+        })
+
+      const wrapper = setup()
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First item'])
+      expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+      expect(wrapper.get('.author-load-more button').attributes('disabled')).toBeUndefined()
+
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+
+      expect(mocks.posts.mock.calls.map(([authorId, params]) => [authorId, params])).toEqual([
+        ['author-one', { cursor: null, limit: 24 }],
+        ['author-one', { cursor: 'cursor-two', limit: 24 }],
+        ['author-one', { cursor: 'cursor-two', limit: 24 }],
+      ])
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  )
 })
