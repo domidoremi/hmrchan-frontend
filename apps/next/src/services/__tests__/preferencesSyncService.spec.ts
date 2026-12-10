@@ -95,6 +95,27 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.update).not.toHaveBeenCalled()
   }
 
+  async function startLoadWithConsent() {
+    const response = Promise.withResolvers<UserPreferences>()
+    preferencesMocks.get.mockReturnValueOnce(response.promise)
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+    const authStore = runtime.useAuthStore()
+    const settingsStore = runtime.useSettingsStore()
+    const defaultPreferences = settingsStore.exportPreferences()
+    settingsStore.setCookieConsent(true)
+    runtime.transitionAuthSessionScope('user-a')
+    authStore.user = {
+      id: 'user-a',
+      username: 'reader',
+      email: 'reader@example.com',
+      created_at: '2026-12-01T00:00:00Z',
+    }
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+    await nextTick()
+    return { settingsStore, sync, response, defaultPreferences }
+  }
+
   it('does not apply a deferred response after the authenticated principal changes', async () => {
     const {
       useAuthStore,
@@ -174,6 +195,107 @@ describe('preferencesSyncService', () => {
     expect(settingsStore.settings.postsPerPage).toBe(40)
     await vi.advanceTimersByTimeAsync(500)
     expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { setting: 'analyticsEnabled', remoteConsent: false },
+    { setting: 'analyticsEnabled', remoteConsent: null },
+    { setting: 'performanceCookiesEnabled', remoteConsent: false },
+    { setting: 'performanceCookiesEnabled', remoteConsent: null },
+  ] as const)(
+    'preserves newly enabled $setting while loading remote consent $remoteConsent',
+    async ({ setting, remoteConsent }) => {
+      const { settingsStore, sync, response, defaultPreferences } = await startLoadWithConsent()
+      if (setting === 'analyticsEnabled') settingsStore.setAnalyticsEnabled(true)
+      else settingsStore.setPerformanceCookiesEnabled(true)
+      response.resolve({
+        posts_per_page: 40,
+        show_hero_section: false,
+        cookie_consent: remoteConsent,
+        analytics_enabled: false,
+        performance_cookies_enabled: false,
+      })
+      await flushPromises()
+
+      const expected = {
+        ...defaultPreferences,
+        posts_per_page: 40,
+        show_hero_section: false,
+        cookie_consent: true,
+        analytics_enabled: setting === 'analyticsEnabled',
+        performance_cookies_enabled: setting === 'performanceCookiesEnabled',
+      }
+      expect(settingsStore.exportPreferences()).toEqual(expected)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(preferencesMocks.update).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(preferencesMocks.update).toHaveBeenCalledWith(
+        expected,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each([false, null] as const)(
+    'accepts remote consent %s without later edits and does not save it again',
+    async (remoteConsent) => {
+      const { settingsStore, sync, response, defaultPreferences } = await startLoadWithConsent()
+      response.resolve({
+        posts_per_page: 40,
+        show_hero_section: false,
+        cookie_consent: remoteConsent,
+        analytics_enabled: false,
+        performance_cookies_enabled: false,
+      })
+      await flushPromises()
+
+      expect(settingsStore.exportPreferences()).toEqual({
+        ...defaultPreferences,
+        posts_per_page: 40,
+        show_hero_section: false,
+        cookie_consent: remoteConsent,
+      })
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves consent revoked during loading instead of restarting either telemetry toggle', async () => {
+    const { settingsStore, response, defaultPreferences } = await startLoadWithConsent()
+    settingsStore.setAnalyticsEnabled(true)
+    settingsStore.setPerformanceCookiesEnabled(true)
+    settingsStore.setCookieConsent(false)
+    response.resolve({
+      posts_per_page: 40,
+      show_hero_section: false,
+      cookie_consent: true,
+      analytics_enabled: true,
+      performance_cookies_enabled: true,
+    })
+    await flushPromises()
+
+    const expected = {
+      ...defaultPreferences,
+      posts_per_page: 40,
+      show_hero_section: false,
+      cookie_consent: false,
+    }
+    expect(settingsStore.exportPreferences()).toEqual(expected)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+    expect(preferencesMocks.update).toHaveBeenCalledWith(
+      expected,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(settingsStore.exportPreferences()).toEqual(expected)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
   })
 
   it.each(['pushPreferences', 'replacePreferences'] as const)(

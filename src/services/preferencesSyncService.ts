@@ -185,11 +185,15 @@ export function usePreferencesSyncService() {
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
-      const localOverrides = getLocalChanges(
-        loadBaseline,
-        settingsStore.exportPreferences(),
-        preferenceKeys
-      )
+      const localPreferences = settingsStore.exportPreferences()
+      const localOverrides = getLocalChanges(loadBaseline, localPreferences, preferenceKeys)
+      if (
+        (localOverrides.analytics_enabled === true ||
+          localOverrides.performance_cookies_enabled === true) &&
+        localPreferences.cookie_consent === true
+      ) {
+        localOverrides.cookie_consent = true
+      }
       suspendRemoteSync = true
       settingsStore.applyPreferences(remotePreferences)
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
