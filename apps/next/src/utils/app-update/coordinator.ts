@@ -74,7 +74,10 @@ export class AppUpdateCoordinator {
   private readonly onLeadershipChange: ((isLeader: boolean) => void) | undefined
   private readonly onMessage: ((message: AppUpdateCoordinatorMessage) => void) | undefined
   private channel: BroadcastChannel | null = null
+  private leaseStorageUnavailable = false
+  private readonly fallbackPeers = new Map<string, number>()
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private started = false
   private leadership = false
   private lastMessageCounter = 0
   private readonly leaderStorageKey = DEFAULT_LEADER_STORAGE_KEY
@@ -97,12 +100,25 @@ export class AppUpdateCoordinator {
 
   start(): void {
     if (typeof window === 'undefined') return
+    if (this.started) return
+    this.started = true
 
     if ('BroadcastChannel' in window) {
-      this.channel = new BroadcastChannel(this.channelName)
-      this.channel.addEventListener('message', (event: MessageEvent<unknown>) => {
-        this.handleIncomingMessage(event.data)
-      })
+      let channel: BroadcastChannel | null = null
+      try {
+        channel = new BroadcastChannel(this.channelName)
+        channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+          this.handleIncomingMessage(event.data)
+        })
+        this.channel = channel
+      } catch {
+        try {
+          channel?.close()
+        } catch {
+          // A partially initialized channel must not interrupt startup cleanup.
+        }
+        this.channel = null
+      }
     }
 
     window.addEventListener('storage', this.boundHandleStorage)
@@ -126,8 +142,13 @@ export class AppUpdateCoordinator {
     window.removeEventListener('storage', this.boundHandleStorage)
     document.removeEventListener('visibilitychange', this.boundHandleVisibility)
     this.releaseLeadership('stop')
-    this.channel?.close()
+    try {
+      this.channel?.close()
+    } catch {
+      // Channel shutdown must not interrupt coordinator cleanup.
+    }
     this.channel = null
+    this.started = false
   }
 
   isLeader(): boolean {
@@ -141,18 +162,19 @@ export class AppUpdateCoordinator {
     }
 
     const currentLease = this.readLeaderLease()
+    if (this.leaseStorageUnavailable) {
+      return this.acquireBestEffortLeadership()
+    }
     if (
       !currentLease ||
       currentLease.tabId === this.tabId ||
       currentLease.expiresAt <= this.now()
     ) {
-      this.writeLeaderLease()
+      if (!this.writeLeaderLease()) {
+        return this.acquireBestEffortLeadership()
+      }
       this.syncLeadership(true)
-      this.publish({
-        type: 'leader-heartbeat',
-        senderTabId: this.tabId,
-        timestamp: this.now(),
-      })
+      this.publishHeartbeat()
       return true
     }
 
@@ -163,7 +185,11 @@ export class AppUpdateCoordinator {
   releaseLeadership(reason: string): void {
     const currentLease = this.readLeaderLease()
     if (currentLease?.tabId === this.tabId) {
-      localStorage.removeItem(this.leaderStorageKey)
+      try {
+        localStorage.removeItem(this.leaderStorageKey)
+      } catch {
+        this.leaseStorageUnavailable = true
+      }
     }
 
     if (this.leadership) {
@@ -181,16 +207,32 @@ export class AppUpdateCoordinator {
   publish(message: AppUpdateCoordinatorMessage): void {
     if (typeof window === 'undefined') return
 
-    this.channel?.postMessage(message)
+    try {
+      this.channel?.postMessage(message)
+    } catch {
+      try {
+        this.channel?.close()
+      } catch {
+        // Keep the storage fallback available if the channel has failed.
+      }
+      this.channel = null
+      if (this.leaseStorageUnavailable) {
+        this.syncLeadership(false)
+      }
+    }
 
     this.lastMessageCounter += 1
-    localStorage.setItem(
-      this.messageStorageKey,
-      JSON.stringify({
-        id: `${this.tabId}:${this.lastMessageCounter}`,
-        payload: message,
-      })
-    )
+    try {
+      localStorage.setItem(
+        this.messageStorageKey,
+        JSON.stringify({
+          id: `${this.tabId}:${this.lastMessageCounter}`,
+          payload: message,
+        })
+      )
+    } catch {
+      // BroadcastChannel remains usable when the storage message bus is blocked.
+    }
   }
 
   private heartbeat(): void {
@@ -202,12 +244,13 @@ export class AppUpdateCoordinator {
     }
 
     if (this.leadership) {
-      this.writeLeaderLease()
-      this.publish({
-        type: 'leader-heartbeat',
-        senderTabId: this.tabId,
-        timestamp: this.now(),
-      })
+      if (!this.leaseStorageUnavailable && !this.writeLeaderLease()) {
+        if (!this.channel) {
+          this.syncLeadership(false)
+          return
+        }
+      }
+      this.publishHeartbeat()
       return
     }
 
@@ -251,10 +294,21 @@ export class AppUpdateCoordinator {
     if (!isCoordinatorMessage(rawMessage)) return
     if (rawMessage.senderTabId === this.tabId) return
 
-    if (rawMessage.type === 'leader-heartbeat' && this.leadership) {
-      const currentLease = this.readLeaderLease()
-      if (currentLease?.tabId !== this.tabId) {
-        this.syncLeadership(false)
+    if (rawMessage.type === 'leader-heartbeat') {
+      if (this.leaseStorageUnavailable) {
+        this.fallbackPeers.set(rawMessage.senderTabId, this.now())
+        if (this.leadership) {
+          if (rawMessage.senderTabId < this.tabId) {
+            this.syncLeadership(false)
+          } else {
+            this.publishHeartbeat()
+          }
+        }
+      } else if (this.leadership) {
+        const currentLease = this.readLeaderLease()
+        if (currentLease?.tabId !== this.tabId) {
+          this.syncLeadership(false)
+        }
       }
     }
 
@@ -267,32 +321,81 @@ export class AppUpdateCoordinator {
     this.onLeadershipChange?.(nextLeadership)
   }
 
-  private writeLeaderLease(): void {
-    localStorage.setItem(
-      this.leaderStorageKey,
-      JSON.stringify({
-        tabId: this.tabId,
-        expiresAt: this.now() + this.leaseTtlMs,
-      } satisfies LeaderLease)
+  private acquireBestEffortLeadership(): boolean {
+    const now = this.now()
+    for (const [peerTabId, lastSeenAt] of this.fallbackPeers) {
+      if (now - lastSeenAt >= this.leaseTtlMs) {
+        this.fallbackPeers.delete(peerTabId)
+      }
+    }
+
+    const hasHigherPriorityPeer = [...this.fallbackPeers.keys()].some(
+      (peerTabId) => peerTabId < this.tabId
     )
+    if (!this.channel || !this.isDocumentVisible() || hasHigherPriorityPeer) {
+      this.syncLeadership(false)
+      return false
+    }
+
+    this.syncLeadership(true)
+    this.publishHeartbeat()
+    return true
+  }
+
+  private publishHeartbeat(): void {
+    this.publish({
+      type: 'leader-heartbeat',
+      senderTabId: this.tabId,
+      timestamp: this.now(),
+    })
+  }
+
+  private writeLeaderLease(): boolean {
+    try {
+      localStorage.setItem(
+        this.leaderStorageKey,
+        JSON.stringify({
+          tabId: this.tabId,
+          expiresAt: this.now() + this.leaseTtlMs,
+        } satisfies LeaderLease)
+      )
+      return true
+    } catch {
+      this.leaseStorageUnavailable = true
+      return false
+    }
   }
 
   private readLeaderLease(): LeaderLease | null {
+    let rawValue: string | null
     try {
-      const rawValue = localStorage.getItem(this.leaderStorageKey)
-      if (!rawValue) return null
+      rawValue = localStorage.getItem(this.leaderStorageKey)
+    } catch {
+      this.leaseStorageUnavailable = true
+      return null
+    }
 
-      const parsed = JSON.parse(rawValue) as Partial<LeaderLease>
-      if (typeof parsed.tabId !== 'string' || typeof parsed.expiresAt !== 'number') {
-        return null
-      }
+    if (!rawValue) return null
 
-      return {
-        tabId: parsed.tabId,
-        expiresAt: parsed.expiresAt,
-      }
+    let parsed: Partial<LeaderLease>
+    try {
+      parsed = JSON.parse(rawValue) as Partial<LeaderLease>
     } catch {
       return null
+    }
+
+    if (
+      !parsed ||
+      typeof parsed.tabId !== 'string' ||
+      typeof parsed.expiresAt !== 'number' ||
+      !Number.isFinite(parsed.expiresAt)
+    ) {
+      return null
+    }
+
+    return {
+      tabId: parsed.tabId,
+      expiresAt: parsed.expiresAt,
     }
   }
 }
