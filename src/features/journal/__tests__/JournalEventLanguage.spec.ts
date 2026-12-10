@@ -483,6 +483,152 @@ describe('event dialog language', () => {
     expect(mocks.getById).not.toHaveBeenCalled()
   })
 
+  it('refreshes saved events and their count when reminders change in another tab', () => {
+    const saved = [item(), { ...item(), id: `${id}-second`, title: 'Second saved event' }]
+    events.remember(saved)
+    values = JSON.stringify(saved.map((event) => event.id))
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelectorAll('.search-result')).toHaveLength(2)
+
+    const oldValue = values
+    values = JSON.stringify([saved[1]!.id])
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:owner',
+        storageArea: localStorage,
+        oldValue,
+        newValue: values,
+      })
+    )
+
+    expect(document.querySelectorAll('.search-result')).toHaveLength(1)
+    expect(document.querySelector('.search-result')?.textContent).toContain(saved[1]!.title)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each(['momichan-journal:reminders:owner', null])(
+    'clears saved events when another tab removes storage key %s',
+    (key) => {
+      events.remember([item()])
+      values = JSON.stringify([id])
+      document.dispatchEvent(new Event('journalnotifications'))
+
+      const oldValue = values
+      values = '[]'
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, storageArea: localStorage, oldValue, newValue: null })
+      )
+
+      expect(document.querySelector('.search-result')).toBeNull()
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.states.noEvents')
+      )
+      expect(mocks.getById).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['unrelated local storage', 'unrelated-key', 'localStorage'],
+    ['another reminder owner', 'momichan-journal:reminders:another-owner', 'localStorage'],
+    ['session reminders', 'momichan-journal:reminders:owner', 'sessionStorage'],
+    ['cleared session storage', null, 'sessionStorage'],
+  ] as const)('keeps saved events unchanged after %s changes', (_label, key, area) => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const result = document.querySelector('.search-result')!
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    values = '[]'
+    window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window[area] }))
+
+    expect(document.querySelector('.search-result')).toBe(result)
+    expect(result.textContent).toContain(item().title)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each(['event details', 'closed notifications'])(
+    'leaves %s intact when reminders change in another tab',
+    (view) => {
+      events.remember([item()])
+      values = JSON.stringify([id])
+      document.dispatchEvent(new Event('journalnotifications'))
+      if (view === 'event details') pressEventButton(id)
+      else runtime.UI.closeDialog(true)
+      const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+      const content = document.querySelector('#dialog-content')!.innerHTML
+      const open = dialog.open
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+      values = '[]'
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'momichan-journal:reminders:owner',
+          storageArea: localStorage,
+        })
+      )
+
+      expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)
+      expect(dialog.open).toBe(open)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(mocks.getById).not.toHaveBeenCalled()
+    }
+  )
+
+  it('ignores storage changes after the event controller unmounts', () => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    wrapper.unmount()
+    const result = document.querySelector('.search-result')!
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    values = JSON.stringify([`${id}-uncached`])
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:owner',
+        storageArea: localStorage,
+      })
+    )
+
+    expect(document.querySelector('.search-result')).toBe(result)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('discards an older saved-events load after another tab clears reminders', async () => {
+    values = JSON.stringify([id])
+    let finish!: (value: unknown) => void
+    mocks.getById.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    document.dispatchEvent(new Event('journalnotifications'))
+
+    values = '[]'
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: null, storageArea: localStorage, newValue: null })
+    )
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+    finish(detailItem())
+    await flushPromises()
+
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {
     openEvent()
     i18n.global.locale.value = 'ja'

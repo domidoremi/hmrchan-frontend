@@ -227,6 +227,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   })
   onMounted(() => {
     document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
+    window.addEventListener(
+      'storage',
+      (event) => {
+        if (event.storageArea !== localStorage || (event.key !== null && event.key !== key.value))
+          return
+        if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'journalnotifications',
       () => {
