@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import vClickOutside from '@/directives/clickOutside'
+import Dialog from '@/components/ui/Dialog.vue'
 
 vi.mock('@/components/ui/Avatar.vue', () => ({
   default: {
@@ -136,7 +137,12 @@ const i18n = createI18n({
       },
       common: {
         search: 'Search',
+        close: 'Close',
+        siteNavigation: 'Site navigation',
         primaryNavigation: 'Primary navigation',
+      },
+      spatial: {
+        directory: 'Directory',
       },
       home: {
         hero: {
@@ -412,6 +418,35 @@ describe('AppNavbar', () => {
     expect(document.activeElement).toBe(settingsButton.element)
 
     wrapper.unmount()
+  })
+
+  it('keeps settings open when a dialog above it does not allow Escape', async () => {
+    const { wrapper } = await createWrapper()
+    await wrapper.get('button[aria-label="Settings"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(48)
+
+    const dialog = mount(Dialog, {
+      attachTo: document.body,
+      props: { isOpen: true, closeOnEscape: false, showClose: false },
+      global: { plugins: [i18n], stubs: { transition: true } },
+    })
+    mountedWrappers.push(dialog)
+    await vi.advanceTimersByTimeAsync(48)
+
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    )
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+    expect(dialog.emitted('update:isOpen')).toBeUndefined()
+
+    await dialog.setProps({ isOpen: false })
+    await vi.advanceTimersByTimeAsync(32)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
   })
 
   it('passes external scrolling mode to the navbar settings panel', async () => {

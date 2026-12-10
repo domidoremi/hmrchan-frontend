@@ -398,13 +398,13 @@ const desktopSearchInputRef = useTemplateRef<HTMLInputElement>('desktopSearchInp
 
 const desktopSearchInputId = 'navbar-desktop-search'
 
-useFocusTrap(settingsDropdownRef, showSettings, {
+const { isTopMost: isSettingsTrapTopMost } = useFocusTrap(settingsDropdownRef, showSettings, {
   autoFocus: true,
   restoreFocus: false,
   onEscape: () => closeSettings({ restoreFocus: true }),
 })
 
-useFocusTrap(userDropdownRef, showUserMenu, {
+const { isTopMost: isUserTrapTopMost } = useFocusTrap(userDropdownRef, showUserMenu, {
   autoFocus: true,
   restoreFocus: false,
   initialFocus: '.user-menu-card',
@@ -710,13 +710,13 @@ async function handleLogout() {
 function handleKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
 
-  if (showUserMenu.value) {
+  if (showUserMenu.value && isUserTrapTopMost()) {
     event.preventDefault()
     closeUserMenu({ restoreFocus: true })
     return
   }
 
-  if (showSettings.value) {
+  if (showSettings.value && isSettingsTrapTopMost()) {
     event.preventDefault()
     closeSettings({ restoreFocus: true })
   }

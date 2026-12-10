@@ -242,7 +242,7 @@ const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
 
 const isLightboxOpen = computed(() => props.isOpen)
-useFocusTrap(containerRef, isLightboxOpen, {
+const { isTopMost } = useFocusTrap(containerRef, isLightboxOpen, {
   autoFocus: true,
   restoreFocus: true,
   escapeDeactivates: true,
@@ -352,7 +352,6 @@ watch(
 
 watchPostEffect(() => {
   if (!props.isOpen || !shouldFocusShell.value) return
-  containerRef.value?.focus()
   showControlsTemporarily()
   shouldFocusShell.value = false
 })
@@ -596,7 +595,7 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!props.isOpen) return
+  if (!props.isOpen || !isTopMost()) return
   if (
     (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
     e.target instanceof Element &&

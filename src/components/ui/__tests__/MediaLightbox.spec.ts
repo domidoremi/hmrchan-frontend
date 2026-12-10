@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mediaMocks = vi.hoisted(() => ({
   getMediaStreamUrl: vi.fn((id: string) => `https://cdn.example.com/media/${id}`),
   warmDecodedImage: vi.fn(),
-  useFocusTrap: vi.fn(),
+  useFocusTrap: vi.fn(() => ({ isTopMost: () => true })),
   lockBodyScroll: vi.fn(),
   unlockBodyScroll: vi.fn(),
 }))
