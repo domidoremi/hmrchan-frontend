@@ -31,6 +31,7 @@
 
         <EmailCodeInput
           ref="codeInputRef"
+          v-model="currentCode"
           :disabled="isVerifying"
           :error="codeError"
           @complete="handleCodeComplete"
@@ -224,8 +225,7 @@ async function sendCode() {
   }
 }
 
-function handleCodeComplete(code: string) {
-  currentCode.value = code
+function handleCodeComplete() {
   verifyCode()
 }
 

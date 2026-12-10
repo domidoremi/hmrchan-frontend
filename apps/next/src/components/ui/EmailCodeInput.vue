@@ -69,7 +69,6 @@ function handleInput(index: number) {
   // Strip non-numeric
   if (digits.value[index] && !/^\d$/.test(digits.value[index]!)) {
     digits.value[index] = ''
-    return
   }
 
   modelValue.value = getCode()
