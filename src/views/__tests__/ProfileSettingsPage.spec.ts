@@ -55,9 +55,11 @@ const profileMocks = vi.hoisted(() => ({
 
 const authStoreState = reactive({
   user: {
+    id: 'user-a',
     identity_provider: 'local',
     avatar_url: '',
   },
+  isLoggingOut: false,
   logout: vi.fn(),
   fetchCurrentUser: vi.fn(),
 })
@@ -406,6 +408,12 @@ describe('ProfileSettingsPage', () => {
 
     toastStoreState.success.mockReset()
     toastStoreState.error.mockReset()
+    authStoreState.user = {
+      id: 'user-a',
+      identity_provider: 'local',
+      avatar_url: '',
+    }
+    authStoreState.isLoggingOut = false
     authStoreState.logout.mockReset()
     authStoreState.fetchCurrentUser.mockReset()
 
@@ -458,6 +466,7 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getProfile).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 
   it('keeps the latest deletion status and summary when older requests resolve later', async () => {
@@ -550,6 +559,68 @@ describe('ProfileSettingsPage', () => {
       'false'
     )
     expect(wrapper.get('.account-summary-card').text()).toContain('@latest-user')
+    wrapper.unmount()
+  })
+
+  it('clears the previous account and ignores late responses after an account switch', async () => {
+    const staleProfileRequest = Promise.withResolvers<typeof baseProfile>()
+    const currentProfileRequest = Promise.withResolvers<typeof baseProfile>()
+    const staleSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    const currentSummaryRequest = Promise.withResolvers<typeof baseDataSummary>()
+    profileMocks.getProfile
+      .mockReturnValueOnce(staleProfileRequest.promise)
+      .mockReturnValueOnce(currentProfileRequest.promise)
+    profileMocks.getDataSummary
+      .mockReturnValueOnce(staleSummaryRequest.promise)
+      .mockReturnValueOnce(currentSummaryRequest.promise)
+
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    authStoreState.user.id = 'user-b'
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('domi@example.com')
+    expect(wrapper.text()).not.toContain('domidoremi')
+
+    const currentProfile = {
+      ...baseProfile,
+      username: 'user-b',
+      full_name: 'User B',
+      email: 'user-b@example.com',
+    }
+    currentProfileRequest.resolve(currentProfile)
+    currentSummaryRequest.resolve({
+      ...baseDataSummary,
+      username: 'user-b',
+      email: 'user-b@example.com',
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('user-b@example.com')
+    expect(wrapper.text()).toContain('User B')
+
+    staleProfileRequest.resolve({ ...baseProfile })
+    staleSummaryRequest.resolve({ ...baseDataSummary })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('user-b@example.com')
+    expect(wrapper.text()).not.toContain('domi@example.com')
+    expect(wrapper.text()).not.toContain('@domidoremi')
+    wrapper.unmount()
+  })
+
+  it('does not start account operations while logout is pending', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    authStoreState.isLoggingOut = true
+    await wrapper.get('#full_name').setValue('Changed during logout')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalledWith('profile.updateSuccess')
     wrapper.unmount()
   })
 

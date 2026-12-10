@@ -520,7 +520,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -590,6 +590,8 @@ let deletionStatusController: AbortController | null = null
 let deletionStatusToken = 0
 let dataSummaryController: AbortController | null = null
 let dataSummaryToken = 0
+let settingsSessionGeneration = 0
+let settingsPageDisposed = false
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -657,7 +659,52 @@ const authSourceSummaryLabel = computed(() => {
   return t(resolveAuthSourceSummaryKey(normalizedIdentityProvider.value))
 })
 
+function isCurrentSettingsSession(userId: string | undefined, generation: number): boolean {
+  return (
+    !settingsPageDisposed &&
+    Boolean(userId) &&
+    !authStore.isLoggingOut &&
+    authStore.user?.id === userId &&
+    settingsSessionGeneration === generation
+  )
+}
+
+function cancelSettingsReads() {
+  profileFetchToken += 1
+  deletionStatusToken += 1
+  dataSummaryToken += 1
+  profileFetchController?.abort()
+  deletionStatusController?.abort()
+  dataSummaryController?.abort()
+  profileFetchController = null
+  deletionStatusController = null
+  dataSummaryController = null
+}
+
+function clearAccountSettingsState() {
+  profile.value = null
+  form.value = { username: '', full_name: '', bio: '' }
+  error.value = null
+  isLoading.value = false
+  deletionStatus.value = null
+  isDeletionStatusLoading.value = false
+  dataSummary.value = null
+  isDataSummaryLoading.value = false
+  isSaving.value = false
+  isExportingData.value = false
+  isDeletingAccount.value = false
+  showDeleteAccountDialog.value = false
+  deleteAccountReason.value = ''
+  showCropper.value = false
+  cropImageSrc.value = ''
+  avatarUploaderRef.value?.clear?.()
+}
+
 async function fetchProfile() {
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+
   profileFetchController?.abort()
   const controller = new AbortController()
   profileFetchController = controller
@@ -671,7 +718,13 @@ async function fetchProfile() {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== profileFetchToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     profile.value = data
     form.value = {
       username: data.username,
@@ -679,7 +732,13 @@ async function fetchProfile() {
       bio: data.bio || '',
     }
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== profileFetchToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     if (err instanceof ApiError) {
       error.value = err.message
     } else {
@@ -696,6 +755,10 @@ async function fetchProfile() {
 }
 
 async function fetchDeletionStatus() {
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+
   deletionStatusController?.abort()
   const controller = new AbortController()
   deletionStatusController = controller
@@ -707,10 +770,22 @@ async function fetchDeletionStatus() {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== deletionStatusToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== deletionStatusToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     deletionStatus.value = status
   } catch {
-    if (controller.signal.aborted || requestToken !== deletionStatusToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== deletionStatusToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     deletionStatus.value = null
   } finally {
     if (requestToken === deletionStatusToken) {
@@ -722,6 +797,10 @@ async function fetchDeletionStatus() {
 
 async function fetchDataSummary(options: { silent?: boolean } = {}) {
   const { silent = true } = options
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+
   dataSummaryController?.abort()
   const controller = new AbortController()
   dataSummaryController = controller
@@ -734,10 +813,22 @@ async function fetchDataSummary(options: { silent?: boolean } = {}) {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== dataSummaryToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== dataSummaryToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     dataSummary.value = summary as AccountDataSummary
   } catch {
-    if (controller.signal.aborted || requestToken !== dataSummaryToken) return
+    if (
+      controller.signal.aborted ||
+      requestToken !== dataSummaryToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     dataSummary.value = null
     if (!silent) {
       toastStore.error(t('common.error'))
@@ -763,7 +854,9 @@ async function refreshSettingsData() {
 }
 
 async function saveProfile() {
-  if (isSaving.value) return
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (isSaving.value || !isCurrentSettingsSession(userId, generation)) return
 
   const validation = userService.validateUsername(form.value.username)
   if (!validation.valid) {
@@ -779,16 +872,18 @@ async function saveProfile() {
       full_name: form.value.full_name || undefined,
       bio: form.value.bio || undefined,
     })
+    if (!isCurrentSettingsSession(userId, generation)) return
     profile.value = updated
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isSaving.value = false
+    if (isCurrentSettingsSession(userId, generation)) isSaving.value = false
   }
 }
 
@@ -806,21 +901,26 @@ function buildRestoreAccountQuery(includeDeletedNotice = false) {
 }
 
 async function openRestoreAccountFlow() {
+  const query = buildRestoreAccountQuery()
   await authStore.logout()
   await router.replace({
     name: 'login',
-    query: buildRestoreAccountQuery(),
+    query,
   })
 }
 
 async function exportAccountData() {
-  if (isExportingData.value) return
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (isExportingData.value || !isCurrentSettingsSession(userId, generation)) return
 
   isExportingData.value = true
   try {
     await userService.exportData()
+    if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
@@ -828,21 +928,25 @@ async function exportAccountData() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isExportingData.value = false
+    if (isCurrentSettingsSession(userId, generation)) isExportingData.value = false
   }
 }
 
 async function confirmDeleteAccount() {
-  if (isDeletingAccount.value) return
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (isDeletingAccount.value || !isCurrentSettingsSession(userId, generation)) return
 
   isDeletingAccount.value = true
   try {
     await userService.deleteAccount(deleteAccountReason.value.trim() || undefined)
+    if (!isCurrentSettingsSession(userId, generation)) return
     showDeleteAccountDialog.value = false
     deleteAccountReason.value = ''
     toastStore.success(t('profile.deleteAccountSuccess'))
     await Promise.allSettled([fetchDeletionStatus(), fetchDataSummary({ silent: true })])
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
@@ -850,7 +954,7 @@ async function confirmDeleteAccount() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDeletingAccount.value = false
+    if (isCurrentSettingsSession(userId, generation)) isDeletingAccount.value = false
   }
 }
 
@@ -877,6 +981,10 @@ function validateAvatarUpload(file: File): string | null {
 }
 
 function openAvatarCropper(file: File) {
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (!isCurrentSettingsSession(userId, generation)) return
+
   const validationError = validateAvatarUpload(file)
   if (validationError) {
     toastStore.error(validationError)
@@ -885,6 +993,7 @@ function openAvatarCropper(file: File) {
 
   const reader = new FileReader()
   reader.onload = (e) => {
+    if (!isCurrentSettingsSession(userId, generation)) return
     cropImageSrc.value = e.target?.result as string
     showCropper.value = true
   }
@@ -904,12 +1013,17 @@ function closeCropper() {
 }
 
 async function handleCroppedImage(blob: Blob) {
+  const userId = authStore.user?.id
+  const generation = settingsSessionGeneration
+  if (!isCurrentSettingsSession(userId, generation)) return
+
   showCropper.value = false
 
   const file = new File([blob], 'avatar.png', { type: 'image/png' })
 
   try {
     const result = await userService.uploadAvatar(file)
+    if (!isCurrentSettingsSession(userId, generation)) return
 
     const cleanUrl = result.url
 
@@ -923,8 +1037,10 @@ async function handleCroppedImage(blob: Blob) {
     refreshAvatarCache()
 
     await authStore.fetchCurrentUser()
+    if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
@@ -933,19 +1049,27 @@ async function handleCroppedImage(blob: Blob) {
   }
 }
 
+watch(
+  () => authStore.user?.id,
+  (userId, previousUserId) => {
+    if (userId === previousUserId) return
+    settingsSessionGeneration += 1
+    cancelSettingsReads()
+    clearAccountSettingsState()
+    if (userId) void refreshSettingsData()
+  },
+  { flush: 'sync' }
+)
+
 onMounted(() => {
   void refreshSettingsData()
 })
 
 onUnmounted(() => {
-  deletionStatusToken += 1
-  dataSummaryToken += 1
-  deletionStatusController?.abort()
-  dataSummaryController?.abort()
-  deletionStatusController = null
-  dataSummaryController = null
-  profileFetchController?.abort()
-  profileFetchController = null
+  settingsPageDisposed = true
+  settingsSessionGeneration += 1
+  cancelSettingsReads()
+  clearAccountSettingsState()
 })
 </script>
 

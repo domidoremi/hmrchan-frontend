@@ -32,6 +32,11 @@
       "refactorQueued": true,
       "reason": "Post detail title/description, published meta, media state, image sources, placeholders, media transition rules, adjacent preload indexes, not-found route params, comments viewport preload checks, adjacent post navigation gesture rules, fallback recovery decisions, and text modal lifecycle bindings were extracted; API orchestration remains queued. Text-only detail rendering is now gated on a renderability predicate so text posts never receive fallback media."
     },
+    "src/views/ProfileSettingsPage.vue": {
+      "maxLines": 1100,
+      "refactorQueued": false,
+      "reason": "Account-session generation guards, cancellation, state reset, and logout-aware async operation checks were added for settings-page isolation; extract the session lifecycle into a dedicated composable in a later refactor."
+    },
     "src/views/RegisterPage.vue": {
       "maxLines": 1427,
       "refactorQueued": false,

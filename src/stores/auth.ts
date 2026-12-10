@@ -128,13 +128,13 @@ export const useAuthStore = defineStore('auth', () => {
   const isLoading = ref(false)
   const error = ref<string | null>(null)
   const beginAuthRequest = createAuthRequestScope({ isLoading, error })
-  let isLoggingOut = false
+  const isLoggingOut = ref(false)
 
   const isInitialized = ref(false)
 
   const isAuthenticated = computed(() => !!user.value)
   const sessionController = createAuthSessionController({
-    canRestoreSession: () => !isLoading.value && !isLoggingOut,
+    canRestoreSession: () => !isLoading.value && !isLoggingOut.value,
     onSessionTransition: resetPrivateSessionState,
     router,
     state: {
@@ -485,8 +485,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
-    if (isLoggingOut) return
-    isLoggingOut = true
+    if (isLoggingOut.value) return
+    isLoggingOut.value = true
     sessionController.cancelSessionCheck()
     try {
       await authService.logout()
@@ -507,7 +507,7 @@ export const useAuthStore = defineStore('auth', () => {
       } catch {
         // ignore
       } finally {
-        isLoggingOut = false
+        isLoggingOut.value = false
       }
     }
   }
@@ -813,6 +813,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoading,
     error,
     isAuthenticated,
+    isLoggingOut,
     isInitialized,
     login,
     verifyRiskLogin,
