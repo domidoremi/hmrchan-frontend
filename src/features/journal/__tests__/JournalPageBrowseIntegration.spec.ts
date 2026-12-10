@@ -531,7 +531,7 @@ describe.each(['editorial', 'archive'] as const)(
       )
       for (const card of cards)
         expect(card.attributes('aria-pressed')).toBe(
-          String(selected.includes(card.attributes('data-remind')))
+          String(selected.some((id) => id === card.attributes('data-remind')))
         )
     }
 
