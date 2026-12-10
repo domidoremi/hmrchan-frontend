@@ -3,7 +3,7 @@
     <div class="edition-workspace">
       <NextAtmosphere v-if="isNext" />
       <header
-        ref="header"
+        :ref="(element) => (header = (element as HTMLElement | null) ?? undefined)"
         class="edition-header"
         :class="isNext ? 'idol-header' : 'liquid-surface'"
       >
