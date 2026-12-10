@@ -87,6 +87,7 @@
             v-if="item.status === 'uploading'"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
@@ -95,11 +96,17 @@
             v-else-if="item.status === 'error' && Boolean(uploadFn)"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
             @click="retryUpload(item.id)"
           >
             <RotateCcw :size="16" />
           </button>
-          <button type="button" class="sketch-uploader__action" @click="removeItem(item.id)">
+          <button
+            type="button"
+            class="sketch-uploader__action"
+            :disabled="disabled"
+            @click="removeItem(item.id)"
+          >
             <Trash2 :size="16" />
           </button>
         </div>
@@ -361,6 +368,7 @@ async function startUpload(itemId: string) {
 }
 
 function cancelUpload(itemId: string) {
+  if (props.disabled) return
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)
   clearProgressTimer(itemId)
@@ -372,10 +380,12 @@ function cancelUpload(itemId: string) {
 }
 
 function retryUpload(itemId: string) {
+  if (props.disabled) return
   void startUpload(itemId)
 }
 
 async function removeItem(itemId: string) {
+  if (props.disabled) return
   const item = items.value.find((entry) => entry.id === itemId)
   if (!item) return
 
