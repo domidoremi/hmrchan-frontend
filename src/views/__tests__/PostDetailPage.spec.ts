@@ -275,6 +275,16 @@ const basePost = {
   external_links: [],
 }
 
+const galleryPost = {
+  ...basePost,
+  media_count: 3,
+  media_files: [
+    { id: 'media-1', file_type: 'image', width: 1280, height: 720 },
+    { id: 'media-2', file_type: 'image', width: 720, height: 1280 },
+    { id: 'media-3', file_type: 'image', width: 1280, height: 720 },
+  ],
+}
+
 function mountDetailPage(options?: {
   commentList?: object
   attachToBody?: boolean
@@ -307,6 +317,7 @@ function mountDetailPage(options?: {
             '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
         },
         MediaLightbox: {
+          name: 'MediaLightbox',
           props: ['isOpen'],
           template: '<div class="media-lightbox-stub" :data-open="String(isOpen)" />',
         },
@@ -1052,6 +1063,177 @@ describe('PostDetailPage', () => {
     await flushPromises()
     expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
     expect(wrapper.find('.post-text-close').exists()).toBe(true)
+  })
+
+  it.each([
+    { paused: false, returnToFirstPost: false },
+    { paused: true, returnToFirstPost: false },
+    { paused: false, returnToFirstPost: true },
+    { paused: true, returnToFirstPost: true },
+  ])(
+    'resets autoplay on a post switch (resume pending: $paused, return: $returnToFirstPost)',
+    async ({ paused, returnToFirstPost }) => {
+      vi.useFakeTimers()
+      const nextPostId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+      const firstPost = galleryPost
+      const nextPost = { ...firstPost, id: nextPostId, title: 'Next gallery' }
+      const pendingNextPost = createDeferred<{ data: typeof nextPost; fromCache: boolean }>()
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mocks.mockedRoute.params.id = firstPost.id
+      mocks.mockedRoute.path = `/post/${firstPost.id}`
+      mocks.loadCachedPostMock
+        .mockResolvedValueOnce({ data: firstPost, fromCache: false })
+        .mockReturnValueOnce(pendingNextPost.promise)
+
+      const wrapper = mountDetailPage()
+      const detail = wrapper.vm as unknown as { activeMediaIndex: number }
+
+      try {
+        await flushPromises()
+        vi.advanceTimersByTime(4500)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+
+        if (paused) {
+          await wrapper.get('.thumbnail-btn[aria-label="3"]').trigger('click')
+        }
+        const previousMediaIndex = paused ? 2 : 1
+        expect(detail.activeMediaIndex).toBe(previousMediaIndex)
+
+        mocks.mockedRoute.params.id = nextPostId
+        mocks.mockedRoute.path = `/post/${nextPostId}`
+        await flushPromises()
+
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(true)
+        vi.advanceTimersByTime(7500)
+        await flushPromises()
+        expect(detail.activeMediaIndex).toBe(previousMediaIndex)
+
+        if (returnToFirstPost) {
+          mocks.loadCachedPostMock.mockResolvedValueOnce({ data: firstPost, fromCache: false })
+          mocks.mockedRoute.params.id = firstPost.id
+          mocks.mockedRoute.path = `/post/${firstPost.id}`
+        } else {
+          pendingNextPost.resolve({ data: nextPost, fromCache: false })
+        }
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+
+        vi.advanceTimersByTime(3000)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+
+        vi.advanceTimersByTime(1500)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      } finally {
+        pendingNextPost.resolve({ data: nextPost, fromCache: false })
+        wrapper.unmount()
+        vi.useRealTimers()
+        await flushPromises()
+      }
+    }
+  )
+
+  it('keeps autoplay stopped while deactivated or reactivated with a pending post request', async () => {
+    vi.useFakeTimers()
+    const nextPost = { ...galleryPost, id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a337' }
+    const pendingNextPost = createDeferred<{ data: typeof nextPost; fromCache: boolean }>()
+    const pendingReturnPost = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    const pendingReloadPost = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.loadCachedPostMock
+      .mockResolvedValueOnce({ data: galleryPost, fromCache: false })
+      .mockReturnValueOnce(pendingNextPost.promise)
+      .mockReturnValueOnce(pendingReturnPost.promise)
+      .mockReturnValueOnce(pendingReloadPost.promise)
+    const active = ref(true)
+    const wrapper = mountDetailPage({ active })
+    const detail = wrapper.findComponent(PostDetailPage).vm as unknown as {
+      activeMediaIndex: number
+    }
+
+    try {
+      await flushPromises()
+      vi.advanceTimersByTime(4500)
+      await flushPromises()
+      expect(detail.activeMediaIndex).toBe(1)
+
+      mocks.mockedRoute.params.id = nextPost.id
+      mocks.mockedRoute.path = `/post/${nextPost.id}`
+      await flushPromises()
+      mocks.mockedRoute.params.id = galleryPost.id
+      mocks.mockedRoute.path = `/post/${galleryPost.id}`
+      await flushPromises()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(3)
+
+      active.value = false
+      await flushPromises()
+      vi.advanceTimersByTime(7500)
+      await flushPromises()
+      expect(detail.activeMediaIndex).toBe(1)
+
+      mocks.mockedRoute.name = 'explore'
+      mocks.mockedRoute.path = '/explore'
+      await flushPromises()
+      mocks.mockedRoute.name = 'post-detail'
+      mocks.mockedRoute.path = `/post/${galleryPost.id}`
+      active.value = true
+      await flushPromises()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(4)
+      expect(wrapper.find('.post-shell--skeleton').exists()).toBe(true)
+      vi.advanceTimersByTime(7500)
+      await flushPromises()
+      expect(detail.activeMediaIndex).toBe(1)
+
+      pendingReloadPost.resolve({ data: galleryPost, fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+      vi.advanceTimersByTime(4499)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+    } finally {
+      pendingNextPost.resolve({ data: nextPost, fromCache: false })
+      pendingReturnPost.resolve({ data: galleryPost, fromCache: false })
+      pendingReloadPost.resolve({ data: galleryPost, fromCache: false })
+      wrapper.unmount()
+      vi.useRealTimers()
+      await flushPromises()
+    }
+  })
+
+  it('keeps autoplay stopped in the lightbox after a manual selection resume timer expires', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+
+      vi.advanceTimersByTime(7500)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+
+      wrapper.getComponent({ name: 'MediaLightbox' }).vm.$emit('update:isOpen', false)
+      await flushPromises()
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+      vi.advanceTimersByTime(4499)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="3"]').classes()).toContain('active')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {

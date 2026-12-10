@@ -686,8 +686,18 @@ function onActiveImageError(): void {
 }
 
 function startAutoPlay() {
-  if (!hasMultipleMedia.value || !isImageSequence.value || isAutoPlayPaused.value) return
   stopAutoPlay()
+  if (
+    !stageListenersWanted ||
+    isLoading.value ||
+    isLightboxOpen.value ||
+    post.value?.id !== postId.value ||
+    !hasMultipleMedia.value ||
+    !isImageSequence.value ||
+    isAutoPlayPaused.value
+  ) {
+    return
+  }
   autoPlayTimer.value = window.setInterval(() => {
     advanceMedia()
   }, 4500)
@@ -1134,6 +1144,7 @@ onUnmounted(() => {
 })
 
 watch(postId, (nextId, prevId) => {
+  resetAutoPlay()
   fetchPostToken += 1
   const controller = new AbortController()
   onWatcherCleanup(() => controller.abort())
@@ -1176,7 +1187,7 @@ watch(
   { immediate: true }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen], () => {
+watch([hasMultipleMedia, isImageSequence, isLightboxOpen, isLoading], () => {
   if (isLightboxOpen.value) {
     stopAutoPlay()
     return
