@@ -1111,7 +1111,9 @@ describe('PostDetailPage', () => {
       await flushPromises()
       expect(document.body.style.position).toBe('fixed')
       await wrapper.get('.media-viewer-expand').trigger('click')
-      await flushAnimationFrame()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('.lightbox-overlay')).not.toBeNull()
+      )
       await flushAnimationFrame()
 
       const overlay = document.body.querySelector<HTMLElement>('.lightbox-overlay')
