@@ -266,6 +266,17 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         render: () => renderPost(posts.get(post.id) || post),
       }
     )
+    const image = document.querySelector<HTMLImageElement>('.detail-photo')
+    if (image && post.image) {
+      const thumbnail = new URL(post.image, location.href).href
+      image.addEventListener(
+        'error',
+        () => {
+          if (image.src !== thumbnail) image.src = post.image!
+        },
+        { once: true }
+      )
+    }
     hydratePortraits()
   }
   async function openPost(post: JournalPost) {

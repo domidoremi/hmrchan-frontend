@@ -164,6 +164,34 @@ describe('journal dialog requests and real media', () => {
     )
   })
 
+  it('falls back to the thumbnail when a detail original image fails', async () => {
+    let finishDetails!: (value: unknown) => void
+    mocks.getPost.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDetails = resolve
+      })
+    )
+    const opening = dialogs.openPost({ ...post(), originalImage: '/preview-original.webp' })
+    const initial = document.querySelector<HTMLImageElement>('.detail-photo')!
+    expect(initial.getAttribute('src')).toBe('/preview-original.webp')
+    initial.dispatchEvent(new Event('error'))
+    expect(initial.getAttribute('src')).toBe('/preview.webp')
+    initial.dispatchEvent(new Event('error'))
+    expect(initial.getAttribute('src')).toBe('/preview.webp')
+
+    finishDetails({
+      ...post(),
+      originalImage: '/refreshed-original.webp',
+      media_files: [],
+    })
+    await opening
+    const refreshed = document.querySelector<HTMLImageElement>('.detail-photo')!
+    refreshed.dispatchEvent(new Event('error'))
+    expect(refreshed.getAttribute('src')).toBe('/preview.webp')
+    refreshed.dispatchEvent(new Event('error'))
+    expect(refreshed.getAttribute('src')).toBe('/preview.webp')
+  })
+
   it('does not let an older response replace the latest remembered post', async () => {
     let finish!: (value: JournalPost) => void
     mocks.getPost.mockReturnValueOnce(
