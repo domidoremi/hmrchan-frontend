@@ -455,6 +455,7 @@ describe('event dialog language', () => {
       })
     )
     document.dispatchEvent(new Event('journalnotifications'))
+    values = '[]'
     mocks.auth.user.id = 'another-owner'
     i18n.global.locale.value = 'ja'
     await nextTick()
@@ -462,6 +463,24 @@ describe('event dialog language', () => {
     await flushPromises()
     expect(document.querySelector('.search-result')).toBeNull()
     expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes cached saved events when the reminder owner changes', async () => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+
+    values = '[]'
+    mocks.auth.user.id = 'another-owner'
+    await nextTick()
+
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
   })
 
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {

@@ -221,6 +221,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(key, () => {
+    version++
+    if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
+  })
   onMounted(() => {
     document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
     document.addEventListener(
