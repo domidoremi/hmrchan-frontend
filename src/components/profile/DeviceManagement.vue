@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, toRef } from 'vue'
+import { onMounted, onScopeDispose, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -41,6 +41,15 @@ const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 let disposed = false
+let editRevision = 0
+
+watch(
+  [editingSessionId, editingDeviceName],
+  () => {
+    editRevision += 1
+  },
+  { flush: 'sync' }
+)
 
 onScopeDispose(() => {
   disposed = true
@@ -54,8 +63,9 @@ onMounted(() => {
 })
 
 async function saveDeviceName(sessionId: Device['id']) {
+  const revision = editRevision
   const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success && !disposed) {
+  if (success && !disposed && revision === editRevision) {
     cancelEditing()
   }
 }

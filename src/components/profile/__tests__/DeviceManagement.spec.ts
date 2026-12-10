@@ -76,8 +76,14 @@ describe('DeviceManagement', () => {
     deviceMocks.revokeSession.mockReset()
     deviceMocks.toggleTrust.mockReset()
     deviceMocks.updateDeviceName.mockReset()
-    deviceMocks.startEditing.mockReset()
-    deviceMocks.cancelEditing.mockReset()
+    deviceMocks.startEditing.mockReset().mockImplementation((session: Device) => {
+      editingState.editingSessionId.value = session.id
+      editingState.editingDeviceName.value = session.device_name ?? ''
+    })
+    deviceMocks.cancelEditing.mockReset().mockImplementation(() => {
+      editingState.editingSessionId.value = null
+      editingState.editingDeviceName.value = ''
+    })
     deviceMocks.getDeviceIcon.mockClear()
     deviceMocks.formatRelativeTime.mockClear()
     ownSessionState.sessions.value = []
@@ -182,6 +188,81 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
+  })
+
+  it.each([
+    { scenario: 'another device', cancelFirst: true, nextDeviceIndex: 1, draft: 'Phone draft' },
+    {
+      scenario: 'the same device after cancelling',
+      cancelFirst: true,
+      nextDeviceIndex: 0,
+      draft: 'Submitted name',
+    },
+    {
+      scenario: 'a changed draft in the current editor',
+      cancelFirst: false,
+      nextDeviceIndex: 0,
+      draft: 'New unsaved name',
+    },
+  ])('preserves $scenario when an earlier rename finishes', async (testCase) => {
+    const rename = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+    const sessions: Device[] = [
+      {
+        id: currentDeviceId,
+        is_current: true,
+        is_trusted: false,
+        device_name: 'Work Mac',
+        device_type: 'desktop',
+      },
+      {
+        id: otherDeviceId,
+        is_current: false,
+        is_trusted: false,
+        device_name: 'Phone',
+        device_type: 'mobile',
+      },
+    ]
+    const wrapper = mount(DeviceManagement, { props: { sessions } })
+
+    await wrapper.get('.device-card:first-child .btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').setValue('Submitted name')
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Submitted name')
+
+    if (testCase.cancelFirst) {
+      await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
+      await wrapper
+        .get(`.device-card:nth-child(${testCase.nextDeviceIndex + 1}) .btn-edit`)
+        .trigger('click')
+    }
+    await wrapper.get('.device-name-input').setValue(testCase.draft)
+
+    rename.resolve(true)
+    await flushPromises()
+
+    expect(editingState.editingSessionId.value).toBe(sessions[testCase.nextDeviceIndex]?.id)
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe(testCase.draft)
+    expect(deviceMocks.cancelEditing).toHaveBeenCalledTimes(testCase.cancelFirst ? 1 : 0)
+    wrapper.unmount()
+  })
+
+  it('keeps the current draft after an unsuccessful rename', async () => {
+    deviceMocks.updateDeviceName.mockResolvedValueOnce(false)
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Unsaved name'
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [{ id: currentDeviceId, is_current: true, is_trusted: false }],
+      },
+    })
+
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Unsaved name')
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('updates the displayed devices through the shared session controller', async () => {
