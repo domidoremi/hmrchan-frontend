@@ -7,6 +7,9 @@ import { apiClient, commentService, type CommentListResponse, type RequestConfig
 
 const MAX_CACHED_POSTS = 20
 type CommentSort = 'newest' | 'oldest' | 'popular'
+type CommentInteractionPatch = Partial<
+  Pick<Comment, 'is_liked' | 'like_count' | 'likes_count' | 'is_favorited'>
+>
 
 interface CommentPagination {
   sort: CommentSort
@@ -18,6 +21,7 @@ interface FirstPageRead {
   postId: string
   signal: AbortSignal | undefined
   confirmedRootIds: Set<string>
+  confirmedInteractions: Map<string, CommentInteractionPatch>
   deletedIds: Set<string>
 }
 
@@ -112,8 +116,13 @@ export const useCommentsStore = defineStore('comments', () => {
     return comment.reply_count ?? comment.replies_count ?? comment.replies?.length ?? 0
   }
 
-  function normalizeCommentTree(comment: Comment): Comment {
-    const replies = comment.replies?.map(normalizeCommentTree)
+  function normalizeCommentTree(
+    comment: Comment,
+    confirmedInteractions?: ReadonlyMap<string, CommentInteractionPatch>
+  ): Comment {
+    const replies = comment.replies?.map((reply) =>
+      normalizeCommentTree(reply, confirmedInteractions)
+    )
     const likeCount = getCommentLikeCount(comment)
     const replyCount = comment.reply_count ?? comment.replies_count ?? replies?.length ?? 0
 
@@ -124,6 +133,7 @@ export const useCommentsStore = defineStore('comments', () => {
       reply_count: replyCount,
       replies_count: replyCount,
       replies,
+      ...confirmedInteractions?.get(comment.id),
     }
   }
 
@@ -133,7 +143,7 @@ export const useCommentsStore = defineStore('comments', () => {
     for (const item of data) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
-      serverItems.push(normalizeCommentTree(item))
+      serverItems.push(normalizeCommentTree(item, read.confirmedInteractions))
     }
 
     // Carry only creates acknowledged while this page was in flight, not the old page's other rows.
@@ -215,6 +225,7 @@ export const useCommentsStore = defineStore('comments', () => {
       postId,
       signal,
       confirmedRootIds: new Set(),
+      confirmedInteractions: new Map(),
       deletedIds: new Set(),
     }
     firstPageRead = read
@@ -568,9 +579,7 @@ export const useCommentsStore = defineStore('comments', () => {
 
       updateCommentInAll(commentId, (comment) => {
         const nextLikeCount = getCommentLikeCount(comment) + (comment.is_liked ? 0 : 1)
-        comment.is_liked = true
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
+        return { is_liked: true, like_count: nextLikeCount, likes_count: nextLikeCount }
       })
 
       return { success: true }
@@ -587,9 +596,7 @@ export const useCommentsStore = defineStore('comments', () => {
 
       updateCommentInAll(commentId, (comment) => {
         const nextLikeCount = Math.max(0, getCommentLikeCount(comment) - (comment.is_liked ? 1 : 0))
-        comment.is_liked = false
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
+        return { is_liked: false, like_count: nextLikeCount, likes_count: nextLikeCount }
       })
 
       return { success: true }
@@ -604,9 +611,7 @@ export const useCommentsStore = defineStore('comments', () => {
       await commentService.favoriteComment(commentId, { skipErrorToast: true })
       if (sessionVersion !== commentReadVersion.value) return { success: true }
 
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = true
-      })
+      updateCommentInAll(commentId, () => ({ is_favorited: true }))
 
       return { success: true }
     } catch {
@@ -620,9 +625,7 @@ export const useCommentsStore = defineStore('comments', () => {
       await commentService.unfavoriteComment(commentId, { skipErrorToast: true })
       if (sessionVersion !== commentReadVersion.value) return { success: true }
 
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = false
-      })
+      updateCommentInAll(commentId, () => ({ is_favorited: false }))
 
       return { success: true }
     } catch {
@@ -670,12 +673,23 @@ export const useCommentsStore = defineStore('comments', () => {
     return false
   }
 
-  function updateCommentInAll(commentId: string, updater: (comment: Comment) => void) {
+  function updateCommentInAll(
+    commentId: string,
+    updater: (comment: Comment) => CommentInteractionPatch
+  ) {
     let hasUpdated = false
     comments.value.forEach((postComments, postId) => {
       const comment = findComment(postComments, commentId)
       if (comment) {
-        updater(comment)
+        const patch = updater(comment)
+        Object.assign(comment, patch)
+        const read = activeFirstPageRead(postId)
+        if (read) {
+          read.confirmedInteractions.set(comment.id, {
+            ...read.confirmedInteractions.get(comment.id),
+            ...patch,
+          })
+        }
         comments.value.set(postId, [...postComments])
         hasUpdated = true
       }
