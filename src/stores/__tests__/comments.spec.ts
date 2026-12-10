@@ -972,6 +972,7 @@ describe('comments store', () => {
     })
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.is_liked).toBe(true)
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(1)
+    expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.likes_count).toBe(1)
 
     await expect(store.unlikeComment('reply-1')).resolves.toEqual({ success: true })
     expect(commentServiceMocks.unlikeComment).toHaveBeenCalledWith('reply-1', {
@@ -979,7 +980,50 @@ describe('comments store', () => {
     })
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.is_liked).toBe(false)
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
+    expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.likes_count).toBe(0)
   })
+
+  it.each([
+    {
+      action: 'likeComment',
+      service: commentServiceMocks.likeComment,
+      initialState: { is_liked: false, like_count: 4, likes_count: 4 },
+      refreshedState: { is_liked: true, like_count: 5, likes_count: 5 },
+    },
+    {
+      action: 'unlikeComment',
+      service: commentServiceMocks.unlikeComment,
+      initialState: { is_liked: true, like_count: 4, likes_count: 4 },
+      refreshedState: { is_liked: false, like_count: 3, likes_count: 3 },
+    },
+  ] as const)(
+    'does not count $action twice when a refreshed list already contains its result',
+    async ({ action, service, initialState, refreshedState }) => {
+      const store = useCommentsStore()
+      const mutation = Promise.withResolvers<void>()
+      apiMocks.get
+        .mockResolvedValueOnce({
+          items: [commentFixture('comment-1', 'Before mutation', initialState)],
+          has_more: false,
+        })
+        .mockResolvedValueOnce({
+          items: [commentFixture('comment-1', 'Refreshed comment', refreshedState)],
+          has_more: false,
+        })
+      service.mockReturnValueOnce(mutation.promise)
+
+      await store.fetchComments('post-1', 'popular')
+      const pendingMutation = store[action]('comment-1')
+      await store.fetchComments('post-1', 'newest')
+      const refreshedComment = structuredClone(store.getCommentsByPostId('post-1')[0])
+      expect(refreshedComment).toMatchObject(refreshedState)
+
+      mutation.resolve()
+      await expect(pendingMutation).resolves.toEqual({ success: true })
+
+      expect(store.getCommentsByPostId('post-1')[0]).toEqual(refreshedComment)
+    }
+  )
 
   it.each([
     {

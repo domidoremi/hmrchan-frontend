@@ -567,8 +567,8 @@ export const useCommentsStore = defineStore('comments', () => {
       if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
+        const nextLikeCount = getCommentLikeCount(comment) + (comment.is_liked ? 0 : 1)
         comment.is_liked = true
-        const nextLikeCount = getCommentLikeCount(comment) + 1
         comment.like_count = nextLikeCount
         comment.likes_count = nextLikeCount
       })
@@ -586,8 +586,8 @@ export const useCommentsStore = defineStore('comments', () => {
       if (sessionVersion !== commentReadVersion.value) return { success: true }
 
       updateCommentInAll(commentId, (comment) => {
+        const nextLikeCount = Math.max(0, getCommentLikeCount(comment) - (comment.is_liked ? 1 : 0))
         comment.is_liked = false
-        const nextLikeCount = Math.max(0, getCommentLikeCount(comment) - 1)
         comment.like_count = nextLikeCount
         comment.likes_count = nextLikeCount
       })
