@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, KeepAlive, reactive, ref, type Ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import PostDetailPage from '../PostDetailPage.vue'
 
 const mocks = vi.hoisted(() => {
@@ -289,6 +290,7 @@ function mountDetailPage(options?: {
   errorHandler?: (error: unknown) => void
   active?: Ref<boolean>
   stubTransition?: boolean
+  realLightbox?: boolean
 }) {
   const active = options?.active
   const component = active
@@ -314,11 +316,13 @@ function mountDetailPage(options?: {
           template:
             '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
         },
-        MediaLightbox: {
-          name: 'MediaLightbox',
-          props: ['isOpen'],
-          template: '<div class="media-lightbox-stub" :data-open="String(isOpen)" />',
-        },
+        MediaLightbox: options?.realLightbox
+          ? false
+          : {
+              name: 'MediaLightbox',
+              props: ['isOpen'],
+              template: '<div class="media-lightbox-stub" :data-open="String(isOpen)" />',
+            },
       },
       mocks: {
         $t: (key: string, params?: Record<string, unknown>) => {
@@ -1050,6 +1054,136 @@ describe('PostDetailPage', () => {
     } finally {
       pending.resolve({ data: refreshedPost, fromCache: false })
       wrapper.unmount()
+    }
+  })
+
+  it('closes the lightbox before loading another post', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const nextPost = { ...galleryPost, id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a337' }
+    const pending = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.loadCachedPostMock
+      .mockResolvedValueOnce({ data: galleryPost, fromCache: false })
+      .mockReturnValueOnce(pending.promise)
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+
+      mocks.mockedRoute.params.id = nextPost.id
+      mocks.mockedRoute.path = `/post/${nextPost.id}`
+      await flushPromises()
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+
+      pending.resolve({ data: nextPost, fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+    } finally {
+      pending.resolve({ data: nextPost, fromCache: false })
+      wrapper.unmount()
+    }
+  })
+
+  it('closes the real lightbox and releases its bindings when deactivated', async () => {
+    const actualLocks =
+      await vi.importActual<typeof import('@/utils/bodyScrollLock')>('@/utils/bodyScrollLock')
+    vi.mocked(lockBodyScroll).mockImplementation(actualLocks.lockBodyScroll)
+    vi.mocked(unlockBodyScroll).mockImplementation(actualLocks.unlockBodyScroll)
+    const originalBodyPosition = document.body.style.position
+    const originalHtmlOverflow = document.documentElement.style.overflow
+    actualLocks.lockBodyScroll()
+    let ownsExternalLock = true
+    mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+    const active = ref(true)
+    const wrapper = mountDetailPage({
+      active,
+      attachToBody: true,
+      stubTransition: true,
+      realLightbox: true,
+    })
+    const added = vi.spyOn(document, 'addEventListener')
+    const removed = vi.spyOn(document, 'removeEventListener')
+    const capture = (options?: boolean | EventListenerOptions) =>
+      typeof options === 'boolean' ? options : (options?.capture ?? false)
+
+    try {
+      await flushPromises()
+      expect(document.body.style.position).toBe('fixed')
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      await flushAnimationFrame()
+      await flushAnimationFrame()
+
+      const overlay = document.body.querySelector<HTMLElement>('.lightbox-overlay')
+      if (!overlay) throw new Error('The lightbox overlay did not open')
+      expect(overlay.contains(document.activeElement)).toBe(true)
+      const stage = overlay.querySelector<HTMLElement>('.media-stage')
+      if (!stage) throw new Error('The lightbox media stage did not render')
+      stage.dispatchEvent(new MouseEvent('dblclick', { clientX: 120, clientY: 100, bubbles: true }))
+      stage.dispatchEvent(
+        new MouseEvent('mousedown', { clientX: 120, clientY: 100, bubbles: true })
+      )
+      const moving = new MouseEvent('mousemove', {
+        clientX: 140,
+        clientY: 120,
+        cancelable: true,
+      })
+      document.dispatchEvent(moving)
+      expect(moving.defaultPrevented).toBe(true)
+      const tabWhileOpen = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+      document.dispatchEvent(tabWhileOpen)
+      expect(tabWhileOpen.defaultPrevented).toBe(true)
+
+      const listenerTypes = ['keydown', 'mousemove', 'mouseup', 'touchmove', 'touchend']
+      const listeners = added.mock.calls.filter(([type]) => listenerTypes.includes(type))
+      expect(listeners.map(([type]) => type)).toEqual(expect.arrayContaining(listenerTypes))
+      expect(listeners.some(([type, , options]) => type === 'keydown' && capture(options))).toBe(
+        true
+      )
+      expect(listeners.some(([type, , options]) => type === 'keydown' && !capture(options))).toBe(
+        true
+      )
+
+      active.value = false
+      await flushPromises()
+      await flushAnimationFrame()
+
+      expect(document.body.querySelector('.lightbox-overlay')).toBeNull()
+      expect(document.body.style.position).toBe('fixed')
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      for (const [type, listener, options] of listeners) {
+        expect(
+          removed.mock.calls.some(
+            ([removedType, removedListener, removedOptions]) =>
+              removedType === type &&
+              removedListener === listener &&
+              capture(removedOptions) === capture(options)
+          )
+        ).toBe(true)
+      }
+      const movingAfterClose = new MouseEvent('mousemove', { cancelable: true })
+      document.dispatchEvent(movingAfterClose)
+      expect(movingAfterClose.defaultPrevented).toBe(false)
+      const tabAfterClose = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+      document.dispatchEvent(tabAfterClose)
+      expect(tabAfterClose.defaultPrevented).toBe(false)
+
+      actualLocks.unlockBodyScroll()
+      ownsExternalLock = false
+      expect(document.body.style.position).toBe(originalBodyPosition)
+      expect(document.documentElement.style.overflow).toBe(originalHtmlOverflow)
+
+      active.value = true
+      await flushPromises()
+      expect(document.body.querySelector('.lightbox-overlay')).toBeNull()
+    } finally {
+      wrapper.unmount()
+      if (ownsExternalLock) actualLocks.unlockBodyScroll()
+      vi.mocked(lockBodyScroll).mockReset()
+      vi.mocked(unlockBodyScroll).mockReset()
+      added.mockRestore()
+      removed.mockRestore()
+      await flushAnimationFrame()
     }
   })
 

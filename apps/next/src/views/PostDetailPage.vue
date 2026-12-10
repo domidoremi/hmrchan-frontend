@@ -1132,6 +1132,7 @@ onUnmounted(() => {
 })
 
 watch(postId, (nextId, prevId) => {
+  isLightboxOpen.value = false
   resetAutoPlay()
   fetchPostToken += 1
   const controller = new AbortController()
@@ -1277,6 +1278,7 @@ onDeactivated(() => {
   fetchPostToken += 1
   isLoading.value = false
   isTextModalOpen.value = false
+  isLightboxOpen.value = false
   cancelPostDetailIdleWork()
   resetAutoPlay()
   detachStageListeners()
