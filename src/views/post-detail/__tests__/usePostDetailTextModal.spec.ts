@@ -148,7 +148,7 @@ describe('usePostDetailTextModal', () => {
     subject.modal.openTextModal()
 
     expect(lockBodyScroll).toHaveBeenCalledTimes(1)
-    expect(addEventListener.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1)
+    expect(addEventListener).toHaveBeenCalledExactlyOnceWith('keydown', expect.any(Function))
 
     subject.modal.closeTextModal()
     await nextTick()
