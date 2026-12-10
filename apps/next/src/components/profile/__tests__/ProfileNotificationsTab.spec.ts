@@ -3,20 +3,38 @@ import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { InboxListResponse, InboxMessage } from '@/api/inboxService'
+import type {
+  InboxListResponse,
+  InboxMessage,
+  InboxMessageActionResponse,
+  InboxSummary,
+} from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
 import { useNotificationsStore } from '@/stores/notifications'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
 vi.mock('@/api/inboxService', () => ({
-  inboxService: { getInbox: vi.fn(), getInboxSummary: vi.fn(), openInboxStreamResponse: vi.fn() },
+  inboxService: {
+    getInbox: vi.fn(),
+    getInboxSummary: vi.fn(),
+    markInboxRead: vi.fn(),
+    openInboxStreamResponse: vi.fn(),
+  },
   consumeInboxStream: vi.fn(),
 }))
 
 const getInbox = vi.mocked(inboxService.getInbox)
 const cursor = 'next?offset=+1&key=two'
 const apiUnavailable = { status: 503 }
+const emptySummary: InboxSummary = {
+  total: { count: 0, is_capped: false },
+  categories: {
+    interaction: { count: 0, is_capped: false },
+    security: { count: 0, is_capped: false },
+    system: { count: 0, is_capped: false },
+  },
+}
 
 function message(id: string, actionUrl?: string): InboxMessage {
   return {
@@ -52,7 +70,7 @@ async function renderTab(
   else await store.fetchNotifications(true)
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
   await router.push('/')
   const wrapper = mount(ProfileNotificationsTab, {
@@ -62,7 +80,7 @@ async function renderTab(
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store }
+  return { wrapper, store, router }
 }
 
 async function renderStreamingTab() {
@@ -88,7 +106,94 @@ async function renderStreamingTab() {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   getInbox.mockReset()
+  vi.mocked(inboxService.markInboxRead).mockReset()
+  vi.mocked(inboxService.getInboxSummary).mockReset().mockResolvedValue(emptySummary)
   vi.mocked(consumeInboxStream).mockReset()
+})
+
+describe('ProfileNotificationsTab navigation', () => {
+  it.each([false, true])(
+    'does not navigate after leaving with an unread acknowledgement pending (reject: %s)',
+    async (reject) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+      const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('.notification-item__open').trigger('click')
+      expect(inboxService.markInboxRead).toHaveBeenCalledTimes(1)
+      expect(navigate).not.toHaveBeenCalled()
+
+      await router.push('/away')
+      expect(router.currentRoute.value.path).toBe('/away')
+      wrapper.unmount()
+      navigate.mockClear()
+      if (reject) pendingRead.reject(apiUnavailable)
+      else pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+      await flushPromises()
+
+      expect(navigate).not.toHaveBeenCalled()
+      expect(store.items[0]?.is_read).toBe(!reject)
+    }
+  )
+
+  it('does not navigate after leaving while the acknowledgement summary is pending', async () => {
+    const unread = { ...message('old', '/old'), is_read: false }
+    const pendingSummary = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.markInboxRead).mockResolvedValueOnce({
+      message: { ...unread, is_read: true },
+      summary: emptySummary,
+    })
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(pendingSummary.promise)
+    const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+    const navigate = vi.spyOn(router, 'push')
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(store.items[0]?.is_read).toBe(true)
+    expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
+
+    await router.push('/away')
+    expect(router.currentRoute.value.path).toBe('/away')
+    wrapper.unmount()
+    navigate.mockClear()
+    pendingSummary.resolve(emptySummary)
+    await flushPromises()
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(store.summaryError).toBeNull()
+  })
+
+  it.each([false, true])(
+    'opens an unread notification while mounted after acknowledgement (reject: %s)',
+    async (reject) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+      const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('.notification-item__open').trigger('click')
+      expect(navigate).not.toHaveBeenCalled()
+
+      if (reject) pendingRead.reject(apiUnavailable)
+      else pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+      await flushPromises()
+
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/old')
+      expect(router.currentRoute.value.path).toBe('/old')
+    }
+  )
+
+  it('opens an already read notification without an acknowledgement request', async () => {
+    const { wrapper, router } = await renderTab()
+    const navigate = vi.spyOn(router, 'push')
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/old')
+    expect(inboxService.markInboxRead).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/old')
+  })
 })
 
 describe('ProfileNotificationsTab pagination', () => {

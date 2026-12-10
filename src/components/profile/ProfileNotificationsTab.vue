@@ -178,7 +178,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
@@ -225,6 +234,11 @@ const emptyDescription = computed(() => {
 
 const pendingReadId = ref<string | null>(null)
 const pendingArchiveId = ref<string | null>(null)
+let disposed = false
+
+onBeforeUnmount(() => {
+  disposed = true
+})
 
 watch(
   () => isLoading.value && !hasMore.value,
@@ -361,6 +375,7 @@ async function handleMessageClick(message: InboxMessage) {
     await notifStore.markAsRead(message.id)
   }
 
+  if (disposed) return
   if (target.kind === 'internal') {
     await router.push(target.to)
     return
