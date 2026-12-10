@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import Dialog from '../Dialog.vue'
+import ConfirmDialog from '../ConfirmDialog.vue'
 
 const i18n = createI18n({
   legacy: false,
@@ -10,6 +13,8 @@ const i18n = createI18n({
     en: {
       common: {
         close: 'Close',
+        confirm: 'Confirm',
+        cancel: 'Cancel',
       },
     },
   },
@@ -91,4 +96,105 @@ describe('Dialog', () => {
 
     wrapper.unmount()
   })
+
+  it.each<{
+    name: string
+    component: Component
+    props: Record<string, unknown>
+    selector: string
+  }>([
+    {
+      name: 'Dialog',
+      component: Dialog,
+      props: { title: 'Report comment', showClose: false },
+      selector: '.ui-dialog-overlay',
+    },
+    {
+      name: 'ConfirmDialog while loading',
+      component: ConfirmDialog,
+      props: { message: 'Delete comment?', loading: true },
+      selector: '.confirm-dialog-overlay',
+    },
+  ])(
+    'closes $name on deactivation and preserves another scroll lock',
+    async ({ component, props, selector }) => {
+      const active = ref(true)
+      const open = ref(true)
+      const updateOpen = vi.fn((value: boolean) => {
+        open.value = value
+      })
+      const cachedPage = defineComponent({
+        setup: () => () =>
+          h(component, { ...props, isOpen: open.value, 'onUpdate:isOpen': updateOpen }),
+      })
+      const host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (active.value ? h(cachedPage) : null) }),
+      })
+      const originalBodyPosition = document.body.style.position
+      const originalHtmlOverflow = document.documentElement.style.overflow
+      lockBodyScroll()
+      let ownsExternalLock = true
+      const wrapper = mount(host, {
+        attachTo: document.body,
+        global: {
+          plugins: [i18n],
+          stubs: {
+            transition: true,
+            AnimatedIcon: { template: '<span aria-hidden="true" />' },
+          },
+        },
+      })
+
+      try {
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.body.querySelector(selector)).not.toBeNull()
+        const tabWhileOpen = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+        document.dispatchEvent(tabWhileOpen)
+        expect(tabWhileOpen.defaultPrevented).toBe(true)
+
+        active.value = false
+        await nextTick()
+        await flushAnimationFrame()
+
+        expect(open.value).toBe(false)
+        expect(updateOpen).toHaveBeenCalledExactlyOnceWith(false)
+        expect(document.body.querySelector(selector)).toBeNull()
+        expect(document.body.style.position).toBe('fixed')
+        expect(document.documentElement.style.overflow).toBe('hidden')
+        const escapeWhileInactive = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          cancelable: true,
+        })
+        document.dispatchEvent(escapeWhileInactive)
+        expect(escapeWhileInactive.defaultPrevented).toBe(false)
+        const tabWhileInactive = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+        document.dispatchEvent(tabWhileInactive)
+        expect(tabWhileInactive.defaultPrevented).toBe(false)
+
+        active.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.body.querySelector(selector)).toBeNull()
+
+        open.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.body.querySelector(selector)).not.toBeNull()
+      } finally {
+        wrapper.unmount()
+        await flushAnimationFrame()
+        try {
+          expect(document.body.style.position).toBe('fixed')
+          unlockBodyScroll()
+          ownsExternalLock = false
+          expect(document.body.style.position).toBe(originalBodyPosition)
+          expect(document.documentElement.style.overflow).toBe(originalHtmlOverflow)
+        } finally {
+          if (ownsExternalLock) unlockBodyScroll()
+        }
+      }
+    }
+  )
 })

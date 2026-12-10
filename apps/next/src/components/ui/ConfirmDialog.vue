@@ -52,7 +52,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted, type Component, useId, useTemplateRef } from 'vue'
+import {
+  computed,
+  watch,
+  onDeactivated,
+  onUnmounted,
+  type Component,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Trash2, Info, HelpCircle, CheckCircle } from '@lucide/vue'
 import Button from './Button.vue'
@@ -183,6 +191,10 @@ watch(
   },
   { immediate: true }
 )
+
+onDeactivated(() => {
+  if (props.isOpen) emit('update:isOpen', false)
+})
 
 onUnmounted(() => {
   if (props.isOpen) unlockBodyScroll()
