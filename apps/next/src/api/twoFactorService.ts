@@ -75,9 +75,12 @@ export const twoFactorService = {
     return apiClient.get('/2fa/status', config)
   },
 
-  async setup(): Promise<TwoFactorSetupResponse> {
+  async setup(options: { signal?: AbortSignal } = {}): Promise<TwoFactorSetupResponse> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('update_security_settings')
+    options.signal?.throwIfAborted()
     return apiClient.post<TwoFactorSetupResponse>('/2fa/setup', null, {
+      ...options,
       securityPolicy: 'sensitive',
       headers: {
         'X-Verification-Token': verificationToken,
@@ -86,11 +89,16 @@ export const twoFactorService = {
     })
   },
 
-  async verify(code: string): Promise<TwoFactorVerifyResponse> {
+  async verify(
+    code: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TwoFactorVerifyResponse> {
+    options.signal?.throwIfAborted()
     return apiClient.post(
       '/2fa/verify',
       { code },
       {
+        ...options,
         securityPolicy: 'sensitive',
         skipErrorToast: true,
       }

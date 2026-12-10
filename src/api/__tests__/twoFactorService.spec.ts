@@ -37,6 +37,52 @@ describe('MFA request cancellation', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it('passes cancellation through TOTP setup and does not post after verification is cancelled', async () => {
+    const controller = new AbortController()
+    await twoFactorService.setup({ signal: controller.signal })
+
+    expect(verifySecurity).toHaveBeenCalledExactlyOnceWith('update_security_settings')
+    expect(post).toHaveBeenCalledExactlyOnceWith('/2fa/setup', null, {
+      signal: controller.signal,
+      securityPolicy: 'sensitive',
+      headers: { 'X-Verification-Token': 'registration-verification-token' },
+      skipErrorToast: true,
+    })
+
+    post.mockReset()
+    const verification = Promise.withResolvers<string>()
+    verifySecurity.mockReturnValueOnce(verification.promise)
+    const pendingController = new AbortController()
+    const pendingSetup = twoFactorService.setup({ signal: pendingController.signal })
+    pendingController.abort()
+    verification.resolve('late-verification-token')
+
+    await expect(pendingSetup).rejects.toBe(pendingController.signal.reason)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('passes cancellation through TOTP code verification and rejects an already aborted request', async () => {
+    const controller = new AbortController()
+    await twoFactorService.verify('123456', { signal: controller.signal })
+
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/2fa/verify',
+      { code: '123456' },
+      {
+        signal: controller.signal,
+        securityPolicy: 'sensitive',
+        skipErrorToast: true,
+      }
+    )
+
+    const abortedController = new AbortController()
+    abortedController.abort()
+    await expect(
+      twoFactorService.verify('123456', { signal: abortedController.signal })
+    ).rejects.toBe(abortedController.signal.reason)
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('passes cancellation through code verification while retaining the authenticated request policy', async () => {
     const controller = new AbortController()
     await twoFactorService.verifyLogin('pending', '123456', 'Browser', 'desktop', {

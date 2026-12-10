@@ -131,6 +131,15 @@ describe('ProfileSecurityMfaSection', () => {
     testState.createWebAuthnCredential.mockResolvedValue(new PublicKeyCredential())
     testState.serializePublicKeyCredential.mockReturnValue({ id: 'created-credential' })
     testState.twoFactorService.getStatus.mockResolvedValue(statusResponse())
+    testState.twoFactorService.setup.mockReset().mockResolvedValue({
+      secret: 'totp-secret',
+      otpauth_url: 'otpauth://test',
+    })
+    testState.twoFactorService.verify.mockReset().mockResolvedValue({
+      enabled: true,
+      methods: ['totp'],
+      backup_codes: ['backup-code'],
+    })
     testState.twoFactorService.updateWebAuthnCredential.mockResolvedValue(passkeyCredential)
     testState.twoFactorService.deleteWebAuthnCredential.mockResolvedValue({ success: true })
     testState.twoFactorService.regenerateBackupCodes.mockReset().mockResolvedValue({
@@ -390,6 +399,82 @@ describe('ProfileSecurityMfaSection', () => {
 
     expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['unmount', false],
+    ['unmount', true],
+    ['account switch', true],
+    ['session transition', false],
+  ] as const)('ignores a late TOTP setup result after %s (reject: %s)', async (change, reject) => {
+    const pendingSetup = Promise.withResolvers<{ secret: string; otpauth_url: string }>()
+    testState.twoFactorService.setup.mockReturnValueOnce(pendingSetup.promise)
+    const wrapper = mountSection()
+    await flushPromises()
+
+    await actionButton(wrapper, 'profile.twoFactorSetupAction').trigger('click')
+    const signal = testState.twoFactorService.setup.mock.calls[0]?.[0]?.signal
+    expect(signal).toBeInstanceOf(AbortSignal)
+
+    if (change === 'unmount') wrapper.unmount()
+    else if (change === 'account switch') authSessionState.user.id = 'user-b'
+    else transitionAuthSessionScope('user-a')
+
+    expect(signal.aborted).toBe(true)
+    if (reject) pendingSetup.reject(new Error('Setup failed after cancellation'))
+    else pendingSetup.resolve({ secret: 'late-secret', otpauth_url: 'otpauth://late' })
+    await flushPromises()
+
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['unmount', false],
+    ['unmount', true],
+    ['account switch', true],
+    ['session transition', false],
+  ] as const)(
+    'ignores a late TOTP setup verification result after %s (reject: %s)',
+    async (change, reject) => {
+      const wrapper = mountSection()
+      await flushPromises()
+      await actionButton(wrapper, 'profile.twoFactorSetupAction').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.two-factor-setup').exists()).toBe(true)
+      testState.toastStore.success.mockClear()
+
+      await wrapper.get('.two-factor-setup input').setValue('123456')
+      const pendingVerification = Promise.withResolvers<{
+        enabled: boolean
+        methods: string[]
+        backup_codes: string[]
+      }>()
+      testState.twoFactorService.verify.mockReturnValueOnce(pendingVerification.promise)
+      await wrapper.get('.two-factor-setup form').trigger('submit')
+      const signal = testState.twoFactorService.verify.mock.calls[0]?.[1]?.signal
+      expect(signal).toBeInstanceOf(AbortSignal)
+
+      if (change === 'unmount') wrapper.unmount()
+      else if (change === 'account switch') authSessionState.user.id = 'user-b'
+      else transitionAuthSessionScope('user-a')
+
+      expect(signal.aborted).toBe(true)
+      if (reject) pendingVerification.reject(new Error('Verification failed after cancellation'))
+      else {
+        pendingVerification.resolve({
+          enabled: true,
+          methods: ['totp'],
+          backup_codes: ['late-code'],
+        })
+      }
+      await flushPromises()
+
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('does not load status while logout is pending', async () => {
     authSessionState.isLoggingOut = true

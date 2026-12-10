@@ -386,6 +386,8 @@ const passkeyDraftNames = ref<Record<string, string>>({})
 const passkeyBusyId = ref<string | null>(null)
 let registrationController: AbortController | null = null
 let statusController: AbortController | null = null
+let totpSetupController: AbortController | null = null
+let totpVerifyController: AbortController | null = null
 let disposed = false
 
 function cancelPasskeyRegistration() {
@@ -396,6 +398,12 @@ function cancelPasskeyRegistration() {
 
 function cancelMfaRequests() {
   cancelPasskeyRegistration()
+  totpSetupController?.abort()
+  totpSetupController = null
+  isSettingUpTotp.value = false
+  totpVerifyController?.abort()
+  totpVerifyController = null
+  isVerifyingTotp.value = false
   statusController?.abort()
   statusController = null
   isRefreshingStatus.value = false
@@ -644,18 +652,37 @@ function cancelTotpSetup() {
 }
 
 async function handleSetupTotp() {
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || totpSetupController) return
+
+  const controller = new AbortController()
+  totpSetupController = controller
+  const isCurrent = () =>
+    !disposed &&
+    totpSetupController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+
   isSettingUpTotp.value = true
   statusError.value = ''
 
   try {
-    totpSetup.value = await twoFactorService.setup()
+    const setup = await twoFactorService.setup({ signal: controller.signal })
+    if (!isCurrent()) return
+    totpSetup.value = setup
     showTotpSetup.value = true
     toastStore.success(t('profile.twoFactorSetupReady'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isSettingUpTotp.value = false
+    if (totpSetupController === controller) {
+      totpSetupController = null
+      isSettingUpTotp.value = false
+    }
   }
 }
 
@@ -666,11 +693,24 @@ async function handleVerifyTotpSetup() {
     return
   }
 
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || totpVerifyController) return
+
+  const controller = new AbortController()
+  totpVerifyController = controller
+  const isCurrent = () =>
+    !disposed &&
+    totpVerifyController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+
   isVerifyingTotp.value = true
   statusError.value = ''
 
   try {
-    const response = await twoFactorService.verify(code)
+    const response = await twoFactorService.verify(code, { signal: controller.signal })
+    if (!isCurrent()) return
     const nextState = buildTotpVerificationSuccessState(response.backup_codes)
     backupCodes.value = nextState.backupCodes
     totpVerificationCode.value = nextState.verificationCode
@@ -679,9 +719,14 @@ async function handleVerifyTotpSetup() {
     toastStore.success(t('profile.twoFactorSetupSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('auth.error.twoFactorInvalid'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('auth.error.twoFactorInvalid'))
+    }
   } finally {
-    isVerifyingTotp.value = false
+    if (totpVerifyController === controller) {
+      totpVerifyController = null
+      isVerifyingTotp.value = false
+    }
   }
 }
 
