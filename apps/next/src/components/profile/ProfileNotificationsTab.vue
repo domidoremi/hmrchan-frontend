@@ -193,6 +193,10 @@ import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
 import { useNotificationsStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
 import { resolveAvatarSrc, getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -370,12 +374,13 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
   if (!target) return
+  const session = captureAuthSessionSnapshot()
 
   if (!message.is_read) {
     await notifStore.markAsRead(message.id)
   }
 
-  if (disposed) return
+  if (disposed || !isAuthSessionSnapshotCurrent(session)) return
   if (target.kind === 'internal') {
     await router.push(target.to)
     return

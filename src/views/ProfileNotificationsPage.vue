@@ -218,7 +218,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileNotificationsPage' })
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Archive,
@@ -237,6 +237,8 @@ import type { InboxCategory } from '@/api/inboxService'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+  type AuthSessionSnapshot,
 } from '@/services/authSessionScope'
 import { ControlButton, ControlGroup } from '@/components/appearance'
 import ProfileNotificationsTab from '@/components/profile/ProfileNotificationsTab.vue'
@@ -252,6 +254,13 @@ const preferencesOpen = ref(false)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
 let pageDisposed = false
+
+onScopeDispose(
+  subscribeAuthSessionScope(() => {
+    isMarkingAllRead.value = false
+    isArchivingRead.value = false
+  })
+)
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -404,36 +413,49 @@ async function refreshPreferences() {
   await notifStore.fetchPreferences(true)
 }
 
+function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
+  return !pageDisposed && isAuthSessionSnapshotCurrent(session)
+}
+
 async function handleMarkAllRead() {
+  if (pageDisposed || isMarkingAllRead.value) return
+  const session = captureAuthSessionSnapshot()
   isMarkingAllRead.value = true
   try {
     const ok = await notifStore.markAllAsRead()
+    if (!isCurrentPageSession(session)) return
     if (ok) {
       toastStore.success(t('profile.allMarkedRead'))
       return
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isMarkingAllRead.value = false
+    if (isCurrentPageSession(session)) isMarkingAllRead.value = false
   }
 }
 
 async function handleArchiveRead() {
+  if (pageDisposed || isArchivingRead.value) return
+  const session = captureAuthSessionSnapshot()
   isArchivingRead.value = true
   try {
     const ok = await notifStore.archiveRead()
+    if (!isCurrentPageSession(session)) return
     if (ok) {
       toastStore.success(t('profile.archiveReadSuccess'))
       return
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isArchivingRead.value = false
+    if (isCurrentPageSession(session)) isArchivingRead.value = false
   }
 }
 
 async function handleRetryStream() {
+  if (pageDisposed) return
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.retryStream()
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
   }
@@ -442,7 +464,7 @@ async function handleRetryStream() {
 async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
   const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
-  if (pageDisposed || !isAuthSessionSnapshotCurrent(session)) return
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
@@ -451,7 +473,7 @@ async function handleInboxPreferenceChange(category: InboxCategory, value: boole
 async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
   const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { email_enabled: value })
-  if (pageDisposed || !isAuthSessionSnapshotCurrent(session)) return
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }

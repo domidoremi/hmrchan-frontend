@@ -11,6 +11,7 @@ import type {
 } from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
+import { captureAuthSessionSnapshot, transitionAuthSessionScope } from '@/services/authSessionScope'
 import { useNotificationsStore } from '@/stores/notifications'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
@@ -112,6 +113,103 @@ beforeEach(() => {
 })
 
 describe('ProfileNotificationsTab navigation', () => {
+  let previousPrincipalId: string | null
+
+  beforeEach(() => {
+    previousPrincipalId = captureAuthSessionSnapshot().principalId
+    transitionAuthSessionScope('user-a')
+  })
+
+  afterEach(() => {
+    transitionAuthSessionScope(previousPrincipalId)
+  })
+
+  it('does not navigate after switching accounts with an unread acknowledgement pending', async () => {
+    const unread = { ...message('old', '/old'), is_read: false }
+    const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    const navigate = vi.spyOn(router, 'push')
+    await wrapper.get('.notification-item__open').trigger('click')
+    expect(inboxService.markInboxRead).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
+
+    transitionAuthSessionScope('user-b')
+    pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+    await flushPromises()
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('does not navigate after returning to the same account when an earlier acknowledgement fails', async () => {
+    const unread = { ...message('old', '/old'), is_read: false }
+    const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    const navigate = vi.spyOn(router, 'push')
+    await wrapper.get('.notification-item__open').trigger('click')
+
+    transitionAuthSessionScope('user-b')
+    transitionAuthSessionScope('user-a')
+    pendingRead.reject(apiUnavailable)
+    await flushPromises()
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('does not navigate after switching accounts while the acknowledgement summary is pending', async () => {
+    const unread = { ...message('old', '/old'), is_read: false }
+    const pendingSummary = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.markInboxRead).mockResolvedValueOnce({
+      message: { ...unread, is_read: true },
+      summary: emptySummary,
+    })
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(pendingSummary.promise)
+    const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+    const navigate = vi.spyOn(router, 'push')
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(store.items[0]?.is_read).toBe(true)
+    expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
+
+    transitionAuthSessionScope('user-b')
+    pendingSummary.resolve(emptySummary)
+    await flushPromises()
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it.each([false, true])(
+    'opens a delayed external action only in its original session (switch account: %s)',
+    async (switchAccount) => {
+      const externalUrl = 'https://himeri.momichan.com/notification'
+      const unread = { ...message('external', externalUrl), is_read: false }
+      const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+      const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('.notification-item__open').trigger('click')
+      const assign = vi.fn()
+      vi.stubGlobal('window', { location: { origin: window.location.origin, assign } })
+
+      try {
+        if (switchAccount) transitionAuthSessionScope('user-b')
+        expect(assign).not.toHaveBeenCalled()
+        pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+        await flushPromises()
+
+        expect(assign.mock.calls).toEqual(switchAccount ? [] : [[externalUrl]])
+        expect(navigate).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+
   it.each([false, true])(
     'does not navigate after leaving with an unread acknowledgement pending (reject: %s)',
     async (reject) => {

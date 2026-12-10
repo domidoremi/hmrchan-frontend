@@ -95,8 +95,16 @@ vi.mock('@/components/profile/ProfileNotificationsTab.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
+    props: ['loading'],
     emits: ['click'],
-    template: `<button type="button" @click="$emit('click')"><slot /></button>`,
+    template: `
+      <button
+        type="button"
+        :disabled="loading"
+        :aria-busy="loading ? 'true' : undefined"
+        @click="$emit('click')"
+      ><slot /></button>
+    `,
   },
 }))
 
@@ -143,6 +151,24 @@ const preferenceControls = [
   },
 ] as const
 
+const bulkActions = [
+  {
+    method: 'markAllAsRead',
+    label: 'profile.markAllRead',
+    success: 'profile.allMarkedRead',
+  },
+  {
+    method: 'archiveRead',
+    label: 'profile.archiveRead',
+    success: 'profile.archiveReadSuccess',
+  },
+] as const
+
+const headerActions = [
+  ...bulkActions,
+  { method: 'retryStream', label: 'profile.retryRealtime' },
+] as const
+
 async function mountPreferencesPage() {
   const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
   const preferencesButton = wrapper
@@ -161,6 +187,12 @@ function getPreferenceSwitch(wrapper: VueWrapper, label: string) {
     .find((item) => item.text().includes(label))
   if (!toggle) throw new Error(`Notification preference switch was not rendered: ${label}`)
   return toggle.get('.switch-stub')
+}
+
+function getPageAction(wrapper: VueWrapper, label: string) {
+  const button = wrapper.findAll('button').find((item) => item.text().includes(label))
+  if (!button) throw new Error(`Notification page action was not rendered: ${label}`)
+  return button
 }
 
 enableAutoUnmount(afterEach)
@@ -190,10 +222,10 @@ describe('ProfileNotificationsPage', () => {
 
     testState.store.initialize.mockClear()
     testState.store.stopStream.mockClear()
-    testState.store.retryStream.mockClear()
+    testState.store.retryStream.mockReset().mockResolvedValue(true)
     testState.store.fetchPreferences.mockClear()
-    testState.store.markAllAsRead.mockClear()
-    testState.store.archiveRead.mockClear()
+    testState.store.markAllAsRead.mockReset().mockResolvedValue(true)
+    testState.store.archiveRead.mockReset().mockResolvedValue(true)
     testState.store.savePreferences.mockReset().mockResolvedValue(true)
     testState.store.setStatus.mockClear()
     testState.store.setCategory.mockClear()
@@ -317,6 +349,121 @@ describe('ProfileNotificationsPage', () => {
     }
   )
 
+  it('ignores a mark-all success from an earlier account', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    testState.store.markAllAsRead.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+
+    await getPageAction(wrapper, 'profile.markAllRead').trigger('click')
+    transitionAuthSessionScope('user-b')
+    pending.resolve(true)
+    await flushPromises()
+
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it.each(
+    headerActions.flatMap((action) =>
+      (['account switch', 'same account return', 'unmount'] as const).map((change) => ({
+        ...action,
+        change,
+        result: action.method !== 'retryStream' && change === 'same account return',
+      }))
+    )
+  )(
+    'ignores the previous $method result after $change',
+    async ({ method, label, change, result }) => {
+      const pending = Promise.withResolvers<boolean>()
+      testState.store[method].mockReturnValueOnce(pending.promise)
+      testState.store.streamState = 'degraded'
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+
+      await getPageAction(wrapper, label).trigger('click')
+      expect(testState.store[method]).toHaveBeenCalledTimes(1)
+      if (change === 'unmount') wrapper.unmount()
+      else {
+        transitionAuthSessionScope('user-b')
+        if (change === 'same account return') transitionAuthSessionScope('user-a')
+      }
+      testState.store.streamError = 'notification.error.streamDegraded'
+      pending.resolve(result)
+      await flushPromises()
+
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(bulkActions)(
+    'keeps the current $method busy until its own request finishes',
+    async ({ method, label, success }) => {
+      const previous = Promise.withResolvers<boolean>()
+      const current = Promise.withResolvers<boolean>()
+      testState.store[method]
+        .mockReturnValueOnce(previous.promise)
+        .mockReturnValueOnce(current.promise)
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      const button = getPageAction(wrapper, label)
+
+      const firstClick = button.trigger('click')
+      const repeatedClick = button.trigger('click')
+      await Promise.all([firstClick, repeatedClick])
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.attributes('aria-busy')).toBe('true')
+      expect(testState.store[method]).toHaveBeenCalledTimes(1)
+
+      transitionAuthSessionScope('user-b')
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      await button.trigger('click')
+      expect(testState.store[method]).toHaveBeenCalledTimes(2)
+      expect(button.attributes('aria-busy')).toBe('true')
+
+      previous.resolve(false)
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.attributes('aria-busy')).toBe('true')
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+
+      current.resolve(true)
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(success)
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(headerActions)(
+    'reports a current $method failure and allows another attempt',
+    async ({ method, label }) => {
+      testState.store[method].mockResolvedValue(false)
+      testState.store.streamState = 'degraded'
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      const button = getPageAction(wrapper, label)
+
+      await button.trigger('click')
+      await flushPromises()
+      expect(testState.store[method]).toHaveBeenCalledTimes(1)
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        method === 'retryStream'
+          ? 'notification.error.streamFailed'
+          : 'notification.error.fetchFailed'
+      )
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-busy')).toBeUndefined()
+
+      await button.trigger('click')
+      await flushPromises()
+      expect(testState.store[method]).toHaveBeenCalledTimes(2)
+      expect(testState.toastStore.error).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'
     testState.store.streamError = 'notification.error.streamDegraded'
@@ -350,5 +497,6 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.retryStream).toHaveBeenCalledTimes(1)
     expect(testState.toastStore.success).toHaveBeenCalledWith('profile.allMarkedRead')
     expect(testState.toastStore.success).toHaveBeenCalledWith('profile.archiveReadSuccess')
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
   })
 })
