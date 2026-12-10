@@ -18,6 +18,7 @@ export function usePostDetailTextModal({
   const shouldShowReadFullText = computed(() =>
     computeShouldShowReadFullText(detailDescription.value)
   )
+  let ownsTextModalBindings = false
 
   function closeTextModal() {
     isTextModalOpen.value = false
@@ -33,13 +34,16 @@ export function usePostDetailTextModal({
   }
 
   function resumeTextModalBindings() {
-    if (!isTextModalOpen.value || typeof window === 'undefined') return
+    if (!isTextModalOpen.value || typeof window === 'undefined' || ownsTextModalBindings) return
     lockBodyScroll()
     window.addEventListener('keydown', onTextModalKeydown)
+    ownsTextModalBindings = true
   }
 
   function releaseTextModalBindings() {
     isTextModalOpen.value = false
+    if (!ownsTextModalBindings) return
+    ownsTextModalBindings = false
     unlockBodyScroll()
     if (typeof window !== 'undefined') window.removeEventListener('keydown', onTextModalKeydown)
   }
@@ -51,13 +55,11 @@ export function usePostDetailTextModal({
       if (open) {
         textModalReturnFocus.value =
           document.activeElement instanceof HTMLElement ? document.activeElement : null
-        lockBodyScroll()
-        window.addEventListener('keydown', onTextModalKeydown)
+        resumeTextModalBindings()
         await nextTick()
         textModalPanelRef.value?.focus({ preventScroll: true })
       } else {
-        unlockBodyScroll()
-        window.removeEventListener('keydown', onTextModalKeydown)
+        releaseTextModalBindings()
         await nextTick()
         textModalReturnFocus.value?.focus({ preventScroll: true })
         textModalReturnFocus.value = null
