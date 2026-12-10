@@ -159,6 +159,36 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
   })
 
+  it('resets the selected media state when same-length content is replaced', async () => {
+    const wrapper = createWrapper()
+
+    await wrapper.get('[aria-label="common.zoomIn"]').trigger('click')
+    expect(wrapper.get('.zoom-indicator').text()).toBe('125%')
+    await wrapper.get('img.lightbox-media').trigger('error')
+    expect(wrapper.find('.media-error').exists()).toBe(true)
+
+    await wrapper.setProps({
+      mediaList: [
+        {
+          id: 'replacement',
+          file_type: 'image',
+          stream_url: 'https://cdn.example.com/media/replacement',
+        },
+        {
+          id: 'img-2',
+          file_type: 'image',
+          stream_url: 'https://cdn.example.com/media/img-2',
+        },
+      ],
+    })
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('replacement')
+    expect(wrapper.find('.media-error').exists()).toBe(false)
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves the current selection when list length changes within its valid range', async () => {
     const wrapper = createWrapper()
     await wrapper.get('.lightbox-nav.next').trigger('click')

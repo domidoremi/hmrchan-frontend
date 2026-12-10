@@ -373,7 +373,7 @@ watch(
   }
 )
 
-watch(currentIndex, (idx) => {
+function resetCurrentMediaState() {
   isLoaded.value = false
   hasError.value = false
   imageReloadToken.value += 1
@@ -383,8 +383,10 @@ watch(currentIndex, (idx) => {
   swipeStart.value = null
   isSwiping.value = false
   warmCurrentImage()
-  prefetchAround(idx)
-})
+  prefetchAround(currentIndex.value)
+}
+
+watch(currentMedia, resetCurrentMediaState, { deep: true })
 
 watchSyncEffect(() => {
   if (scale.value > 1) return
