@@ -216,6 +216,125 @@ describe('discussion dialog loading', () => {
     return { input, button }
   }
 
+  function coverDiscussion() {
+    runtime.UI.openDialog('<h2 id="dialog-title">Search overlay</h2>', 'search-dialog', {
+      key: 'search:overlay',
+      labelKey: 'common.search',
+      render: vi.fn(),
+    })
+  }
+
+  function returnToDiscussion() {
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+  }
+
+  it('keeps details received while hidden and renders them when returning', async () => {
+    const finishDetails = delayDetails()
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], next_cursor: 'hidden-page' })
+    discussion.open(item())
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.value = 'Draft kept in the discussion trail'
+    coverDiscussion()
+    const overlay = document.querySelector('#dialog-title')!
+
+    finishDetails()
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')).toBe(overlay)
+    expect(overlay.textContent).toBe('Search overlay')
+    expect(document.querySelector('#journal-comments')).toBeNull()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    returnToDiscussion()
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Loaded discussion')
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe(
+      'Draft kept in the discussion trail'
+    )
+    expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(false)
+    expect(mocks.get).toHaveBeenCalledOnce()
+    expect(mocks.getComments).toHaveBeenCalledOnce()
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    await flushPromises()
+    expect(mocks.getComments.mock.calls[1]![1]).toEqual({ limit: 20, cursor: 'hidden-page' })
+  })
+
+  it.each(['before returning', 'after returning'])(
+    'keeps a comment page completed %s and enables reply submission',
+    async (completion) => {
+      const first = { ...reply, id: 'first-reply', content: 'First reply' }
+      const next = { ...reply, id: 'next-reply', content: 'Next reply' }
+      let finishPage!: (value: unknown) => void
+      mocks.getComments
+        .mockResolvedValueOnce({ items: [first], next_cursor: 'next-page' })
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishPage = resolve
+          })
+        )
+      mocks.addComment.mockResolvedValueOnce(reply)
+      discussion.open(item())
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+      coverDiscussion()
+
+      if (completion === 'after returning') returnToDiscussion()
+      finishPage({ items: [next], next_cursor: null })
+      await flushPromises()
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(
+        completion === 'before returning' ? 'Search overlay' : item().title
+      )
+      if (completion === 'before returning') returnToDiscussion()
+
+      expect(
+        [...document.querySelectorAll('#journal-comments .comment-entry p')].map(
+          (node) => node.textContent
+        )
+      ).toEqual([first.content, next.content])
+      expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(true)
+      expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(
+        false
+      )
+      submitReply()
+      await flushPromises()
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+      expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(3)
+    }
+  )
+
+  it('re-enables reply submission after returning to a failed comment page', async () => {
+    let failPage!: (cause: Error) => void
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [], next_cursor: 'next-page' })
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failPage = reject
+        })
+      )
+    mocks.addComment.mockResolvedValueOnce(reply)
+    discussion.open(item())
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    coverDiscussion()
+    returnToDiscussion()
+    const button = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    expect(button.disabled).toBe(true)
+
+    failPage(new Error('Comment page unavailable'))
+    await flushPromises()
+
+    expect(button.disabled).toBe(false)
+    expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(false)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('comment.error.fetchRepliesFailed')
+    )
+    submitReply()
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+  })
+
   it.each([
     { start: 4, end: 4, direction: 'none' as const, focused: true },
     { start: 2, end: 7, direction: 'backward' as const, focused: true },

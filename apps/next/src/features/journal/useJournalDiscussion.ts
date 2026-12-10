@@ -93,7 +93,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             { signal: lifetime.signal, skipErrorToast: true }
           )
           .then((response) => {
-            if (!isCurrent()) return
+            if (lifetime.signal.aborted) return
             const seen = new Set(comments.map((comment) => comment.id))
             for (const comment of response.items) {
               if (seen.has(comment.id)) continue
@@ -101,6 +101,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               comments.push(comment)
             }
             cursor = response.next_cursor ?? null
+            if (!isCurrent()) return
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
             const more = document.querySelector<HTMLElement>('[data-more-comments]')
@@ -111,6 +112,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           })
           .finally(() => {
             pending = false
+            if (isCurrent())
+              document.querySelector('#comment-form button')?.removeAttribute('disabled')
           })
       })
     }
@@ -125,13 +128,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       ),
     ])
       .then(([full, response]) => {
-        if (!isCurrent()) return
+        if (lifetime.signal.aborted) return
         discussion = discussionModel(full)
         closed = Boolean(full.is_closed)
         const loaded = new Map(response.items.map((comment) => [comment.id, comment]))
         for (const comment of comments) loaded.set(comment.id, comment)
         comments = [...loaded.values()]
         cursor = response.next_cursor ?? null
+        if (!isCurrent()) return
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
         const value = field?.value || '',
           focused = field === document.activeElement,
