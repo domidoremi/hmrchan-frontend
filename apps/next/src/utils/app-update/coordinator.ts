@@ -1,5 +1,10 @@
 export type AppUpdateCoordinatorMessage =
   | {
+      type: 'leader-candidate'
+      senderTabId: string
+      timestamp: number
+    }
+  | {
       type: 'leader-heartbeat'
       senderTabId: string
       timestamp: number
@@ -48,6 +53,7 @@ type LeaderLease = {
 const DEFAULT_CHANNEL_NAME = 'hmrchan-app-update'
 const DEFAULT_LEADER_STORAGE_KEY = '__hmrchan_app_update_leader__'
 const DEFAULT_MESSAGE_STORAGE_KEY = '__hmrchan_app_update_message__'
+const FALLBACK_LEADER_ELECTION_DELAY_MS = 250
 
 function createTabId(now: () => number): string {
   return `tab-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -75,8 +81,12 @@ export class AppUpdateCoordinator {
   private readonly onMessage: ((message: AppUpdateCoordinatorMessage) => void) | undefined
   private channel: BroadcastChannel | null = null
   private leaseStorageUnavailable = false
-  private readonly fallbackPeers = new Map<string, number>()
+  private readonly fallbackCandidates = new Map<string, number>()
+  private readonly fallbackLeaders = new Map<string, number>()
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private fallbackElectionTimer: ReturnType<typeof setTimeout> | null = null
+  private fallbackCandidateAnnounced = false
+  private fallbackCandidateEchoed = false
   private started = false
   private leadership = false
   private lastMessageCounter = 0
@@ -183,6 +193,7 @@ export class AppUpdateCoordinator {
   }
 
   releaseLeadership(reason: string): void {
+    this.clearFallbackElection()
     const currentLease = this.readLeaderLease()
     if (currentLease?.tabId === this.tabId) {
       try {
@@ -294,11 +305,35 @@ export class AppUpdateCoordinator {
     if (!isCoordinatorMessage(rawMessage)) return
     if (rawMessage.senderTabId === this.tabId) return
 
+    if (rawMessage.type === 'leader-candidate' && this.leadership) {
+      this.fallbackCandidates.clear()
+      this.publishHeartbeat()
+    } else if (rawMessage.type === 'leader-candidate' && this.leaseStorageUnavailable) {
+      this.fallbackCandidates.set(rawMessage.senderTabId, this.now())
+      if (rawMessage.senderTabId < this.tabId) {
+        this.clearFallbackElection()
+      }
+      if (!this.fallbackCandidateEchoed) {
+        this.fallbackCandidateEchoed = true
+        this.publishFallbackCandidate()
+      }
+      if (!this.fallbackCandidateAnnounced) {
+        this.announceFallbackCandidate()
+      }
+    }
+
     if (rawMessage.type === 'leader-heartbeat') {
       if (this.leaseStorageUnavailable) {
-        this.fallbackPeers.set(rawMessage.senderTabId, this.now())
+        this.fallbackLeaders.set(rawMessage.senderTabId, this.now())
+        this.fallbackCandidates.clear()
+        this.fallbackCandidateAnnounced = false
+        this.fallbackCandidateEchoed = false
+        this.clearFallbackElection()
         if (this.leadership) {
-          if (rawMessage.senderTabId < this.tabId) {
+          const hasLowerPriorityLeader = [...this.fallbackLeaders.keys()].some(
+            (peerTabId) => peerTabId < this.tabId
+          )
+          if (hasLowerPriorityLeader) {
             this.syncLeadership(false)
           } else {
             this.publishHeartbeat()
@@ -306,9 +341,27 @@ export class AppUpdateCoordinator {
         }
       } else if (this.leadership) {
         const currentLease = this.readLeaderLease()
-        if (currentLease?.tabId !== this.tabId) {
+        if (this.leaseStorageUnavailable) {
+          this.fallbackLeaders.set(rawMessage.senderTabId, this.now())
+          this.fallbackCandidates.clear()
+          this.fallbackCandidateAnnounced = false
+          this.fallbackCandidateEchoed = false
+          this.clearFallbackElection()
+          if (rawMessage.senderTabId < this.tabId) {
+            this.syncLeadership(false)
+          } else {
+            this.publishHeartbeat()
+          }
+        } else if (currentLease?.tabId !== this.tabId) {
           this.syncLeadership(false)
         }
+      }
+    }
+
+    if (rawMessage.type === 'toast-release' && this.leaseStorageUnavailable) {
+      this.fallbackLeaders.delete(rawMessage.senderTabId)
+      if (this.started && !this.leadership && this.isDocumentVisible()) {
+        this.ensureLeadership()
       }
     }
 
@@ -322,24 +375,48 @@ export class AppUpdateCoordinator {
   }
 
   private acquireBestEffortLeadership(): boolean {
-    const now = this.now()
-    for (const [peerTabId, lastSeenAt] of this.fallbackPeers) {
-      if (now - lastSeenAt >= this.leaseTtlMs) {
-        this.fallbackPeers.delete(peerTabId)
-      }
-    }
-
-    const hasHigherPriorityPeer = [...this.fallbackPeers.keys()].some(
-      (peerTabId) => peerTabId < this.tabId
-    )
-    if (!this.channel || !this.isDocumentVisible() || hasHigherPriorityPeer) {
+    if (!this.channel || !this.isDocumentVisible()) {
+      this.clearFallbackElection()
       this.syncLeadership(false)
       return false
     }
 
-    this.syncLeadership(true)
-    this.publishHeartbeat()
-    return true
+    if (this.leadership) {
+      this.publishHeartbeat()
+      return true
+    }
+
+    this.pruneFallbackPeers()
+    if (this.fallbackLeaders.size > 0) {
+      this.clearFallbackElection()
+      return false
+    }
+
+    const hasHigherPriorityCandidate = [...this.fallbackCandidates.keys()].some(
+      (peerTabId) => peerTabId < this.tabId
+    )
+    if (hasHigherPriorityCandidate || this.fallbackElectionTimer) return false
+
+    this.announceFallbackCandidate()
+    this.fallbackElectionTimer = setTimeout(() => {
+      this.fallbackElectionTimer = null
+      this.completeFallbackElection()
+    }, FALLBACK_LEADER_ELECTION_DELAY_MS)
+    return false
+  }
+
+  private announceFallbackCandidate(): void {
+    if (this.fallbackCandidateAnnounced) return
+    this.fallbackCandidateAnnounced = true
+    this.publishFallbackCandidate()
+  }
+
+  private publishFallbackCandidate(): void {
+    this.publish({
+      type: 'leader-candidate',
+      senderTabId: this.tabId,
+      timestamp: this.now(),
+    })
   }
 
   private publishHeartbeat(): void {
@@ -348,6 +425,51 @@ export class AppUpdateCoordinator {
       senderTabId: this.tabId,
       timestamp: this.now(),
     })
+  }
+
+  private completeFallbackElection(): void {
+    if (
+      !this.started ||
+      !this.leaseStorageUnavailable ||
+      !this.channel ||
+      !this.isDocumentVisible()
+    ) {
+      return
+    }
+
+    this.pruneFallbackPeers()
+    if (this.fallbackLeaders.size > 0) return
+
+    const hasHigherPriorityCandidate = [...this.fallbackCandidates.keys()].some(
+      (peerTabId) => peerTabId < this.tabId
+    )
+    if (hasHigherPriorityCandidate) return
+
+    this.syncLeadership(true)
+    this.fallbackCandidateAnnounced = false
+    this.fallbackCandidateEchoed = false
+    this.publishHeartbeat()
+  }
+
+  private pruneFallbackPeers(): void {
+    const now = this.now()
+    for (const [peerTabId, lastSeenAt] of this.fallbackCandidates) {
+      if (now - lastSeenAt >= this.leaseTtlMs) {
+        this.fallbackCandidates.delete(peerTabId)
+      }
+    }
+    for (const [peerTabId, lastSeenAt] of this.fallbackLeaders) {
+      if (now - lastSeenAt >= this.leaseTtlMs) {
+        this.fallbackLeaders.delete(peerTabId)
+      }
+    }
+  }
+
+  private clearFallbackElection(): void {
+    if (this.fallbackElectionTimer === null) return
+    clearTimeout(this.fallbackElectionTimer)
+    this.fallbackElectionTimer = null
+    this.fallbackCandidateAnnounced = false
   }
 
   private writeLeaderLease(): boolean {

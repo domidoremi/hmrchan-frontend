@@ -34,11 +34,50 @@ class MockBroadcastChannel extends EventTarget {
   }
 }
 
+class QueuedBroadcastChannel extends EventTarget {
+  static instances: QueuedBroadcastChannel[] = []
+  static messages: Array<{ peer: QueuedBroadcastChannel; data: unknown }> = []
+
+  readonly name: string
+  closed = false
+
+  constructor(name: string) {
+    super()
+    this.name = name
+    QueuedBroadcastChannel.instances.push(this)
+  }
+
+  postMessage(data: unknown): void {
+    for (const peer of QueuedBroadcastChannel.instances) {
+      if (peer !== this && !peer.closed && peer.name === this.name) {
+        QueuedBroadcastChannel.messages.push({ peer, data })
+      }
+    }
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  static flushMessages(): void {
+    while (QueuedBroadcastChannel.messages.length > 0) {
+      const messages = QueuedBroadcastChannel.messages.splice(0)
+      for (const { peer, data } of messages) {
+        if (!peer.closed) {
+          peer.dispatchEvent(new MessageEvent('message', { data }))
+        }
+      }
+    }
+  }
+}
+
 describe('app update coordinator', () => {
   beforeEach(() => {
     localStorage.clear()
     configureVisibility('visible')
     MockBroadcastChannel.instances = []
+    QueuedBroadcastChannel.instances = []
+    QueuedBroadcastChannel.messages = []
   })
 
   afterEach(() => {
@@ -171,7 +210,8 @@ describe('app update coordinator', () => {
   })
 
   it('keeps update coordination available when lease storage is blocked', () => {
-    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    vi.useFakeTimers()
+    vi.stubGlobal('BroadcastChannel', QueuedBroadcastChannel)
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('Storage is blocked', 'SecurityError')
     })
@@ -183,25 +223,72 @@ describe('app update coordinator', () => {
 
     expect(() => first.start()).not.toThrow()
     expect(() => second.start()).not.toThrow()
-    expect(first.isLeader()).not.toBe(second.isLeader())
+    expect(first.isLeader()).toBe(false)
+    expect(second.isLeader()).toBe(false)
 
-    first.publish({
+    QueuedBroadcastChannel.flushMessages()
+    vi.advanceTimersByTime(250)
+    QueuedBroadcastChannel.flushMessages()
+
+    const leader = first.isLeader() ? first : second
+    const follower = first.isLeader() ? second : first
+    const followerMessages = first.isLeader() ? secondMessages : firstMessages
+    expect(leader.isLeader()).toBe(true)
+    expect(follower.isLeader()).toBe(false)
+
+    leader.publish({
       type: 'update-available',
-      senderTabId: first.tabId,
+      senderTabId: leader.tabId,
       timestamp: 1,
       scriptUrl: 'https://momichan.com/sw-v2.js',
     })
+    QueuedBroadcastChannel.flushMessages()
 
-    expect(secondMessages).toHaveBeenCalledWith({
+    expect(followerMessages).toHaveBeenCalledWith({
       type: 'update-available',
-      senderTabId: first.tabId,
+      senderTabId: leader.tabId,
       timestamp: 1,
       scriptUrl: 'https://momichan.com/sw-v2.js',
     })
 
     first.stop()
     second.stop()
-    expect(MockBroadcastChannel.instances.every((channel) => channel.closed)).toBe(true)
+    expect(QueuedBroadcastChannel.instances.every((channel) => channel.closed)).toBe(true)
+  })
+
+  it('waits for asynchronous fallback election before notifying a leader', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('BroadcastChannel', QueuedBroadcastChannel)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage is blocked', 'SecurityError')
+    })
+
+    const firstLeadershipChanges = vi.fn()
+    const secondLeadershipChanges = vi.fn()
+    const first = new AppUpdateCoordinator({ onLeadershipChange: firstLeadershipChanges })
+    const second = new AppUpdateCoordinator({ onLeadershipChange: secondLeadershipChanges })
+
+    first.start()
+    second.start()
+
+    expect(first.isLeader()).toBe(false)
+    expect(second.isLeader()).toBe(false)
+    expect(firstLeadershipChanges).not.toHaveBeenCalledWith(true)
+    expect(secondLeadershipChanges).not.toHaveBeenCalledWith(true)
+
+    QueuedBroadcastChannel.flushMessages()
+    vi.advanceTimersByTime(250)
+    QueuedBroadcastChannel.flushMessages()
+
+    expect([first, second].filter((coordinator) => coordinator.isLeader())).toHaveLength(1)
+    expect(
+      [...firstLeadershipChanges.mock.calls, ...secondLeadershipChanges.mock.calls].filter(
+        ([isLeader]) => isLeader
+      )
+    ).toHaveLength(1)
+
+    first.stop()
+    second.stop()
   })
 
   it('closes the broadcast channel when removing the lease fails', () => {
