@@ -10,7 +10,6 @@
   >
     <div class="post-preview-card__media">
       <ThumbnailImage
-        v-if="hasThumbnail"
         class="post-preview-card__thumbnail"
         :src="preview.thumbnailUrl"
         :alt="preview.title"
@@ -18,16 +17,19 @@
         responsive
         loading="lazy"
         decoding="async"
-      />
-      <div v-else class="post-preview-card__placeholder">
-        <div class="post-preview-card__placeholder-icon">
-          <ImageOff :size="18" />
-        </div>
-        <div class="post-preview-card__placeholder-copy">
-          <span class="post-preview-card__placeholder-label">{{ emptyLabel }}</span>
-          <span class="post-preview-card__placeholder-hint">{{ emptyHint }}</span>
-        </div>
-      </div>
+      >
+        <template #fallback>
+          <div class="post-preview-card__placeholder">
+            <div class="post-preview-card__placeholder-icon">
+              <ImageOff :size="18" />
+            </div>
+            <div class="post-preview-card__placeholder-copy">
+              <span class="post-preview-card__placeholder-label">{{ emptyLabel }}</span>
+              <span class="post-preview-card__placeholder-hint">{{ emptyHint }}</span>
+            </div>
+          </div>
+        </template>
+      </ThumbnailImage>
 
       <div v-if="$slots['badge']" class="post-preview-card__badge">
         <slot name="badge" />
