@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, nextTick, ref } from 'vue'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
 import type { PostListItem } from '@/api'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 const previewModalMocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -31,6 +32,15 @@ vi.mock('@/composables/useCachedPosts', () => ({
 vi.mock('@/utils/prefetch', () => ({
   prefetchPostDetail: vi.fn(),
 }))
+
+vi.mock('@/utils/bodyScrollLock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/bodyScrollLock')>()
+  return {
+    ...actual,
+    lockBodyScroll: vi.fn(actual.lockBodyScroll),
+    unlockBodyScroll: vi.fn(actual.unlockBodyScroll),
+  }
+})
 
 vi.mock('@/api', async () => {
   const actual = await vi.importActual<typeof import('@/api')>('@/api')
@@ -79,9 +89,27 @@ function createInitialPost(overrides: Partial<PostListItem> = {}): PostListItem 
   }
 }
 
-function createWrapper(initialPost: PostListItem, postId: string | null = null) {
+const globalOptions = {
+  plugins: [i18n],
+  stubs: {
+    teleport: true,
+    transition: false,
+    X: { template: '<span aria-hidden="true" />' },
+    PostActionStrip: {
+      props: ['postId', 'externalLinks', 'variant'],
+      emits: ['internalNavigate'],
+      template:
+        '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
+    },
+    VideoPlayer: { template: '<video />' },
+  },
+}
+
+let wrappers: Pick<VueWrapper, 'exists' | 'unmount'>[] = []
+
+function createWrapper(initialPost: PostListItem, postId: string | null = null, isOpen = true) {
   const previewProps = {
-    isOpen: true,
+    isOpen,
     postId,
     initialPost,
     initialThumbnailSrc: initialPost.thumbnail_url,
@@ -90,28 +118,100 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null) 
   const props: Omit<InstanceType<typeof PostPreviewModal>['$props'], 'initialThumbnailSrc'> =
     previewProps
 
-  return mount(PostPreviewModal, {
+  const wrapper = mount(PostPreviewModal, {
     attachTo: document.body,
     props,
-    global: {
-      plugins: [i18n],
-      stubs: {
-        teleport: true,
-        transition: false,
-        X: { template: '<span aria-hidden="true" />' },
-        PostActionStrip: {
-          props: ['postId', 'externalLinks', 'variant'],
-          emits: ['internalNavigate'],
-          template:
-            '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
-        },
-        VideoPlayer: { template: '<video />' },
-      },
-    },
+    global: globalOptions,
   })
+  wrappers.push(wrapper)
+  return wrapper
+}
+
+function createConditionalPreviewHost() {
+  const Host = defineComponent({
+    components: { PostPreviewModal },
+    setup() {
+      return { isOpen: ref(false), initialPost: createInitialPost() }
+    },
+    template: `
+      <div>
+        <button type="button" class="preview-trigger" @click="isOpen = true">Open preview</button>
+        <PostPreviewModal
+          v-if="isOpen"
+          v-model:isOpen="isOpen"
+          :post-id="null"
+          :initial-post="initialPost"
+        />
+      </div>
+    `,
+  })
+  const wrapper = mount(Host, { attachTo: document.body, global: globalOptions })
+  wrappers.push(wrapper)
+  return wrapper
 }
 
 describe('PostPreviewModal', () => {
+  beforeEach(() => {
+    previewModalMocks.loadMock.mockReset()
+    vi.mocked(lockBodyScroll).mockClear()
+    vi.mocked(unlockBodyScroll).mockClear()
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  })
+
+  afterEach(async () => {
+    wrappers.forEach((wrapper) => {
+      if (wrapper.exists()) wrapper.unmount()
+    })
+    wrappers = []
+    await nextTick()
+    await nextTick()
+    // Drain test-owned locks even when a failed ownership assertion leaves one held.
+    for (
+      let remainingLocks = vi.mocked(lockBodyScroll).mock.calls.length;
+      remainingLocks > 0;
+      remainingLocks -= 1
+    ) {
+      unlockBodyScroll()
+    }
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  it('preserves another scroll lock when mounted closed and unmounted', () => {
+    lockBodyScroll()
+    const wrapper = createWrapper(createInitialPost(), null, false)
+
+    expect(unlockBodyScroll).not.toHaveBeenCalled()
+    expect(document.body.style.position).toBe('fixed')
+
+    wrapper.unmount()
+
+    expect(unlockBodyScroll).not.toHaveBeenCalled()
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    unlockBodyScroll()
+    expect(document.body.style.position).toBe('')
+  })
+
+  it('releases only its own scroll lock across the close watcher and unmount', async () => {
+    lockBodyScroll()
+    const wrapper = createWrapper(createInitialPost())
+
+    await wrapper.setProps({ isOpen: false })
+    await nextTick()
+
+    expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.body.style.position).toBe('fixed')
+
+    wrapper.unmount()
+
+    expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    unlockBodyScroll()
+    expect(document.body.style.position).toBe('')
+  })
+
   it('restores focus without requesting scroll when the preview closes', async () => {
     previewModalMocks.loadMock.mockReset()
     const trigger = document.createElement('button')
@@ -129,13 +229,40 @@ describe('PostPreviewModal', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(triggerFocus).toHaveBeenLastCalledWith({ preventScroll: true })
+    expect(triggerFocus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
 
     wrapper.unmount()
+    await nextTick()
+
+    expect(triggerFocus).toHaveBeenCalledTimes(1)
     trigger.remove()
   })
 
+  it('restores trigger focus when history closes a preview mounted with v-if and v-model', async () => {
+    const wrapper = createConditionalPreviewHost()
+    const trigger = wrapper.get<HTMLButtonElement>('.preview-trigger').element
+    trigger.focus()
+    const triggerFocus = vi.spyOn(trigger, 'focus')
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    await wrapper.get('.preview-trigger').trigger('click')
+    await nextTick()
+
+    expect(document.activeElement).toBe(wrapper.get('.post-preview-panel').element)
+
+    await wrapper.get('.post-preview-close-icon').trigger('click')
+    await nextTick()
+
+    expect(historyBack).toHaveBeenCalledTimes(1)
+    expect(wrapper.findComponent(PostPreviewModal).exists()).toBe(false)
+    expect(triggerFocus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('closes and releases body scroll before linked-post navigation continues', async () => {
+    lockBodyScroll()
     const targetPostId = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
     previewModalMocks.loadMock.mockResolvedValueOnce({
       data: {
@@ -160,14 +287,28 @@ describe('PostPreviewModal', () => {
     )
     expect(document.body.style.position).toBe('fixed')
 
-    await wrapper.find('.post-action-strip-stub').trigger('click')
+    wrapper
+      .find('.post-action-strip-stub')
+      .element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.body.style.position).toBe('fixed')
+
     await wrapper.setProps({ isOpen: false })
     await nextTick()
 
-    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    wrapper.unmount()
+
+    expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.body.style.position).toBe('fixed')
+
+    unlockBodyScroll()
     expect(document.body.style.position).toBe('')
     expect(document.documentElement.style.overflow).toBe('')
-    wrapper.unmount()
   })
 
   it('keeps rendering the initial summary when detail fetch returns 404', async () => {

@@ -294,6 +294,19 @@ const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
 const sheetDragY = ref(0)
 const isSheetDragging = ref(false)
 const returnFocusTarget = ref<HTMLElement | null>(null)
+let ownsScrollLock = false
+
+function releaseScrollLock() {
+  if (!ownsScrollLock) return
+  ownsScrollLock = false
+  unlockBodyScroll()
+}
+
+function restoreFocus() {
+  const target = returnFocusTarget.value
+  returnFocusTarget.value = null
+  target?.focus({ preventScroll: true })
+}
 
 const sheetDragStyle = computed<Record<string, string>>(() => {
   return { '--sheet-drag-y': `${sheetDragY.value}px` }
@@ -568,7 +581,10 @@ watch(
         window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_MODAL_KEY]: true }, '')
       }
 
-      lockBodyScroll({ preserveScrollY: true })
+      if (!ownsScrollLock) {
+        lockBodyScroll({ preserveScrollY: true })
+        ownsScrollLock = true
+      }
       window.addEventListener('keydown', onKeydown)
       window.addEventListener('popstate', onPopState)
     } else {
@@ -579,13 +595,10 @@ watch(
 
       // NOTE: drag state is cleaned up in <Transition @after-leave> to preserve the dismiss animation.
 
-      unlockBodyScroll()
+      releaseScrollLock()
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('popstate', onPopState)
-      void nextTick(() => {
-        returnFocusTarget.value?.focus({ preventScroll: true })
-        returnFocusTarget.value = null
-      })
+      void nextTick(restoreFocus)
 
       // If the modal was closed by popstate, reset the flag.
       if (isClosingFromPopState) {
@@ -598,9 +611,9 @@ watch(
 
 onBeforeUnmount(() => {
   abortReloadRequest()
-  unlockBodyScroll()
+  releaseScrollLock()
   clearLoadingTimer()
-  returnFocusTarget.value = null
+  restoreFocus()
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopState)
@@ -738,7 +751,7 @@ function onAfterLeave() {
 function closeBeforeInternalNavigation() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
-  unlockBodyScroll()
+  releaseScrollLock()
 }
 
 function openDetail() {
