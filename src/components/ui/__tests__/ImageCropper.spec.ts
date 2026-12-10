@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ImageCropper from '../ImageCropper.vue'
@@ -51,7 +51,7 @@ const toBlob = vi.fn<(callback: BlobCallback, type?: string, quality?: number) =
 const pendingBlobs: BlobCallback[] = []
 const wrappers: ReturnType<typeof createWrapper>[] = []
 
-function createWrapper() {
+function createWrapper(): VueWrapper<InstanceType<typeof ImageCropper>> {
   const wrapper = mount(ImageCropper, {
     attachTo: document.body,
     props: { imageSrc: imageA },
@@ -209,8 +209,7 @@ describe('ImageCropper', () => {
     expect(canvasContext.drawImage).toHaveBeenCalledExactlyOnceWith(image, -200, -150, 400, 300)
     expect(toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/png', 0.95)
     const canvas = vi.mocked(HTMLCanvasElement.prototype.toBlob).mock.contexts[0]
-    expect(canvas?.width).toBe(128)
-    expect(canvas?.height).toBe(128)
+    expect(canvas).toMatchObject({ width: 128, height: 128 })
     expect(wrapper.emitted('crop')).toBeUndefined()
 
     const blob = new Blob(['cropped image'], { type: 'image/png' })
