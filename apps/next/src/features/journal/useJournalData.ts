@@ -247,7 +247,10 @@ export function useJournalData(page: Ref<string>) {
         jobs.push(
           track('discussions', async () => {
             const response = await discussionService.list(
-              { limit: 20, ...(more && cursor ? { cursor } : {}) },
+              {
+                limit: 20,
+                ...(page.value === 'community' && more && cursor ? { cursor } : {}),
+              },
               config
             )
             if (!valid()) return

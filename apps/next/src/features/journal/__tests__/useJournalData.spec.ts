@@ -241,6 +241,20 @@ describe('journal live data', () => {
     expect(data.loading.value).toBe(false)
   })
 
+  it('does not pass the home post cursor to the non-paginated discussion list', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+      .mockResolvedValueOnce(response('next'))
+    const data = start('home')
+    await flushPromises()
+
+    expect(mocks.discussions.mock.calls[0]![0]).toEqual({ limit: 20 })
+    await data.load(true)
+
+    expect(mocks.posts.mock.calls[1]![0].cursor).toBe('post-cursor')
+    expect(mocks.discussions.mock.calls[1]![0]).toEqual({ limit: 20 })
+  })
+
   it('distinguishes a successful empty section from a failed section and resets on retry', async () => {
     mocks.posts.mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
     mocks.schedules.mockRejectedValueOnce(new Error('offline'))
