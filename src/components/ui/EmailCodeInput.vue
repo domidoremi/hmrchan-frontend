@@ -60,6 +60,7 @@ function getCode(): string {
 }
 
 function handleInput(index: number) {
+  clearResetTimer()
   // Only keep last digit if multiple chars somehow entered
   const val = digits.value[index] ?? ''
   if (val.length > 1) {
@@ -88,6 +89,7 @@ function handleInput(index: number) {
 function handleKeydown(event: KeyboardEvent, index: number) {
   if (event.key === 'Backspace') {
     if (!digits.value[index] && index > 0) {
+      clearResetTimer()
       // Move to previous input on backspace if current is empty
       event.preventDefault()
       digits.value[index - 1] = ''
@@ -107,6 +109,7 @@ function handlePaste(event: ClipboardEvent) {
   event.preventDefault()
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
+  clearResetTimer()
 
   for (let i = 0; i < props.length; i++) {
     digits.value[i] = pasted[i] || ''
@@ -132,6 +135,7 @@ function handleFocus(index: number) {
 
 /** Reset all digits */
 function reset() {
+  clearResetTimer()
   digits.value = createDigitsFromCode('')
   modelValue.value = ''
   nextTick(() => inputRefs[0]?.focus())
@@ -144,11 +148,18 @@ function focus() {
 
 let resetTimer: ReturnType<typeof setTimeout> | null = null
 
+function clearResetTimer() {
+  if (resetTimer === null) return
+  clearTimeout(resetTimer)
+  resetTimer = null
+}
+
 watch(
   () => modelValue.value,
   (code) => {
     const nextDigits = createDigitsFromCode(code)
     if (nextDigits.join('') !== digits.value.join('')) {
+      clearResetTimer()
       digits.value = nextDigits
     }
   }
@@ -158,20 +169,15 @@ watch(
 watch(
   () => props.error,
   (hasError) => {
+    clearResetTimer()
     if (hasError) {
       // Reset after shake animation
-      if (resetTimer) clearTimeout(resetTimer)
-      resetTimer = setTimeout(() => reset(), 600)
+      resetTimer = setTimeout(reset, 600)
     }
   }
 )
 
-onUnmounted(() => {
-  if (resetTimer) {
-    clearTimeout(resetTimer)
-    resetTimer = null
-  }
-})
+onUnmounted(clearResetTimer)
 
 defineExpose({ reset, focus })
 </script>

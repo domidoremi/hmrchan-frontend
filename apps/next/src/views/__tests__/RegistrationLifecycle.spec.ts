@@ -147,6 +147,32 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(navigation.replace).not.toHaveBeenCalled()
   })
 
+  it('preserves a new registration code after the previous error animation finishes', async () => {
+    const wrapper = await registrationForm()
+    transport.post.mockRejectedValueOnce(new ApiError('Invalid code', 400, 'INVALID_CODE'))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    await enterCode(wrapper, '654321')
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(
+      wrapper
+        .findAll<HTMLInputElement>('.code-digit')
+        .map((node) => node.element.value)
+        .join('')
+    ).toBe('654321')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).toHaveBeenLastCalledWith(
+      '/auth/register',
+      expect.objectContaining({ verification_code: '654321' }),
+      expect.any(Object)
+    )
+    expect(navigation.replace).toHaveBeenCalledOnce()
+  })
+
   it('does not dispatch email after a disposed widget execution', async () => {
     const pending = deferred<string>()
     state.execute.mockReturnValueOnce(pending.promise)

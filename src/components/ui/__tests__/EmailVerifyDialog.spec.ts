@@ -84,4 +84,27 @@ describe('EmailVerifyDialog code edits', () => {
     )
     expect(wrapper.emitted('verified')).toEqual([['ok']])
   })
+
+  it('keeps a corrected code visible while its verification outlives the previous error timer', async () => {
+    const wrapper = await openCodeEntry()
+    await vi.advanceTimersByTimeAsync(100)
+    const pending = Promise.withResolvers<{ success: boolean; message: string }>()
+    vi.mocked(authService.verifyEmailCode).mockReturnValueOnce(pending.promise)
+    await wrapper.get('input').setValue('9')
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(
+      wrapper
+        .findAll('input')
+        .map((node) => node.element.value)
+        .join('')
+    ).toBe('923456')
+    expect(authService.verifyEmailCode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verification_code: '923456' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    pending.resolve({ success: true, message: 'ok' })
+    await flushPromises()
+    expect(wrapper.emitted('verified')).toEqual([['ok']])
+  })
 })
