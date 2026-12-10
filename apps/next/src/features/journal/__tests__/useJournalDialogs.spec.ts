@@ -329,6 +329,48 @@ describe('journal dialog requests and real media', () => {
     expect(button.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it.each([false, true])(
+    'refreshes cached search rows from remembered posts without refetching (has more: %s)',
+    async (more) => {
+      const original = post('Original result')
+      const second = { ...post('Second result'), id: '019ab001-0000-7000-8000-000000000002' }
+      const updates = [
+        { ...original, title: 'First revision', image: '/first-revision.webp' },
+        { ...original, title: 'Latest revision', image: '/latest-revision.webp' },
+      ]
+      mocks.searchPosts.mockResolvedValueOnce({ items: [original, second], has_more: more })
+      dialogs.openSearch('cached')
+      await flushPromises()
+      expect(document.querySelector('.search-result')!.textContent).toContain(original.title)
+      const summary = document.querySelector('.results-count')!.textContent
+
+      for (const updated of updates) {
+        dialogs.remember([second, updated])
+        dialogs.openSearch('cached')
+        await flushPromises()
+        const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.search-result'))
+        expect(rows.map((row) => row.dataset['dialogPost'])).toEqual([original.id, second.id])
+        expect(rows[0]!.textContent).toContain(updated.title)
+        expect(rows[0]!.textContent).not.toContain(original.title)
+        expect(rows[0]!.querySelector('img')!.getAttribute('src')).toBe(updated.image)
+        expect(rows[1]!.textContent).toContain(second.title)
+        expect(document.querySelector('.results-count')!.textContent).toBe(summary)
+      }
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.listPosts).not.toHaveBeenCalled()
+
+      const latest = updates[1]!
+      mocks.getPost.mockResolvedValueOnce({ ...latest, media_files: [] })
+      document.querySelector<HTMLButtonElement>('.search-result')!.click()
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(latest.title)
+      expect(document.querySelector('.detail-photo')!.getAttribute('src')).toBe(latest.image)
+      await flushPromises()
+      expect(mocks.getPost).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(latest.title)
+      expect(document.querySelector('.detail-photo')!.getAttribute('src')).toBe(latest.image)
+    }
+  )
+
   it('keeps the newer search when an old request finishes later', async () => {
     let finish!: (value: unknown) => void
     mocks.searchPosts
