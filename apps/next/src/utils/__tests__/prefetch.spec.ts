@@ -16,12 +16,13 @@ const mocks = vi.hoisted(() => ({
   getPublicAuthorList: vi.fn(),
   getPublicPostDetail: vi.fn(),
   homeViewLoaded: vi.fn(),
-  exploreViewLoaded: vi.fn(),
+  journalViewLoaded: vi.fn(),
   searchViewLoaded: vi.fn(),
   postDetailViewLoaded: vi.fn(),
   authorsViewLoaded: vi.fn(),
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
+  profileSectionViewLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
 }))
 
@@ -71,11 +72,6 @@ vi.mock('@/utils/cache', () => ({
 
 vi.mock('@/views/HomePage.vue', () => {
   mocks.homeViewLoaded()
-  return { default: {} }
-})
-vi.mock('@/features/journal/JournalPage.vue', () => {
-  mocks.exploreViewLoaded()
-  mocks.communityViewLoaded()
   return { default: {} }
 })
 vi.mock('@/views/SearchPage.vue', () => {
@@ -145,13 +141,23 @@ describe('prefetch utilities', () => {
     mocks.getPublicPostDetail.mockReset()
     mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher) => fetcher(postId))
     mocks.homeViewLoaded.mockClear()
-    mocks.exploreViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
     mocks.postDetailViewLoaded.mockClear()
     mocks.authorsViewLoaded.mockClear()
     mocks.communityViewLoaded.mockClear()
     mocks.profileViewLoaded.mockClear()
+    mocks.profileSectionViewLoaded.mockClear()
     mocks.settingsViewLoaded.mockClear()
+    vi.doMock('@/features/journal/JournalPage.vue', () => {
+      mocks.journalViewLoaded()
+      mocks.communityViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/profile/ProfileSectionPage.vue', () => {
+      mocks.profileSectionViewLoaded()
+      return { default: {} }
+    })
     setConnection({ effectiveType: '4g', saveData: false })
     Object.defineProperty(document, 'readyState', {
       configurable: true,
@@ -214,13 +220,13 @@ describe('prefetch utilities', () => {
 
     prefetchCriticalRoutes()
 
-    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
 
     window.dispatchEvent(new Event('load'))
     await vi.runOnlyPendingTimersAsync()
     await flushMicrotasks()
 
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.journalViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.searchViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.postDetailViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.authorsViewLoaded).toHaveBeenCalledTimes(1)
@@ -274,22 +280,26 @@ describe('prefetch utilities', () => {
     expect(idleCleanup).toHaveBeenCalled()
   })
 
-  it('prefetches hovered internal routes and removes listeners on dispose', async () => {
+  it.each([
+    { path: '/profile/settings', viewLoaded: mocks.settingsViewLoaded },
+    { path: '/profile/favorites', viewLoaded: mocks.journalViewLoaded },
+  ])('prefetches $path on hover and removes listeners on dispose', async ({ path, viewLoaded }) => {
     const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
     const removeEventListenerSpy = vi.spyOn(document, 'removeEventListener')
 
-    document.body.innerHTML = `<a id="profile-settings" href="${window.location.origin}/profile/settings">settings</a>`
+    document.body.innerHTML = `<a href="${window.location.origin}${path}">Profile</a>`
 
     setupHoverPrefetch()
-    document
-      .getElementById('profile-settings')
-      ?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    await vi.advanceTimersByTimeAsync(100)
-    await flushMicrotasks()
+    try {
+      document.querySelector('a')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
 
-    expect(mocks.settingsViewLoaded).toHaveBeenCalledTimes(1)
-
-    disposeHoverPrefetch()
+      expect(mocks.profileSectionViewLoaded).not.toHaveBeenCalled()
+      expect(viewLoaded).toHaveBeenCalledTimes(1)
+    } finally {
+      disposeHoverPrefetch()
+    }
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
   })
 
