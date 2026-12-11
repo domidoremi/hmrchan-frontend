@@ -143,6 +143,8 @@ let commentsController: AbortController | null = null
 let commentsRequestToken = 0
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
+let deleteController: AbortController | null = null
+let deleteRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -164,6 +166,12 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 function abortCommentsRequest() {
   commentsController?.abort()
   commentsController = null
+}
+
+function abortDeleteRequest() {
+  deleteRequestToken += 1
+  deleteController?.abort()
+  deleteController = null
 }
 
 async function fetchComments(reset = true): Promise<boolean> {
@@ -295,20 +303,34 @@ function handleDelete(commentId: string) {
 async function confirmDelete() {
   if (!pendingDeleteId.value) return
   const commentId = pendingDeleteId.value
+  abortDeleteRequest()
+  const controller = new AbortController()
+  deleteController = controller
+  const requestToken = deleteRequestToken
   deletingId.value = commentId
 
   try {
-    await commentService.deleteComment(commentId)
+    await commentService.deleteComment(commentId, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== deleteRequestToken) return
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== deleteRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    pendingDeleteId.value = null
-    deletingId.value = null
+    if (requestToken === deleteRequestToken) {
+      pendingDeleteId.value = null
+      deletingId.value = null
+      if (deleteController === controller) {
+        deleteController = null
+      }
+    }
   }
 }
 
@@ -319,6 +341,7 @@ onMounted(() => {
 onUnmounted(() => {
   cancelCommentsSummary()
   abortCommentsRequest()
+  abortDeleteRequest()
 })
 </script>
 

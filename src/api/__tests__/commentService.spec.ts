@@ -127,6 +127,38 @@ describe('commentService', () => {
     )
   })
 
+  it('keeps content verification for callers deleting a comment without request config', async () => {
+    clientMocks.delete.mockResolvedValueOnce(undefined)
+
+    await commentService.deleteComment('comment-1')
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/comments/comment-1', {
+      verificationAction: 'delete_content',
+    })
+  })
+
+  it.each([undefined, 'existing_action'])(
+    'forwards delete cancellation and feedback config while retaining content verification with %s',
+    async (verificationAction) => {
+      clientMocks.delete.mockResolvedValueOnce(undefined)
+      const controller = new AbortController()
+      const config = {
+        signal: controller.signal,
+        skipErrorToast: true,
+        ...(verificationAction === undefined ? {} : { verificationAction }),
+      }
+
+      await commentService.deleteComment('comment-2', config)
+
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/comments/comment-2', {
+        signal: controller.signal,
+        skipErrorToast: true,
+        verificationAction: 'delete_content',
+      })
+      expect(config.verificationAction).toBe(verificationAction)
+    }
+  )
+
   it('forwards a stable idempotency key for offline comment creation', async () => {
     vi.mocked(clientMocks.post).mockResolvedValueOnce({})
 

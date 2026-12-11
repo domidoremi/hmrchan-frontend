@@ -185,8 +185,14 @@ describe('ProfileCommentsTab', () => {
     await invokeSetupMethod(wrapper, 'confirmDelete')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('comment-1')
+    expect(state.apiDelete).toHaveBeenCalledWith('comment-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(4)
+    expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBeNull()
+    expect(Reflect.get(wrapper.vm, 'deletingId')).toBeNull()
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.deleteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
@@ -271,8 +277,121 @@ describe('ProfileCommentsTab', () => {
     await invokeSetupMethod(wrapper, 'confirmDelete')
     await flushPromises()
 
+    expect(state.apiDelete).toHaveBeenCalledWith('comment-2', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(2)
+    expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBeNull()
+    expect(Reflect.get(wrapper.vm, 'deletingId')).toBeNull()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
+    expect(state.toastStore.error).toHaveBeenCalledTimes(1)
     expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  describe('delete requests', () => {
+    beforeEach(() => {
+      state.getMyComments.mockResolvedValue({
+        items: [
+          {
+            id: 'comment-1',
+            content: 'First comment',
+            created_at: '2026-04-14',
+            post_id: 'post-1',
+          },
+          {
+            id: 'comment-2',
+            content: 'Second comment',
+            created_at: '2026-04-15',
+            post_id: 'post-2',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ comments: 2 })
+    })
+
+    function mountCommentsTab() {
+      return mount(ProfileCommentsTab, {
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+    }
+
+    it.each(['resolve', 'reject'] as const)(
+      'ignores a pending delete after unmount when it %ss',
+      async (outcome) => {
+        const pending = Promise.withResolvers<void>()
+        state.apiDelete.mockReturnValueOnce(pending.promise)
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+        await wrapper.get('.delete-btn').trigger('click')
+        const operation = invokeSetupMethod(wrapper, 'confirmDelete')
+        const config: RequestConfig | undefined = state.apiDelete.mock.calls[0]?.[1]
+        const comments: unknown = Reflect.get(wrapper.vm, 'comments')
+
+        wrapper.unmount()
+        if (outcome === 'resolve') pending.resolve()
+        else pending.reject(new Error('Late delete failure'))
+        await operation
+        await flushPromises()
+
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(Reflect.get(wrapper.vm, 'comments')).toBe(comments)
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(2)
+        expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(config?.signal?.aborted).toBe(true)
+      }
+    )
+
+    it.each(['resolve', 'reject'] as const)(
+      'leaves a newer delete intact when the superseded request %ss',
+      async (outcome) => {
+        const previous = Promise.withResolvers<void>()
+        const current = Promise.withResolvers<void>()
+        state.apiDelete.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+        await wrapper.get('.delete-btn').trigger('click')
+        const previousOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+        await wrapper.findAll('.delete-btn')[1]!.trigger('click')
+        const currentOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+        const previousConfig: RequestConfig | undefined = state.apiDelete.mock.calls[0]?.[1]
+        const currentConfig: RequestConfig | undefined = state.apiDelete.mock.calls[1]?.[1]
+
+        if (outcome === 'resolve') previous.resolve()
+        else previous.reject(new Error('Superseded delete failure'))
+        await previousOperation
+        await flushPromises()
+
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(2)
+        expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBe('comment-2')
+        expect(Reflect.get(wrapper.vm, 'deletingId')).toBe('comment-2')
+        expect(previousConfig?.signal?.aborted).toBe(true)
+        expect(currentConfig?.signal?.aborted).toBe(false)
+
+        current.resolve()
+        await currentOperation
+        await flushPromises()
+
+        expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+        expect(wrapper.text()).toContain('First comment')
+        expect(wrapper.text()).not.toContain('Second comment')
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(1)
+        expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBeNull()
+        expect(Reflect.get(wrapper.vm, 'deletingId')).toBeNull()
+        expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
   })
 
   it('updates the rendered content for the same comment after a page-size reset', async () => {
