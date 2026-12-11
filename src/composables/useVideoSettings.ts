@@ -58,10 +58,23 @@ function loadSettings(): VideoSettings {
     const parsed = stored ? safeJsonParse<Partial<VideoSettings>>(stored) : null
     const sessionBrightness = optionalSessionStorage.getItem(BRIGHTNESS_SESSION_KEY)
     const brightness = sessionBrightness !== null ? Number(sessionBrightness) : Number.NaN
+    const volume = parsed?.volume
+    const playbackRate = parsed?.playbackRate
 
     return {
       ...defaultSettings,
       ...(parsed || {}),
+      volume:
+        typeof volume === 'number' && Number.isFinite(volume) && volume >= 0 && volume <= 1
+          ? volume
+          : defaultSettings.volume,
+      playbackRate:
+        typeof playbackRate === 'number' &&
+        Number.isFinite(playbackRate) &&
+        playbackRate >= 0.25 &&
+        playbackRate <= 2
+          ? playbackRate
+          : defaultSettings.playbackRate,
       brightness: Number.isFinite(brightness) ? brightness : defaultSettings.brightness,
     }
   } catch (error) {

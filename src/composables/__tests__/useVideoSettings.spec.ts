@@ -83,6 +83,53 @@ describe('video settings optional persistence', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([-0.1, 1.1, null, '0.4', false])(
+    'restores default volume for an invalid persisted value %j without discarding other preferences',
+    async (volume) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, volume }))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({
+        ...localPreferences,
+        volume: resetPreferences.volume,
+        brightness: 0.35,
+      })
+      const video = document.createElement('video')
+      expect(() => {
+        video.volume = state.settings.value.volume
+      }).not.toThrow()
+    }
+  )
+
+  it.each([0, -1, 16, null, '1.25', false])(
+    'restores default playback rate for an invalid persisted value %j without discarding other preferences',
+    async (playbackRate) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, playbackRate }))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({
+        ...localPreferences,
+        playbackRate: resetPreferences.playbackRate,
+        brightness: 0.35,
+      })
+    }
+  )
+
+  it.each([
+    { volume: 0, playbackRate: 0.25 },
+    { volume: 1, playbackRate: 2 },
+  ])('preserves valid media setting boundaries %j', async (preferences) => {
+    local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, ...preferences }))
+
+    const state = await loadVideoSettings()
+
+    expect(state.settings.value).toEqual({ ...localPreferences, ...preferences, brightness: 1 })
+  })
+
   it.each(['getter', 'read'] as const)(
     'preserves local preferences and later edits when the session %s fails',
     async (failure) => {
