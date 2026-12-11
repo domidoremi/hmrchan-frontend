@@ -118,7 +118,7 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadId === message.id"
+              :loading="pendingReadIds.has(message.id)"
               @click.stop="handleMarkAsRead(message.id)"
             >
               {{ t('profile.markAsRead') }}
@@ -127,7 +127,7 @@
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveId === message.id"
+              :loading="pendingArchiveIds.has(message.id)"
               @click.stop="handleArchive(message.id)"
             >
               {{ t('profile.archiveAction') }}
@@ -183,6 +183,7 @@ import {
   nextTick,
   onBeforeUnmount,
   ref,
+  shallowReactive,
   shallowRef,
   useId,
   useTemplateRef,
@@ -237,8 +238,8 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadId = ref<string | null>(null)
-const pendingArchiveId = ref<string | null>(null)
+const pendingReadIds = shallowReactive(new Set<string>())
+const pendingArchiveIds = shallowReactive(new Set<string>())
 let disposed = false
 
 onBeforeUnmount(() => {
@@ -319,28 +320,32 @@ async function loadMore(event: MouseEvent) {
 }
 
 async function handleMarkAsRead(messageId: string) {
+  if (pendingReadIds.has(messageId)) return
+
   const session = captureAuthSessionSnapshot()
-  pendingReadId.value = messageId
+  pendingReadIds.add(messageId)
   try {
     const ok = await notifStore.markAsRead(messageId)
     if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
       toastStore.error(t('notification.error.fetchFailed'))
     }
   } finally {
-    pendingReadId.value = null
+    pendingReadIds.delete(messageId)
   }
 }
 
 async function handleArchive(messageId: string) {
+  if (pendingArchiveIds.has(messageId)) return
+
   const session = captureAuthSessionSnapshot()
-  pendingArchiveId.value = messageId
+  pendingArchiveIds.add(messageId)
   try {
     const ok = await notifStore.archiveMessage(messageId)
     if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
       toastStore.error(t('notification.error.fetchFailed'))
     }
   } finally {
-    pendingArchiveId.value = null
+    pendingArchiveIds.delete(messageId)
   }
 }
 

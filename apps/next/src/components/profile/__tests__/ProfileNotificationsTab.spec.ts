@@ -349,6 +349,67 @@ describe('ProfileNotificationsTab action feedback', () => {
   )
 
   it.each(['read', 'archive'] as const)(
+    'keeps concurrent %s actions busy until their own requests finish',
+    async (action) => {
+      const first = Promise.withResolvers<InboxMessageActionResponse>()
+      const second = Promise.withResolvers<InboxMessageActionResponse>()
+      const performAction = vi.mocked(
+        action === 'read' ? inboxService.markInboxRead : inboxService.archiveInboxMessage
+      )
+      performAction
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+        .mockRejectedValue(apiUnavailable)
+      const { wrapper } = await renderTab({
+        items: ['first', 'second'].map((id) => ({
+          ...message(id),
+          is_read: action === 'archive',
+        })),
+        has_more: false,
+      })
+      const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
+      function actionButton(id: string) {
+        const button = wrapper
+          .get(`[data-notification-id="${id}"]`)
+          .findAll<HTMLButtonElement>('button')
+          .find((button) => button.text() === buttonText)
+        if (!button) throw new Error(`Missing ${action} action button for ${id}`)
+        return button
+      }
+      const firstButton = actionButton('first')
+      const secondButton = actionButton('second')
+
+      firstButton.element.click()
+      firstButton.element.click()
+      await secondButton.trigger('click')
+
+      expect(performAction).toHaveBeenCalledTimes(2)
+      expect(firstButton.element.disabled).toBe(true)
+      expect(secondButton.element.disabled).toBe(true)
+      await firstButton.trigger('click')
+      await secondButton.trigger('click')
+      expect(performAction).toHaveBeenCalledTimes(2)
+
+      first.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(firstButton.element.disabled).toBe(false)
+      expect(secondButton.element.disabled).toBe(true)
+      await secondButton.trigger('click')
+      expect(performAction).toHaveBeenCalledTimes(2)
+
+      second.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(secondButton.element.disabled).toBe(false)
+      await secondButton.trigger('click')
+      await flushPromises()
+      expect(performAction).toHaveBeenCalledTimes(3)
+      expect(performAction.mock.calls.map(([id]) => id)).toEqual(['first', 'second', 'second'])
+    }
+  )
+
+  it.each(['read', 'archive'] as const)(
     'does not show an error after a successful %s action',
     async (action) => {
       const item = {
