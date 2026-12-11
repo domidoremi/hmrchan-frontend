@@ -21,7 +21,7 @@ import { journalDateLabel } from '../localizedDate'
 import JournalEventCard from '../JournalEventCard.vue'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'owner' }, isAuthenticated: true },
+  auth: { user: { id: 'owner' } as { id: string } | undefined, isAuthenticated: true },
   getById: vi.fn(),
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
@@ -456,7 +456,7 @@ describe('event dialog language', () => {
     )
     document.dispatchEvent(new Event('journalnotifications'))
     values = '[]'
-    mocks.auth.user.id = 'another-owner'
+    mocks.auth.user = { id: 'another-owner' }
     i18n.global.locale.value = 'ja'
     await nextTick()
     finish(detailItem())
@@ -473,7 +473,7 @@ describe('event dialog language', () => {
     expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
 
     values = '[]'
-    mocks.auth.user.id = 'another-owner'
+    mocks.auth.user = { id: 'another-owner' }
     await nextTick()
 
     expect(document.querySelector('.search-result')).toBeNull()
@@ -615,6 +615,79 @@ describe('event dialog language', () => {
       button.click()
       expect(JSON.parse(values)).toEqual(saved ? [] : [id])
       expect(button.getAttribute('aria-pressed')).toBe(String(!saved))
+      expect(button.querySelector('svg')!.innerHTML).toBe(originalIcon)
+    }
+  )
+
+  it.each([
+    ['saved guest event to an unsaved account event', true, false],
+    ['unsaved guest event to a saved account event', false, true],
+  ] as const)(
+    'refreshes the focused reminder in place when restoring a %s',
+    async (_change, guestSaved, accountSaved) => {
+      const guestKey = 'momichan-journal:reminders:guest'
+      const accountKey = 'momichan-journal:reminders:restored-owner'
+      const guestValues = JSON.stringify(guestSaved ? [id] : [])
+      const accountValues = JSON.stringify(accountSaved ? [id] : [])
+      const storage = new Map([
+        [guestKey, guestValues],
+        [accountKey, accountValues],
+      ])
+      vi.mocked(localStorage.getItem).mockImplementation((key) => storage.get(key) ?? null)
+      vi.mocked(localStorage.setItem).mockImplementation((key, value) => {
+        storage.set(key, value)
+      })
+      mocks.auth.user = undefined
+      mocks.auth.isAuthenticated = false
+      await nextTick()
+
+      openEvent()
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      const label = button.querySelector('.event-remind-label')!
+      const heading = document.querySelector('#dialog-title')!
+      const originalIcon = button.querySelector('svg')!.innerHTML
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      button.focus()
+      expect(button.getAttribute('aria-pressed')).toBe(String(guestSaved))
+
+      mocks.auth.user = { id: 'restored-owner' }
+      mocks.auth.isAuthenticated = true
+      await nextTick()
+
+      expect.soft(button.getAttribute('aria-pressed')).toBe(String(accountSaved))
+      expect
+        .soft(button.getAttribute('aria-label'))
+        .toBe(
+          i18n.global.t(
+            accountSaved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed',
+            { title: item().title }
+          )
+        )
+      expect
+        .soft(label.textContent)
+        .toBe(i18n.global.t(accountSaved ? 'journal.actions.reminded' : 'journal.actions.remind'))
+      expect.soft(button.querySelector('svg')!.innerHTML).not.toBe(originalIcon)
+      expect(document.querySelector('.event-dialog-remind')).toBe(button)
+      expect(button.querySelector('.event-remind-label')).toBe(label)
+      expect(document.querySelector('#dialog-title')).toBe(heading)
+      expect(heading.textContent).toBe(item().title)
+      expect(document.activeElement).toBe(button)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.getById).not.toHaveBeenCalled()
+
+      button.click()
+
+      const toggledValues = JSON.stringify(accountSaved ? [] : [id])
+      expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(accountKey, toggledValues)
+      expect(storage).toEqual(
+        new Map([
+          [guestKey, guestValues],
+          [accountKey, toggledValues],
+        ])
+      )
+      expect(button.getAttribute('aria-pressed')).toBe(String(!accountSaved))
       expect(button.querySelector('svg')!.innerHTML).toBe(originalIcon)
     }
   )
