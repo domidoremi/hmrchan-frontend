@@ -2279,6 +2279,7 @@ function abortHomeRequest() {
   homeRequestToken += 1
   homeRequestController?.abort()
   homeRequestController = null
+  isLoading.value = false
 }
 
 function cancelPublicHomePrewarm() {

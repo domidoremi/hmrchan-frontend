@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, KeepAlive, ref, type Ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -604,7 +605,7 @@ function buildAggregateWithTrendingAuthors() {
   return aggregate
 }
 
-async function mountHomePage() {
+async function mountHomePage(visible?: Ref<boolean>) {
   const { default: HomePage } = await import('../HomePage.vue')
   const router = createRouter({
     history: createMemoryHistory(),
@@ -619,11 +620,20 @@ async function mountHomePage() {
   await router.push('/')
   await router.isReady()
 
-  return shallowMount(HomePage, {
+  const component = visible
+    ? defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (visible.value ? h(HomePage) : null) }),
+      })
+    : HomePage
+
+  return shallowMount(component, {
     global: {
       plugins: [router, i18n],
       renderStubDefaultSlot: true,
       stubs: {
+        HomePage: false,
+        KeepAlive: false,
         RouterLink: {
           template: '<a><slot /></a>',
         },
@@ -820,6 +830,73 @@ describe('HomePage', () => {
 
     expect((wrapper.vm as unknown as { isLoading: boolean }).isLoading).toBe(false)
   })
+
+  it.each(['resolve', 'reject'] as const)(
+    'retries an initial load after reactivation while the abandoned request later %ss',
+    async (outcome) => {
+      const first = Promise.withResolvers<unknown>()
+      const second = Promise.withResolvers<unknown>()
+      mocks.loadHomepageBootstrap
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+
+      const visible = ref(true)
+      const wrapper = await mountHomePage(visible)
+      await flushPromises()
+      const page = wrapper.getComponent({ name: 'HomePage' })
+      const homeInstance = page.vm.$
+      const home = page.vm as unknown as {
+        isLoading: boolean
+        homeAggregate: HomeAggregateResponse
+        homeDataSource: string
+      }
+      const firstSignal = mocks.loadHomepageBootstrap.mock.calls[0]?.[0].signal as AbortSignal
+      expect(home.isLoading).toBe(true)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+
+      visible.value = false
+      await flushPromises()
+      expect(firstSignal.aborted).toBe(true)
+      expect(home.isLoading).toBe(false)
+
+      visible.value = true
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(homeInstance)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(2)
+      expect(home.isLoading).toBe(true)
+
+      if (outcome === 'resolve') {
+        first.resolve({
+          payload: buildInteractiveAggregate(),
+          visibility: 'public',
+          etag: null,
+          source: 'aggregate',
+          reason: null,
+        })
+      } else {
+        first.reject(new Error('Abandoned homepage request failed'))
+      }
+      await flushPromises()
+      expect(home.isLoading).toBe(true)
+      expect(home.homeDataSource).toBe('idle')
+      expect(mocks.buildHomepageBootstrapFallback).not.toHaveBeenCalled()
+
+      const payload = buildAggregateWithTrendingAuthors()
+      second.resolve({
+        payload,
+        visibility: 'public',
+        etag: null,
+        source: 'aggregate',
+        reason: null,
+      })
+      await flushPromises()
+
+      expect(home.isLoading).toBe(false)
+      expect(home.homeAggregate).toEqual(payload)
+      expect(home.homeDataSource).toBe('aggregate')
+      expect(wrapper.find('.trends-authors-highlight__title').text()).toBe('Fixture creator 1')
+    }
+  )
 
   it('invalidates queued public prewarm work during teardown', async () => {
     const wrapper = await mountHomePage()
