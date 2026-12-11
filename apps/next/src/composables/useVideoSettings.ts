@@ -52,6 +52,10 @@ const defaultSettings: VideoSettings = {
   subtitleAlign: 'center',
 }
 
+function isNumberWithinRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+}
+
 function loadSettings(): VideoSettings {
   try {
     const stored = optionalLocalStorage.getItem(STORAGE_KEY)
@@ -60,22 +64,28 @@ function loadSettings(): VideoSettings {
     const brightness = sessionBrightness !== null ? Number(sessionBrightness) : Number.NaN
     const volume = parsed?.volume
     const playbackRate = parsed?.playbackRate
+    const subtitleOffset = parsed?.subtitleOffset
+    const subtitleFontSize = parsed?.subtitleFontSize
+    const subtitleBgOpacity = parsed?.subtitleBgOpacity
 
     return {
       ...defaultSettings,
       ...(parsed || {}),
-      volume:
-        typeof volume === 'number' && Number.isFinite(volume) && volume >= 0 && volume <= 1
-          ? volume
-          : defaultSettings.volume,
-      playbackRate:
-        typeof playbackRate === 'number' &&
-        Number.isFinite(playbackRate) &&
-        playbackRate >= 0.25 &&
-        playbackRate <= 2
-          ? playbackRate
-          : defaultSettings.playbackRate,
+      volume: isNumberWithinRange(volume, 0, 1) ? volume : defaultSettings.volume,
+      playbackRate: isNumberWithinRange(playbackRate, 0.25, 2)
+        ? playbackRate
+        : defaultSettings.playbackRate,
       brightness: Number.isFinite(brightness) ? brightness : defaultSettings.brightness,
+      subtitleOffset:
+        Number.isInteger(subtitleOffset) && isNumberWithinRange(subtitleOffset, 0, 5)
+          ? subtitleOffset
+          : defaultSettings.subtitleOffset,
+      subtitleFontSize: isNumberWithinRange(subtitleFontSize, 0.75, 2)
+        ? subtitleFontSize
+        : defaultSettings.subtitleFontSize,
+      subtitleBgOpacity: isNumberWithinRange(subtitleBgOpacity, 0, 1)
+        ? subtitleBgOpacity
+        : defaultSettings.subtitleBgOpacity,
     }
   } catch (error) {
     console.error('Failed to load video settings:', error)

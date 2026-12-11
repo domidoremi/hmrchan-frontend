@@ -120,6 +120,35 @@ describe('video settings optional persistence', () => {
   )
 
   it.each([
+    ['subtitleOffset', -1],
+    ['subtitleOffset', 5.1],
+    ['subtitleOffset', 1.5],
+    ['subtitleFontSize', 0.5],
+    ['subtitleFontSize', 2.1],
+    ['subtitleFontSize', '1.25'],
+    ['subtitleBgOpacity', -0.1],
+    ['subtitleBgOpacity', 1.1],
+    ['subtitleBgOpacity', null],
+  ] as const)(
+    'restores the default %s for invalid persisted value %j without discarding other preferences',
+    async (field, value) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, [field]: value }))
+
+      const state = await loadVideoSettings()
+      const expectedValue = {
+        subtitleOffset: resetPreferences.subtitleOffset,
+        subtitleFontSize: resetPreferences.subtitleFontSize,
+        subtitleBgOpacity: resetPreferences.subtitleBgOpacity,
+      }[field]
+
+      expect(state.settings.value[field]).toBe(expectedValue)
+      expect(state.settings.value.volume).toBe(localPreferences.volume)
+      expect(state.settings.value.subtitleLanguage).toBe(localPreferences.subtitleLanguage)
+      expect(state.settings.value.subtitleColor).toBe(localPreferences.subtitleColor)
+    }
+  )
+
+  it.each([
     { volume: 0, playbackRate: 0.25 },
     { volume: 1, playbackRate: 2 },
   ])('preserves valid media setting boundaries %j', async (preferences) => {
