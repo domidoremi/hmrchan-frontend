@@ -151,6 +151,7 @@ const runtime = useJournal(),
   root = ref<HTMLElement>()
 const discussionDialog = useJournalDiscussion(runtime)
 const appContext = getCurrentInstance()!.appContext
+let disposed = false
 let composerHost: HTMLElement | null = null
 function unmountComposer() {
   if (composerHost) render(null, composerHost)
@@ -310,23 +311,28 @@ function resetFilters() {
   void router.replace({ path: route.path, query: next })
 }
 async function requireAccount() {
+  const user = auth.user?.id
+  const currentSession = operations.capture()
+  const isCurrent = () => !disposed && (!user || currentSession())
   try {
     await ensureAuthStoreLoaded({ initialize: true })
   } catch {
-    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-    return false
+    if (isCurrent())
+      runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
+    return null
   }
-  if (auth.isAuthenticated) return true
+  if (!isCurrent()) return null
+  if (auth.isAuthenticated) return user ? currentSession : operations.capture()
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
-  return false
+  return null
 }
 async function save(post: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
-  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
-  const currentSession = operations.capture()
+  const currentSession = await requireAccount()
+  if (!currentSession?.() || pendingSaves.has(post.id)) return
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
@@ -413,7 +419,11 @@ function documentClick(event: MouseEvent) {
   handleClick(event)
 }
 async function compose() {
-  if ((!fixture.value && !(await requireAccount())) || !runtime.value) return
+  if (!fixture.value) {
+    const currentSession = await requireAccount()
+    if (!currentSession?.()) return
+  }
+  if (!runtime.value) return
   renderComposer()
 }
 function renderComposer() {
@@ -500,6 +510,7 @@ onMounted(() => {
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
+  disposed = true
   saveObserver?.disconnect()
   unmountComposer()
   document.removeEventListener('click', documentClick)
