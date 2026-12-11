@@ -299,9 +299,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       remember([full])
       if (request === generation && active('detail-dialog')) renderPost(full)
       if (auth.isAuthenticated) {
-        const user = auth.user?.id,
+        const currentSession = operations.capture(),
           value = await favorites.checkFavorited(post.id)
-        if (user === auth.user?.id) confirm(post.id, value)
+        if (currentSession()) confirm(post.id, value)
       }
     } catch {
       if (request === generation) ui().toast(t('journal.toast.postFailed'))

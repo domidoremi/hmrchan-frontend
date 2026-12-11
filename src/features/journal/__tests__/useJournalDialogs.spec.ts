@@ -2,6 +2,7 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useJournalDialogs } from '../useJournalDialogs'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
@@ -510,5 +511,57 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
     expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+  })
+  it.each(['session reset', 'account round trip', 'unmount'] as const)(
+    'does not replace current favorite state after an old detail check survives %s',
+    async (invalidation) => {
+      const previousCheck = Promise.withResolvers<boolean>()
+      mocks.favorites.checkFavorited.mockReturnValueOnce(previousCheck.promise)
+      const previous = dialogs.openPost(post())
+      await flushPromises()
+      expect(mocks.favorites.checkFavorited).toHaveBeenCalledTimes(1)
+
+      if (invalidation === 'session reset') resetPrivateSessionState()
+      else if (invalidation === 'account round trip') {
+        mocks.auth.user.id = 'second'
+        mocks.auth.user.id = 'first'
+      } else {
+        wrapper.unmount()
+        start()
+      }
+      mocks.favorites.checkFavorited.mockResolvedValueOnce(true)
+      await dialogs.openPost(post())
+      const saveButton = () => document.querySelector<HTMLElement>('[data-dialog-save]')!
+      expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+      const changes = vi.fn()
+      document.addEventListener('journalfavoritechange', changes)
+
+      try {
+        previousCheck.resolve(false)
+        await previous
+
+        expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+        expect(changes).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('journalfavoritechange', changes)
+      }
+    }
+  )
+  it('confirms favorite state from a current detail check', async () => {
+    mocks.favorites.checkFavorited.mockResolvedValueOnce(true)
+    const changes = vi.fn()
+    document.addEventListener('journalfavoritechange', changes)
+    try {
+      await dialogs.openPost(post())
+
+      expect(document.querySelector('[data-dialog-save]')!.getAttribute('aria-pressed')).toBe(
+        'true'
+      )
+      expect(changes).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', changes)
+    }
   })
 })
