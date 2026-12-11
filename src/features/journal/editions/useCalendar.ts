@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
@@ -39,8 +39,57 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const weekdayFormatter = computed(
     () => new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'Asia/Taipei' })
   )
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(new Date())
-  const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today
+  const taipeiDateFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' })
+  const taipeiToday = ref(taipeiDateFormatter.format(new Date()))
+  let midnightTimer: ReturnType<typeof setTimeout> | undefined
+  const clearMidnightTimer = () => {
+    if (midnightTimer !== undefined) {
+      clearTimeout(midnightTimer)
+      midnightTimer = undefined
+    }
+  }
+  const refreshToday = () => {
+    taipeiToday.value = taipeiDateFormatter.format(new Date())
+  }
+  const scheduleMidnightRefresh = () => {
+    clearMidnightTimer()
+    if (document.visibilityState !== 'visible') return
+    const nextMidnight =
+      new Date(`${taipeiToday.value}T00:00:00+08:00`).getTime() + 24 * 60 * 60 * 1000
+    midnightTimer = setTimeout(
+      () => {
+        midnightTimer = undefined
+        refreshToday()
+        scheduleMidnightRefresh()
+      },
+      Math.max(nextMidnight - Date.now(), 0)
+    )
+  }
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      refreshToday()
+      scheduleMidnightRefresh()
+    } else {
+      clearMidnightTimer()
+    }
+  }
+  const handlePageShow = () => {
+    refreshToday()
+    scheduleMidnightRefresh()
+  }
+  onMounted(() => {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('pageshow', handlePageShow)
+    refreshToday()
+    scheduleMidnightRefresh()
+  })
+  onUnmounted(() => {
+    clearMidnightTimer()
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+    window.removeEventListener('pageshow', handlePageShow)
+  })
+  const isToday = (day: number) =>
+    props.month + '-' + String(day).padStart(2, '0') === taipeiToday.value
   const dayEvents = (day: number) => currentEvents.value.filter((item) => item.day === day)
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>

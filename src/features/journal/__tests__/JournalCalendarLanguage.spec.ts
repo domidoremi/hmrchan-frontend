@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import EditorialSchedule from '../editions/EditorialSchedule.vue'
 import ArchiveSchedule from '../editions/ArchiveSchedule.vue'
@@ -102,6 +102,111 @@ describe.each([
     ])
     const weekdays = component === ArchiveSchedule ? ['月', '火', '水', '木', '金', '土', '日'] : []
     expect(wrapper.findAll('.calendar-weekdays span').map((node) => node.text())).toEqual(weekdays)
+  })
+
+  it('updates today at Taipei midnight without changing the selected date or month', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-14T15:59:59.000Z'))
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(component, {
+        props: { ...props, events: [], month: '2026-11', selectedDay: '14' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      expect(wrapper.get('.today').attributes('data-day')).toBe('14')
+      await vi.advanceTimersByTimeAsync(1000)
+      await nextTick()
+      expect(wrapper.get('[data-day="14"]').classes()).not.toContain('today')
+      expect(wrapper.get('[data-day="15"]').classes()).toContain('today')
+      expect(wrapper.get('[data-day="14"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.emitted('change')).toBeUndefined()
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('updates today across the Taipei month boundary without changing the calendar month', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T15:59:59.000Z'))
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(component, {
+        props: { ...props, events: [], month: '2026-12', selectedDay: '9' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      expect(wrapper.find('.today').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1000)
+      await nextTick()
+      expect(wrapper.get('[data-day="1"]').classes()).toContain('today')
+      expect(wrapper.find('[data-day="31"]').exists()).toBe(true)
+      expect(wrapper.get('[data-day="9"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.emitted('change')).toBeUndefined()
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes after hidden days and pageshow without navigating the calendar', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T15:59:59.000Z'))
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(component, {
+        props: { ...props, events: [], month: '2026-12', selectedDay: '9' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(vi.getTimerCount()).toBe(0)
+
+      vi.setSystemTime(new Date('2026-12-01T16:00:00.000Z'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(wrapper.get('[data-day="2"]').classes()).toContain('today')
+      expect(vi.getTimerCount()).toBe(1)
+
+      vi.setSystemTime(new Date('2026-12-02T16:00:00.000Z'))
+      window.dispatchEvent(new Event('pageshow'))
+      await nextTick()
+      expect(wrapper.get('[data-day="3"]').classes()).toContain('today')
+      expect(wrapper.get('[data-day="9"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.emitted('change')).toBeUndefined()
+    } finally {
+      wrapper?.unmount()
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
+      } else {
+        Reflect.deleteProperty(document, 'visibilityState')
+      }
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the midnight timer and stays stopped after lifecycle events on unmount', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T15:59:59.000Z'))
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(component, {
+        props: { ...props, events: [], month: '2026-12', selectedDay: '9' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      expect(vi.getTimerCount()).toBe(1)
+      wrapper.unmount()
+      wrapper = undefined
+      expect(vi.getTimerCount()).toBe(0)
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('pageshow'))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
   })
 })
 
