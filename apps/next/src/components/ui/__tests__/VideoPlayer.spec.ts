@@ -1115,4 +1115,147 @@ describe('VideoPlayer', () => {
       }
     })
   })
+
+  describe.each(['pointer', 'touch'] as const)('Gestures across media changes (%s)', (input) => {
+    let wrapper: ReturnType<typeof createWrapper>
+    let video: HTMLVideoElement
+    let pointerEventDescriptor: PropertyDescriptor | undefined
+    let resetPreferences: () => void
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      pointerEventDescriptor = Object.getOwnPropertyDescriptor(window, 'PointerEvent')
+      if (input === 'touch') Reflect.deleteProperty(window, 'PointerEvent')
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      resetPreferences = preferences.resetSettings
+      resetPreferences()
+      await nextTick()
+
+      wrapper = createWrapper({ src: '/previous.mp4' })
+      video = wrapper.get('video').element
+      video.currentTime = 30
+      Object.defineProperty(video, 'duration', { configurable: true, value: 120 })
+      vi.spyOn(wrapper.get('.vp').element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 400, 240)
+      )
+    })
+
+    afterEach(async () => {
+      wrapper.unmount()
+      resetPreferences()
+      await nextTick()
+      if (pointerEventDescriptor) {
+        Object.defineProperty(window, 'PointerEvent', pointerEventDescriptor)
+      } else {
+        Reflect.deleteProperty(window, 'PointerEvent')
+      }
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    function send(phase: 'start' | 'move' | 'end', point: readonly [number, number] = [200, 120]) {
+      const [x, y] = point
+      const active = phase !== 'end'
+      let event: Event
+      if (input === 'pointer') {
+        const type = { start: 'pointerdown', move: 'pointermove', end: 'pointerup' }[phase]
+        event = new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          buttons: active ? 1 : 0,
+          clientX: x,
+          clientY: y,
+          pointerId: 1,
+          pointerType: 'touch',
+        })
+      } else {
+        const type = { start: 'touchstart', move: 'touchmove', end: 'touchend' }[phase]
+        event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'touches', {
+          value: active ? [{ clientX: x, clientY: y }] : [],
+        })
+      }
+      video.dispatchEvent(event)
+    }
+
+    function tap() {
+      send('start')
+      send('end')
+    }
+
+    it('cancels the previous source tap and keeps new source taps working', async () => {
+      tap()
+      vi.advanceTimersByTime(80)
+      await wrapper.setProps({ src: '/current.mp4' })
+      expect(wrapper.get('video').element).toBe(video)
+      vi.advanceTimersByTime(350)
+      expect(mockPlay).not.toHaveBeenCalled()
+
+      tap()
+      vi.advanceTimersByTime(350)
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not combine taps from different sources and keeps new double taps working', async () => {
+      tap()
+      vi.advanceTimersByTime(80)
+      await wrapper.setProps({ src: '/current.mp4' })
+      tap()
+      expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(350)
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+
+      tap()
+      vi.advanceTimersByTime(80)
+      tap()
+      expect(Element.prototype.requestFullscreen).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(350)
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      { label: 'tap', start: [200, 120], move: null, later: [200, 120] },
+      { label: 'seek drag', start: [160, 120], move: [200, 120], later: [220, 120] },
+      { label: 'brightness drag', start: [80, 80], move: [80, 120], later: [80, 140] },
+      { label: 'volume drag', start: [320, 80], move: [320, 120], later: [320, 140] },
+    ] as const)(
+      'cancels an active $label on source change without disabling new gestures',
+      async ({ start, move, later }) => {
+        const readState = () => ({
+          time: video.currentTime,
+          volume: video.volume,
+          brightness: video.style.filter,
+          playCount: mockPlay.mock.calls.length,
+        })
+        send('start', start)
+        if (move) send('move', move)
+        await nextTick()
+        expect(wrapper.find('.vp__indicator').exists()).toBe(move !== null)
+
+        await wrapper.setProps({ src: '/current.mp4' })
+        expect(wrapper.get('video').element).toBe(video)
+        video.currentTime = 40
+        const currentMedia = readState()
+        send('move', later)
+        send('end', later)
+        vi.advanceTimersByTime(350)
+        await nextTick()
+        expect(readState()).toEqual(currentMedia)
+        expect(wrapper.find('.vp__indicator').exists()).toBe(false)
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+
+        send('start', start)
+        if (move) send('move', move)
+        send('end', move ?? start)
+        vi.advanceTimersByTime(350)
+        await nextTick()
+        expect(readState()).not.toEqual(currentMedia)
+        expect(wrapper.find('.vp__indicator').exists()).toBe(move !== null)
+        expect(mockPlay).toHaveBeenCalledTimes(move ? 0 : 1)
+      }
+    )
+  })
 })

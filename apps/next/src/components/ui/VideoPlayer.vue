@@ -809,6 +809,7 @@ const {
   currentBrightness,
   triggerVolumeIndicator,
   triggerSeekIndicator,
+  reset: resetGestures,
 } = useVideoGestures({
   videoRef,
   containerRef: playerElement,
@@ -913,6 +914,7 @@ const subtitlePreviewStyle = computed(() =>
 )
 
 function resetPlaybackView() {
+  resetGestures()
   showControls.value = true
   activeCueHtml.value = ''
   closeAllPanels()

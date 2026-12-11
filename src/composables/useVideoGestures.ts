@@ -299,6 +299,9 @@ export function useVideoGestures(options: GestureOptions) {
       clearTimeout(indicatorTimeout)
       indicatorTimeout = null
     }
+    showVolumeIndicator.value = false
+    showBrightnessIndicator.value = false
+    showSeekIndicator.value = false
     for (const timer of singleTapTimers) clearTimeout(timer)
     singleTapTimers.clear()
     lastCompletedTap = null
@@ -377,6 +380,7 @@ export function useVideoGestures(options: GestureOptions) {
       seekDirection.value = direction
       showIndicator('seek', value)
     },
+    reset: clearTransientState,
     dispose,
   }
 }
