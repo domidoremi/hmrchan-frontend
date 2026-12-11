@@ -380,6 +380,37 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
   })
 
+  it('KeepAlive 页面恢复后应忽略旧 observer 对同一 sentinel 的迟到回调', async () => {
+    const loadMore = vi.fn()
+    const { wrapper, visible } = mountKeepAliveHost(loadMore)
+
+    await nextTick()
+
+    const firstObserver = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+
+    visible.value = false
+    await nextTick()
+    visible.value = true
+    await nextTick()
+
+    const resumedObserver = MockIntersectionObserver.instances[1]!
+    expect(firstObserver.disconnect).toHaveBeenCalledOnce()
+
+    firstObserver.trigger({ isIntersecting: true, target: sentinel })
+    await Promise.resolve()
+
+    expect(loadMore).not.toHaveBeenCalled()
+    expect(resumedObserver.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
+
+    resumedObserver.trigger({ isIntersecting: true, target: sentinel })
+    await Promise.resolve()
+
+    expect(loadMore).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+  })
+
   it('sentinel 变更时应复用 observer 并忽略旧节点回调', async () => {
     const loadMore = vi.fn()
     const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, true)

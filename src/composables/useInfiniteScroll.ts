@@ -137,7 +137,9 @@ export function useInfiniteScroll(
     }
   }
 
-  function handleIntersect(entries: IntersectionObserverEntry[]) {
+  function handleIntersect(entries: IntersectionObserverEntry[], observer: IntersectionObserver) {
+    if (observer !== observerState.observer) return
+
     const activeSentinel = observerState.observedElement
     if (!activeSentinel) return
 
