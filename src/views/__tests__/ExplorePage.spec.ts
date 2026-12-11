@@ -392,6 +392,62 @@ describe('ExplorePage', () => {
     wrapper.unmount()
   })
 
+  it('retries an interrupted initial load once when the cached page returns', async () => {
+    let finishInitialRequest: (() => void) | undefined
+    exploreMocks.getPublicPostList
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishInitialRequest = () => resolve(createPage())
+          })
+      )
+      .mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+    })
+    const wrapper = mount(CachedHost, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+
+      visible.value = false
+      await flushPromises()
+      finishInitialRequest?.()
+      await flushPromises()
+
+      visible.value = true
+      await flushPromises()
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAll('.post-card-stub')).toHaveLength(0)
+
+      visible.value = false
+      await flushPromises()
+      visible.value = true
+      await flushPromises()
+
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps loaded posts and offers a manual retry after pagination fails', async () => {
     const { ApiError } = await import('@/api/client')
     exploreMocks.getPublicPostList

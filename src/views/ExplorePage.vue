@@ -322,6 +322,7 @@ const seenCursors = new Set<string>()
 const total = ref(0)
 let fetchPostsToken = 0
 let fetchPostsController: AbortController | null = null
+let shouldRetryInitialFetchOnActivation = false
 let exploreFallbackModulePromise: Promise<typeof import('@/fallbacks/exploreFallback')> | null =
   null
 let publicFallbackModulePromise: Promise<typeof import('@/fallbacks/publicPageFallback')> | null =
@@ -920,6 +921,8 @@ watchPostEffect(() => {
   attachResizeObserver(el)
 })
 onActivated(() => {
+  const shouldRetryInitialFetch = shouldRetryInitialFetchOnActivation
+  shouldRetryInitialFetchOnActivation = false
   if (returnPostId)
     void nextTick(() => {
       const element = Array.from(
@@ -933,10 +936,14 @@ onActivated(() => {
   if (masonryContainerRef.value) {
     attachResizeObserver(masonryContainerRef.value)
   }
+  if (shouldRetryInitialFetch) {
+    void fetchPosts()
+  }
 })
 
 onDeactivated(() => {
   isActive.value = false
+  shouldRetryInitialFetchOnActivation = isLoading.value && posts.value.length === 0
   abortFetchPostsRequest()
   fetchPostsToken += 1
   isLoading.value = false
