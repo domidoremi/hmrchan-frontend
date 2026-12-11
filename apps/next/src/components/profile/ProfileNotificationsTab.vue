@@ -191,7 +191,7 @@ import {
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
-import { useNotificationsStore } from '@/stores'
+import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
 import {
   captureAuthSessionSnapshot,
@@ -209,6 +209,7 @@ import Avatar from '@/components/ui/Avatar.vue'
 const { t } = useI18n()
 const router = useRouter()
 const notifStore = useNotificationsStore()
+const toastStore = useToastStore()
 
 const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
@@ -318,18 +319,26 @@ async function loadMore(event: MouseEvent) {
 }
 
 async function handleMarkAsRead(messageId: string) {
+  const session = captureAuthSessionSnapshot()
   pendingReadId.value = messageId
   try {
-    await notifStore.markAsRead(messageId)
+    const ok = await notifStore.markAsRead(messageId)
+    if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
+      toastStore.error(t('notification.error.fetchFailed'))
+    }
   } finally {
     pendingReadId.value = null
   }
 }
 
 async function handleArchive(messageId: string) {
+  const session = captureAuthSessionSnapshot()
   pendingArchiveId.value = messageId
   try {
-    await notifStore.archiveMessage(messageId)
+    const ok = await notifStore.archiveMessage(messageId)
+    if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
+      toastStore.error(t('notification.error.fetchFailed'))
+    }
   } finally {
     pendingArchiveId.value = null
   }

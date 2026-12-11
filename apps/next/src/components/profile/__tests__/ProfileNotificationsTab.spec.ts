@@ -13,6 +13,7 @@ import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
 import { captureAuthSessionSnapshot, transitionAuthSessionScope } from '@/services/authSessionScope'
 import { useNotificationsStore } from '@/stores/notifications'
+import { useToastStore } from '@/stores/toast'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
 vi.mock('@/api/inboxService', () => ({
@@ -20,6 +21,7 @@ vi.mock('@/api/inboxService', () => ({
     getInbox: vi.fn(),
     getInboxSummary: vi.fn(),
     markInboxRead: vi.fn(),
+    archiveInboxMessage: vi.fn(),
     openInboxStreamResponse: vi.fn(),
   },
   consumeInboxStream: vi.fn(),
@@ -69,6 +71,7 @@ async function renderTab(
   else getInbox.mockRejectedValueOnce(apiUnavailable)
   if (withStream) await store.initialize()
   else await store.fetchNotifications(true)
+  const toastStore = useToastStore(pinia)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
@@ -81,7 +84,7 @@ async function renderTab(
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store, router }
+  return { wrapper, store, router, toastStore }
 }
 
 async function renderStreamingTab() {
@@ -108,6 +111,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   getInbox.mockReset()
   vi.mocked(inboxService.markInboxRead).mockReset()
+  vi.mocked(inboxService.archiveInboxMessage).mockReset()
   vi.mocked(inboxService.getInboxSummary).mockReset().mockResolvedValue(emptySummary)
   vi.mocked(consumeInboxStream).mockReset()
 })
@@ -291,6 +295,149 @@ describe('ProfileNotificationsTab navigation', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/old')
     expect(inboxService.markInboxRead).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/old')
+  })
+})
+
+describe('ProfileNotificationsTab action feedback', () => {
+  let previousPrincipalId: string | null
+
+  beforeEach(() => {
+    previousPrincipalId = captureAuthSessionSnapshot().principalId
+    transitionAuthSessionScope('user-a')
+  })
+
+  afterEach(() => {
+    transitionAuthSessionScope(previousPrincipalId)
+  })
+
+  it.each(['read', 'archive'] as const)(
+    'reports a failed %s action and leaves it available to retry',
+    async (action) => {
+      const item = {
+        ...message('action'),
+        is_read: action === 'archive',
+      }
+      const { wrapper, store, toastStore } = await renderTab({
+        items: [item],
+        has_more: false,
+      })
+      const showFailure = vi.spyOn(toastStore, 'error')
+      if (action === 'read') {
+        vi.mocked(inboxService.markInboxRead).mockRejectedValue(apiUnavailable)
+      } else {
+        vi.mocked(inboxService.archiveInboxMessage).mockRejectedValue(apiUnavailable)
+      }
+
+      const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
+      const actionButton = wrapper
+        .findAll('article button')
+        .find((button) => button.text() === buttonText)
+      if (!actionButton) throw new Error(`Missing ${action} action button`)
+
+      await actionButton.trigger('click')
+      await flushPromises()
+
+      expect(showFailure).toHaveBeenCalledExactlyOnceWith(en.notification.error.fetchFailed)
+      expect(store.items).toEqual([item])
+      expect(actionButton.attributes('disabled')).toBeUndefined()
+
+      await actionButton.trigger('click')
+      await flushPromises()
+
+      expect(showFailure).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each(['read', 'archive'] as const)(
+    'does not show an error after a successful %s action',
+    async (action) => {
+      const item = {
+        ...message('action'),
+        is_read: action === 'archive',
+      }
+      const updatedItem =
+        action === 'read'
+          ? { ...item, is_read: true }
+          : { ...item, archived_at: '2026-03-31T00:00:00Z' }
+      if (action === 'read') {
+        vi.mocked(inboxService.markInboxRead).mockResolvedValueOnce({
+          message: updatedItem,
+          summary: emptySummary,
+        })
+      } else {
+        vi.mocked(inboxService.archiveInboxMessage).mockResolvedValueOnce({
+          message: updatedItem,
+          summary: emptySummary,
+        })
+      }
+
+      const { wrapper, store, toastStore } = await renderTab({
+        items: [item],
+        has_more: false,
+      })
+      if (action === 'archive') getInbox.mockResolvedValueOnce({ items: [], has_more: false })
+      const showFailure = vi.spyOn(toastStore, 'error')
+      const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
+      const actionButton = wrapper
+        .findAll('article button')
+        .find((button) => button.text() === buttonText)
+      if (!actionButton) throw new Error(`Missing ${action} action button`)
+
+      await actionButton.trigger('click')
+      await flushPromises()
+
+      expect(showFailure).not.toHaveBeenCalled()
+      expect(store.items).toEqual(action === 'read' ? [updatedItem] : [])
+    }
+  )
+
+  it.each(['session change', 'unmount'] as const)(
+    'does not report a failed action after %s',
+    async (lifecycleChange) => {
+      const pendingAction = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingAction.promise)
+      const unread = { ...message('action'), is_read: false }
+      const { wrapper, toastStore } = await renderTab({
+        items: [unread],
+        has_more: false,
+      })
+      const showFailure = vi.spyOn(toastStore, 'error')
+      const actionButton = wrapper
+        .findAll('article button')
+        .find((button) => button.text() === en.profile.markAsRead)
+      if (!actionButton) throw new Error('Missing mark-as-read action button')
+
+      await actionButton.trigger('click')
+      if (lifecycleChange === 'session change') transitionAuthSessionScope('user-b')
+      else wrapper.unmount()
+      pendingAction.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(showFailure).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not report an action failure after returning to the same account', async () => {
+    const pendingAction = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingAction.promise)
+    const unread = { ...message('action'), is_read: false }
+    const { wrapper, toastStore } = await renderTab({
+      items: [unread],
+      has_more: false,
+    })
+    const showFailure = vi.spyOn(toastStore, 'error')
+    const actionButton = wrapper
+      .findAll('article button')
+      .find((button) => button.text() === en.profile.markAsRead)
+    if (!actionButton) throw new Error('Missing mark-as-read action button')
+
+    await actionButton.trigger('click')
+    transitionAuthSessionScope('user-b')
+    transitionAuthSessionScope('user-a')
+    pendingAction.reject(apiUnavailable)
+    await flushPromises()
+
+    expect(showFailure).not.toHaveBeenCalled()
   })
 })
 
