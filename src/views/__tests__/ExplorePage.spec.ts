@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { toValue } from 'vue'
+import { defineComponent, h, KeepAlive, ref, toValue, watch } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
@@ -316,7 +316,57 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
-    vi.mocked(useInfiniteScroll).mockClear()
+    vi.mocked(useInfiniteScroll).mockReset()
+  })
+
+  it('reactivates the infinite-scroll enabled state when the cached page returns', async () => {
+    const enabledChanges: boolean[] = []
+    vi.mocked(useInfiniteScroll).mockImplementation((_sentinel, _loadMore, options) => {
+      const enabled = options?.enabled
+      if (enabled !== undefined) {
+        watch(
+          () => toValue(enabled),
+          (value) => enabledChanges.push(value),
+          { immediate: true }
+        )
+      }
+
+      return {
+        isObserving: ref(false),
+        startObserving: vi.fn(),
+        stopObserving: vi.fn(),
+      }
+    })
+    exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage())
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+    })
+    const wrapper = mount(CachedHost, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    expect(enabledChanges.at(-1)).toBe(true)
+    const countBeforeDeactivation = enabledChanges.length
+
+    visible.value = false
+    await flushPromises()
+
+    expect(enabledChanges.slice(countBeforeDeactivation)).toEqual([false])
+    const countBeforeReactivation = enabledChanges.length
+
+    visible.value = true
+    await flushPromises()
+
+    expect(enabledChanges.slice(countBeforeReactivation)).toEqual([true])
+    wrapper.unmount()
   })
 
   it('keeps loaded posts and offers a manual retry after pagination fails', async () => {

@@ -425,7 +425,7 @@ watch(
 )
 
 const lastVisibleCount = ref(0)
-let isActive = true
+const isActive = ref(true)
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
 const heroBadgeLabel = computed(() => {
@@ -721,7 +721,7 @@ async function loadMore(): Promise<boolean> {
   const ok = await request
   if (
     ok &&
-    isActive &&
+    isActive.value &&
     requestToken === fetchPostsToken &&
     requestRoute === router.currentRoute.value &&
     hasMoreToRender.value
@@ -729,7 +729,7 @@ async function loadMore(): Promise<boolean> {
     revealNextBatch()
     await nextTick()
     if (
-      isActive &&
+      isActive.value &&
       requestToken === fetchPostsToken &&
       requestRoute === router.currentRoute.value
     ) {
@@ -742,7 +742,7 @@ async function loadMore(): Promise<boolean> {
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
-    isActive &&
+    isActive.value &&
     hasMoreForUi.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
@@ -900,7 +900,7 @@ onMounted(() => {
 
 watchPostEffect(() => {
   const el = masonryContainerRef.value
-  if (!el || !isActive) {
+  if (!el || !isActive.value) {
     detachResizeObserver()
     return
   }
@@ -915,7 +915,7 @@ onActivated(() => {
       element?.focus({ preventScroll: true })
       returnPostId = null
     })
-  isActive = true
+  isActive.value = true
   attachGlobalListeners()
   if (masonryContainerRef.value) {
     attachResizeObserver(masonryContainerRef.value)
@@ -923,7 +923,7 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
-  isActive = false
+  isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
   isLoading.value = false
@@ -935,7 +935,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
-  isActive = false
+  isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
   isLoading.value = false

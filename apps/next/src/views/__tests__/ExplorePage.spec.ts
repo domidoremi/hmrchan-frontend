@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { defineComponent, h, KeepAlive, ref, toValue, watch } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const exploreMocks = vi.hoisted(() => ({
@@ -315,6 +316,50 @@ describe('ExplorePage', () => {
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
     exploreMocks.useInfiniteScroll.mockReset()
+  })
+
+  it('reactivates the infinite-scroll enabled state when the cached page returns', async () => {
+    const enabledChanges: boolean[] = []
+    exploreMocks.useInfiniteScroll.mockImplementation((_sentinel, _loadMore, options) => {
+      const enabled = options?.enabled
+      if (enabled !== undefined) {
+        watch(
+          () => toValue(enabled),
+          (value) => enabledChanges.push(value),
+          { immediate: true }
+        )
+      }
+    })
+    exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage())
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+    })
+    const wrapper = mount(CachedHost, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    expect(enabledChanges.at(-1)).toBe(true)
+    const countBeforeDeactivation = enabledChanges.length
+
+    visible.value = false
+    await flushPromises()
+
+    expect(enabledChanges.slice(countBeforeDeactivation)).toEqual([false])
+    const countBeforeReactivation = enabledChanges.length
+
+    visible.value = true
+    await flushPromises()
+
+    expect(enabledChanges.slice(countBeforeReactivation)).toEqual([true])
+    wrapper.unmount()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {

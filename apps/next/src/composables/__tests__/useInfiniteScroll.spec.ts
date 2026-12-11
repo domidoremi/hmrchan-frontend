@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
+import {
+  defineComponent,
+  h,
+  KeepAlive,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  ref,
+  type Ref,
+} from 'vue'
 import { mount } from '@vue/test-utils'
 import { useInfiniteScroll } from '../useInfiniteScroll'
 
@@ -87,6 +96,34 @@ function mountSwitchingSentinelHost(
     wrapper: mount(Host),
     useSecondarySentinel,
   }
+}
+
+function mountKeepAliveHost(loadMore: () => void | boolean | Promise<void | boolean>) {
+  const visible = ref(true)
+
+  const CachedPage = defineComponent({
+    setup() {
+      const sentinel = ref<HTMLElement | null>(null)
+      const isActive = ref(true)
+
+      useInfiniteScroll(sentinel, loadMore, { enabled: () => isActive.value })
+      onActivated(() => {
+        isActive.value = true
+      })
+      onDeactivated(() => {
+        isActive.value = false
+      })
+
+      return () => h('div', [h('div', { ref: sentinel, 'data-testid': 'sentinel' })])
+    },
+  })
+
+  const Host = defineComponent({
+    setup: () => () =>
+      h(KeepAlive, null, { default: () => (visible.value ? h(CachedPage) : null) }),
+  })
+
+  return { wrapper: mount(Host), visible }
 }
 
 describe('useInfiniteScroll', () => {
@@ -306,6 +343,39 @@ describe('useInfiniteScroll', () => {
     expect(observer.unobserve).toHaveBeenCalledWith(sentinel)
     expect(observer.observe).toHaveBeenCalledTimes(2)
     expect(observer.disconnect).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('KeepAlive 页面激活后应重新观察原 sentinel 并恢复自动续页', async () => {
+    const loadMore = vi.fn()
+    const { wrapper, visible } = mountKeepAliveHost(loadMore)
+
+    await nextTick()
+
+    expect(MockIntersectionObserver.instances).toHaveLength(1)
+
+    const firstObserver = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+    expect(firstObserver.observe).toHaveBeenCalledWith(sentinel)
+
+    visible.value = false
+    await nextTick()
+
+    expect(firstObserver.disconnect).toHaveBeenCalledOnce()
+
+    visible.value = true
+    await nextTick()
+
+    expect(MockIntersectionObserver.instances).toHaveLength(2)
+
+    const resumedObserver = MockIntersectionObserver.instances[1]!
+    expect(resumedObserver.observe).toHaveBeenCalledWith(sentinel)
+
+    resumedObserver.trigger({ isIntersecting: true, target: sentinel })
+    await Promise.resolve()
+
+    expect(loadMore).toHaveBeenCalledOnce()
 
     wrapper.unmount()
   })
