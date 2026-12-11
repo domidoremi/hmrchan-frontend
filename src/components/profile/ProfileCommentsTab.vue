@@ -98,14 +98,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, Trash2, ExternalLink } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyCommentHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -127,6 +132,7 @@ interface UserComment {
 
 const router = useRouter()
 const { t } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
 
 const comments = ref<UserComment[]>([])
@@ -139,6 +145,15 @@ const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+let disposed = false
+let scopeVersion = 0
+let activeCommentsScope: (() => boolean) | null = null
+let pendingDeleteScope: (() => boolean) | null = null
 let commentsController: AbortController | null = null
 let commentsRequestToken = 0
 let pendingCommentRemovals: Set<string> | null = null
@@ -150,6 +165,17 @@ let deleteRequestToken = 0
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
+
+function captureCommentsScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
 
 function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
   return {
@@ -165,6 +191,7 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 }
 
 function abortCommentsRequest() {
+  commentsRequestToken += 1
   commentsController?.abort()
   commentsController = null
   pendingCommentRemovals = null
@@ -177,10 +204,13 @@ function abortDeleteRequest() {
 }
 
 async function fetchComments(reset = true): Promise<boolean> {
+  const isCurrent = activeCommentsScope
+  if (!isCurrent?.()) return false
   if (reset) {
     cancelCommentsSummary()
     abortCommentsRequest()
     isLoading.value = true
+    isLoadingMore.value = false
     nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
@@ -204,7 +234,8 @@ async function fetchComments(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
+      return false
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeUserComment)
       .filter((comment) => !removedIds.has(comment.id))
@@ -222,13 +253,14 @@ async function fetchComments(reset = true): Promise<boolean> {
     }
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
+      return false
     if (comments.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
   } finally {
-    if (requestToken === commentsRequestToken) {
+    if (isCurrent() && requestToken === commentsRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (commentsController === controller) {
@@ -251,6 +283,8 @@ function cancelCommentsSummary() {
 }
 
 async function refreshCommentsSummary() {
+  const isCurrent = activeCommentsScope
+  if (!isCurrent?.()) return
   cancelCommentsSummary()
   const controller = new AbortController()
   summaryController = controller
@@ -259,19 +293,19 @@ async function refreshCommentsSummary() {
 
   try {
     const summary = await historyService.getSummary(config)
-    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
     let commentCount = normalizeHistorySummaryCounts(summary).comments
     if (commentCount === null) {
       const stats = await historyService.getStats(config)
-      if (controller.signal.aborted || requestToken !== summaryRequestToken) return
+      if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
       commentCount = normalizeHistorySummaryCounts(stats).comments
     }
     total.value = commentCount ?? total.value
   } catch {
-    if (controller.signal.aborted || requestToken !== summaryRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
     total.value ??= comments.value.length > 0 ? comments.value.length : null
   } finally {
-    if (summaryController === controller) {
+    if (isCurrent() && requestToken === summaryRequestToken && summaryController === controller) {
       summaryController = null
     }
   }
@@ -303,12 +337,16 @@ function goToPost(postId: string) {
 }
 
 function handleDelete(commentId: string) {
+  const isCurrent = activeCommentsScope
+  if (!isCurrent?.()) return
+  pendingDeleteScope = isCurrent
   pendingDeleteId.value = commentId
   showConfirmDialog.value = true
 }
 
 async function confirmDelete() {
-  if (!pendingDeleteId.value) return
+  const isCurrent = pendingDeleteScope
+  if (!pendingDeleteId.value || !isCurrent?.()) return
   const commentId = pendingDeleteId.value
   abortDeleteRequest()
   const controller = new AbortController()
@@ -321,7 +359,7 @@ async function confirmDelete() {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== deleteRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== deleteRequestToken) return
     pendingCommentRemovals?.add(commentId)
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
@@ -330,11 +368,12 @@ async function confirmDelete() {
     void refreshCommentsSummary()
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== deleteRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== deleteRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    if (requestToken === deleteRequestToken) {
+    if (isCurrent() && requestToken === deleteRequestToken) {
       pendingDeleteId.value = null
+      pendingDeleteScope = null
       deletingId.value = null
       if (deleteController === controller) {
         deleteController = null
@@ -343,11 +382,37 @@ async function confirmDelete() {
   }
 }
 
-onMounted(() => {
-  void fetchComments()
-})
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    activeCommentsScope = null
+    scopeVersion += 1
+    abortCommentsRequest()
+    cancelCommentsSummary()
+    abortDeleteRequest()
+    comments.value = []
+    nextCursor.value = null
+    total.value = null
+    hasMoreState.value = false
+    error.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    showConfirmDialog.value = false
+    pendingDeleteId.value = null
+    pendingDeleteScope = null
+    deletingId.value = null
+    if (currentUserId.value) {
+      activeCommentsScope = captureCommentsScope()
+      void fetchComments()
+    }
+  },
+  { immediate: true }
+)
 
 onUnmounted(() => {
+  disposed = true
+  activeCommentsScope = null
+  unsubscribeSession()
   cancelCommentsSummary()
   abortCommentsRequest()
   abortDeleteRequest()
