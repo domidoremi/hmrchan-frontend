@@ -1,9 +1,10 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
 import type { MyCommentFavoriteItem } from '@/api/historyService'
 import { assertUuidV7String } from '@/types/publicId'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -33,6 +34,7 @@ const state = vi.hoisted(() => ({
   getMyCommentFavorites: vi.fn(),
   getSummary: vi.fn<(config?: RequestConfig) => Promise<FavoritesSummary>>(),
   getStats: vi.fn<(config?: RequestConfig) => Promise<FavoritesSummary>>(),
+  authStore: { user: null as null | { id: string } },
   toastStore: {
     success: vi.fn(),
     error: vi.fn(),
@@ -52,6 +54,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => state.authStore,
   useToastStore: () => state.toastStore,
 }))
 
@@ -147,11 +150,27 @@ function mountFavoritesTab() {
           props: ['isOpen'],
           emits: ['update:isOpen', 'confirm'],
           template:
-            '<div><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+            '<div class="confirm-dialog-stub" :data-open="String(isOpen)"><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
         },
       },
     },
   })
+}
+
+function publishedState(wrapper: ReturnType<typeof mountFavoritesTab>) {
+  const items: MyCommentFavoriteItem[] = Reflect.get(wrapper.vm, 'items')
+  const pending: MyCommentFavoriteItem | null = Reflect.get(wrapper.vm, 'pendingUnfavoriteItem')
+  return {
+    items: items.map((item) => item.id ?? item.comment_id),
+    total: Reflect.get(wrapper.vm, 'total') as unknown,
+    error: Reflect.get(wrapper.vm, 'error') as unknown,
+    cursor: Reflect.get(wrapper.vm, 'nextCursor') as unknown,
+    loading: Reflect.get(wrapper.vm, 'isLoading') as unknown,
+    loadingMore: Reflect.get(wrapper.vm, 'isLoadingMore') as unknown,
+    action: Reflect.get(wrapper.vm, 'unfavoritingId') as unknown,
+    confirm: Reflect.get(wrapper.vm, 'showConfirmDialog') as unknown,
+    pending: pending?.id ?? null,
+  }
 }
 
 describe('ProfileCommentFavoritesTab', () => {
@@ -164,6 +183,8 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getStats.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
+    state.authStore = reactive({ user: { id: 'self-user' } })
+    transitionAuthSessionScope('self-user')
   })
 
   it('renders favorited comments, routes back to the post, and updates local state after unfavorite', async () => {
@@ -579,6 +600,262 @@ describe('ProfileCommentFavoritesTab', () => {
       expect(wrapper.get('.card-text').text()).toBe('Updated favorited comment')
     }
   )
+
+  describe('session changes', () => {
+    beforeEach(() => {
+      state.getMyCommentFavorites.mockResolvedValue(favoritePage())
+      state.getSummary.mockResolvedValue({ commentFavorites: 12 })
+      state.apiDelete.mockResolvedValue(undefined)
+    })
+
+    function changeSession(transition: 'another account' | 'same account session') {
+      const owner = transition === 'another account' ? 'another-user' : 'self-user'
+      transitionAuthSessionScope(owner)
+      state.authStore.user = { id: owner }
+    }
+
+    describe.each(['another account', 'same account session'] as const)(
+      'after %s',
+      (transition) => {
+        it('clears old favorites, pagination, count and confirmation before loading again', async () => {
+          const wrapper = mountFavoritesTab()
+          await flushPromises()
+          await wrapper.get('.unfav-btn').trigger('click')
+          const current = deferred<FavoritesPage>()
+          state.getMyCommentFavorites.mockReturnValueOnce(current.promise)
+
+          changeSession(transition)
+          await nextTick()
+
+          expect(publishedState(wrapper)).toEqual({
+            items: [],
+            total: null,
+            error: null,
+            cursor: null,
+            loading: true,
+            loadingMore: false,
+            action: null,
+            confirm: false,
+            pending: null,
+          })
+          expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('false')
+          expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+          expect(state.getMyCommentFavorites).toHaveBeenLastCalledWith(
+            { limit: 20, cursor: null },
+            { signal: expect.any(AbortSignal), skipErrorToast: true }
+          )
+
+          current.resolve(favoritePage('remaining'))
+          await flushPromises()
+          expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+          expect(publishedState(wrapper).total).toBe(12)
+          expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
+        })
+
+        describe.each(['initial list', 'pagination', 'summary', 'stats'] as const)(
+          'with a pending %s',
+          (stage) => {
+            it.each(['success', 'failure'] as const)('ignores its old %s', async (outcome) => {
+              const oldList = deferred<FavoritesPage>()
+              const oldCount = deferred<FavoritesSummary>()
+              if (stage === 'initial list')
+                state.getMyCommentFavorites.mockReturnValueOnce(oldList.promise)
+              if (stage === 'summary') state.getSummary.mockReturnValueOnce(oldCount.promise)
+              if (stage === 'stats') {
+                state.getSummary.mockResolvedValueOnce({})
+                state.getStats.mockReturnValueOnce(oldCount.promise)
+              }
+              const wrapper = mountFavoritesTab()
+              await flushPromises()
+              if (stage === 'pagination') {
+                state.getMyCommentFavorites.mockReturnValueOnce(oldList.promise)
+                await wrapper.get('.load-more-section-stub').trigger('click')
+              }
+              const oldSignal =
+                stage === 'summary'
+                  ? state.getSummary.mock.lastCall?.[0]?.signal
+                  : stage === 'stats'
+                    ? state.getStats.mock.lastCall?.[0]?.signal
+                    : state.getMyCommentFavorites.mock.lastCall?.[1]?.signal
+              const current = deferred<FavoritesPage>()
+              state.getMyCommentFavorites.mockReturnValueOnce(current.promise)
+              changeSession(transition)
+              await nextTick()
+              const previous = publishedState(wrapper)
+
+              const old = stage === 'summary' || stage === 'stats' ? oldCount : oldList
+              if (outcome === 'failure') old.reject(new Error('Old request failed'))
+              else if (stage === 'summary' || stage === 'stats')
+                oldCount.resolve({ commentFavorites: 99 })
+              else oldList.resolve(favoritePage('last'))
+              await flushPromises()
+
+              expect(publishedState(wrapper)).toEqual(previous)
+              expect(previous.items).toEqual([])
+              expect(previous.loading).toBe(true)
+              expect(oldSignal?.aborted).toBe(true)
+              expect(state.getSummary).toHaveBeenCalledTimes(stage === 'initial list' ? 0 : 1)
+              expect(state.toastStore.error).not.toHaveBeenCalled()
+              current.resolve(favoritePage('remaining'))
+              await flushPromises()
+              expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+              expect(publishedState(wrapper).total).toBe(12)
+            })
+          }
+        )
+
+        it.each(['success', 'failure'] as const)(
+          'ignores an old unfavorite %s while a current unfavorite is pending',
+          async (outcome) => {
+            const wrapper = mountFavoritesTab()
+            await flushPromises()
+            const pending = deferred<void>()
+            state.apiDelete.mockReturnValueOnce(pending.promise)
+            await wrapper.get('.unfav-btn').trigger('click')
+            await wrapper.get('.confirm-dialog-confirm').trigger('click')
+            const oldSignal = state.apiDelete.mock.lastCall?.[1]?.signal
+
+            changeSession(transition)
+            await flushPromises()
+            const current = deferred<void>()
+            state.apiDelete.mockReturnValueOnce(current.promise)
+            await wrapper.get('.unfav-btn').trigger('click')
+            await wrapper.get('.confirm-dialog-confirm').trigger('click')
+            const previous = publishedState(wrapper)
+            if (outcome === 'success') pending.resolve()
+            else pending.reject(new Error('Old unfavorite failed'))
+            await flushPromises()
+
+            expect(publishedState(wrapper)).toEqual(previous)
+            expect(previous.action).toBe(favoriteIds.initial)
+            expect(oldSignal?.aborted).toBe(true)
+            expect(state.apiDelete).toHaveBeenCalledTimes(2)
+            expect(state.getSummary).toHaveBeenCalledTimes(2)
+            expect(state.toastStore.success).not.toHaveBeenCalled()
+            expect(state.toastStore.error).not.toHaveBeenCalled()
+
+            state.getSummary.mockResolvedValue({ commentFavorites: 11 })
+            current.resolve()
+            await flushPromises()
+            expect(publishedState(wrapper).items).toEqual([])
+            expect(publishedState(wrapper).action).toBeNull()
+            expect(publishedState(wrapper).total).toBe(11)
+            expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+          }
+        )
+
+        it('does not submit a confirmation captured before the session changes in the same tick', async () => {
+          const wrapper = mountFavoritesTab()
+          await flushPromises()
+          await wrapper.get('.unfav-btn').trigger('click')
+
+          changeSession(transition)
+          Reflect.get(wrapper.vm, 'confirmUnfavorite')()
+          await flushPromises()
+
+          expect(state.apiDelete).not.toHaveBeenCalled()
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+        })
+      }
+    )
+
+    it('clears private state on logout and cancels a pending unfavorite', async () => {
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+      const pending = deferred<void>()
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      await wrapper.get('.unfav-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      const signal = state.apiDelete.mock.lastCall?.[1]?.signal
+
+      transitionAuthSessionScope(null)
+      state.authStore.user = null
+      await nextTick()
+      pending.resolve()
+      await flushPromises()
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(publishedState(wrapper)).toEqual({
+        items: [],
+        total: null,
+        error: null,
+        cursor: null,
+        loading: false,
+        loadingMore: false,
+        action: null,
+        confirm: false,
+        pending: null,
+      })
+      expect(signal?.aborted).toBe(true)
+      expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(1)
+      expect(state.getSummary).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each(['another account', 'same account session', 'account only'] as const)(
+      'rejects old rows and pagination before the %s watcher runs',
+      async (transition) => {
+        const wrapper = mountFavoritesTab()
+        await flushPromises()
+        const oldItem: MyCommentFavoriteItem = Reflect.get(wrapper.vm, 'items')[0]
+        const current = deferred<FavoritesPage>()
+        state.getMyCommentFavorites.mockReturnValueOnce(current.promise)
+
+        if (transition === 'account only') state.authStore.user = { id: 'another-user' }
+        else changeSession(transition)
+        Reflect.get(wrapper.vm, 'handleUnfavorite')(oldItem)
+        void Reflect.get(wrapper.vm, 'confirmUnfavorite')()
+        const pagination: Promise<boolean> = Reflect.get(wrapper.vm, 'fetchFavorites')(false)
+
+        expect(state.apiDelete).not.toHaveBeenCalled()
+        expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(1)
+        expect(await pagination).toBe(false)
+        await flushPromises()
+        expect(publishedState(wrapper).pending).toBeNull()
+        current.resolve(favoritePage('remaining'))
+        await flushPromises()
+        expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+      }
+    )
+
+    it('does not read private favorites without an account', async () => {
+      state.authStore.user = null
+      transitionAuthSessionScope(null)
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+
+      expect(publishedState(wrapper).items).toEqual([])
+      expect(publishedState(wrapper).loading).toBe(false)
+      expect(state.getMyCommentFavorites).not.toHaveBeenCalled()
+      expect(state.getSummary).not.toHaveBeenCalled()
+    })
+
+    it.each(['success', 'failure'] as const)(
+      'ignores an initial list %s queued before an account-only change is observed',
+      async (outcome) => {
+        const pending = deferred<FavoritesPage>()
+        state.getMyCommentFavorites.mockReturnValueOnce(pending.promise)
+        const wrapper = mountFavoritesTab()
+        const current = deferred<FavoritesPage>()
+        state.getMyCommentFavorites.mockReturnValueOnce(current.promise)
+
+        if (outcome === 'success') pending.resolve(favoritePage('last'))
+        else pending.reject(new Error('Old list failed'))
+        state.authStore.user = { id: 'another-user' }
+        await flushPromises()
+
+        expect(publishedState(wrapper).items).toEqual([])
+        expect(publishedState(wrapper).loading).toBe(true)
+        expect(publishedState(wrapper).error).toBeNull()
+        expect(state.getSummary).not.toHaveBeenCalled()
+        current.resolve(favoritePage('remaining'))
+        await flushPromises()
+        expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+      }
+    )
+  })
 
   describe('summary requests', () => {
     beforeEach(() => {
