@@ -359,8 +359,11 @@ describe('googleAuthService', () => {
   it('resolves popup results from the relay BroadcastChannel when opener messaging is unavailable', async () => {
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel as unknown as typeof BroadcastChannel)
 
+    let popupClosed = false
     const popup = {
-      closed: false,
+      get closed() {
+        return popupClosed
+      },
       close: vi.fn(),
       focus: vi.fn(),
     } as unknown as Window
@@ -373,6 +376,8 @@ describe('googleAuthService', () => {
       status: 'success',
       handoffCode: 'relay-handoff',
     })
+    popupClosed = true
+    await vi.advanceTimersByTimeAsync(250)
 
     await expect(pending.promise).resolves.toEqual(
       expect.objectContaining({
@@ -382,6 +387,35 @@ describe('googleAuthService', () => {
         handoffCode: 'relay-handoff',
       })
     )
+  })
+
+  it('settles promptly when the user closes the popup before it returns a result', async () => {
+    let popupClosed = false
+    const popup = {
+      get closed() {
+        return popupClosed
+      },
+      close: vi.fn(),
+      focus: vi.fn(),
+    } as unknown as Window
+
+    const pending = waitForGooglePopupResult(popup, {
+      requestId: 'manually-closed-request',
+      timeoutMs: 10_000,
+    })
+    popupClosed = true
+
+    await vi.advanceTimersByTimeAsync(250)
+
+    await expect(pending.promise).resolves.toEqual(
+      expect.objectContaining({
+        type: 'google-auth-result',
+        requestId: 'manually-closed-request',
+        status: 'error',
+        error: 'popup_closed',
+      })
+    )
+    expect(popup.close).not.toHaveBeenCalled()
   })
 
   it('replays the latest stored popup relay result for late subscribers', async () => {

@@ -46,6 +46,7 @@ const GOOGLE_AUTH_POPUP_RELAY_CHANNEL = 'momi-google-auth-relay'
 const GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY = '__momi_google_auth_popup_result__'
 const GOOGLE_AUTH_POPUP_RELAY_MAX_AGE_MS = 5 * 60 * 1000
 const GOOGLE_AUTH_REQUEST_MAX_AGE_MS = 10 * 60 * 1000
+const GOOGLE_AUTH_POPUP_CLOSED_CHECK_INTERVAL_MS = 250
 const GOOGLE_AUTH_POPUP_WIDTH = 34
 const GOOGLE_AUTH_POPUP_HEIGHT = 42
 const GOOGLE_AUTH_START_PATH = '/api/v1/auth/google/start'
@@ -548,6 +549,7 @@ function createGooglePopupWaitHandle(options?: GooglePopupWaitOptions): {
 } {
   let isSettled = false
   let timeoutId: number | null = null
+  let popupClosedCheckId: number | null = null
   let removeMessageHandler: (() => void) | null = null
   let removeRelayHandler: (() => void) | null = null
 
@@ -563,6 +565,10 @@ function createGooglePopupWaitHandle(options?: GooglePopupWaitOptions): {
     if (timeoutId !== null) {
       window.clearTimeout(timeoutId)
       timeoutId = null
+    }
+    if (popupClosedCheckId !== null) {
+      window.clearInterval(popupClosedCheckId)
+      popupClosedCheckId = null
     }
   }
 
@@ -599,6 +605,23 @@ function createGooglePopupWaitHandle(options?: GooglePopupWaitOptions): {
       (message) => settle(message),
       options?.requestId
     )
+
+    if (options?.resolvePopup) {
+      popupClosedCheckId = window.setInterval(() => {
+        try {
+          if (!options.resolvePopup?.()?.closed) return
+        } catch {
+          return
+        }
+
+        settle({
+          type: 'google-auth-result',
+          ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+          status: 'error',
+          error: 'popup_closed',
+        })
+      }, GOOGLE_AUTH_POPUP_CLOSED_CHECK_INTERVAL_MS)
+    }
 
     const storedResult = readStoredGooglePopupResult(options?.requestId)
     if (storedResult) {
