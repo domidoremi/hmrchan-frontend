@@ -113,7 +113,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup } from 'vue'
+import { ref, computed, watch, onWatcherCleanup, onScopeDispose } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -146,6 +146,7 @@ const error = ref<string | null>(null)
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 let fetchDiscussionToken = 0
+let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
@@ -214,31 +215,46 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?:
 
 async function handleDeleteDiscussion() {
   if (!discussion.value || isDeleting.value) return
+  const targetDiscussionId = discussion.value.id
+  const requestToken = ++deleteDiscussionToken
   isDeleting.value = true
   try {
-    await discussionService.delete(discussion.value.id)
+    await discussionService.delete(targetDiscussionId)
+    if (requestToken !== deleteDiscussionToken || discussionId.value !== targetDiscussionId) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
+    if (requestToken !== deleteDiscussionToken || discussionId.value !== targetDiscussionId) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDeleting.value = false
+    if (requestToken === deleteDiscussionToken) {
+      isDeleting.value = false
+    }
   }
+}
+
+function resetDiscussionActions() {
+  deleteDiscussionToken += 1
+  isDeleting.value = false
+  showDeleteDialog.value = false
 }
 
 watch(
   [discussionId, () => user.value?.id],
   ([nextDiscussionId]) => {
+    resetDiscussionActions()
     const controller = new AbortController()
     void fetchDiscussion(nextDiscussionId, controller.signal)
     onWatcherCleanup(() => controller.abort())
   },
   { immediate: true }
 )
+
+onScopeDispose(resetDiscussionActions)
 </script>
 
 <style scoped>

@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   fetchDiscussion: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
+  deleteDiscussion: vi.fn(),
   updateDiscussionLocally: vi.fn(),
   authStore: {
     ensureAuthInitialized: vi.fn().mockResolvedValue(undefined),
@@ -76,9 +77,9 @@ vi.mock('@/stores', () => {
 
 vi.mock('@/api', () => ({
   discussionService: {
+    delete: state.deleteDiscussion,
     getComments: state.getComments,
     addComment: state.addComment,
-    delete: vi.fn(),
     pin: vi.fn(),
     unpin: vi.fn(),
   },
@@ -129,7 +130,12 @@ vi.mock('@/components/community/ReferencedPostPreview.vue', () => ({
   default: { template: '<div class="referenced-post-preview-stub" />' },
 }))
 vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: { template: '<div class="confirm-dialog-stub" />' },
+  default: {
+    props: ['isOpen', 'loading'],
+    emits: ['confirm', 'update:isOpen'],
+    template:
+      '<button v-if="isOpen" type="button" class="confirm-dialog-confirm-stub" :disabled="loading" @click="$emit(\'confirm\'); $emit(\'update:isOpen\', false)">confirm</button>',
+  },
 }))
 
 const DiscussionCommentListHarness = defineComponent({
@@ -234,6 +240,7 @@ describe('DiscussionDetailPage', () => {
     state.fetchDiscussion.mockReset()
     state.getComments.mockReset()
     state.addComment.mockReset()
+    state.deleteDiscussion.mockReset()
     state.updateDiscussionLocally.mockReset()
   })
 
@@ -404,6 +411,139 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.findAll('.discussion-comment-row').map((comment) => comment.text())).toEqual([
       'Comment for discussion-2',
     ])
+  })
+
+  describe('deleting a discussion', () => {
+    beforeEach(() => {
+      state.fetchDiscussion.mockImplementation(async (id: string) => {
+        state.discussionStore.currentDiscussion = {
+          id,
+          title: `Title for ${id}`,
+          content: 'Discussion body',
+          created_at: '2026-04-14T00:00:00Z',
+          comments_count: 1,
+          view_count: 1,
+          tags: [],
+          category: 'general',
+          author: { id: 'viewer-1', username: 'alice' },
+        }
+      })
+    })
+
+    function mountDetail() {
+      return mount(DiscussionDetailPage, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+    }
+
+    it.each(['success', 'failure'] as const)(
+      'handles the current deletion result (%s)',
+      async (outcome) => {
+        if (outcome === 'success') state.deleteDiscussion.mockResolvedValueOnce(undefined)
+        else state.deleteDiscussion.mockRejectedValueOnce(new Error('Deletion failed'))
+        const wrapper = mountDetail()
+        await flushPromises()
+
+        await wrapper.get('.action-danger').trigger('click')
+        await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+        await flushPromises()
+
+        expect(state.deleteDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
+        const succeeded = outcome === 'success'
+        expect(state.replaceSpy.mock.calls).toEqual(succeeded ? [['/community']] : [])
+        expect(state.toastStore.success.mock.calls).toEqual(
+          succeeded ? [['community.deleteSuccess']] : []
+        )
+        expect(state.toastStore.error.mock.calls).toEqual(succeeded ? [] : [['common.error']])
+      }
+    )
+
+    it('closes the confirmation when navigation changes the discussion', async () => {
+      const wrapper = mountDetail()
+      await flushPromises()
+
+      await wrapper.get('.action-danger').trigger('click')
+      expect(wrapper.find('.confirm-dialog-confirm-stub').exists()).toBe(true)
+
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+
+      expect(wrapper.get('.discussion-title').text()).toBe('Title for discussion-2')
+      expect(wrapper.find('.confirm-dialog-confirm-stub').exists()).toBe(false)
+      expect(state.deleteDiscussion).not.toHaveBeenCalled()
+    })
+
+    it.each(
+      (['navigation', 'return navigation', 'unmount'] as const).flatMap((change) =>
+        (['success', 'failure'] as const).map((outcome) => ({ change, outcome }))
+      )
+    )('ignores an old deletion result after $change ($outcome)', async ({ change, outcome }) => {
+      const pendingDeletion = Promise.withResolvers<void>()
+      state.deleteDiscussion.mockReturnValueOnce(pendingDeletion.promise)
+      const wrapper = mountDetail()
+      await flushPromises()
+
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+      expect(state.deleteDiscussion).toHaveBeenCalledWith('discussion-1')
+
+      let currentTitle = ''
+      if (change === 'unmount') wrapper.unmount()
+      else {
+        state.route.params.id = 'discussion-2'
+        await flushPromises()
+        if (change === 'return navigation') {
+          state.route.params.id = 'discussion-1'
+          await flushPromises()
+        }
+        currentTitle = wrapper.get('.discussion-title').text()
+      }
+      const expectedDiscussionTitle =
+        change === 'navigation'
+          ? 'Title for discussion-2'
+          : change === 'return navigation'
+            ? 'Title for discussion-1'
+            : ''
+      expect(currentTitle).toBe(expectedDiscussionTitle)
+      if (outcome === 'success') pendingDeletion.resolve()
+      else pendingDeletion.reject(new Error('Deletion failed'))
+      await flushPromises()
+
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('keeps a new deletion pending when an earlier deletion settles', async () => {
+      const previousDeletion = Promise.withResolvers<void>()
+      const currentDeletion = Promise.withResolvers<void>()
+      state.deleteDiscussion
+        .mockReturnValueOnce(previousDeletion.promise)
+        .mockReturnValueOnce(currentDeletion.promise)
+      const wrapper = mountDetail()
+      await flushPromises()
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+      expect(state.deleteDiscussion).toHaveBeenNthCalledWith(2, 'discussion-2')
+
+      previousDeletion.resolve()
+      await flushPromises()
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+      await wrapper.get('.action-danger').trigger('click')
+      expect(wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm-stub').element.disabled).toBe(
+        true
+      )
+
+      currentDeletion.resolve()
+      await flushPromises()
+      expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+    })
   })
 
   it('keeps discussion comment submit and reply thread updates stable on the detail page', async () => {
