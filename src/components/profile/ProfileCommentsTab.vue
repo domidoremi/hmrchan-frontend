@@ -141,6 +141,7 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentsController: AbortController | null = null
 let commentsRequestToken = 0
+let pendingCommentRemovals: Set<string> | null = null
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
 let deleteController: AbortController | null = null
@@ -166,6 +167,7 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 function abortCommentsRequest() {
   commentsController?.abort()
   commentsController = null
+  pendingCommentRemovals = null
 }
 
 function abortDeleteRequest() {
@@ -187,6 +189,8 @@ async function fetchComments(reset = true): Promise<boolean> {
   error.value = null
   const controller = new AbortController()
   commentsController = controller
+  const removedIds = new Set<string>()
+  pendingCommentRemovals = removedIds
   const requestToken = ++commentsRequestToken
 
   try {
@@ -201,7 +205,9 @@ async function fetchComments(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
-    const nextItems = (Array.isArray(res.items) ? res.items : []).map(normalizeUserComment)
+    const nextItems = (Array.isArray(res.items) ? res.items : [])
+      .map(normalizeUserComment)
+      .filter((comment) => !removedIds.has(comment.id))
 
     if (reset) {
       comments.value = nextItems
@@ -227,6 +233,7 @@ async function fetchComments(reset = true): Promise<boolean> {
       isLoadingMore.value = false
       if (commentsController === controller) {
         commentsController = null
+        pendingCommentRemovals = null
       }
     }
   }
@@ -253,16 +260,16 @@ async function refreshCommentsSummary() {
   try {
     const summary = await historyService.getSummary(config)
     if (controller.signal.aborted || requestToken !== summaryRequestToken) return
-    const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.comments
-    if (total.value === null) {
+    let commentCount = normalizeHistorySummaryCounts(summary).comments
+    if (commentCount === null) {
       const stats = await historyService.getStats(config)
       if (controller.signal.aborted || requestToken !== summaryRequestToken) return
-      total.value = normalizeHistorySummaryCounts(stats).comments
+      commentCount = normalizeHistorySummaryCounts(stats).comments
     }
+    total.value = commentCount ?? total.value
   } catch {
     if (controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value = comments.value.length > 0 ? comments.value.length : null
+    total.value ??= comments.value.length > 0 ? comments.value.length : null
   } finally {
     if (summaryController === controller) {
       summaryController = null
@@ -315,10 +322,12 @@ async function confirmDelete() {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || requestToken !== deleteRequestToken) return
+    pendingCommentRemovals?.add(commentId)
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
+    void refreshCommentsSummary()
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
     if (controller.signal.aborted || requestToken !== deleteRequestToken) return

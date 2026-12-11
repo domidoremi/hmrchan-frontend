@@ -142,7 +142,7 @@ describe('ProfileCommentsTab', () => {
       has_more: false,
       next_cursor: null,
     })
-    state.getSummary.mockResolvedValue({ comments: 5 })
+    state.getSummary.mockResolvedValueOnce({ comments: 5 }).mockResolvedValue({ comments: 4 })
     state.apiDelete.mockResolvedValue(undefined)
 
     const wrapper = mount(ProfileCommentsTab, {
@@ -310,7 +310,7 @@ describe('ProfileCommentsTab', () => {
         has_more: false,
         next_cursor: null,
       })
-      state.getSummary.mockResolvedValue({ comments: 2 })
+      state.getSummary.mockResolvedValueOnce({ comments: 2 }).mockResolvedValue({ comments: 1 })
     })
 
     function mountCommentsTab() {
@@ -392,6 +392,226 @@ describe('ProfileCommentsTab', () => {
         expect(state.toastStore.error).not.toHaveBeenCalled()
       }
     )
+  })
+
+  describe('delete/read interleaving', () => {
+    const firstComment = {
+      id: 'comment-1',
+      content: 'First comment',
+      created_at: '2026-04-14',
+      post_id: 'post-1',
+    }
+    const secondComment = {
+      id: 'comment-2',
+      content: 'Second comment',
+      created_at: '2026-04-15',
+      post_id: 'post-2',
+    }
+    const firstPage = {
+      items: [firstComment, secondComment],
+      has_more: true,
+      next_cursor: 'cursor-2',
+    }
+
+    beforeEach(() => {
+      state.getMyComments.mockResolvedValue(firstPage)
+      state.getSummary.mockResolvedValue({ comments: 4 })
+      state.apiDelete.mockResolvedValue(undefined)
+    })
+
+    function mountCommentsTab() {
+      return mount(ProfileCommentsTab, {
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: { AsyncComponentWrapper: true },
+        },
+      })
+    }
+
+    it.each([
+      { stage: 'summary', outcome: 'count' },
+      { stage: 'summary', outcome: 'missing count' },
+      { stage: 'summary', outcome: 'failure' },
+      { stage: 'stats', outcome: 'count' },
+      { stage: 'stats', outcome: 'missing count' },
+      { stage: 'stats', outcome: 'failure' },
+    ] as const)(
+      'keeps the fresh delete count when the old $stage returns $outcome',
+      async ({ stage, outcome }) => {
+        const previous = Promise.withResolvers<CommentsSummary>()
+        const fresh = Promise.withResolvers<CommentsSummary>()
+        if (stage === 'summary') {
+          state.getSummary.mockReturnValueOnce(previous.promise).mockReturnValueOnce(fresh.promise)
+          state.getStats.mockResolvedValue({ comments: 99 })
+        } else {
+          state.getSummary.mockResolvedValueOnce({}).mockReturnValueOnce(fresh.promise)
+          state.getStats.mockReturnValueOnce(previous.promise)
+        }
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+        const previousConfig =
+          stage === 'summary'
+            ? state.getSummary.mock.calls[0]?.[0]
+            : state.getStats.mock.calls[0]?.[0]
+
+        await wrapper.get('.delete-btn').trigger('click')
+        await invokeSetupMethod(wrapper, 'confirmDelete')
+        await flushPromises()
+
+        expect.soft(previousConfig?.signal?.aborted).toBe(true)
+        expect.soft(state.getSummary).toHaveBeenCalledTimes(2)
+        expect.soft(wrapper.findAll('.timeline-item')).toHaveLength(1)
+
+        fresh.resolve({ comments: 3 })
+        await flushPromises()
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('3')
+
+        if (outcome === 'failure') previous.reject(new Error('Old summary unavailable'))
+        else previous.resolve(outcome === 'count' ? { comments: 99 } : {})
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('3')
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(3)
+        expect(wrapper.text()).not.toContain('First comment')
+        expect(wrapper.text()).toContain('Second comment')
+        expect(state.getSummary).toHaveBeenCalledTimes(2)
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'summary' ? 0 : 1)
+        expect(previousConfig?.signal?.aborted).toBe(true)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each(['page size reset', 'load more'] as const)(
+      'keeps a deleted comment out of an in-flight %s response and follows its next cursor',
+      async (transition) => {
+        const previousPage = Promise.withResolvers<unknown>()
+        state.getMyComments
+          .mockReset()
+          .mockResolvedValueOnce(firstPage)
+          .mockReturnValueOnce(previousPage.promise)
+          .mockResolvedValueOnce({
+            items: [
+              {
+                id: 'comment-3',
+                content: 'Third comment',
+                created_at: '2026-04-16',
+                post_id: 'post-3',
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          })
+        state.getSummary.mockResolvedValueOnce({ comments: 4 }).mockResolvedValue({ comments: 3 })
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+
+        if (transition === 'page size reset') {
+          pageSize.value = 30
+          await nextTick()
+        } else {
+          await wrapper.get('.load-more-section-stub').trigger('click')
+        }
+        expect(state.getMyComments).toHaveBeenCalledTimes(2)
+
+        await wrapper.get('.delete-btn').trigger('click')
+        await invokeSetupMethod(wrapper, 'confirmDelete')
+        await flushPromises()
+        expect(wrapper.text()).not.toContain('First comment')
+
+        previousPage.resolve({
+          items: [firstComment, secondComment],
+          has_more: true,
+          next_cursor: 'cursor-3',
+        })
+        await flushPromises()
+
+        expect.soft(wrapper.findAll('.timeline-item')).toHaveLength(1)
+        expect.soft(wrapper.text()).not.toContain('First comment')
+        expect.soft(wrapper.text()).toContain('Second comment')
+        expect.soft(Reflect.get(wrapper.vm, 'nextCursor')).toBe('cursor-3')
+        expect.soft(Reflect.get(wrapper.vm, 'hasMore')).toBe(true)
+
+        await wrapper.get('.load-more-section-stub').trigger('click')
+        await flushPromises()
+
+        expect(state.getMyComments).toHaveBeenLastCalledWith(
+          { limit: transition === 'page size reset' ? 30 : 20, cursor: 'cursor-3' },
+          expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        )
+        expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+        expect(wrapper.text()).not.toContain('First comment')
+        expect(wrapper.text()).toContain('Second comment')
+        expect(wrapper.text()).toContain('Third comment')
+        expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+      }
+    )
+
+    it.each(['summary', 'stats'] as const)(
+      'keeps the known decremented total when the fresh %s fails after deletion',
+      async (stage) => {
+        const refresh = Promise.withResolvers<void>()
+        const failRefresh = async () => {
+          await refresh.promise
+          throw new Error('Fresh count unavailable')
+        }
+        if (stage === 'summary') {
+          state.getSummary
+            .mockResolvedValueOnce({ comments: 8 })
+            .mockImplementationOnce(failRefresh)
+        } else {
+          state.getSummary.mockResolvedValueOnce({ comments: 8 }).mockResolvedValueOnce({})
+          state.getStats.mockImplementationOnce(failRefresh)
+        }
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('8')
+
+        await wrapper.get('.delete-btn').trigger('click')
+        await invokeSetupMethod(wrapper, 'confirmDelete')
+        await flushPromises()
+        expect.soft(state.getSummary).toHaveBeenCalledTimes(2)
+        expect.soft(state.getStats).toHaveBeenCalledTimes(stage === 'summary' ? 0 : 1)
+
+        refresh.resolve()
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('7')
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(7)
+        expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  it('keeps the known total while fresh fallback stats are pending and have no count', async () => {
+    const stats = Promise.withResolvers<CommentsSummary>()
+    state.getMyComments.mockResolvedValue({
+      items: [{ id: 'comment-1', content: 'Deleted comment', created_at: '2026-04-14' }],
+      has_more: true,
+      next_cursor: 'cursor-2',
+    })
+    state.getSummary.mockResolvedValueOnce({ comments: 8 }).mockResolvedValueOnce({})
+    state.getStats.mockReturnValueOnce(stats.promise)
+    state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mount(ProfileCommentsTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: { AsyncComponentWrapper: true },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('.delete-btn').trigger('click')
+    await invokeSetupMethod(wrapper, 'confirmDelete')
+    await flushPromises()
+    expect(state.getStats).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('7')
+
+    stats.resolve({})
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('7')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('updates the rendered content for the same comment after a page-size reset', async () => {
@@ -492,6 +712,7 @@ describe('ProfileCommentsTab', () => {
         await flushPromises()
 
         expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('1')
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(1)
         expect(state.getStats).toHaveBeenCalledTimes(stage === 'summary' ? 0 : 1)
         expect(state.toastStore.error).not.toHaveBeenCalled()
       }
