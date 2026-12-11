@@ -427,6 +427,56 @@ describe('discussion dialog loading', () => {
     expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
   })
 
+  it.each([
+    { draft: reply.content, expected: '', completion: 'before returning' },
+    { draft: 'A newer draft', expected: 'A newer draft', completion: 'before returning' },
+    { draft: reply.content, expected: '', completion: 'after returning' },
+    { draft: 'A newer draft', expected: 'A newer draft', completion: 'after returning' },
+  ])(
+    'keeps a reply completed $completion with draft "$draft"',
+    async ({ draft, expected, completion }) => {
+      let finishReply!: (value: unknown) => void
+      mocks.addComment.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishReply = resolve
+        })
+      )
+      discussion.open(item())
+      await flushPromises()
+      submitReply()
+      await flushPromises()
+      document.querySelector<HTMLInputElement>('#comment-form input')!.value = draft
+
+      coverDiscussion()
+      if (completion === 'after returning') returnToDiscussion()
+      const currentHeading = document.querySelector('#dialog-title')!
+      const currentButton = document.querySelector<HTMLButtonElement>('#comment-form button')
+      expect(currentButton?.disabled).toBe(completion === 'after returning' ? true : undefined)
+      finishReply(reply)
+      await flushPromises()
+
+      expect(document.querySelector('#dialog-title')).toBe(currentHeading)
+      expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(
+        completion === 'before returning' ? 0 : 1
+      )
+      const expectedToasts =
+        completion === 'before returning' ? [] : [[i18n.global.t('comment.submitSuccess')]]
+      expect(vi.mocked(runtime.UI.toast).mock.calls).toEqual(expectedToasts)
+      if (completion === 'before returning') returnToDiscussion()
+      await flushPromises()
+
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(item().title)
+      expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+      expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
+      expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe(expected)
+      expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(
+        false
+      )
+      expect(vi.mocked(runtime.UI.toast).mock.calls).toEqual(expectedToasts)
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    }
+  )
+
   it('keeps one reply when the initial snapshot contains its ID before the POST completes', async () => {
     const finishDetails = delayDetails()
     let finishReply!: (value: unknown) => void

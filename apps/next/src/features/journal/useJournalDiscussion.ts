@@ -24,6 +24,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       comments: DiscussionComment[] = [],
       cursor: string | null = null,
       pending = false
+    let completedContent: string | null = null
     let closed = false,
       renderedVersion = version
     const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
@@ -41,6 +42,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
       renderedVersion = version
+      const input = document.querySelector<HTMLInputElement>('#comment-form input')
+      input?.addEventListener('input', () => {
+        if (!completedContent) return
+        if (input.value.trim() === completedContent) input.value = ''
+        completedContent = null
+      })
       document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
       document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
         event.preventDefault()
@@ -62,15 +69,20 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             const user = auth.user?.id
             const response = await discussionService.addComment(item.id, { content })
-            if (user !== auth.user?.id || !isCurrent()) return
+            if (lifetime.signal.aborted || user !== auth.user?.id) return
             const existing = comments.findIndex((comment) => comment.id === response.id)
             if (existing < 0) comments.push(response)
             else comments[existing] = response
+            if (!isCurrent()) {
+              completedContent = content
+              return
+            }
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
             const field = document.querySelector<HTMLInputElement>('#comment-form input')
             if (field) {
               if (field.value.trim() === content) field.value = ''
+              completedContent = null
               field.focus({ preventScroll: true })
             }
             ui.toast(t('comment.submitSuccess'))
