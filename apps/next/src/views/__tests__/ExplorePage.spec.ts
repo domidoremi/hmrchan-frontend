@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { defineComponent, h, KeepAlive, ref, toValue, watch } from 'vue'
+import { defineComponent, h, KeepAlive, ref, toValue, watch, type Ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const exploreMocks = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const exploreMocks = vi.hoisted(() => ({
   cachePostThumbnailPreview: vi.fn(),
   getFallbackExplorePosts: vi.fn(),
   isServiceUnavailableError: vi.fn(),
+  preferredPageSize: null as Ref<number> | null,
   useInfiniteScroll: vi.fn(),
 }))
 
@@ -59,7 +60,11 @@ vi.mock('@/composables/useInfiniteScroll', () => ({
 vi.mock('@/composables/usePreferredPageSize', async () => {
   const { ref } = await import('vue')
   return {
-    usePreferredPageSize: () => ref(24),
+    usePreferredPageSize: () => {
+      const pageSize = ref(24)
+      exploreMocks.preferredPageSize = pageSize
+      return pageSize
+    },
   }
 })
 
@@ -143,13 +148,28 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: exploreMocks.cachePostThumbnailPreview,
 }))
 
-vi.mock('@/fallbacks/exploreFallback', () => ({
-  getFallbackExplorePosts: exploreMocks.getFallbackExplorePosts,
-}))
+function mockFallbackModules(pendingModule?: 'public' | 'explore') {
+  const started = Promise.withResolvers<void>()
+  const ready = Promise.withResolvers<void>()
 
-vi.mock('@/fallbacks/publicPageFallback', () => ({
-  isServiceUnavailableError: exploreMocks.isServiceUnavailableError,
-}))
+  vi.doMock('@/fallbacks/exploreFallback', async () => {
+    if (pendingModule === 'explore') {
+      started.resolve()
+      await ready.promise
+    }
+    return { getFallbackExplorePosts: exploreMocks.getFallbackExplorePosts }
+  })
+
+  vi.doMock('@/fallbacks/publicPageFallback', async () => {
+    if (pendingModule === 'public') {
+      started.resolve()
+      await ready.promise
+    }
+    return { isServiceUnavailableError: exploreMocks.isServiceUnavailableError }
+  })
+
+  return { started: started.promise, resolve: ready.resolve }
+}
 
 vi.mock('@/views/explore/exploreFeed', () => ({
   buildExploreListParams: (params: Record<string, unknown>) => params,
@@ -315,6 +335,8 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
+    exploreMocks.preferredPageSize = null
+    mockFallbackModules()
     exploreMocks.useInfiniteScroll.mockReset()
   })
 
@@ -764,4 +786,98 @@ describe('ExplorePage', () => {
       wrapper.unmount()
     }
   )
+
+  it.each([
+    ['public', 'replacement', true],
+    ['public', 'deactivation', true],
+    ['explore', 'replacement', true],
+    ['explore', 'deactivation', true],
+    ['public', 'replacement', false],
+    ['public', 'deactivation', false],
+  ] as const)(
+    'ignores an obsolete %s module after %s (fallback: %s)',
+    async (pendingModule, invalidation, usesFallback) => {
+      const pendingModuleLoad = mockFallbackModules(pendingModule)
+      exploreMocks.isServiceUnavailableError.mockReturnValue(usesFallback)
+      exploreMocks.getFallbackExplorePosts.mockReturnValue({
+        items: createPage(100, 1).data,
+        next_cursor: null,
+        has_more: false,
+      })
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce(createPage(1, 1))
+        .mockRejectedValueOnce(new Error('Service unavailable'))
+        .mockResolvedValueOnce(createPage(50, 1))
+
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+      const visible = ref(true)
+      const CachedHost = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+      })
+      const wrapper = mount(CachedHost, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['Post 1'])
+        await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+        await pendingModuleLoad.started
+
+        if (invalidation === 'replacement') {
+          exploreMocks.preferredPageSize!.value = 25
+        } else {
+          visible.value = false
+        }
+        await flushPromises()
+
+        pendingModuleLoad.resolve()
+        await flushPromises()
+        visible.value = true
+        await flushPromises()
+
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          invalidation === 'replacement' ? 'Post 50' : 'Post 1',
+        ])
+        expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+        const loadMoreSection = wrapper.get('[data-testid="load-more-section"]')
+        expect(loadMoreSection.attributes('data-has-more')).toBe('true')
+        expect(loadMoreSection.attributes('data-loading')).toBe('false')
+        expect(loadMoreSection.find('[role="status"]').exists()).toBe(false)
+      } finally {
+        pendingModuleLoad.resolve()
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('loads fallback posts when the request is still current', async () => {
+    exploreMocks.getPublicPostList.mockRejectedValueOnce(new Error('Service unavailable'))
+    exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+    exploreMocks.getFallbackExplorePosts.mockReturnValue({
+      items: createPage(100, 1).data,
+      next_cursor: null,
+      has_more: false,
+    })
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['Post 100'])
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-has-more')).toBe(
+        'false'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

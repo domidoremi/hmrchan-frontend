@@ -666,8 +666,14 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     }
 
     const publicFallbackModule = await loadPublicFallbackModule()
+    if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
+      return false
+    }
     if (publicFallbackModule.isServiceUnavailableError(err)) {
       const { getFallbackExplorePosts } = await loadExploreFallbackModule()
+      if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
+        return false
+      }
       const fallbackResult = getFallbackExplorePosts({
         cursor: reset ? null : nextCursor.value,
         limit: pageSize.value,
