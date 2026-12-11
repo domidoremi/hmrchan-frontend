@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h, KeepAlive, ref, toValue, watch, type Ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import * as mediaOptimizer from '@/utils/mediaOptimizer'
 
 const exploreMocks = vi.hoisted(() => ({
   getPublicPostList: vi.fn(),
@@ -639,6 +640,75 @@ describe('ExplorePage', () => {
     )
     expect(wrapper.get('.post-card-stub').attributes('data-original')).toBe('true')
     wrapper.unmount()
+  })
+
+  it('keeps the latest editorial image when an older resolution finishes later', async () => {
+    const oldCandidates = Promise.withResolvers<string[]>()
+    const newCandidates = Promise.withResolvers<string[]>()
+    const resolveImageCandidates = vi
+      .spyOn(mediaOptimizer, 'resolveMediaImageCandidates')
+      .mockImplementation((post) => {
+        if (post?.media_id === 'old-media') return oldCandidates.promise
+        if (post?.media_id === 'new-media') return newCandidates.promise
+        return Promise.resolve([])
+      })
+    const createPost = (mediaId: string) => ({
+      id: 'post-1',
+      title: 'Editorial post',
+      platform: 'twitter',
+      media_type: 'image',
+      media_id: mediaId,
+      thumbnail_url: `/api/v1/media/${mediaId}/thumbnail?size=small`,
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 1,
+    })
+    const createResponse = (mediaId: string) => ({
+      data: [createPost(mediaId)],
+      total: 1,
+      meta: { next_cursor: null, has_more: false },
+      source: 'network',
+      stale: false,
+      key: 'public-content:v1:post-list',
+    })
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createResponse('old-media'))
+      .mockResolvedValueOnce(createResponse('new-media'))
+
+    const { router } = createWrapper()
+    await router.push('/explore?layout=wall')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      expect(resolveImageCandidates).toHaveBeenCalledTimes(1)
+
+      exploreMocks.preferredPageSize!.value = 25
+      await flushPromises()
+      expect(resolveImageCandidates).toHaveBeenCalledTimes(2)
+
+      newCandidates.resolve(['/new-editorial-image.webp'])
+      await flushPromises()
+      expect(wrapper.get('.explore-story--lead img').attributes('src')).toBe(
+        '/new-editorial-image.webp'
+      )
+
+      oldCandidates.resolve(['/old-editorial-image.webp'])
+      await flushPromises()
+      expect(wrapper.get('.explore-story--lead img').attributes('src')).toBe(
+        '/new-editorial-image.webp'
+      )
+    } finally {
+      oldCandidates.resolve([])
+      newCandidates.resolve([])
+      await flushPromises()
+      resolveImageCandidates.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('combines address filters, sorting and search without refetching the feed', async () => {

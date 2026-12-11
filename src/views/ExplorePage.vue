@@ -471,6 +471,16 @@ function goToSearch() {
   router.push({ name: 'search' })
 }
 
+function getEditorialImageResolutionKey(post: PostListItem): string {
+  return [
+    post.id,
+    post.media_id ?? '',
+    post.media_type ?? '',
+    post.stream_url ?? '',
+    post.thumbnail_url ?? '',
+  ].join(':')
+}
+
 function resolveEditorialImage(post: PostListItem): string {
   return (
     editorialImageSources.value[post.id] ||
@@ -480,17 +490,14 @@ function resolveEditorialImage(post: PostListItem): string {
 }
 
 async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
-  const resolutionKey = [
-    post.id,
-    post.media_id ?? '',
-    post.media_type ?? '',
-    post.stream_url ?? '',
-    post.thumbnail_url ?? '',
-  ].join(':')
+  const resolutionKey = getEditorialImageResolutionKey(post)
   if (editorialImageResolutionKeys.has(resolutionKey)) return
   editorialImageResolutionKeys.add(resolutionKey)
 
   const candidates = await resolveMediaImageCandidates(post, { probeUnknown: true })
+  const currentPost = posts.value.find((candidate) => candidate.id === post.id)
+  if (!currentPost || getEditorialImageResolutionKey(currentPost) !== resolutionKey) return
+
   editorialImageCandidates.set(post.id, [...candidates, EDITORIAL_IMAGE_FALLBACK])
   editorialImageSources.value = {
     ...editorialImageSources.value,
