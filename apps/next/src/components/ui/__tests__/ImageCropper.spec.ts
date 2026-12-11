@@ -219,6 +219,56 @@ describe('ImageCropper', () => {
     expect(wrapper.emitted('crop')).toEqual([[blob]])
   })
 
+  it.each([
+    { width: 32, height: 32 },
+    { width: 64, height: 24 },
+    { width: 24, height: 64 },
+  ])('keeps a resized crop inside a $width by $height image', async ({ width, height }) => {
+    const wrapper = createWrapper()
+    const image = await loadImage(wrapper, { width, height })
+    await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 100, clientY: 100 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 101, clientY: 101 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await nextTick()
+
+    const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+    const cropSize = Math.min(width, height)
+    const offsetX = (400 - width) / 2
+    const offsetY = (300 - height) / 2
+    const left = Number.parseFloat(overlay.style.left)
+    const top = Number.parseFloat(overlay.style.top)
+    expect(Number.parseFloat(overlay.style.width)).toBe(cropSize)
+    expect(Number.parseFloat(overlay.style.height)).toBe(cropSize)
+    expect(left).toBeGreaterThanOrEqual(offsetX)
+    expect(top).toBeGreaterThanOrEqual(offsetY)
+    expect(left + cropSize).toBeLessThanOrEqual(offsetX + width)
+    expect(top + cropSize).toBeLessThanOrEqual(offsetY + height)
+
+    await confirmButton(wrapper).trigger('click')
+
+    expect(canvasContext.scale).toHaveBeenNthCalledWith(1, 256 / cropSize, 256 / cropSize)
+    expect(canvasContext.drawImage).toHaveBeenCalledExactlyOnceWith(
+      image,
+      -width / 2,
+      -height / 2,
+      width,
+      height
+    )
+  })
+
+  it('keeps the minimum crop size at 50 pixels for a larger image', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 300, clientY: 300 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 0 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await nextTick()
+
+    const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+    expect(overlay.style.width).toBe('50px')
+    expect(overlay.style.height).toBe('50px')
+  })
+
   it('shows a visible load error and prevents exporting the failed image', async () => {
     const wrapper = createWrapper()
     await loadImage(wrapper)

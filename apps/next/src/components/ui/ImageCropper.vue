@@ -316,10 +316,9 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
 
     newSize = dragStart.value.boxSize + delta * sign
 
-    newSize = Math.max(
-      50,
-      Math.min(newSize, Math.min(imageSize.value.width, imageSize.value.height))
-    )
+    const maxSize = Math.min(imageSize.value.width, imageSize.value.height)
+    const minSize = Math.min(50, maxSize)
+    newSize = Math.max(minSize, Math.min(newSize, maxSize))
 
     if (handle.includes('w')) {
       newX = dragStart.value.boxX + dragStart.value.boxSize - newSize
