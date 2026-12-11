@@ -151,6 +151,7 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
+let pendingFavoriteRemovals: Set<string> | null = null
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
 let unfavoriteController: AbortController | null = null
@@ -163,6 +164,7 @@ const displayTotal = computed(() => total.value ?? (items.value.length || undefi
 function abortCommentFavoritesRequest() {
   commentFavoritesController?.abort()
   commentFavoritesController = null
+  pendingFavoriteRemovals = null
 }
 
 function cancelCommentFavoritesSummary() {
@@ -190,6 +192,8 @@ async function fetchFavorites(reset = true): Promise<boolean> {
   error.value = null
   const controller = new AbortController()
   commentFavoritesController = controller
+  const removedIds = new Set<string>()
+  pendingFavoriteRemovals = removedIds
   const requestToken = ++commentFavoritesRequestToken
 
   try {
@@ -204,12 +208,14 @@ async function fetchFavorites(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    const nextItems = (res.items ?? []).map((item): CommentFavorite => ({
-      ...item,
-      id: item.id ?? item.comment_id,
-      created_at: item.created_at ?? item.favorited_at,
-      content: item.content ?? item.comment_content ?? '',
-    }))
+    const nextItems = (res.items ?? [])
+      .map((item): CommentFavorite => ({
+        ...item,
+        id: item.id ?? item.comment_id,
+        created_at: item.created_at ?? item.favorited_at,
+        content: item.content ?? item.comment_content ?? '',
+      }))
+      .filter((item) => !removedIds.has(String(item.id)))
 
     if (reset) {
       items.value = nextItems
@@ -235,6 +241,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
       isLoadingMore.value = false
       if (commentFavoritesController === controller) {
         commentFavoritesController = null
+        pendingFavoriteRemovals = null
       }
     }
   }
@@ -256,15 +263,16 @@ async function refreshCommentFavoritesSummary() {
     const summary = await historyService.getSummary(config)
     if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
     const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.commentFavorites
-    if (total.value === null) {
+    let count = counts.commentFavorites
+    if (count === null) {
       const stats = await historyService.getStats(config)
       if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
-      total.value = normalizeHistorySummaryCounts(stats).commentFavorites
+      count = normalizeHistorySummaryCounts(stats).commentFavorites
     }
+    total.value = count ?? total.value
   } catch {
     if (controller.signal.aborted || requestToken !== commentFavoritesSummaryRequestToken) return
-    total.value = items.value.length > 0 ? items.value.length : null
+    total.value ??= items.value.length > 0 ? items.value.length : null
   } finally {
     if (commentFavoritesSummaryController === controller) {
       commentFavoritesSummaryController = null
@@ -318,6 +326,7 @@ async function confirmUnfavorite() {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
+    pendingFavoriteRemovals?.add(String(item.id))
     items.value = items.value.filter((c) => c.id !== item.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
