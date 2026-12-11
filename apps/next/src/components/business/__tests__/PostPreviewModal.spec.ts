@@ -19,14 +19,18 @@ const previewModalMocks = vi.hoisted(() => {
 
   return {
     loadMock: vi.fn(),
+    useCachedPostMock: vi.fn(),
+    shouldUseStalePostDetailOnErrorMock: vi.fn(),
     MockApiError,
   }
 })
 
 vi.mock('@/composables/useCachedPosts', () => ({
-  useCachedPost: () => ({
-    load: previewModalMocks.loadMock,
-  }),
+  shouldUseStalePostDetailOnError: previewModalMocks.shouldUseStalePostDetailOnErrorMock,
+  useCachedPost: (...args: unknown[]) => {
+    previewModalMocks.useCachedPostMock(...args)
+    return { load: previewModalMocks.loadMock }
+  },
 }))
 
 vi.mock('@/utils/prefetch', () => ({
@@ -317,6 +321,11 @@ describe('PostPreviewModal', () => {
     )
 
     const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+    expect(previewModalMocks.useCachedPostMock).toHaveBeenCalledWith(expect.any(Function), {
+      revalidate: true,
+      shouldUseStaleOnError: previewModalMocks.shouldUseStalePostDetailOnErrorMock,
+    })
 
     await Promise.resolve()
     await Promise.resolve()

@@ -252,7 +252,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
-import { useCachedPost } from '@/composables/useCachedPosts'
+import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
 import { prefetchPostDetail } from '@/utils/prefetch'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
@@ -434,6 +434,7 @@ function onPopState() {
 
 const { load } = useCachedPost<PostDetailResponse>(postService.getPost, {
   revalidate: true,
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
 })
 
 const post = ref<PostDetailResponse | null>(null)
