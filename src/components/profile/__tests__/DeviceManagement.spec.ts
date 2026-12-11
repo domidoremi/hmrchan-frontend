@@ -247,6 +247,95 @@ describe('DeviceManagement', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { scenario: 'the current editor', reopenEditor: false },
+    { scenario: 'a reopened editor', reopenEditor: true },
+  ])('blocks duplicate saves from $scenario while preserving a newer draft', async (testCase) => {
+    const rename = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          {
+            id: currentDeviceId,
+            is_current: true,
+            is_trusted: false,
+            device_name: 'Work Mac',
+            device_type: 'desktop',
+          },
+        ],
+      },
+    })
+
+    try {
+      await wrapper.get('.btn-edit').trigger('click')
+      await wrapper.get('.device-name-input').setValue('Submitted name')
+      await wrapper.get('.device-name-input').trigger('keyup.enter')
+
+      if (testCase.reopenEditor) {
+        await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
+        await wrapper.get('.btn-edit').trigger('click')
+      }
+      await wrapper.get('.device-name-input').setValue('New draft')
+      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(1)
+      await wrapper.get('button[aria-label="common.save"]').trigger('click')
+
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(1)
+      expect(
+        wrapper.get<HTMLButtonElement>('button[aria-label="common.save"]').element.disabled
+      ).toBe(true)
+      expect(wrapper.get('button[aria-label="common.save"]').attributes('aria-busy')).toBe('true')
+
+      rename.resolve(true)
+      await flushPromises()
+
+      expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('New draft')
+      expect(
+        wrapper.get<HTMLButtonElement>('button[aria-label="common.save"]').element.disabled
+      ).toBe(false)
+      await wrapper.get('button[aria-label="common.save"]').trigger('click')
+      await flushPromises()
+
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+      expect(deviceMocks.updateDeviceName).toHaveBeenLastCalledWith(currentDeviceId, 'New draft')
+      expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('allows another device to be renamed while the first save is pending', async () => {
+    const rename = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          { id: currentDeviceId, is_current: true, is_trusted: false, device_type: 'desktop' },
+          { id: otherDeviceId, is_current: false, is_trusted: false, device_type: 'mobile' },
+        ],
+      },
+    })
+
+    try {
+      await wrapper.get('.device-card:first-child .btn-edit').trigger('click')
+      await wrapper.get('.device-name-input').setValue('Work Mac')
+      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
+      await wrapper.get('.device-card:nth-child(2) .btn-edit').trigger('click')
+      await wrapper.get('.device-name-input').setValue('Phone')
+      await wrapper.get('button[aria-label="common.save"]').trigger('click')
+      await flushPromises()
+
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+      expect(deviceMocks.updateDeviceName).toHaveBeenLastCalledWith(otherDeviceId, 'Phone')
+    } finally {
+      rename.resolve(true)
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the current draft after an unsuccessful rename', async () => {
     deviceMocks.updateDeviceName.mockResolvedValueOnce(false)
     editingState.editingSessionId.value = currentDeviceId
@@ -264,6 +353,12 @@ describe('DeviceManagement', () => {
 
     expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Unsaved name')
     expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+
+    await wrapper.get('button[aria-label="common.save"]').trigger('click')
+    await flushPromises()
+
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
     wrapper.unmount()
   })
 

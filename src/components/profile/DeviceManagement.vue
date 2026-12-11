@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, toRef, watch } from 'vue'
+import { onMounted, onScopeDispose, shallowReactive, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -40,6 +40,7 @@ const isLoading =
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+const savingSessionIds = shallowReactive(new Set<Device['id']>())
 let disposed = false
 let editRevision = 0
 
@@ -63,10 +64,17 @@ onMounted(() => {
 })
 
 async function saveDeviceName(sessionId: Device['id']) {
+  if (savingSessionIds.has(sessionId)) return
+
+  savingSessionIds.add(sessionId)
   const revision = editRevision
-  const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success && !disposed && revision === editRevision) {
-    cancelEditing()
+  try {
+    const success = await updateDeviceName(sessionId, editingDeviceName.value)
+    if (success && !disposed && revision === editRevision) {
+      cancelEditing()
+    }
+  } finally {
+    savingSessionIds.delete(sessionId)
   }
 }
 
@@ -151,6 +159,8 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.save')"
+                :disabled="savingSessionIds.has(session.id)"
+                :aria-busy="savingSessionIds.has(session.id)"
                 @click="saveDeviceName(session.id)"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="Check" size="sm" />
