@@ -210,6 +210,7 @@
                       :post-id="postId"
                       :external-links="displayExternalLinks"
                       variant="compact"
+                      :replace-linked-navigation="true"
                       @internal-navigate="closeBeforeInternalNavigation"
                     />
                   </template>
@@ -745,6 +746,11 @@ function onAfterLeave() {
 
 function closeBeforeInternalNavigation() {
   if (!props.isOpen) return
+  if (typeof window !== 'undefined' && hasModalHistoryEntry()) {
+    const nextState = { ...(window.history.state as Record<string, unknown>) }
+    delete nextState[HISTORY_MODAL_KEY]
+    window.history.replaceState(nextState, '')
+  }
   emit('update:isOpen', false)
   releaseScrollLock()
 }

@@ -100,10 +100,10 @@ const globalOptions = {
     transition: false,
     X: { template: '<span aria-hidden="true" />' },
     PostActionStrip: {
-      props: ['postId', 'externalLinks', 'variant'],
+      props: ['postId', 'externalLinks', 'variant', 'replaceLinkedNavigation'],
       emits: ['internalNavigate'],
       template:
-        '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
+        '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" :data-replace-navigation="String(replaceLinkedNavigation)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
     },
     VideoPlayer: { template: '<video />' },
   },
@@ -267,6 +267,8 @@ describe('PostPreviewModal', () => {
 
   it('closes and releases body scroll before linked-post navigation continues', async () => {
     lockBodyScroll()
+    const routerState = { back: '/explore', current: '/explore', position: 2 }
+    window.history.replaceState(routerState, '')
     const targetPostId = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
     previewModalMocks.loadMock.mockResolvedValueOnce({
       data: {
@@ -290,6 +292,11 @@ describe('PostPreviewModal', () => {
       )
     )
     expect(document.body.style.position).toBe('fixed')
+    expect(window.history.state).toMatchObject({ ...routerState, __postPreviewModal: true })
+    expect(wrapper.find('.post-action-strip-stub').attributes('data-replace-navigation')).toBe(
+      'true'
+    )
+    const historyBack = vi.spyOn(window.history, 'back')
 
     wrapper
       .find('.post-action-strip-stub')
@@ -298,6 +305,8 @@ describe('PostPreviewModal', () => {
     expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
     expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
     expect(document.body.style.position).toBe('fixed')
+    expect(window.history.state).toEqual(routerState)
+    expect(historyBack).not.toHaveBeenCalled()
 
     await wrapper.setProps({ isOpen: false })
     await nextTick()

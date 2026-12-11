@@ -20,6 +20,7 @@
         v-if="link.target_post_id"
         v-slot="{ href, navigate }"
         :to="`/post/${link.target_post_id}`"
+        :replace="replaceLinkedNavigation"
         custom
       >
         <a
@@ -94,6 +95,7 @@ const props = withDefaults(
     showFavorite?: boolean
     showShare?: boolean
     subtitlesAvailable?: boolean
+    replaceLinkedNavigation?: boolean
     externalLinks?: PostExternalLink[] | unknown
   }>(),
   {
@@ -101,6 +103,7 @@ const props = withDefaults(
     showFavorite: true,
     showShare: true,
     subtitlesAvailable: false,
+    replaceLinkedNavigation: false,
     externalLinks: () => [],
   }
 )
