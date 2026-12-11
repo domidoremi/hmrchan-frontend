@@ -38,6 +38,7 @@ export function useInfiniteScroll(
     isTriggering: false,
   })
   const isObserving = ref(false)
+  let isActive = true
 
   function getSentinel() {
     return toValue(sentinelRef)
@@ -75,7 +76,7 @@ export function useInfiniteScroll(
 
   function observeSentinel(forceReobserve = false) {
     const sentinel = getSentinel()
-    if (!sentinel || !getEnabled()) {
+    if (!sentinel || !getEnabled() || !isActive) {
       pauseObserving(!sentinel)
       return false
     }
@@ -111,7 +112,7 @@ export function useInfiniteScroll(
   }
 
   async function triggerLoadMore() {
-    if (observerState.isTriggering) return
+    if (observerState.isTriggering || !isActive) return
     if (!getEnabled()) return
     if (!observerState.observer || !isObserving.value) return
 
@@ -138,7 +139,7 @@ export function useInfiniteScroll(
   }
 
   function handleIntersect(entries: IntersectionObserverEntry[], observer: IntersectionObserver) {
-    if (observer !== observerState.observer) return
+    if (observer !== observerState.observer || !isActive) return
 
     const activeSentinel = observerState.observedElement
     if (!activeSentinel) return
@@ -217,12 +218,14 @@ export function useInfiniteScroll(
   })
 
   onActivated(() => {
+    isActive = true
     if (getEnabled() && getSentinel() && !isObserving.value) {
       startObserving()
     }
   })
 
   onDeactivated(() => {
+    isActive = false
     stopObserving()
   })
 

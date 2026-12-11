@@ -1,14 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  defineComponent,
-  h,
-  KeepAlive,
-  nextTick,
-  onActivated,
-  onDeactivated,
-  ref,
-  type Ref,
-} from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useInfiniteScroll } from '../useInfiniteScroll'
 
@@ -98,21 +89,17 @@ function mountSwitchingSentinelHost(
   }
 }
 
-function mountKeepAliveHost(loadMore: () => void | boolean | Promise<void | boolean>) {
+function mountKeepAliveHost(
+  loadMore: () => void | boolean | Promise<void | boolean>,
+  enabled?: Ref<boolean>
+) {
   const visible = ref(true)
 
   const CachedPage = defineComponent({
     setup() {
       const sentinel = ref<HTMLElement | null>(null)
-      const isActive = ref(true)
 
-      useInfiniteScroll(sentinel, loadMore, { enabled: () => isActive.value })
-      onActivated(() => {
-        isActive.value = true
-      })
-      onDeactivated(() => {
-        isActive.value = false
-      })
+      useInfiniteScroll(sentinel, loadMore, enabled === undefined ? {} : { enabled })
 
       return () => h('div', [h('div', { ref: sentinel, 'data-testid': 'sentinel' })])
     },
@@ -407,6 +394,36 @@ describe('useInfiniteScroll', () => {
     await Promise.resolve()
 
     expect(loadMore).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+  })
+
+  it('KeepAlive 停用期间 enabled 恢复时不应重建 observer', async () => {
+    const loadMore = vi.fn()
+    const enabled = ref(true)
+    const { wrapper, visible } = mountKeepAliveHost(loadMore, enabled)
+
+    await nextTick()
+
+    const firstObserver = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+
+    visible.value = false
+    await nextTick()
+    expect(firstObserver.disconnect).toHaveBeenCalledOnce()
+
+    enabled.value = false
+    await nextTick()
+    enabled.value = true
+    await nextTick()
+
+    expect(MockIntersectionObserver.instances).toHaveLength(1)
+
+    visible.value = true
+    await nextTick()
+
+    expect(MockIntersectionObserver.instances).toHaveLength(2)
+    expect(MockIntersectionObserver.instances[1]!.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
 
     wrapper.unmount()
   })
