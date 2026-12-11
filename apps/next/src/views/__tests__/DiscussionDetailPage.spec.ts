@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DiscussionComment } from '@/api/discussionService'
+import DiscussionCommentForm from '@/components/community/DiscussionCommentForm.vue'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
 
 const state = vi.hoisted(() => ({
@@ -8,9 +10,12 @@ const state = vi.hoisted(() => ({
   backSpy: vi.fn(),
   replaceSpy: vi.fn(),
   fetchDiscussion: vi.fn(),
+  getComments: vi.fn(),
+  addComment: vi.fn(),
   updateDiscussionLocally: vi.fn(),
   authStore: {
     ensureAuthInitialized: vi.fn().mockResolvedValue(undefined),
+    isAuthenticated: true,
     user: {
       id: 'viewer-1',
       is_admin: false,
@@ -33,6 +38,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  state.route = reactive(state.route)
   return {
     ...actual,
     useRouter: () => ({
@@ -70,11 +76,17 @@ vi.mock('@/stores', () => {
 
 vi.mock('@/api', () => ({
   discussionService: {
+    getComments: state.getComments,
+    addComment: state.addComment,
     delete: vi.fn(),
     pin: vi.fn(),
     unpin: vi.fn(),
   },
   ApiError: class MockApiError extends Error {},
+}))
+
+vi.mock('@/composables/useUserAvatar', () => ({
+  useUserAvatar: () => ({ avatarUrl: ref('/avatar.png') }),
 }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
@@ -205,6 +217,8 @@ const DiscussionCommentListHarness = defineComponent({
   },
 })
 
+enableAutoUnmount(afterEach)
+
 describe('DiscussionDetailPage', () => {
   beforeEach(() => {
     state.pushSpy.mockReset()
@@ -215,8 +229,11 @@ describe('DiscussionDetailPage', () => {
     state.discussionStore.currentDiscussion = null
     state.discussionStore.source = 'live'
     state.discussionStore.error = null
+    state.route.params.id = 'discussion-1'
     state.authStore.ensureAuthInitialized.mockReset().mockResolvedValue(undefined)
     state.fetchDiscussion.mockReset()
+    state.getComments.mockReset()
+    state.addComment.mockReset()
     state.updateDiscussionLocally.mockReset()
   })
 
@@ -307,6 +324,86 @@ describe('DiscussionDetailPage', () => {
     })
     await flushPromises()
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
+  it('replaces the comment list and composer before a previous discussion submission settles', async () => {
+    const { default: DiscussionCommentList } = await vi.importActual<
+      typeof import('@/components/community/DiscussionCommentList.vue')
+    >('@/components/community/DiscussionCommentList.vue')
+    const pendingSubmission = Promise.withResolvers<DiscussionComment>()
+    const makeComment = (discussionId: string): DiscussionComment => ({
+      id: `${discussionId}-comment`,
+      discussion_id: discussionId,
+      content: `Comment for ${discussionId}`,
+      created_at: '2026-04-14T00:00:00Z',
+      user: { id: 'comment-author', username: 'alice' },
+      like_count: 0,
+      reply_count: 0,
+    })
+    state.addComment.mockReturnValueOnce(pendingSubmission.promise)
+    state.getComments.mockImplementation(async (id: string) => ({
+      items: [makeComment(id)],
+      has_more: false,
+      next_cursor: null,
+    }))
+    state.fetchDiscussion.mockImplementation(async (id: string) => {
+      state.discussionStore.currentDiscussion = {
+        id,
+        title: `Title for ${id}`,
+        content: 'Discussion body',
+        created_at: '2026-04-14T00:00:00Z',
+        comments_count: 1,
+        view_count: 1,
+        tags: [],
+        category: 'general',
+        author: { id: 'author-1', username: 'alice' },
+      }
+    })
+    const wrapper = mount(DiscussionDetailPage, {
+      global: {
+        stubs: {
+          DiscussionCommentList,
+          DiscussionCommentCard: {
+            props: ['comment'],
+            template: '<article class="discussion-comment-row">{{ comment.content }}</article>',
+          },
+        },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await flushPromises()
+
+    const previousList = wrapper.getComponent(DiscussionCommentList)
+    const previousComposer = previousList.getComponent(DiscussionCommentForm)
+    await previousComposer.get('textarea').setValue('Pending comment for discussion-1')
+    await previousComposer.get('form').trigger('submit')
+    expect(state.addComment).toHaveBeenCalledWith('discussion-1', {
+      content: 'Pending comment for discussion-1',
+    })
+    expect(previousComposer.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(true)
+
+    state.route.params.id = 'discussion-2'
+    await flushPromises()
+    expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-2', expect.any(Object))
+    expect(wrapper.get('.discussion-title').text()).toBe('Title for discussion-2')
+    const currentList = wrapper.getComponent(DiscussionCommentList)
+    const currentComposer = currentList.getComponent(DiscussionCommentForm)
+    expect.soft(currentList.vm.$.uid).not.toBe(previousList.vm.$.uid)
+    expect.soft(currentComposer.vm.$.uid).not.toBe(previousComposer.vm.$.uid)
+    expect.soft(previousList.vm.$.isUnmounted).toBe(true)
+    expect.soft(previousComposer.vm.$.isUnmounted).toBe(true)
+    expect.soft(currentComposer.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+
+    pendingSubmission.resolve({
+      ...makeComment('discussion-1'),
+      id: 'late-comment-from-discussion-1',
+      content: 'Pending comment for discussion-1',
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.discussion-comment-row').map((comment) => comment.text())).toEqual([
+      'Comment for discussion-2',
+    ])
   })
 
   it('keeps discussion comment submit and reply thread updates stable on the detail page', async () => {

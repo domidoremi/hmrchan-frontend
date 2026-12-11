@@ -90,6 +90,7 @@
 
         <section v-if="discussion" class="discussion-comments">
           <DiscussionCommentList
+            :key="discussion.id"
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"
           />
