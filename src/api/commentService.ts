@@ -100,8 +100,8 @@ export const commentService = {
     })
   },
 
-  async uploadImage(file: File): Promise<CommentImageUploadResponse> {
-    const images = await commentService.uploadImages([file])
+  async uploadImage(file: File, config?: RequestConfig): Promise<CommentImageUploadResponse> {
+    const images = await commentService.uploadImages([file], config)
     const image = images[0]
     if (images.length !== 1 || !image) {
       throw new Error('Expected one uploaded image')
@@ -109,7 +109,7 @@ export const commentService = {
     return image
   },
 
-  async uploadImages(files: File[]): Promise<CommentImageUploadResponse[]> {
+  async uploadImages(files: File[], config?: RequestConfig): Promise<CommentImageUploadResponse[]> {
     const formData = new FormData()
     for (const file of files) {
       formData.append('files', file)
@@ -117,7 +117,7 @@ export const commentService = {
     const response = await apiClient.post<{ images: CommentImageUploadResponse[] }>(
       '/comment-images',
       formData,
-      { headers: {} }
+      { ...config, headers: config?.headers ?? {} }
     )
     return response.images
   },
