@@ -308,6 +308,57 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
   })
 
+  it.each(
+    [null, 'initial-next-page'].flatMap((nextCursor) =>
+      [false, true].map((echoesSubmittedComment) => ({ nextCursor, echoesSubmittedComment }))
+    )
+  )(
+    'keeps comments submitted while the initial page is pending (next: $nextCursor, echoed: $echoesSubmittedComment)',
+    async ({ nextCursor, echoesSubmittedComment }) => {
+      const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(commentPage('continued-root'))
+
+      const wrapper = mountDiscussionCommentList('discussion-pending-initial')
+      expect(wrapper.find('.loading-state').exists()).toBe(true)
+      await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+      const items = [
+        makeComment({ id: 'initial-root', replies: [] }),
+        makeComment({ id: 'pinned-root', is_pinned: true, replies: [] }),
+      ]
+      if (echoesSubmittedComment) {
+        items.push(makeComment({ id: 'discussion-comment-new', replies: [] }))
+      }
+      pending.resolve({ ...commentPage('unused', nextCursor), items })
+      await flushUi()
+
+      expect(wrapper.find('.loading-state').exists()).toBe(false)
+      expect(rootIds(wrapper)).toEqual(['pinned-root', 'discussion-comment-new', 'initial-root'])
+      expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
+      expect(wrapper.get('.thread-count').text()).toBe('3')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(nextCursor !== null)
+
+      if (nextCursor) {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushUi()
+      }
+      expect(state.getCommentsMock).toHaveBeenCalledTimes(nextCursor ? 2 : 1)
+      expect(state.getCommentsMock.mock.calls[1]?.[0]).toBe(
+        nextCursor ? 'discussion-pending-initial' : undefined
+      )
+      expect(state.getCommentsMock.mock.calls[1]?.[1]).toEqual(
+        nextCursor ? { limit: 20, cursor: nextCursor } : undefined
+      )
+      expect(rootIds(wrapper)).toEqual(
+        nextCursor
+          ? ['pinned-root', 'discussion-comment-new', 'initial-root', 'continued-root']
+          : ['pinned-root', 'discussion-comment-new', 'initial-root']
+      )
+    }
+  )
+
   it('appends paginated comments through load-more using canonical cursor params only', async () => {
     state.getCommentsMock
       .mockResolvedValueOnce({

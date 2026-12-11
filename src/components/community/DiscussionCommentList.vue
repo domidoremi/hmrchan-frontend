@@ -257,7 +257,7 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
       throw new Error('Invalid discussion comments continuation cursor')
     }
 
-    const currentItems = reset ? [] : comments.value
+    const currentItems = comments.value
     for (const item of currentItems) seenRootIds.add(item.id)
     const additions: DiscussionComment[] = []
     for (const item of res.items) {
@@ -267,9 +267,7 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     }
 
     const items = sortPinnedFirst(additions)
-    if (reset) {
-      comments.value = items
-    } else if (items.length > 0) {
+    if (reset || items.length > 0) {
       comments.value = sortPinnedFirst([...currentItems, ...items])
     }
     nextCursor.value = cursor ?? null
