@@ -130,6 +130,158 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    { action: 'add', settle: 'success', expected: true },
+    { action: 'add', settle: 'failure', expected: true },
+    { action: 'restore', settle: 'success', expected: true },
+    { action: 'restore', settle: 'failure', expected: true },
+    { action: 'removeById', settle: 'success', expected: false },
+    { action: 'removeById', settle: 'failure', expected: false },
+    { action: 'removeByPost', settle: 'success', expected: false },
+    { action: 'removeByPost', settle: 'failure', expected: false },
+  ] as const)(
+    'returns the confirmed $action state when an older check ends in $settle',
+    async ({ action, settle, expected }) => {
+      const original = favoriteFixture(10, 1)
+      const store = await seedFavorites(expected ? [] : [original])
+      const first = Promise.withResolvers<{ is_favorited: boolean }>()
+      const second = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.check
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+      const reads = [store.checkFavorited(original.post_id), store.checkFavorited(original.post_id)]
+      favoriteServiceMocks.create.mockResolvedValueOnce(original)
+
+      const mutation =
+        action === 'add'
+          ? store.addFavorite(original.post_id)
+          : action === 'restore'
+            ? store.restoreFavorite(original)
+            : action === 'removeById'
+              ? store.removeFavorite(original.id)
+              : store.removeFavoriteByPostId(original.post_id)
+      expect(await mutation).toMatchObject({ success: true })
+
+      for (const check of [first, second]) {
+        if (settle === 'success') check.resolve({ is_favorited: !expected })
+        else check.reject(new Error('Expected check failure'))
+      }
+      expect(await Promise.all(reads)).toEqual([expected, expected])
+      expect(await store.checkFavorited(original.post_id)).toBe(expected)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+      expect(store.items.some((item) => item.post_id === original.post_id)).toBe(expected)
+    }
+  )
+
+  it('retains the latest confirmed change even after its cache entry is evicted', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([])
+    const check = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check.mockReturnValueOnce(check.promise)
+    const read = store.checkFavorited(original.post_id)
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    expect(await store.addFavorite(original.post_id)).toMatchObject({ success: true })
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    favoriteServiceMocks.check.mockResolvedValue({ is_favorited: false })
+    for (let index = 100; index < 400; index++) await store.checkFavorited(postId(index))
+
+    check.resolve({ is_favorited: true })
+    expect(await read).toBe(false)
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(302)
+  })
+
+  it('keeps newer authoritative checks independent from an older confirmed read', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([])
+    const check = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check.mockReturnValueOnce(check.promise)
+    const read = store.checkFavorited(original.post_id)
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    expect(await store.addFavorite(original.post_id)).toMatchObject({ success: true })
+    favoriteServiceMocks.check.mockResolvedValue({ is_favorited: false })
+    for (let index = 100; index < 400; index++) await store.checkFavorited(postId(index))
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+
+    check.resolve({ is_favorited: false })
+    expect(await read).toBe(true)
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(302)
+  })
+
+  it('protects a confirmed restoration while its summary remains pending', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([])
+    const check = Promise.withResolvers<{ is_favorited: boolean }>()
+    const summary = Promise.withResolvers<{ total: number }>()
+    favoriteServiceMocks.check.mockReturnValueOnce(check.promise)
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+    const read = store.checkFavorited(original.post_id)
+    const restore = store.restoreFavorite(original)
+    await Promise.resolve()
+
+    check.resolve({ is_favorited: false })
+    const checked = await read
+    summary.resolve({ total: 1 })
+    expect(await restore).toEqual({ success: true })
+    expect(checked).toBe(true)
+    expect(await store.checkFavorited(original.post_id)).toBe(true)
+  })
+
+  it('isolates pending checks across reset even when an old check settles first', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([])
+    const oldCheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    const currentCheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check
+      .mockReturnValueOnce(oldCheck.promise)
+      .mockReturnValueOnce(currentCheck.promise)
+    const oldRead = store.checkFavorited(original.post_id)
+    favoriteServiceMocks.create.mockResolvedValue(original)
+    expect(await store.addFavorite(original.post_id)).toMatchObject({ success: true })
+    store.$reset()
+    const currentRead = store.checkFavorited(original.post_id)
+    oldCheck.resolve({ is_favorited: true })
+    expect(await oldRead).toBe(false)
+
+    expect(await store.addFavorite(original.post_id)).toMatchObject({ success: true })
+    currentCheck.resolve({ is_favorited: false })
+    expect(await currentRead).toBe(true)
+    expect(await store.checkFavorited(original.post_id)).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['add', 'restore', 'removeById', 'removeByPost'] as const)(
+    'accepts a check response after a failed %s mutation',
+    async (action) => {
+      const original = favoriteFixture(10, 1)
+      const expected = action === 'removeById' || action === 'removeByPost'
+      const store = await seedFavorites(expected ? [original] : [])
+      const check = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.check.mockReturnValueOnce(check.promise)
+      const read = store.checkFavorited(original.post_id)
+      const failure = new Error('Expected mutation failure')
+      favoriteServiceMocks.create.mockRejectedValueOnce(failure)
+      favoriteServiceMocks.remove.mockRejectedValueOnce(failure)
+      favoriteServiceMocks.removeByPostId.mockRejectedValueOnce(failure)
+      const mutation =
+        action === 'add'
+          ? store.addFavorite(original.post_id)
+          : action === 'restore'
+            ? store.restoreFavorite(original)
+            : action === 'removeById'
+              ? store.removeFavorite(original.id)
+              : store.removeFavoriteByPostId(original.post_id)
+      expect(await mutation).toMatchObject({ success: false })
+
+      check.resolve({ is_favorited: expected })
+      expect(await read).toBe(expected)
+      expect(await store.checkFavorited(original.post_id)).toBe(expected)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('restores the original collection metadata and keeps a usable preview', async () => {
     const store = useFavoritesStore()
     const original = {

@@ -31,6 +31,10 @@ interface FavoritesListRead {
   confirmedPostIds: Set<string>
 }
 
+interface FavoriteCheckRead {
+  confirmedValue?: boolean
+}
+
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
   const items = ref<FavoriteResponse[]>([])
@@ -50,6 +54,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const error = ref<string | null>(null)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
+  const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -92,6 +97,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
       }
     }
     cache.set(postId, value)
+  }
+
+  function confirmCheckedPost(postId: string, value: boolean): void {
+    pendingChecks.get(postId)?.forEach((read) => {
+      read.confirmedValue = value
+    })
+    rememberCheckedPost(postId, value)
   }
 
   function matchesCurrentFilter(item: FavoriteResponse): boolean {
@@ -251,13 +263,24 @@ export const useFavoritesStore = defineStore('favorites', () => {
     if (cached !== undefined) return cached
 
     const sessionVersion = restoreSessionVersion
+    const read: FavoriteCheckRead = {}
+    let checks = pendingChecks.get(postId)
+    if (!checks) {
+      checks = new Set()
+      pendingChecks.set(postId, checks)
+    }
+    checks.add(read)
     try {
       const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
       if (sessionVersion !== restoreSessionVersion) return false
+      if (read.confirmedValue !== undefined) return read.confirmedValue
       rememberCheckedPost(postId, res.is_favorited)
       return res.is_favorited
     } catch {
-      return false
+      return sessionVersion === restoreSessionVersion ? (read.confirmedValue ?? false) : false
+    } finally {
+      checks.delete(read)
+      if (!checks.size && pendingChecks.get(postId) === checks) pendingChecks.delete(postId)
     }
   }
 
@@ -279,7 +302,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (typeof total.value === 'number') {
         total.value += 1
       }
-      rememberCheckedPost(postId, true)
+      confirmCheckedPost(postId, true)
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.addFailed' }
@@ -312,7 +335,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
           ...(restored.post || !original.post ? {} : { post: original.post }),
         })
       }
-      rememberCheckedPost(original.post_id, true)
+      confirmCheckedPost(original.post_id, true)
       if (!alreadyPresent && typeof total.value === 'number') total.value += 1
       try {
         const summary = await favoriteService.getSummary({ skipErrorToast: true })
@@ -340,7 +363,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         total.value = Math.max(0, total.value - 1)
       }
       if (item) {
-        rememberCheckedPost(item.post_id, false)
+        confirmCheckedPost(item.post_id, false)
       }
       return { success: true }
     } catch {
@@ -361,7 +384,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
-      rememberCheckedPost(postId, false)
+      confirmCheckedPost(postId, false)
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
@@ -404,6 +427,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()
+    pendingChecks.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }
