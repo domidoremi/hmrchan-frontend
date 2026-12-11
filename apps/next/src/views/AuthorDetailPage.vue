@@ -69,11 +69,14 @@
             <StateIndicator v-if="posts.length === 0" variant="empty" />
           </template>
         </div>
-        <div v-if="hasMorePosts || postsError" class="author-load-more">
+        <div v-if="hasMorePosts || postsError || needsPostsRefresh" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError }}</p>
-          <Button :loading="isLoadingMore" :disabled="isLoadingMore" @click="loadMorePosts">{{
-            $t('common.loadMore')
-          }}</Button>
+          <Button
+            :loading="isLoadingMore || isLoading"
+            :disabled="isLoadingMore || isLoading"
+            @click="needsPostsRefresh ? fetchAuthor() : loadMorePosts()"
+            >{{ $t(needsPostsRefresh ? 'common.retry' : 'common.loadMore') }}</Button
+          >
         </div>
       </template>
     </div>
@@ -115,6 +118,7 @@ const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsCursor = ref<string | null>(null)
 const hasMorePosts = ref(false)
+const needsPostsRefresh = ref(false)
 const isLoadingMore = ref(false)
 const postsError = ref('')
 let paginationController: AbortController | null = null
@@ -227,6 +231,7 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
   error.value = null
   postsError.value = ''
   hasMorePosts.value = false
+  needsPostsRefresh.value = false
   postsCursor.value = null
   seenPostCursors.clear()
 
@@ -268,6 +273,8 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
       {
         author: authorRes,
         posts: postsRes.items,
+        next_cursor: postsRes.next_cursor ?? null,
+        has_more: Boolean(postsRes.has_more),
       }
     )
   } catch (err) {
@@ -277,12 +284,20 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
+        next_cursor?: string | null
+        has_more?: boolean
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
       if (requestSignal?.aborted || requestId !== latestRequestId) return
 
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
         posts.value = cachedSnapshot.posts
+        postsCursor.value = cachedSnapshot.next_cursor ?? null
+        hasMorePosts.value = Boolean(cachedSnapshot.has_more && postsCursor.value?.trim())
+        needsPostsRefresh.value =
+          typeof cachedSnapshot.has_more !== 'boolean' ||
+          (cachedSnapshot.has_more && !hasMorePosts.value)
+        if (hasMorePosts.value && postsCursor.value) seenPostCursors.add(postsCursor.value)
         dataSource.value = 'cached'
         error.value = null
         syncAuthorMeta(cachedSnapshot.author)

@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPublicSnapshot } from '@/utils/cache'
+import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
@@ -120,6 +120,120 @@ it('keeps the current author when an earlier public snapshot finishes reading', 
 })
 
 describe('author detail pagination', () => {
+  it('restores a saved first-page cursor and continues after returning to an unavailable author', async () => {
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const saved = vi
+        .mocked(setPublicSnapshot)
+        .mock.calls.find(([scope]) => scope === 'author/detail')
+      expect(saved).toEqual([
+        'author/detail',
+        { id: 'author-one' },
+        expect.objectContaining({ next_cursor: 'cursor-two', has_more: true }),
+      ])
+      const savedPage = saved?.[2]
+      expect(savedPage).toBeDefined()
+
+      mocks.posts.mockResolvedValueOnce({ items: [], has_more: false })
+      route.params.id = 'author-two'
+      await flushPromises()
+      mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+      mocks.posts.mockResolvedValueOnce({ items: [], has_more: false })
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(savedPage)
+      route.params.id = 'author-one'
+      await flushPromises()
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First item'])
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.loadMore')
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'post-two', title: 'Second item' }],
+        next_cursor: 'cursor-three',
+        has_more: true,
+      })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'cursor-two', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'post-three', title: 'Invalid page' }],
+        next_cursor: 'cursor-two',
+        has_more: true,
+      })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { name: 'legacy metadata', pagination: {} },
+    { name: 'a missing cursor', pagination: { has_more: true, next_cursor: null } },
+    { name: 'a blank cursor', pagination: { has_more: true, next_cursor: '  ' } },
+  ])('offers a first-page retry for a saved page with $name', async ({ pagination }) => {
+    mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      author: { id: 'author-one', username: 'saved', display_name: 'Saved author' },
+      posts: [{ id: 'saved-post', title: 'Saved item' }],
+      ...pagination,
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Saved item'])
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'recovered-post', title: 'Recovered item' }],
+        next_cursor: 'recovered-cursor',
+        has_more: true,
+      })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: null, limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Recovered item'])
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.loadMore')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a completed saved page terminal', async () => {
+    mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      author: { id: 'author-one', username: 'saved', display_name: 'Saved author' },
+      posts: [{ id: 'saved-post', title: 'Saved item' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Saved item'])
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('ignores ids belonging to other routes while the author page is cached', async () => {
     const wrapper = setup()
     await flushPromises()
