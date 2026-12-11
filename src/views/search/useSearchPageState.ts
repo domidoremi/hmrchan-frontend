@@ -52,7 +52,9 @@ export function useSearchPageState() {
   const total = ref(0)
   const authorTotal = ref(0)
   const nextCursor = ref<string | null>(null)
+  const authorNextCursor = ref<string | null>(null)
   const hasMoreState = ref(false)
+  const hasMoreAuthorsState = ref(false)
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
   const authorPageSize = computed(() => Math.min(pageSize.value, 20))
@@ -60,11 +62,13 @@ export function useSearchPageState() {
   const isLoading = ref(false)
   const isLoadingMore = ref(false)
   const isLoadingAuthors = ref(false)
+  const isLoadingMoreAuthors = ref(false)
   const isDiscoverLoading = ref(false)
   const isHistoryLoading = ref(false)
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
   const authorError = ref<string | null>(null)
+  const authorsPaginationFailed = ref(false)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
@@ -78,11 +82,13 @@ export function useSearchPageState() {
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
+  let authorsLoadMoreController: AbortController | null = null
   let lastRecordedSearchKey = ''
   let disposed = false
   const historySessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 
   const hasMore = computed(() => hasMoreState.value)
+  const hasMoreAuthors = computed(() => hasMoreAuthorsState.value)
   const loadMoreTotal = computed(() =>
     hasMore.value ? results.value.length + Math.max(pageSize.value, 1) : results.value.length
   )
@@ -121,6 +127,11 @@ export function useSearchPageState() {
   function abortAuthorsSearchRequest() {
     authorsSearchController?.abort()
     authorsSearchController = null
+  }
+
+  function abortAuthorsLoadMoreRequest() {
+    authorsLoadMoreController?.abort()
+    authorsLoadMoreController = null
   }
 
   async function fetchDiscoverPosts(signal?: AbortSignal) {
@@ -271,6 +282,7 @@ export function useSearchPageState() {
     if (!query.value) return
 
     abortAuthorsSearchRequest()
+    abortAuthorsLoadMoreRequest()
     const controller = signal ? null : new AbortController()
     if (controller) {
       authorsSearchController = controller
@@ -278,7 +290,11 @@ export function useSearchPageState() {
     const requestSignal = signal ?? controller?.signal
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
+    isLoadingMoreAuthors.value = false
     authorError.value = null
+    authorsPaginationFailed.value = false
+    authorNextCursor.value = null
+    hasMoreAuthorsState.value = false
 
     try {
       const res = await searchService.searchAuthors(
@@ -292,11 +308,15 @@ export function useSearchPageState() {
       if (requestSignal?.aborted || requestToken !== authorRequestToken) return
       authors.value = res.items
       authorTotal.value = res.items.length
+      authorNextCursor.value = res.next_cursor ?? null
+      hasMoreAuthorsState.value = Boolean(res.has_more && authorNextCursor.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       authorError.value = t('common.error')
       authors.value = []
       authorTotal.value = 0
+      authorNextCursor.value = null
+      hasMoreAuthorsState.value = false
     } finally {
       if (requestToken === authorRequestToken) {
         isLoadingAuthors.value = false
@@ -305,6 +325,65 @@ export function useSearchPageState() {
         }
       }
     }
+  }
+
+  async function loadMoreAuthors() {
+    if (
+      isLoadingAuthors.value ||
+      isLoadingMoreAuthors.value ||
+      !hasMoreAuthors.value ||
+      authorsPaginationFailed.value
+    ) {
+      return
+    }
+
+    abortAuthorsLoadMoreRequest()
+    const controller = new AbortController()
+    authorsLoadMoreController = controller
+    const requestToken = authorRequestToken
+    isLoadingMoreAuthors.value = true
+
+    try {
+      const res = await searchService.searchAuthors(
+        {
+          q: query.value,
+          cursor: authorNextCursor.value,
+          limit: authorPageSize.value,
+        },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted || requestToken !== authorRequestToken) return
+
+      const seen = new Set(authors.value.map((author) => author.id))
+      const merged = authors.value.slice()
+      for (const author of res.items) {
+        if (seen.has(author.id)) continue
+        seen.add(author.id)
+        merged.push(author)
+      }
+
+      authors.value = merged
+      authorTotal.value = merged.length
+      authorNextCursor.value = res.next_cursor ?? null
+      hasMoreAuthorsState.value = Boolean(res.has_more && authorNextCursor.value)
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err) || requestToken !== authorRequestToken) {
+        return
+      }
+      authorsPaginationFailed.value = true
+    } finally {
+      if (requestToken === authorRequestToken) {
+        isLoadingMoreAuthors.value = false
+      }
+      if (authorsLoadMoreController === controller) {
+        authorsLoadMoreController = null
+      }
+    }
+  }
+
+  function loadMoreAuthorsManually() {
+    authorsPaginationFailed.value = false
+    return loadMoreAuthors()
   }
 
   function goToPost(postId: string, thumbnailSrc: string | null) {
@@ -476,6 +555,7 @@ export function useSearchPageState() {
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
     abortPostsLoadMoreRequest()
+    abortAuthorsLoadMoreRequest()
 
     if (nextQuery) {
       results.value = []
@@ -483,7 +563,10 @@ export function useSearchPageState() {
       total.value = 0
       authorTotal.value = 0
       nextCursor.value = null
+      authorNextCursor.value = null
       hasMoreState.value = false
+      hasMoreAuthorsState.value = false
+      authorsPaginationFailed.value = false
       error.value = null
       authorError.value = null
       resetHistoryState()
@@ -498,15 +581,20 @@ export function useSearchPageState() {
       authorRequestToken += 1
       abortPostsSearchRequest()
       abortAuthorsSearchRequest()
+      abortAuthorsLoadMoreRequest()
       isLoading.value = false
       isLoadingMore.value = false
       isLoadingAuthors.value = false
+      isLoadingMoreAuthors.value = false
       results.value = []
       authors.value = []
       total.value = 0
       authorTotal.value = 0
       nextCursor.value = null
+      authorNextCursor.value = null
       hasMoreState.value = false
+      hasMoreAuthorsState.value = false
+      authorsPaginationFailed.value = false
       activeTab.value = 'posts'
       void fetchDiscoverPosts(controller.signal)
       void fetchSearchInsights()
@@ -569,10 +657,12 @@ export function useSearchPageState() {
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     abortAuthorsSearchRequest()
+    abortAuthorsLoadMoreRequest()
     abortDiscoverRequest()
     isLoading.value = false
     isLoadingMore.value = false
     isLoadingAuthors.value = false
+    isLoadingMoreAuthors.value = false
     isDiscoverLoading.value = false
     isHistoryLoading.value = false
   })
@@ -591,14 +681,17 @@ export function useSearchPageState() {
     isLoading,
     isLoadingMore,
     isLoadingAuthors,
+    isLoadingMoreAuthors,
     isDiscoverLoading,
     isHistoryLoading,
     isHistoryMutating,
     error,
     authorError,
+    authorsPaginationFailed,
     discoverError,
     historyError,
     hasMore,
+    hasMoreAuthors,
     loadMoreTotal,
     topSearchQueries,
     mayHaveMoreResults,
@@ -607,6 +700,8 @@ export function useSearchPageState() {
     search,
     searchAuthors,
     loadMore,
+    loadMoreAuthors,
+    loadMoreAuthorsManually,
     goToPost,
     goToAuthor,
     goToLogin,

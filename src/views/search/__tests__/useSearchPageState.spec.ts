@@ -400,6 +400,151 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('loads additional author search results with the returned cursor and deduplicates rows', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }],
+        next_cursor: 'author-cursor-2',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }, { id: 'author-2' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1'])
+      expect(state.hasMoreAuthors.value).toBe(true)
+
+      await state.loadMoreAuthors()
+
+      expect(mocks.searchAuthors).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ q: 'editorial', cursor: 'author-cursor-2', limit: 20 }),
+        expect.anything()
+      )
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1', 'author-2'])
+      expect(state.authorTotal.value).toBe(2)
+      expect(state.hasMoreAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('retains author results and retries a failed next page with the same cursor', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-1' }],
+        next_cursor: 'author-cursor-2',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('author page unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'author-2' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      await state.loadMoreAuthors()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1'])
+      expect(state.hasMoreAuthors.value).toBe(true)
+      expect(state.authorsPaginationFailed.value).toBe(true)
+
+      await state.loadMoreAuthors()
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+
+      await state.loadMoreAuthorsManually()
+      expect(mocks.searchAuthors).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ q: 'editorial', cursor: 'author-cursor-2', limit: 20 }),
+        expect.anything()
+      )
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-1', 'author-2'])
+      expect(state.authorTotal.value).toBe(2)
+      expect(state.hasMoreAuthors.value).toBe(false)
+      expect(state.authorsPaginationFailed.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['query change', 'query clearing', 'page size', 'unmount'] as const)(
+    'invalidates pending author pagination after %s',
+    async (transition) => {
+      const oldPage = deferred<{
+        items: Array<{ id: string }>
+        next_cursor: string | null
+        has_more: boolean
+      }>()
+      mocks.searchAuthors
+        .mockResolvedValueOnce({
+          items: [{ id: 'old-author' }],
+          next_cursor: 'old-cursor',
+          has_more: true,
+        })
+        .mockReturnValueOnce(oldPage.promise)
+        .mockResolvedValueOnce({
+          items: [{ id: 'current-author' }],
+          next_cursor: 'current-cursor',
+          has_more: true,
+        })
+      const { state, wrapper } = mountSearchState()
+      let unmounted = false
+
+      try {
+        await flushAsync()
+        state.activeTab.value = 'authors'
+        await nextTick()
+        const pagination = state.loadMoreAuthors()
+        const signal = mocks.searchAuthors.mock.calls[1]?.[1].signal as AbortSignal
+        expect(state.isLoadingMoreAuthors.value).toBe(true)
+        await state.loadMoreAuthors()
+        expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+
+        if (transition === 'query change') routeState.query = { q: 'updated' }
+        else if (transition === 'query clearing') routeState.query = {}
+        else if (transition === 'page size') pageSizeState.value = 10
+        else {
+          wrapper.unmount()
+          unmounted = true
+        }
+        await flushAsync()
+
+        const expectedAuthors =
+          transition === 'query clearing'
+            ? []
+            : transition === 'unmount'
+              ? ['old-author']
+              : ['current-author']
+        expect(signal.aborted).toBe(true)
+        expect(state.authors.value.map((author) => author.id)).toEqual(expectedAuthors)
+        expect(state.isLoadingMoreAuthors.value).toBe(false)
+
+        oldPage.resolve({
+          items: [{ id: 'stale-next-author' }],
+          next_cursor: null,
+          has_more: false,
+        })
+        await pagination
+
+        expect(state.authors.value.map((author) => author.id)).toEqual(expectedAuthors)
+        expect(state.hasMoreAuthors.value).toBe(transition !== 'query clearing')
+        expect(state.authorsPaginationFailed.value).toBe(false)
+      } finally {
+        if (!unmounted) wrapper.unmount()
+      }
+    }
+  )
+
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
     authState.value = true
     mocks.searchPosts.mockResolvedValue({

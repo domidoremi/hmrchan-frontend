@@ -149,6 +149,15 @@
                 @click="goToAuthor"
               />
             </div>
+
+            <LoadMoreSection
+              v-if="authors.length > 0 && !isLoadingAuthors"
+              :count="authors.length"
+              :has-more="hasMoreAuthors"
+              :loading="isLoadingMoreAuthors"
+              :error-message="authorsPaginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreAuthorsManually"
+            />
           </template>
         </div>
       </div>
@@ -385,14 +394,17 @@ const {
   isLoading,
   isLoadingMore,
   isLoadingAuthors,
+  isLoadingMoreAuthors,
   isDiscoverLoading,
   isHistoryLoading,
   isHistoryMutating,
   error,
   authorError,
+  authorsPaginationFailed,
   discoverError,
   historyError,
   hasMore,
+  hasMoreAuthors,
   topSearchQueries,
   mayHaveMoreResults,
   goBack,
@@ -400,6 +412,7 @@ const {
   search,
   searchAuthors,
   loadMore,
+  loadMoreAuthorsManually,
   goToPost,
   goToAuthor,
   goToLogin,

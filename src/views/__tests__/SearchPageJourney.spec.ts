@@ -99,6 +99,65 @@ it('recovers from a repeated search query and retries a failed search from the p
   }
 })
 
+it('loads additional author results in the author search tab', async () => {
+  get.mockReset()
+  const authorCursors: Array<string | null> = []
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/posts') return { items: [], has_more: false, next_cursor: null }
+    if (pathname !== '/search/authors') throw new Error(`Unexpected request: ${endpoint}`)
+
+    authorCursors.push(searchParams.get('cursor'))
+    if (authorCursors.length === 1) {
+      return {
+        items: [{ id: 'author-1', username: 'First author' }],
+        has_more: true,
+        next_cursor: 'author-cursor-2',
+      }
+    }
+    return {
+      items: [{ id: 'author-2', username: 'Second author' }],
+      has_more: false,
+      next_cursor: null,
+    }
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: { common: { retry: 'Retry' } } },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search?q=artists')
+  await router.isReady()
+
+  let wrapper: VueWrapper | undefined
+  try {
+    wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+    await flushPromises()
+    await wrapper.findAll('.filter-tab')[1]?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.author-card')).toHaveLength(1)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(authorCursors).toEqual([null, 'author-cursor-2'])
+    expect(wrapper.findAll('.author-card').map((card) => card.text())).toEqual([
+      'First author',
+      'Second author',
+    ])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  } finally {
+    wrapper?.unmount()
+  }
+})
+
 it('does not show previous-query results while the next search is pending', async () => {
   let resolveNextPosts!: (value: unknown) => void
   let resolveNextAuthors!: (value: unknown) => void
