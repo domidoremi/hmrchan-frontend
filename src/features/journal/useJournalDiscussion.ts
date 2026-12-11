@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { journalCategoryLabel } from './controlLabels'
 import { discussionModel, type JournalDiscussion } from './models'
+import { useJournalOperationScope } from './useJournalOperationScope'
 import type { JournalRuntime } from './runtime'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
@@ -14,6 +15,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const auth = useAuthStore(),
     router = useRouter(),
     route = useRoute()
+  const operations = useJournalOperationScope(() => auth.user?.id)
   const lifetime = new AbortController()
   let version = 0
   function open(item: JournalDiscussion) {
@@ -56,20 +58,25 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const button = form.querySelector('button')!
         const content = input.value.trim()
         if (!content || pending || !isUuidV7String(item.id)) return
+        let currentSession = auth.isAuthenticated ? operations.capture() : undefined
         pending = true
         button.disabled = true
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent()) return
+            if (!isCurrent() || (currentSession && !currentSession())) return
             if (!auth.isAuthenticated) {
               ui.closeDialog(true)
               await router.push({ path: '/login', query: { redirect: route.fullPath } })
               return
             }
-            const user = auth.user?.id
-            const response = await discussionService.addComment(item.id, { content })
-            if (lifetime.signal.aborted || user !== auth.user?.id) return
+            currentSession ??= operations.capture()
+            const response = await discussionService.addComment(
+              item.id,
+              { content },
+              { signal: lifetime.signal, skipErrorToast: true }
+            )
+            if (!currentSession()) return
             const existing = comments.findIndex((comment) => comment.id === response.id)
             if (existing < 0) comments.push(response)
             else comments[existing] = response
@@ -87,7 +94,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             ui.toast(t('comment.submitSuccess'))
           } catch {
-            if (isCurrent()) ui.toast(t('comment.error.addFailed'))
+            if (isCurrent() && (!currentSession || currentSession()))
+              ui.toast(t('comment.error.addFailed'))
           } finally {
             pending = false
             if (isCurrent())

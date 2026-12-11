@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDiscussion } from '../useJournalDiscussion'
 import type { JournalDiscussion } from '../models'
@@ -8,8 +9,9 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'owner' }, isAuthenticated: true },
+  auth: { user: { id: 'owner' } as { id: string } | undefined, isAuthenticated: true },
   ensureAccount: vi.fn(),
+  push: vi.fn(),
   get: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ fullPath: '/community' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/discussionService', () => ({
@@ -46,6 +48,7 @@ vi.mock('../runtime/motion.js', () => ({
 }))
 
 const id = '019ab001-0000-7000-8000-000000000001'
+const replyConfig = { signal: expect.any(AbortSignal), skipErrorToast: true }
 const item = (title = '作者原討論「夏」'): JournalDiscussion => ({
   id,
   title,
@@ -65,7 +68,8 @@ let host: ReturnType<typeof prepareJournalDialogHost>
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
-  mocks.ensureAccount.mockResolvedValue(undefined)
+  mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.addComment.mockReset()
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
   mocks.getComments.mockResolvedValue({ items: [], next_cursor: 'next-page' })
   host = prepareJournalDialogHost()
@@ -152,7 +156,11 @@ describe('discussion dialog language', () => {
     expect(form.querySelector('input')).toBe(input)
     expect(submit.disabled).toBe(true)
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: '作者原回复 <&>' })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: '作者原回复 <&>' },
+      replyConfig
+    )
     finish({
       user: { username: '原作者 <&>' },
       created_at: '2026-11-11T00:00:00Z',
@@ -228,6 +236,184 @@ describe('discussion dialog loading', () => {
     document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
   }
 
+  it.each(['success', 'failure'] as const)(
+    'ignores a same-account session reset while account loading completes with %s and allows retry',
+    async (completion) => {
+      discussion.open(item())
+      await flushPromises()
+      const account = Promise.withResolvers<void>()
+      mocks.ensureAccount.mockReturnValueOnce(account.promise)
+      mocks.addComment.mockResolvedValue(reply)
+      const initial = submitReply()
+      await flushPromises()
+      expect(mocks.ensureAccount).toHaveBeenCalledExactlyOnceWith({ initialize: true })
+      expect(initial.button.disabled).toBe(true)
+
+      resetPrivateSessionState()
+      if (completion === 'success') account.resolve()
+      else account.reject(new Error('Account temporarily unavailable'))
+      await flushPromises()
+
+      expect.soft(mocks.addComment).not.toHaveBeenCalled()
+      expect.soft(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+      expect.soft(initial.input.value).toBe(reply.content)
+      expect.soft(initial.button.disabled).toBe(false)
+      expect.soft(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+
+      mocks.addComment.mockClear()
+      vi.mocked(runtime.UI.toast).mockClear()
+      const retry = submitReply()
+      await flushPromises()
+
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { content: reply.content },
+        replyConfig
+      )
+      expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
+      expect(retry.input.value).toBe('')
+      expect(retry.button.disabled).toBe(false)
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('comment.submitSuccess')
+      )
+    }
+  )
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a pending reply completed with %s after a same-account session reset',
+    async (completion) => {
+      const request = Promise.withResolvers<typeof reply>()
+      mocks.addComment.mockReturnValueOnce(request.promise)
+      discussion.open(item())
+      await flushPromises()
+      const current = submitReply()
+      await flushPromises()
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { content: reply.content },
+        replyConfig
+      )
+      expect(current.button.disabled).toBe(true)
+
+      resetPrivateSessionState()
+      if (completion === 'success') request.resolve(reply)
+      else request.reject(new Error('Reply temporarily unavailable'))
+      await flushPromises()
+
+      expect.soft(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+      expect.soft(current.input.value).toBe(reply.content)
+      expect.soft(current.button.disabled).toBe(false)
+      expect.soft(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('reports a current reply failure and keeps the draft available for retry', async () => {
+    mocks.addComment.mockRejectedValueOnce(new Error('Reply temporarily unavailable'))
+    discussion.open(item())
+    await flushPromises()
+    const current = submitReply()
+    await flushPromises()
+
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+    expect(current.input.value).toBe(reply.content)
+    expect(current.button.disabled).toBe(false)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('comment.error.addFailed')
+    )
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('redirects a current guest to login without sending the reply', async () => {
+    mocks.auth.user = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
+      path: '/login',
+      query: { redirect: '/community' },
+    })
+    expect(host.dialog.open).toBe(false)
+  })
+
+  it('submits a guest reply after its initial account restoration resets the session', async () => {
+    mocks.auth.user = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAccount.mockReturnValueOnce(account.promise)
+    mocks.addComment.mockResolvedValue(reply)
+    const current = submitReply()
+    await flushPromises()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(current.button.disabled).toBe(true)
+
+    resetPrivateSessionState()
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    account.resolve()
+    await flushPromises()
+
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(current.input.value).toBe('')
+    expect(current.button.disabled).toBe(false)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('keeps the draft when returning to a hidden reply completed after a same-account session reset', async () => {
+    const request = Promise.withResolvers<typeof reply>()
+    mocks.addComment.mockReturnValueOnce(request.promise)
+    discussion.open(item())
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
+    coverDiscussion()
+    const overlay = document.querySelector('#dialog-title')!
+
+    resetPrivateSessionState()
+    request.resolve(reply)
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')).toBe(overlay)
+    expect(document.querySelector('#journal-comments')).toBeNull()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    returnToDiscussion()
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')!.textContent).toBe(item().title)
+    expect.soft(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+    expect
+      .soft(document.querySelector<HTMLInputElement>('#comment-form input')!.value)
+      .toBe(reply.content)
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
   it('keeps details received while hidden and renders them when returning', async () => {
     const finishDetails = delayDetails()
     mocks.getComments.mockResolvedValueOnce({ items: [reply], next_cursor: 'hidden-page' })
@@ -298,7 +484,11 @@ describe('discussion dialog loading', () => {
       )
       submitReply()
       await flushPromises()
-      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { content: reply.content },
+        replyConfig
+      )
       expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(3)
     }
   )
@@ -331,7 +521,11 @@ describe('discussion dialog loading', () => {
     )
     submitReply()
     await flushPromises()
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
     expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
   })
 
@@ -380,7 +574,11 @@ describe('discussion dialog loading', () => {
 
     expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
     expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
     expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
 
     finishDetails()
@@ -419,7 +617,11 @@ describe('discussion dialog loading', () => {
     finishReply(reply)
     await flushPromises()
 
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
     expect.soft(button.disabled).toBe(false)
     expect.soft(input.value).toBe('')
     expect.soft(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
@@ -473,7 +675,11 @@ describe('discussion dialog loading', () => {
         false
       )
       expect(vi.mocked(runtime.UI.toast).mock.calls).toEqual(expectedToasts)
-      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { content: reply.content },
+        replyConfig
+      )
     }
   )
 
@@ -500,7 +706,11 @@ describe('discussion dialog loading', () => {
 
     finishReply(reply)
     await flushPromises()
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: reply.content },
+      replyConfig
+    )
     expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
     expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('')
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
@@ -584,8 +794,8 @@ describe('discussion dialog loading', () => {
     expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
     expect(runtime.UI.toast).not.toHaveBeenCalled()
     expect(mocks.addComment.mock.calls).toEqual([
-      [id, { content: reply.content }],
-      [nextDiscussion.id, { content: reply.content }],
+      [id, { content: reply.content }, replyConfig],
+      [nextDiscussion.id, { content: reply.content }, replyConfig],
     ])
 
     finishNewReply({
