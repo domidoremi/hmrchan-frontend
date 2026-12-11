@@ -23,6 +23,7 @@ type InboxWrite = (
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
 
 const PAGE_LIMIT = 20
+const CONFIRMED_MESSAGE_CACHE_LIMIT = 300
 const MAX_STREAM_RECONNECT_ATTEMPTS = 5
 const STREAM_RECONNECT_BASE_DELAY = 1_000
 const STREAM_RECONNECT_MAX_DELAY = 30_000
@@ -214,6 +215,15 @@ export const useNotificationsStore = defineStore('notifications', () => {
     streamController = null
   }
 
+  function rememberConfirmedMessage(message: InboxMessage) {
+    confirmedMessages.delete(message.id)
+    confirmedMessages.set(message.id, message)
+    if (confirmedMessages.size > CONFIRMED_MESSAGE_CACHE_LIMIT) {
+      const oldestId = confirmedMessages.keys().next().value
+      if (oldestId !== undefined) confirmedMessages.delete(oldestId)
+    }
+  }
+
   function applyInboxRows(nextItems: InboxMessage[], source: InboxRowSource) {
     const visible = new Map(items.value.map((item) => [item.id, item]))
     const previousIds = source === 'continuation' ? new Set(visible.keys()) : undefined
@@ -230,12 +240,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
           streamRowsDuringFirstPage.set(row.id, preferInboxMessage(previousEvent, row))
         }
       }
-      if (
-        confirmed ||
-        source === 'action' ||
-        (source === 'stream' && (row.is_read || row.archived_at))
-      ) {
-        confirmedMessages.set(row.id, row)
+      if (confirmed || source === 'action' || row.is_read || row.archived_at) {
+        rememberConfirmedMessage(row)
       }
       if (source !== 'action' || visible.has(row.id)) merged.set(row.id, row)
     }
