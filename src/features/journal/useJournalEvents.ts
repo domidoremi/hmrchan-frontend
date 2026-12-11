@@ -99,15 +99,6 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     try {
       localStorage.setItem(key.value, JSON.stringify([...selected]))
       document.dispatchEvent(new Event('journalreminderschange'))
-      const dialog = document.querySelector<HTMLElement>('#app-dialog[open].event-dialog')
-      if (dialog) {
-        for (const button of dialog.querySelectorAll<HTMLElement>('[data-remind]')) {
-          const saved = selected.has(button.dataset['remind']!)
-          button.classList.toggle('is-set', saved)
-          button.setAttribute('aria-pressed', String(saved))
-          button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`
-        }
-      }
       refreshLocalizedControls()
       ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
     } catch {
@@ -184,7 +175,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (date) date.textContent = journalDateLabel(date.dataset['date']!, locale.value)
       const button = root.querySelector<HTMLElement>('.event-dialog-remind')
       if (button) {
-        const saved = button.getAttribute('aria-pressed') === 'true'
+        const saved = reminders().has(button.dataset['remind']!)
+        if (button.getAttribute('aria-pressed') !== String(saved)) {
+          const icon = button.querySelector('.icon')
+          if (icon) icon.outerHTML = ui().icon(saved ? 'check' : 'bell')
+        }
+        button.classList.toggle('is-set', saved)
+        button.setAttribute('aria-pressed', String(saved))
         const label = button.querySelector('.event-remind-label')
         if (label)
           label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
@@ -233,6 +230,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         if (event.storageArea !== localStorage || (event.key !== null && event.key !== key.value))
           return
         if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
+        else refreshLocalizedControls()
       },
       { signal: lifetime.signal }
     )
