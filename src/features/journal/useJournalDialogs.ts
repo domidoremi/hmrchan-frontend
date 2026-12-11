@@ -376,22 +376,27 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     galleryImages = images
     renderGallery(0)
   }
-  async function account() {
+  async function account(): Promise<(() => boolean) | null> {
+    const initialSession = auth.isAuthenticated ? operations.capture() : undefined
+    const isCurrent = () => !lifetime.signal.aborted && (!initialSession || initialSession())
     try {
       await ensureAuthStoreLoaded({ initialize: true })
     } catch {
+      if (!isCurrent()) return null
       ui().toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-      return false
+      return null
     }
-    if (auth.isAuthenticated) return true
+    if (!isCurrent()) return null
+    if (auth.isAuthenticated) return initialSession ?? operations.capture()
     ui().closeDialog(true)
     await router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return false
+    return null
   }
   async function toggleSave(id: string, button: HTMLElement) {
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
+    if (!isUuidV7String(id) || pending.has(id)) return
+    const currentSession = await account()
+    if (!currentSession?.() || pending.has(id)) return
     pending.add(id)
-    const currentSession = operations.capture()
     button.setAttribute('aria-busy', 'true')
     try {
       const previous = await favorites.checkFavorited(id)
@@ -444,9 +449,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   async function toggleLike(id: string) {
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
+    if (!isUuidV7String(id) || pending.has(id)) return
+    const currentSession = await account()
+    if (!currentSession?.() || pending.has(id)) return
     pending.add(id)
-    const currentSession = operations.capture()
     const wasLiked = liked.get(id)?.active ?? posts.get(id)?.liked ?? false
     try {
       const response = await (wasLiked

@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => ({
   searchPosts: vi.fn(),
   likePost: vi.fn(),
   unlikePost: vi.fn(),
+  ensureAuthStoreLoaded: vi.fn(),
+  push: vi.fn(),
+  toast: vi.fn(),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
@@ -27,10 +30,10 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, fullPath: '/' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({
-  ensureAuthStoreLoaded: vi.fn().mockResolvedValue(undefined),
+  ensureAuthStoreLoaded: mocks.ensureAuthStoreLoaded,
 }))
 vi.mock('@/api/postService', () => ({
   postService: {
@@ -77,7 +80,7 @@ function start() {
       escape,
       icon: () => '<svg></svg>',
       hydrate: vi.fn(),
-      toast: vi.fn(),
+      toast: mocks.toast,
       closeDialog: () => document.querySelector('dialog')!.removeAttribute('open'),
       openDialog: (content: string, className: string) => {
         document.dispatchEvent(new Event('dialogwillchange'))
@@ -109,6 +112,13 @@ async function openRealGallery() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.ensureAuthStoreLoaded.mockReset().mockResolvedValue(undefined)
+  mocks.likePost.mockReset().mockResolvedValue({
+    post_id: id,
+    is_liked: true,
+    community_like_count: 1,
+  })
+  mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
   HTMLElement.prototype.scrollIntoView = vi.fn()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
@@ -328,6 +338,151 @@ describe('journal dialog requests and real media', () => {
     finishLike({ post_id: id, is_liked: true, community_like_count: 1 })
     await flushPromises()
     expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  describe.each(['like', 'save'] as const)('%s action account checks', (action) => {
+    async function waitForAccount() {
+      await dialogs.openPost(post())
+      const account = Promise.withResolvers<void>()
+      mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+      mocks.favorites.checkFavorited.mockClear()
+      const button = document.querySelector<HTMLElement>(`[data-dialog-${action}]`)!
+      button.click()
+      await flushPromises()
+      return { account, button }
+    }
+    function expectNoOperation() {
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(mocks.unlikePost).not.toHaveBeenCalled()
+      expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+      expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    }
+    it.each(['account switch', 'session reset', 'unmount'] as const)(
+      'does not start an operation after %s while loading the account',
+      async (invalidation) => {
+        const { account, button } = await waitForAccount()
+        if (invalidation === 'account switch') mocks.auth.user.id = 'second'
+        else if (invalidation === 'session reset') resetPrivateSessionState()
+        else wrapper.unmount()
+
+        account.resolve()
+        await flushPromises()
+
+        expectNoOperation()
+        expect(button.hasAttribute('aria-busy')).toBe(false)
+        expect(mocks.toast).not.toHaveBeenCalled()
+        expect(mocks.push).not.toHaveBeenCalled()
+      }
+    )
+    it('does not start an operation if the session resets as the account check returns', async () => {
+      const { account, button } = await waitForAccount()
+      void account.promise.then(resetPrivateSessionState)
+      account.resolve()
+      await flushPromises()
+
+      expectNoOperation()
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+    })
+    it.each(['current account', 'restored guest'] as const)(
+      'completes the operation for a %s',
+      async (initialSession) => {
+        if (initialSession === 'restored guest') {
+          mocks.auth.user.id = undefined
+          mocks.auth.isAuthenticated = false
+        }
+        const { account, button } = await waitForAccount()
+        if (initialSession === 'restored guest') {
+          resetPrivateSessionState()
+          mocks.auth.user.id = 'first'
+          mocks.auth.isAuthenticated = true
+        }
+        account.resolve()
+        await flushPromises()
+
+        const mutation = action === 'like' ? mocks.likePost : mocks.favorites.addFavorite
+        expect(mutation).toHaveBeenCalledTimes(1)
+        expect(mutation.mock.calls[0]?.[0]).toBe(id)
+        expect(button.getAttribute('aria-pressed')).toBe('true')
+        expect(button.hasAttribute('aria-busy')).toBe(false)
+        expect(mocks.push).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  it.each(['session reset', 'unmount'] as const)(
+    'does not show an account loading failure after %s',
+    async (invalidation) => {
+      await dialogs.openPost(post())
+      const account = Promise.withResolvers<void>()
+      mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+      document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+      await flushPromises()
+      if (invalidation === 'session reset') resetPrivateSessionState()
+      else wrapper.unmount()
+      account.reject(new Error('Account loading failed'))
+      await flushPromises()
+
+      expect(mocks.toast).not.toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(mocks.likePost).not.toHaveBeenCalled()
+    }
+  )
+  it('does not redirect an old action after logout during account loading', async () => {
+    await dialogs.openPost(post())
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+    resetPrivateSessionState()
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    account.resolve()
+    await flushPromises()
+
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('does not redirect a guest action after the dialog controller unmounts', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    await dialogs.openPost(post())
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+    wrapper.unmount()
+    account.resolve()
+    await flushPromises()
+
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('shows a current account loading failure without starting the action', async () => {
+    await dialogs.openPost(post())
+    mocks.ensureAuthStoreLoaded.mockRejectedValueOnce(new Error('Account loading failed'))
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+      type: 'error',
+    })
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('redirects a current guest to login without starting the action', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
+      path: '/login',
+      query: { redirect: '/' },
+    })
+    expect(mocks.toast).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(
