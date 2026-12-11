@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -24,9 +25,7 @@ const state = vi.hoisted(() => ({
   unfollowUser: vi.fn(),
   unblockUser: vi.fn(),
   authStore: {
-    user: {
-      id: 'self-user',
-    },
+    user: null as null | { id: string },
   },
   toastStore: {
     success: vi.fn(),
@@ -55,9 +54,8 @@ vi.mock('pinia', async () => {
 })
 
 vi.mock('@/stores', () => {
-  const authStore = reactive(state.authStore)
   return {
-    useAuthStore: () => authStore,
+    useAuthStore: () => state.authStore,
     useToastStore: () => state.toastStore,
   }
 })
@@ -170,6 +168,7 @@ function publishedState(wrapper: ReturnType<typeof mountRelationsTab>) {
     cursor: Reflect.get(wrapper.vm, 'nextCursor') as unknown,
     loading: Reflect.get(wrapper.vm, 'isLoading') as unknown,
     loadingMore: Reflect.get(wrapper.vm, 'isLoadingMore') as unknown,
+    action: Reflect.get(wrapper.vm, 'actionUserId') as unknown,
   }
 }
 
@@ -185,7 +184,8 @@ describe('ProfileRelationsTab', () => {
     state.unblockUser.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.authStore.user.id = 'self-user'
+    state.authStore = reactive({ user: { id: 'self-user' } })
+    transitionAuthSessionScope('self-user')
     state.getFollowers.mockResolvedValue(relationPage())
     state.getFollowing.mockResolvedValue(relationPage())
     state.getBlockedUsers.mockResolvedValue(relationPage())
@@ -550,6 +550,200 @@ describe('ProfileRelationsTab', () => {
         expect(state.toastStore.error).not.toHaveBeenCalled()
       }
     )
+  })
+
+  describe('session changes', () => {
+    it.each([
+      { mode: 'followers', method: 'getFollowers', count: 40 },
+      { mode: 'following', method: 'getFollowing', count: 50 },
+      { mode: 'blocked', method: 'getBlockedUsers', count: 60 },
+    ] as const)(
+      'clears and reloads the $mode list for another account',
+      async ({ mode, method, count }) => {
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        const current = Promise.withResolvers<RelationsResponse>()
+        state[method].mockReturnValueOnce(current.promise)
+
+        transitionAuthSessionScope('another-user')
+        state.authStore.user = { id: 'another-user' }
+        await nextTick()
+
+        expect(publishedState(wrapper)).toEqual({
+          users: [],
+          total: null,
+          error: null,
+          cursor: null,
+          loading: true,
+          loadingMore: false,
+          action: null,
+        })
+        expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+        expect(state[method]).toHaveBeenLastCalledWith(
+          { limit: 20, cursor: null },
+          { signal: expect.any(AbortSignal), skipErrorToast: true }
+        )
+
+        current.resolve(relationPage('current'))
+        await flushPromises()
+        expect(wrapper.get('.relation-name').text()).toBe('current')
+        expect(publishedState(wrapper).total).toBe(count)
+        expect(state[method]).toHaveBeenCalledTimes(2)
+      }
+    )
+
+    it('reloads for a new session of the same account', async () => {
+      const wrapper = mountRelationsTab('following')
+      await flushPromises()
+      state.getFollowing.mockResolvedValueOnce(relationPage('new-session'))
+
+      transitionAuthSessionScope('self-user')
+      await flushPromises()
+
+      expect(wrapper.get('.relation-name').text()).toBe('new-session')
+      expect(publishedState(wrapper).cursor).toBe('new-session-next')
+      expect(state.getFollowing).toHaveBeenCalledTimes(2)
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+    })
+
+    describe.each(['initial list', 'pagination', 'summary'] as const)(
+      'with a pending %s',
+      (stage) => {
+        it.each(['success', 'failure'] as const)(
+          'ignores old %s while the next account loads',
+          async (outcome) => {
+            const oldList = Promise.withResolvers<RelationsResponse>()
+            const oldSummary = Promise.withResolvers<RelationsSummary>()
+            if (stage === 'initial list') state.getFollowing.mockReturnValueOnce(oldList.promise)
+            if (stage === 'summary') state.getSummary.mockReturnValueOnce(oldSummary.promise)
+            const wrapper = mountRelationsTab('following')
+            await flushPromises()
+            if (stage === 'pagination') {
+              state.getFollowing.mockReturnValueOnce(oldList.promise)
+              await wrapper.get('.load-more-section-stub').trigger('click')
+            }
+            const oldSignal =
+              stage === 'summary'
+                ? state.getSummary.mock.lastCall?.[0]?.signal
+                : state.getFollowing.mock.lastCall?.[1]?.signal
+            const current = Promise.withResolvers<RelationsResponse>()
+            state.getFollowing.mockReturnValueOnce(current.promise)
+
+            transitionAuthSessionScope('another-user')
+            state.authStore.user = { id: 'another-user' }
+            await nextTick()
+            const previous = publishedState(wrapper)
+            if (stage === 'summary') {
+              if (outcome === 'success') oldSummary.resolve({ following: 99 })
+              else oldSummary.reject(new Error('Old summary failed'))
+            } else if (outcome === 'success') oldList.resolve(relationPage('stale'))
+            else oldList.reject(new ApiError('Old list failed', 503))
+            await flushPromises()
+
+            expect(publishedState(wrapper)).toEqual(previous)
+            expect(previous.users).toEqual([])
+            expect(previous.loading).toBe(true)
+            expect(oldSignal?.aborted).toBe(true)
+            expect(state.toastStore.error).not.toHaveBeenCalled()
+            current.resolve(relationPage('current'))
+            await flushPromises()
+            expect(wrapper.get('.relation-name').text()).toBe('current')
+            expect(publishedState(wrapper).total).toBe(50)
+          }
+        )
+      }
+    )
+
+    describe.each([
+      { mode: 'following', action: 'unfollowUser', count: 50 },
+      { mode: 'blocked', action: 'unblockUser', count: 60 },
+    ] as const)('with a pending $mode removal', ({ mode, action, count }) => {
+      describe.each(['another account', 'a new session'] as const)(
+        'after moving to %s',
+        (transition) => {
+          it.each(['success', 'failure'] as const)(
+            'ignores old %s and keeps a current removal pending',
+            async (outcome) => {
+              const wrapper = mountRelationsTab(mode)
+              await flushPromises()
+              const pending = Promise.withResolvers<void>()
+              state[action].mockReturnValueOnce(pending.promise)
+              await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+
+              const owner = transition === 'another account' ? 'another-user' : 'self-user'
+              transitionAuthSessionScope(owner)
+              state.authStore.user = { id: owner }
+              await flushPromises()
+              const current = Promise.withResolvers<void>()
+              state[action].mockReturnValueOnce(current.promise)
+              await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+              expect(state[action]).toHaveBeenCalledTimes(2)
+              const previous = publishedState(wrapper)
+
+              if (outcome === 'success') pending.resolve()
+              else pending.reject(new ApiError('Old removal failed', 503))
+              await flushPromises()
+
+              expect(publishedState(wrapper)).toEqual(previous)
+              expect(previous.action).toBe('initial')
+              expect(state.getSummary).toHaveBeenCalledTimes(2)
+              expect(state.toastStore.success).not.toHaveBeenCalled()
+              expect(state.toastStore.error).not.toHaveBeenCalled()
+
+              state.getSummary.mockResolvedValue({ [mode]: count - 1 })
+              current.resolve()
+              await flushPromises()
+              expect(publishedState(wrapper).users).toEqual([])
+              expect(publishedState(wrapper).action).toBeNull()
+              expect(publishedState(wrapper).total).toBe(count - 1)
+              expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+            }
+          )
+        }
+      )
+    })
+
+    it('clears private state on logout and ignores a pending removal', async () => {
+      const wrapper = mountRelationsTab('following')
+      await flushPromises()
+      const pending = Promise.withResolvers<void>()
+      state.unfollowUser.mockReturnValueOnce(pending.promise)
+      await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+
+      transitionAuthSessionScope(null)
+      state.authStore.user = null
+      await nextTick()
+      pending.resolve()
+      await flushPromises()
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(publishedState(wrapper)).toEqual({
+        users: [],
+        total: null,
+        error: null,
+        cursor: null,
+        loading: false,
+        loadingMore: false,
+        action: null,
+      })
+      expect(state.getFollowing).toHaveBeenCalledTimes(1)
+      expect(state.getSummary).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('does not load private relations without an account', async () => {
+      state.authStore.user = null
+      transitionAuthSessionScope(null)
+      const wrapper = mountRelationsTab('following')
+      await flushPromises()
+
+      expect(publishedState(wrapper).users).toEqual([])
+      expect(publishedState(wrapper).loading).toBe(false)
+      expect(state.getFollowing).not.toHaveBeenCalled()
+      expect(state.getSummary).not.toHaveBeenCalled()
+    })
   })
 
   describe.each(['initial', 'pagination'] as const)('with a pending %s list', (stage) => {
