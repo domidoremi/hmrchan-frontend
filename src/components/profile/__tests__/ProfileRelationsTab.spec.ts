@@ -407,6 +407,151 @@ describe('ProfileRelationsTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
+  describe.each([
+    { mode: 'following', method: 'getFollowing', action: 'unfollowUser', count: 50 },
+    { mode: 'blocked', method: 'getBlockedUsers', action: 'unblockUser', count: 60 },
+  ] as const)('after removing a $mode relation', ({ mode, method, action, count }) => {
+    it.each(['reset', 'pagination'] as const)(
+      'keeps the confirmed removal when an older %s list finishes and preserves pagination',
+      async (stage) => {
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        const pending = Promise.withResolvers<RelationsResponse>()
+        state[method].mockReturnValueOnce(pending.promise)
+        if (stage === 'reset') {
+          pageSize.value = 30
+          await nextTick()
+        } else {
+          await wrapper.get('.load-more-section-stub').trigger('click')
+        }
+
+        state.getSummary.mockResolvedValue({ [mode]: count - 1 })
+        await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+        await flushPromises()
+        expect(state[action]).toHaveBeenCalledExactlyOnceWith('initial')
+        expect(wrapper.findAll('.relation-card')).toHaveLength(0)
+        expect(publishedState(wrapper).total).toBe(count - 1)
+
+        pending.resolve({
+          items: [...relationPage().items, ...relationPage('remaining').items],
+          has_more: true,
+          next_cursor: 'remaining-next',
+        })
+        await flushPromises()
+
+        expect(wrapper.findAll('.relation-name').map((item) => item.text())).toEqual(['remaining'])
+        expect(publishedState(wrapper).total).toBe(count - 1)
+        expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+
+        state[method].mockResolvedValueOnce({
+          ...relationPage('last'),
+          has_more: false,
+          next_cursor: null,
+        })
+        await wrapper.get('.load-more-section-stub').trigger('click')
+        await flushPromises()
+
+        expect(state[method]).toHaveBeenLastCalledWith(
+          { limit: stage === 'reset' ? 30 : 20, cursor: 'remaining-next' },
+          { signal: expect.any(AbortSignal), skipErrorToast: true }
+        )
+        expect(wrapper.findAll('.relation-name').map((item) => item.text())).toEqual([
+          'remaining',
+          'last',
+        ])
+        expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+      }
+    )
+
+    it.each(['success', 'failure'] as const)(
+      'ignores an older summary %s while refreshing the confirmed count',
+      async (outcome) => {
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        const pending = Promise.withResolvers<RelationsSummary>()
+        const current = Promise.withResolvers<RelationsSummary>()
+        state.getSummary.mockReturnValueOnce(pending.promise).mockReturnValueOnce(current.promise)
+        pageSize.value = 30
+        await flushPromises()
+        const oldConfig = state.getSummary.mock.lastCall?.[0]
+
+        await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+        await flushPromises()
+        expect(publishedState(wrapper).total).toBe(count - 1)
+
+        if (outcome === 'success') pending.resolve({ [mode]: count })
+        else pending.reject(new Error('Old summary failed'))
+        await flushPromises()
+
+        expect(publishedState(wrapper).total).toBe(count - 1)
+        expect(oldConfig?.signal?.aborted).toBe(true)
+        expect(state.getSummary).toHaveBeenCalledTimes(3)
+
+        current.resolve({ [mode]: count - 1 })
+        await flushPromises()
+        expect(publishedState(wrapper).total).toBe(count - 1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it('keeps the relation when removal fails during a reload', async () => {
+      const wrapper = mountRelationsTab(mode)
+      await flushPromises()
+      const pending = Promise.withResolvers<RelationsResponse>()
+      state[method].mockReturnValueOnce(pending.promise)
+      pageSize.value = 30
+      await nextTick()
+      state[action].mockRejectedValueOnce(new ApiError('Removal failed', 503))
+
+      await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+      await flushPromises()
+      pending.resolve(relationPage())
+      await flushPromises()
+
+      expect(wrapper.get('.relation-name').text()).toBe('initial')
+      expect(publishedState(wrapper).total).toBe(count)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Removal failed')
+    })
+
+    it('keeps the confirmed total when refreshing the summary fails', async () => {
+      const wrapper = mountRelationsTab(mode)
+      await flushPromises()
+      state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+
+      await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+      await flushPromises()
+
+      expect(publishedState(wrapper).total).toBe(count - 1)
+      expect(wrapper.findAll('.relation-card')).toHaveLength(0)
+      expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each(['success', 'failure'] as const)(
+      'ignores a removal %s after unmount without starting another summary',
+      async (outcome) => {
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        const pending = Promise.withResolvers<void>()
+        state[action].mockReturnValueOnce(pending.promise)
+        await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+        wrapper.unmount()
+        const previous = publishedState(wrapper)
+
+        if (outcome === 'success') pending.resolve()
+        else pending.reject(new ApiError('Old removal failed', 503))
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual(previous)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
+
   describe.each(['initial', 'pagination'] as const)('with a pending %s list', (stage) => {
     it.each(['success', 'failure'] as const)(
       'ignores %s after unmount without starting a summary',

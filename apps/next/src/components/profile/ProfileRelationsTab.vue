@@ -130,8 +130,10 @@ const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const actionUserId = ref<string | null>(null)
+let disposed = false
 let relationsController: AbortController | null = null
 let relationsRequestToken = 0
+let pendingRelationRemovals: Set<string> | null = null
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
 
@@ -182,6 +184,7 @@ function cancelRelations() {
   relationsRequestToken += 1
   relationsController?.abort()
   relationsController = null
+  pendingRelationRemovals = null
 }
 
 function cancelRelationsSummary() {
@@ -205,6 +208,8 @@ async function fetchRelations(reset = true): Promise<boolean> {
   error.value = null
   const controller = new AbortController()
   relationsController = controller
+  const removedIds = new Set<string>()
+  pendingRelationRemovals = removedIds
   const requestToken = ++relationsRequestToken
   const options = {
     limit: pageSize.value,
@@ -220,7 +225,9 @@ async function fetchRelations(reset = true): Promise<boolean> {
           ? await userRelationsService.getFollowing(options, config)
           : await userRelationsService.getBlockedUsers(options, config)
     if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
-    const nextItems = Array.isArray(response.items) ? response.items : []
+    const nextItems = Array.isArray(response.items)
+      ? response.items.filter((item) => !removedIds.has(item.id))
+      : []
 
     if (reset) {
       users.value = nextItems
@@ -249,6 +256,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
       isLoadingMore.value = false
       if (relationsController === controller) {
         relationsController = null
+        pendingRelationRemovals = null
       }
     }
   }
@@ -280,7 +288,7 @@ async function refreshRelationsSummary() {
           : counts.blocked
   } catch {
     if (controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value = users.value.length > 0 ? users.value.length : null
+    total.value ??= users.value.length > 0 ? users.value.length : null
   } finally {
     if (summaryController === controller) {
       summaryController = null
@@ -296,30 +304,36 @@ function openUserProfile(userId: string) {
   void router.push({ name: 'user-public-profile', params: { id: userId } })
 }
 
+function removeConfirmedRelation(userId: string) {
+  pendingRelationRemovals?.add(userId)
+  users.value = users.value.filter((item) => item.id !== userId)
+  if (typeof total.value === 'number') {
+    total.value = Math.max(0, total.value - 1)
+  }
+  void refreshRelationsSummary()
+}
+
 async function handleRelationAction(target: UserListItem) {
-  if (actionUserId.value || target.id === currentUserId.value) return
+  if (disposed || actionUserId.value || target.id === currentUserId.value) return
 
   actionUserId.value = target.id
   try {
     if (props.mode === 'following') {
       await userRelationsService.unfollowUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      if (disposed) return
+      removeConfirmedRelation(target.id)
       toastStore.success(t('profile.unfollowSuccess'))
     } else if (props.mode === 'blocked') {
       await userRelationsService.unblockUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      if (disposed) return
+      removeConfirmedRelation(target.id)
       toastStore.success(t('profile.unblockSuccess'))
     }
   } catch (err) {
+    if (disposed) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    actionUserId.value = null
+    if (!disposed) actionUserId.value = null
   }
 }
 
@@ -333,6 +347,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   cancelRelations()
   cancelRelationsSummary()
 })
