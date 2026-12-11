@@ -36,11 +36,11 @@ const posts: JournalPost[] = ['first', 'second', 'third'].map((id) => ({
   tags: [],
 }))
 
-async function render(chapter?: ChapterContext) {
+async function render(chapter?: ChapterContext, recommendations = ref(posts)) {
   wrapper = mount(
     defineComponent({
       setup() {
-        playback = useCoverPlayback(ref(posts), chapter)
+        playback = useCoverPlayback(recommendations, chapter)
         return () => h('section', { ref: playback.setRoot })
       },
     }),
@@ -77,6 +77,83 @@ afterEach(() => {
 })
 
 describe('recommendation playback', () => {
+  it('keeps the centered image and selected copy aligned when chapter recommendations reorder', async () => {
+    const recommendations = ref(posts)
+    const chapter: ChapterContext = {
+      enabled: ref(true),
+      height: ref(700),
+      progress: ref(0.5),
+      travel: ref(0),
+      seek: vi.fn(),
+    }
+    await render(chapter, recommendations)
+    expect(playback.selectedId.value).toBe('second')
+    recommendations.value = [posts[1]!, posts[0]!, posts[2]!]
+    await nextTick()
+    expect(playback.selectedId.value).toBe('first')
+    expect(playback.index.value).toBe(1)
+    expect(playback.selected.value).toBe(recommendations.value[1])
+    expect(playback.position(1)).toBe(0)
+    expect(playback.copyStyle(1)).toMatchObject({ opacity: 1, pointerEvents: 'auto' })
+    expect(playback.copyStyle(0)).toMatchObject({ opacity: 0, pointerEvents: 'none' })
+    expect(chapter.seek).not.toHaveBeenCalled()
+  })
+
+  it('maps recommendations loaded after mount to the current chapter progress', async () => {
+    const recommendations = ref<JournalPost[]>([])
+    const chapter: ChapterContext = {
+      enabled: ref(true),
+      height: ref(700),
+      progress: ref(0.5),
+      travel: ref(0),
+      seek: vi.fn(),
+    }
+    await render(chapter, recommendations)
+    recommendations.value = posts
+    await nextTick()
+    expect(playback.selectedId.value).toBe('second')
+    expect(playback.index.value).toBe(1)
+    expect(playback.position(1)).toBe(0)
+    expect(playback.copyStyle(1).opacity).toBe(1)
+    expect(chapter.seek).not.toHaveBeenCalled()
+  })
+
+  it('preserves a manual choice during content refresh until chapter seeking reports progress', async () => {
+    const recommendations = ref(posts)
+    const progress = ref(0.5)
+    const chapter: ChapterContext = {
+      enabled: ref(true),
+      height: ref(700),
+      progress,
+      travel: ref(0),
+      seek: vi.fn(),
+    }
+    await render(chapter, recommendations)
+    playback.selectSheet('third')
+    recommendations.value = posts.map((post) => ({ ...post, title: `${post.title} refreshed` }))
+    await nextTick()
+    expect(playback.selectedId.value).toBe('third')
+    expect(playback.selected.value?.title).toBe('third refreshed')
+    expect(playback.copyStyle(2).opacity).toBe(1)
+    expect(chapter.seek).toHaveBeenCalledExactlyOnceWith(1, true)
+    progress.value = 1
+    await nextTick()
+    expect(playback.position(2)).toBe(0)
+    expect(playback.selectedId.value).toBe('third')
+  })
+
+  it('keeps the selected recommendation centered after reordering outside chapter playback', async () => {
+    const recommendations = ref(posts)
+    await render(undefined, recommendations)
+    playback.selectSheet('second')
+    recommendations.value = [posts[1]!, posts[0]!, posts[2]!]
+    await nextTick()
+    expect(playback.selectedId.value).toBe('second')
+    expect(playback.index.value).toBe(0)
+    expect(playback.position(0)).toBe(0)
+    expect(playback.copyStyle(0).opacity).toBe(1)
+  })
+
   it('releases chapter travel on narrow screens while keeping manual photo selection', async () => {
     const originalWidth = window.innerWidth
     vi.stubGlobal('innerWidth', 390)

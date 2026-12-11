@@ -225,12 +225,22 @@ export function useCoverPlayback(
       },
       { immediate: true }
     )
-    watch([chapter.progress, scrubbing, active, blocked, paused], ([value, enabled]) => {
-      if (!enabled || !active.value || blocked.value || paused.value) return
-      cursor.value = value * Math.max(0, items.value.length - 1)
-      const item = items.value[Math.round(cursor.value)]
-      if (item) selection.selectedId.value = item.id
-    })
+    watch(
+      [
+        chapter.progress,
+        scrubbing,
+        active,
+        blocked,
+        paused,
+        () => JSON.stringify(items.value.map((post) => post.id)),
+      ],
+      ([value, enabled]) => {
+        if (!enabled || !active.value || blocked.value || paused.value) return
+        cursor.value = value * Math.max(0, items.value.length - 1)
+        const item = items.value[Math.round(cursor.value)]
+        if (item) selection.selectedId.value = item.id
+      }
+    )
   }
   return {
     ...selection,
