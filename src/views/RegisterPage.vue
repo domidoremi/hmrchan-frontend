@@ -943,7 +943,11 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       resetGooglePopupState()
       return
     }
-    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      attempt.observeSession()
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', result.error)
+    }
     await applyAuthFlowResult(result)
     return
   }
