@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
@@ -39,6 +39,7 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
 let installed = false
 let operationGeneration = 0
+let retryPreferencesOnReconnect = false
 
 function clearSyncTimer() {
   if (syncTimer === null) return
@@ -119,6 +120,7 @@ export function usePreferencesSyncService() {
     hasLoadedPreferences.value = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
+    retryPreferencesOnReconnect = false
   }
 
   function schedulePreferencesPush() {
@@ -179,6 +181,7 @@ export function usePreferencesSyncService() {
       resetSyncState()
       return
     }
+    retryPreferencesOnReconnect = false
     isLoadingPreferences.value = true
     const loadBaseline = settingsStore.exportPreferences()
 
@@ -201,14 +204,16 @@ export function usePreferencesSyncService() {
       if (hasLocalEdits) settingsStore.applyPreferences(localOverrides)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      retryPreferencesOnReconnect = false
       if (hasLocalEdits) schedulePreferencesPush()
     } catch (error) {
-      if (
-        isOperationCurrent(userId, generation, operation) &&
-        !(error instanceof ApiError && [401, 403].includes(error.status)) &&
-        !silent
-      ) {
-        toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
+      if (isOperationCurrent(userId, generation, operation)) {
+        retryPreferencesOnReconnect = !(
+          error instanceof ApiError && [401, 403].includes(error.status)
+        )
+        if (retryPreferencesOnReconnect && !silent) {
+          toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
+        }
       }
     } finally {
       if (generation === operationGeneration) {
@@ -288,6 +293,7 @@ export function usePreferencesSyncService() {
       acceptSavedPreferences(remotePreferences, snapshot)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      retryPreferencesOnReconnect = false
       return true
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return false
@@ -339,6 +345,7 @@ export function usePreferencesSyncService() {
       settingsStore.applySettings(localOverrides)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      retryPreferencesOnReconnect = false
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
@@ -377,6 +384,35 @@ export function usePreferencesSyncService() {
 
       schedulePreferencesPush()
     })
+
+    if (typeof window !== 'undefined') {
+      const retryPreferencesAfterReconnect = () => {
+        if (
+          !retryPreferencesOnReconnect ||
+          !isAuthenticated.value ||
+          !currentUserId.value ||
+          hasLoadedPreferences.value ||
+          isLoadingPreferences.value ||
+          isSavingPreferences.value
+        ) {
+          return
+        }
+
+        void loadPreferences({ force: true, silent: true })
+      }
+
+      window.addEventListener('online', retryPreferencesAfterReconnect)
+      onScopeDispose(() => {
+        window.removeEventListener('online', retryPreferencesAfterReconnect)
+        resetSyncState()
+        installed = false
+      })
+    } else {
+      onScopeDispose(() => {
+        resetSyncState()
+        installed = false
+      })
+    }
   }
 
   return {

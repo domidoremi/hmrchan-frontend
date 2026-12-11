@@ -2,7 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { effectScope, nextTick, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { UserPreferences } from '@/api/preferencesService'
+import { ApiError, type UserPreferences } from '@/api'
 
 const preferencesMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -195,6 +195,58 @@ describe('preferencesSyncService', () => {
     expect(settingsStore.settings.postsPerPage).toBe(40)
     await vi.advanceTimersByTimeAsync(500)
     expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed initial load when the browser reconnects and resumes automatic saves', async () => {
+    preferencesMocks.get
+      .mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      .mockResolvedValueOnce({ posts_per_page: 40 })
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+
+    const authStore = runtime.useAuthStore()
+    const settingsStore = runtime.useSettingsStore()
+    runtime.transitionAuthSessionScope('user-a')
+    authStore.$patch({ user: { id: 'user-a' } as never })
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+    await flushPromises()
+
+    expect(sync.hasLoadedPreferences.value).toBe(false)
+    expect(sync.isLoadingPreferences.value).toBe(false)
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+    expect(sync.hasLoadedPreferences.value).toBe(true)
+    expect(settingsStore.settings.postsPerPage).toBe(40)
+
+    settingsStore.updateSetting('postsPerPage', 30)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ posts_per_page: 30 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  })
+
+  it('does not retry a failed preferences load after the service scope is disposed', async () => {
+    preferencesMocks.get.mockRejectedValueOnce(new ApiError('Unavailable', 503))
+
+    const authStore = runtime.useAuthStore()
+    runtime.transitionAuthSessionScope('user-a')
+    authStore.$patch({ user: { id: 'user-a' } as never })
+    scope.run(runtime.usePreferencesSyncService)
+    await flushPromises()
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+
+    scope.stop()
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
   })
 
   it.each(['pending', 'failed'] as const)(
