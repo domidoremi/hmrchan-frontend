@@ -1,8 +1,10 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { KeepAlive } from 'vue'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import { useSettingsStore } from '@/stores/settings'
 import SearchPage from '../SearchPage.vue'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn<(endpoint: string) => Promise<unknown>>() }))
@@ -216,6 +218,159 @@ it('loads additional author results in the author search tab', async () => {
     expect(wrapper.findAll('.author-card-fixture')).toHaveLength(2)
   } finally {
     wrapper?.unmount()
+  }
+})
+
+async function mountCachedSearch(path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/search', name: 'search', component: SearchPage },
+      { path: '/other', component: { template: '<p>Other page</p>' } },
+    ],
+  })
+  const pinia = createPinia()
+  const settings = useSettingsStore(pinia)
+  settings.updateSetting('postsPerPage', 30)
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push(path)
+  await router.isReady()
+  const wrapper = mount(
+    {
+      components: { KeepAlive, RouterView },
+      template:
+        '<RouterView v-slot="{ Component }"><KeepAlive><component :is="Component" /></KeepAlive></RouterView>',
+    },
+    { global: { plugins: [router, pinia, i18n] } }
+  )
+  return { router, settings, wrapper }
+}
+
+function setSearchViewport(width: number) {
+  vi.stubGlobal('innerWidth', width)
+  window.dispatchEvent(new Event('resize'))
+}
+
+function searchRequests() {
+  return get.mock.calls.map(([endpoint]) => new URL(endpoint, 'https://fixture.invalid'))
+}
+
+it.each(['/other', '/other?q=unrelated'])(
+  'retains search results and the next cursor after visiting %s',
+  async (otherPath) => {
+    get.mockReset()
+    const emptyPage = { items: [], has_more: false, next_cursor: null }
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== '/search/posts') return emptyPage
+
+      return searchParams.get('cursor') === 'cursor-2'
+        ? { ...emptyPage, items: [{ id: 'post-2', title: 'Second post' }] }
+        : {
+            items: [{ id: 'post-1', title: 'First post' }],
+            has_more: true,
+            next_cursor: 'cursor-2',
+          }
+    })
+    const { router, wrapper } = await mountCachedSearch('/search?q=editorial')
+    try {
+      await flushPromises()
+      const firstCard = wrapper.get('.posts-masonry__item').element
+      expect(firstCard.textContent).toBe('First post')
+      expect(searchRequests().map((request) => request.pathname)).toEqual([
+        '/search/posts',
+        '/search/authors',
+      ])
+
+      await router.push(otherPath)
+      await flushPromises()
+      expect(wrapper.text()).toBe('Other page')
+      expect(get).toHaveBeenCalledTimes(2)
+
+      await router.push('/search?q=editorial')
+      await flushPromises()
+      expect(wrapper.get('.posts-masonry__item').element).toBe(firstCard)
+      expect(get).toHaveBeenCalledTimes(2)
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(searchRequests().at(-1)?.searchParams.get('cursor')).toBe('cursor-2')
+      expect(wrapper.findAll('.posts-masonry__item').map((item) => item.text())).toEqual([
+        'First post',
+        'Second post',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  }
+)
+
+it.each(['editorial', 'travel'])(
+  'applies the current page size once on returning to search for %s',
+  async (term) => {
+    get.mockReset()
+    get.mockResolvedValue({ items: [], has_more: false, next_cursor: null })
+    setSearchViewport(1024)
+    const { router, wrapper } = await mountCachedSearch('/search?q=editorial')
+    try {
+      await flushPromises()
+      expect(searchRequests()[0]?.searchParams.get('limit')).toBe('30')
+
+      await router.push('/other')
+      await flushPromises()
+      setSearchViewport(600)
+      await flushPromises()
+      expect(get).toHaveBeenCalledTimes(2)
+
+      await router.push({ name: 'search', query: { q: term } })
+      await flushPromises()
+      const postSearches = searchRequests().filter(
+        (request) => request.pathname === '/search/posts'
+      )
+      expect(
+        postSearches.map(({ searchParams }) => [searchParams.get('q'), searchParams.get('limit')])
+      ).toEqual([
+        ['editorial', '30'],
+        [term, '20'],
+      ])
+      expect(searchRequests().some((request) => request.pathname === '/posts')).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it('reloads cached discovery only when its request limit changes', async () => {
+  get.mockReset()
+  get.mockResolvedValue({ items: [], has_more: false, next_cursor: null })
+  setSearchViewport(1024)
+  const { router, settings, wrapper } = await mountCachedSearch('/search')
+  try {
+    await flushPromises()
+    expect(searchRequests()[0]?.searchParams.get('limit')).toBe('12')
+
+    await router.push('/other')
+    await flushPromises()
+    setSearchViewport(600)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+
+    await router.push('/search')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+
+    settings.updateSetting('postsPerPage', 10)
+    await flushPromises()
+    expect(
+      searchRequests().map(({ pathname, searchParams }) => [pathname, searchParams.get('limit')])
+    ).toEqual([
+      ['/posts', '12'],
+      ['/posts', '10'],
+    ])
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
   }
 })
 

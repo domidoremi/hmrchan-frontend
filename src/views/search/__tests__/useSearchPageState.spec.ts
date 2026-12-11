@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
   route: {
+    name: 'search',
     query: { q: 'editorial' } as Record<string, unknown>,
     fullPath: '/search?q=editorial',
   },
@@ -142,6 +143,7 @@ describe('useSearchPageState', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     transitionAuthSessionScope(null)
+    routeState.name = 'search'
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
     mocks.searchPosts.mockReset()
@@ -203,6 +205,84 @@ describe('useSearchPageState', () => {
 
     wrapper.unmount()
     void state
+  })
+
+  it('records results that arrive off the search route only after returning to the same query', async () => {
+    authState.value = true
+    const request = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      routeState.name = 'other'
+      routeState.query = {}
+      await flushAsync()
+      request.resolve({ items: [{ id: 'cached-post' }] })
+      await flushAsync()
+
+      expect(state.results.value.map((post) => post.id)).toEqual(['cached-post'])
+      expect(mocks.recordSearch).not.toHaveBeenCalled()
+
+      routeState.name = 'search'
+      routeState.query = { q: 'editorial' }
+      await flushAsync()
+
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 1, {
+        tab: 'posts',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clears cached results and cancels pagination when the account changes off the search route', async () => {
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const pagination = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [{ id: 'old-post' }],
+        next_cursor: 'old-cursor',
+        has_more: true,
+      })
+      .mockReturnValueOnce(pagination.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'new-post' }] })
+    mocks.searchAuthors
+      .mockResolvedValueOnce({ items: [{ id: 'old-author' }] })
+      .mockResolvedValueOnce({ items: [{ id: 'new-author' }] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const load = state.loadMore()
+      const signal = mocks.searchPosts.mock.calls[1]?.[1].signal as AbortSignal
+      routeState.name = 'other'
+      routeState.query = {}
+      await flushAsync()
+
+      transitionAuthSessionScope('user-b')
+      expect(signal.aborted).toBe(true)
+      expect(state.results.value).toEqual([])
+      expect(state.authors.value).toEqual([])
+      expect(state.hasMore.value).toBe(false)
+      pagination.resolve({ items: [{ id: 'stale-post' }] })
+      await load
+      expect(state.results.value).toEqual([])
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+
+      routeState.name = 'search'
+      routeState.query = { q: 'editorial' }
+      await flushAsync()
+
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(3)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+      expect(state.results.value.map((post) => post.id)).toEqual(['new-post'])
+      expect(state.authors.value.map((author) => author.id)).toEqual(['new-author'])
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('keeps the initial author request when the authors tab opens', async () => {
@@ -732,7 +812,7 @@ describe('useSearchPageState', () => {
     queryWrapper.unmount()
   })
 
-  it('re-runs searches when page size changes and refreshes discover/history when the query is empty', async () => {
+  it('updates search and history page sizes while reusing discovery at the same limit', async () => {
     authState.value = true
     let state!: ReturnType<typeof useSearchPageState>
 
@@ -791,7 +871,7 @@ describe('useSearchPageState', () => {
     await flushAsync()
     await nextTick()
 
-    expect(mocks.listPosts).toHaveBeenCalledTimes(1)
+    expect(mocks.listPosts).not.toHaveBeenCalled()
     expect(mocks.getSearchHistory).toHaveBeenCalledWith(
       { limit: 28 },
       { signal: expect.any(AbortSignal), skipErrorToast: true }
@@ -1037,6 +1117,38 @@ describe('useSearchPageState', () => {
       await flushAsync()
       expect(state.searchHistory.value.map((item) => item.id)).toEqual(['history-b'])
       expect(state.isHistoryLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('defers the history refresh after a deletion completes off the search route', async () => {
+    routeState.query = {}
+    authState.value = true
+    const deletion = deferred<void>()
+    mocks.deleteSearchHistory.mockReturnValueOnce(deletion.promise)
+    mocks.getSearchHistory
+      .mockResolvedValueOnce({ items: [{ id: 'history-a', query: 'old search' }] })
+      .mockResolvedValueOnce({ items: [] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const mutation = state.deleteSearchHistoryItem('history-a')
+      routeState.name = 'other'
+      await flushAsync()
+      deletion.resolve()
+      await mutation
+
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(1)
+      expect(mocks.getStats).toHaveBeenCalledTimes(1)
+
+      routeState.name = 'search'
+      await flushAsync()
+
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+      expect(mocks.getStats).toHaveBeenCalledTimes(2)
+      expect(state.searchHistory.value).toEqual([])
     } finally {
       wrapper.unmount()
     }
