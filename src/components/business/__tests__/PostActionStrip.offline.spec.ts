@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import PostActionStrip from '../PostActionStrip.vue'
 
 const enqueue = vi.hoisted(() => vi.fn())
@@ -97,4 +98,28 @@ describe('PostActionStrip durable queue confirmation', () => {
     expect(enqueue).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { boundary: 'session', settle: 'success' },
+    { boundary: 'session', settle: 'failure' },
+    { boundary: 'unmount', settle: 'success' },
+    { boundary: 'unmount', settle: 'failure' },
+  ] as const)(
+    'does not show a late enqueue $settle toast after $boundary',
+    async ({ boundary, settle }) => {
+      const pending = Promise.withResolvers<string>()
+      enqueue.mockReturnValueOnce(pending.promise)
+      const { wrapper, info, error } = await setup()
+      await wrapper.get('button').trigger('click')
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalled())
+
+      if (boundary === 'session') transitionAuthSessionScope('owner-a')
+      else wrapper.unmount()
+      if (settle === 'success') pending.resolve('action-1')
+      else pending.reject(new DOMException('Storage full', 'QuotaExceededError'))
+      await flushPromises()
+      expect(info).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    }
+  )
 })

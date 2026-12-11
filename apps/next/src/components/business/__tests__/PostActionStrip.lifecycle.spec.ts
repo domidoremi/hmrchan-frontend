@@ -1,0 +1,201 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { favoriteService, type FavoriteResponse } from '@/api'
+import { useAuthStore, useToastStore } from '@/stores'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { assertUuidV7String } from '@/types/publicId'
+import PostActionStrip from '../PostActionStrip.vue'
+
+const POST_ID = assertUuidV7String('01890f47-6a35-7cc4-8a2d-7f5b56c9e001')
+const NEXT_POST_ID = assertUuidV7String('01890f47-6a35-7cc4-8a2d-7f5b56c9e002')
+const favorite: FavoriteResponse = { id: POST_ID, post_id: POST_ID, created_at: '2026-12-11' }
+const owner = (id: string) => ({ id, username: id, email: `${id}@example.test`, created_at: '' })
+let pinia: Pinia
+let wrapper: VueWrapper | undefined
+
+async function setup(initiallySaved = false) {
+  vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: initiallySaved })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/', component: { template: '<div />' } }],
+  })
+  await router.push('/')
+  transitionAuthSessionScope('owner-a')
+  wrapper = mount(PostActionStrip, {
+    props: { postId: POST_ID, showShare: false },
+    global: {
+      plugins: [
+        pinia,
+        router,
+        createI18n({
+          legacy: false,
+          locale: 'en',
+          messages: {
+            en: {
+              common: { error: 'Could not save' },
+              post: { favorite: 'Favorite', unfavorite: 'Unfavorite' },
+            },
+          },
+        }),
+      ],
+      stubs: { AnimatedIcon: true },
+    },
+  })
+  const auth = useAuthStore(pinia)
+  auth.user = owner('owner-a')
+  const toast = useToastStore(pinia)
+  const success = vi.spyOn(toast, 'success')
+  const error = vi.spyOn(toast, 'error')
+  await flushPromises()
+  return { wrapper, auth, success, error }
+}
+
+beforeEach(() => {
+  pinia = createPinia()
+  setActivePinia(pinia)
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: false })
+  vi.spyOn(favoriteService, 'create').mockResolvedValue(favorite)
+  vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+})
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  disposePinia(pinia)
+  vi.restoreAllMocks()
+})
+
+describe('PostActionStrip favorite operation lifecycle', () => {
+  it('refreshes status when an authenticated account is replaced and ignores its older check', async () => {
+    const olderCheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(olderCheck.promise)
+    const { wrapper, auth } = await setup()
+    auth.user = owner('owner-b')
+    await flushPromises()
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+
+    olderCheck.resolve({ is_favorited: true })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+  })
+
+  it.each([
+    { action: 'addition', initiallySaved: false, settle: 'success' },
+    { action: 'addition', initiallySaved: false, settle: 'failure' },
+    { action: 'removal', initiallySaved: true, settle: 'success' },
+    { action: 'removal', initiallySaved: true, settle: 'failure' },
+  ] as const)(
+    'ignores an old $action $settle after switching accounts',
+    async ({ initiallySaved, settle }) => {
+      const mutation = Promise.withResolvers<FavoriteResponse>()
+      const { wrapper, auth, success, error } = await setup(initiallySaved)
+      if (initiallySaved)
+        vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(async () => {
+          await mutation.promise
+        })
+      else vi.mocked(favoriteService.create).mockReturnValueOnce(mutation.promise)
+      await wrapper.get('button').trigger('click')
+      auth.user = owner('owner-b')
+      await flushPromises()
+
+      if (settle === 'success') mutation.resolve(favorite)
+      else mutation.reject(new Error('The previous account request failed'))
+      await flushPromises()
+      expect(wrapper.get('button').attributes('aria-pressed')).toBe(String(initiallySaved))
+      expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+      expect(success).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps a newer save pending when the previous account request finishes', async () => {
+    const older = Promise.withResolvers<FavoriteResponse>()
+    const newer = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create)
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise)
+    const { wrapper, auth, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    auth.user = owner('owner-b')
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    await wrapper.get('button').trigger('click')
+    expect(favoriteService.create).toHaveBeenCalledTimes(2)
+
+    older.resolve(favorite)
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+    expect(success).not.toHaveBeenCalled()
+    newer.resolve(favorite)
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    expect(success).toHaveBeenCalledExactlyOnceWith('Favorite')
+  })
+
+  it('keeps a completed save when its earlier status request arrives later', async () => {
+    const olderCheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(olderCheck.promise)
+    const { wrapper, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+
+    olderCheck.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    expect(success).toHaveBeenCalledExactlyOnceWith('Favorite')
+  })
+
+  it('invalidates pending changes and rechecks status across a same-account session transition', async () => {
+    const older = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(older.promise)
+    const { wrapper, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    transitionAuthSessionScope('owner-a')
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+
+    older.resolve(favorite)
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it('does not apply a save from the previous post to the next post', async () => {
+    const older = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(older.promise)
+    const { wrapper, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    await wrapper.setProps({ postId: NEXT_POST_ID })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+
+    older.resolve(favorite)
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'does not show a late save %s toast after unmount',
+    async (settle) => {
+      const mutation = Promise.withResolvers<FavoriteResponse>()
+      vi.mocked(favoriteService.create).mockReturnValueOnce(mutation.promise)
+      const { wrapper: current, success, error } = await setup()
+      await current.get('button').trigger('click')
+      current.unmount()
+      wrapper = undefined
+      if (settle === 'success') mutation.resolve(favorite)
+      else mutation.reject(new Error('The unmounted request failed'))
+      await flushPromises()
+      expect(success).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    }
+  )
+})
