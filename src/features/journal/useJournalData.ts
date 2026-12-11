@@ -83,9 +83,8 @@ export function useJournalData(page: Ref<string>) {
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
-  const favoritePosts = useJournalFavoritePosts(
-    computed(() => page.value === 'favorites' && !fixture.value)
-  )
+  const liveFavorites = computed(() => page.value === 'favorites' && !fixture.value)
+  const favoritePosts = useJournalFavoritePosts(liveFavorites)
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
   const month = computed(() => {
     const value = route.query['month']
@@ -107,6 +106,21 @@ export function useJournalData(page: Ref<string>) {
     error.value = Object.values(resourceStates.value).includes('error')
       ? '暂时无法加载，请重试'
       : ''
+  }
+  function syncFavorites() {
+    if (!liveFavorites.value) return
+    const authenticated = auth.isAuthenticated
+    posts.value = authenticated ? favoritePosts.value : []
+    hasMore.value = authenticated && favorites.hasMore
+    loading.value = authenticated && favorites.isLoading
+    resourceStates.value.posts = !authenticated
+      ? 'ready'
+      : favorites.isLoading
+        ? 'loading'
+        : favorites.error
+          ? 'error'
+          : 'ready'
+    syncError()
   }
   async function load(more = false) {
     const feed = page.value === 'community' ? 'discussions' : 'posts'
@@ -183,16 +197,15 @@ export function useJournalData(page: Ref<string>) {
             applyFeedCursor(next)
           })
         )
-      if (page.value === 'favorites' && auth.isAuthenticated)
-        jobs.push(
-          track('posts', async () => {
-            const ok = await favorites.fetchFavorites(!more)
-            if (!valid()) return
-            if (!ok) throw new Error('收藏暂时无法加载')
-            posts.value = favoritePosts.value
-            hasMore.value = favorites.hasMore
-          })
-        )
+      if (liveFavorites.value) {
+        if (auth.isAuthenticated)
+          jobs.push(
+            favorites.fetchFavorites(!more).then(() => {
+              if (valid()) syncFavorites()
+            })
+          )
+        syncFavorites()
+      }
       if (page.value === 'schedule' || (page.value === 'home' && !more))
         jobs.push(
           track('events', async () => {
@@ -284,7 +297,8 @@ export function useJournalData(page: Ref<string>) {
     } finally {
       if (request === generation) {
         activeLoads--
-        loading.value = activeLoads > 0
+        if (liveFavorites.value) syncFavorites()
+        else loading.value = activeLoads > 0
       }
     }
   }
@@ -302,11 +316,15 @@ export function useJournalData(page: Ref<string>) {
     { immediate: true }
   )
   watch(
-    favoritePosts,
-    (items) => {
-      if (page.value === 'favorites' && !fixture.value)
-        posts.value = auth.isAuthenticated ? items : []
-    },
+    [
+      favoritePosts,
+      liveFavorites,
+      () => auth.isAuthenticated,
+      () => favorites.hasMore,
+      () => favorites.isLoading,
+      () => favorites.error,
+    ],
+    syncFavorites,
     { deep: true }
   )
   onScopeDispose(() => {
