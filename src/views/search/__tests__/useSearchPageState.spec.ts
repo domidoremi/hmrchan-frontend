@@ -480,6 +480,52 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('retains post results and pauses load-more after failure until the user retries', async () => {
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-1', platform: 'youtube' }],
+        next_cursor: 'cursor-2',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('page unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-2', platform: 'tiktok' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      await state.loadMore()
+
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1'])
+      expect(state.hasMore.value).toBe(true)
+      expect(state.paginationFailed.value).toBe(true)
+      expect(mocks.searchPosts).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ cursor: 'cursor-2' }),
+        expect.anything()
+      )
+
+      await state.loadMore()
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+
+      await state.loadMoreManually()
+      expect(mocks.searchPosts).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ cursor: 'cursor-2' }),
+        expect.anything()
+      )
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1', 'post-2'])
+      expect(state.hasMore.value).toBe(false)
+      expect(state.paginationFailed.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads additional author search results with the returned cursor and deduplicates rows', async () => {
     mocks.searchAuthors
       .mockResolvedValueOnce({

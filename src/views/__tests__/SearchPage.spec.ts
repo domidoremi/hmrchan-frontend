@@ -103,9 +103,10 @@ vi.mock('@/components/business/PostCardSkeleton.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-stub" @click="$emit(\'load-more\')">load more</button>',
+      '<button type="button" class="load-more-stub" :data-error-message="errorMessage" @click="$emit(\'load-more\')">load more</button>',
   },
 }))
 
@@ -132,14 +133,18 @@ function createDefaultSearchState() {
     isLoading: ref(false),
     isLoadingMore: ref(false),
     isLoadingAuthors: ref(false),
+    isLoadingMoreAuthors: ref(false),
     isDiscoverLoading: ref(false),
     isHistoryLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
     authorError: ref<string | null>(null),
+    paginationFailed: ref(false),
+    authorsPaginationFailed: ref(false),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),
     hasMore: ref(false),
+    hasMoreAuthors: ref(false),
     loadMoreTotal: ref(0),
     topSearchQueries: ref<Array<{ query: string; count: number }>>([]),
     mayHaveMoreResults: ref(false),
@@ -148,6 +153,8 @@ function createDefaultSearchState() {
     search: vi.fn(),
     searchAuthors: vi.fn(),
     loadMore: vi.fn(),
+    loadMoreManually: vi.fn(),
+    loadMoreAuthorsManually: vi.fn(),
     goToPost: vi.fn(),
     goToAuthor: vi.fn(),
     goToLogin: vi.fn(),
@@ -236,6 +243,7 @@ describe('SearchPage', () => {
       ]),
       total: ref(2),
       hasMore: ref(true),
+      paginationFailed: ref(true),
       loadMoreTotal: ref(22),
       mayHaveMoreResults: ref(true),
     })
@@ -246,13 +254,16 @@ describe('SearchPage', () => {
     expect(wrapper.text()).toContain('search.resultsFor')
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(2)
     expect(wrapper.find('.load-more-stub').exists()).toBe(true)
+    expect(wrapper.find('.load-more-stub').attributes('data-error-message')).toBe(
+      'journal.browse.moreRetryHint'
+    )
     expect(wrapper.find('.login-hint').exists()).toBe(true)
 
     await wrapper.find('.back-btn').trigger('click')
     expect(mocks.state.goBack).toHaveBeenCalledTimes(1)
 
     await wrapper.find('.load-more-stub').trigger('click')
-    expect(mocks.state.loadMore).toHaveBeenCalledTimes(1)
+    expect(mocks.state.loadMoreManually).toHaveBeenCalledTimes(1)
 
     await wrapper.find('.login-hint-btn').trigger('click')
     expect(mocks.state.goToLogin).toHaveBeenCalledTimes(1)

@@ -101,7 +101,8 @@
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
-              @load-more="loadMore"
+              :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreManually"
             />
 
             <div v-if="mayHaveMoreResults && results.length > 0" class="login-hint empty-surface">
@@ -400,6 +401,7 @@ const {
   isHistoryMutating,
   error,
   authorError,
+  paginationFailed,
   authorsPaginationFailed,
   discoverError,
   historyError,
@@ -411,7 +413,7 @@ const {
   fetchDiscoverPosts,
   search,
   searchAuthors,
-  loadMore,
+  loadMoreManually,
   loadMoreAuthorsManually,
   goToPost,
   goToAuthor,

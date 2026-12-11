@@ -72,6 +72,7 @@ export function useSearchPageState() {
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
   const authorError = ref<string | null>(null)
+  const paginationFailed = ref(false)
   const authorsPaginationFailed = ref(false)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
@@ -170,6 +171,7 @@ export function useSearchPageState() {
     authorNextCursor.value = null
     hasMoreState.value = false
     hasMoreAuthorsState.value = false
+    paginationFailed.value = false
     authorsPaginationFailed.value = false
     error.value = null
     authorError.value = null
@@ -220,6 +222,7 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     error.value = null
+    paginationFailed.value = false
     nextCursor.value = null
     hasMoreState.value = false
 
@@ -262,7 +265,7 @@ export function useSearchPageState() {
   }
 
   async function loadMore() {
-    if (isLoadingMore.value || !hasMore.value) return
+    if (isLoadingMore.value || !hasMore.value || paginationFailed.value) return
 
     abortPostsLoadMoreRequest()
     const controller = new AbortController()
@@ -279,6 +282,7 @@ export function useSearchPageState() {
         },
         {
           signal: controller.signal,
+          skipErrorToast: true,
           onResponseHeaders: (headers) => {
             if (!controller.signal.aborted && requestToken === postsRequestToken) {
               searchVisibility.value = readPublicVisibilityHeaders(headers)
@@ -304,6 +308,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
       }
+      paginationFailed.value = true
     } finally {
       if (requestToken === postsRequestToken) {
         isLoadingMore.value = false
@@ -312,6 +317,11 @@ export function useSearchPageState() {
         postsLoadMoreController = null
       }
     }
+  }
+
+  function loadMoreManually() {
+    paginationFailed.value = false
+    return loadMore()
   }
 
   async function searchAuthors() {
@@ -704,6 +714,7 @@ export function useSearchPageState() {
     isHistoryMutating,
     error,
     authorError,
+    paginationFailed,
     authorsPaginationFailed,
     discoverError,
     historyError,
@@ -717,6 +728,7 @@ export function useSearchPageState() {
     search,
     searchAuthors,
     loadMore,
+    loadMoreManually,
     loadMoreAuthors,
     loadMoreAuthorsManually,
     goToPost,
