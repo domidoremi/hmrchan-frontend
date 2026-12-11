@@ -185,7 +185,7 @@ describe('SettingsPanel', () => {
     panelMocks.resetPreferences.mockReset()
     panelMocks.resetPreferences.mockResolvedValue(undefined)
     panelMocks.replacePreferences.mockReset()
-    panelMocks.replacePreferences.mockResolvedValue(undefined)
+    panelMocks.replacePreferences.mockResolvedValue(true)
     panelMocks.resetVideoSettings.mockReset()
     panelMocks.toastSuccess.mockReset()
     panelMocks.toastError.mockReset()
@@ -372,6 +372,17 @@ describe('SettingsPanel', () => {
     await flushPromises()
 
     expect(settingsStoreState.setAppearancePreset).toHaveBeenCalledWith('fluent-workspace')
+  })
+
+  it('does not report success when preference replacement was not completed', async () => {
+    panelMocks.replacePreferences.mockResolvedValueOnce(false)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.replacePreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
   })
 
   it('removes deprecated style and visual runtime controls', () => {

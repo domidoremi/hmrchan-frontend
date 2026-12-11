@@ -264,15 +264,10 @@ export function usePreferencesSyncService() {
     }
   }
 
-  async function replacePreferences() {
+  async function replacePreferences(): Promise<boolean> {
     const userId = currentUserId.value
-    if (
-      !isAuthenticated.value ||
-      !userId ||
-      loadedUserId !== userId ||
-      !hasLoadedPreferences.value
-    ) {
-      return
+    if (!isAuthenticated.value || !userId) {
+      return false
     }
 
     const payload = settingsStore.exportPreferences()
@@ -281,7 +276,7 @@ export function usePreferencesSyncService() {
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
-      return
+      return false
     }
     isSavingPreferences.value = true
 
@@ -289,10 +284,13 @@ export function usePreferencesSyncService() {
       const remotePreferences = await preferencesService.replace(payload, {
         signal: operation.signal,
       })
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       acceptSavedPreferences(remotePreferences, snapshot)
+      loadedUserId = userId
+      hasLoadedPreferences.value = true
+      return true
     } catch (error) {
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }

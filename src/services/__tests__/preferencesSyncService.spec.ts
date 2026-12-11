@@ -197,6 +197,87 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.update).not.toHaveBeenCalled()
   })
 
+  it.each(['pending', 'failed'] as const)(
+    'replaces preferences while the initial load is %s and resumes automatic saves',
+    async (loadState) => {
+      const initialLoad = Promise.withResolvers<UserPreferences>()
+      const replacement = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(initialLoad.promise)
+      preferencesMocks.replace.mockReturnValueOnce(replacement.promise)
+      preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+      const authStore = runtime.useAuthStore()
+      const settingsStore = runtime.useSettingsStore()
+      settingsStore.updateSetting('postsPerPage', 50)
+      runtime.transitionAuthSessionScope('user-a')
+      authStore.$patch({ user: { id: 'user-a' } as never })
+      const sync = scope.run(runtime.usePreferencesSyncService)
+      if (!sync) throw new Error('Expected a preferences sync instance')
+      await nextTick()
+
+      if (loadState === 'failed') {
+        initialLoad.reject(new Error('Initial preferences load failed'))
+        await flushPromises()
+      }
+      expect(sync.hasLoadedPreferences.value).toBe(false)
+
+      const payload = settingsStore.exportPreferences()
+      const replacing = sync.replacePreferences()
+      expect(preferencesMocks.replace).toHaveBeenCalledExactlyOnceWith(
+        payload,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(sync.isSavingPreferences.value).toBe(true)
+
+      replacement.resolve(payload)
+      await expect(replacing).resolves.toBe(true)
+      await nextTick()
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(sync.isSavingPreferences.value).toBe(false)
+
+      if (loadState === 'pending') {
+        initialLoad.resolve({ posts_per_page: 10 })
+        await flushPromises()
+      }
+      expect(settingsStore.settings.postsPerPage).toBe(50)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).not.toHaveBeenCalled()
+
+      settingsStore.updateSetting('postsPerPage', 30)
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ posts_per_page: 30 }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    }
+  )
+
+  it('returns false when replacement has no authenticated user', async () => {
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+
+    await expect(sync.replacePreferences()).resolves.toBe(false)
+    expect(preferencesMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('returns false when a replacement fails after its session changes', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    const replacement = Promise.withResolvers<UserPreferences>()
+    preferencesMocks.replace.mockReturnValueOnce(replacement.promise)
+    settingsStore.updateSetting('postsPerPage', 50)
+    await nextTick()
+    const replacing = sync.replacePreferences()
+
+    runtime.transitionAuthSessionScope('user-a')
+    replacement.reject(new Error('Previous session replacement failed'))
+
+    await expect(replacing).resolves.toBe(false)
+    expect(settingsStore.settings.postsPerPage).toBe(50)
+    expect(sync.isSavingPreferences.value).toBe(false)
+  })
+
   it.each([
     { setting: 'analyticsEnabled', remoteConsent: false },
     { setting: 'analyticsEnabled', remoteConsent: null },
@@ -409,8 +490,9 @@ describe('preferencesSyncService', () => {
       const saving = sync[method]()
       runtime.transitionAuthSessionScope('user-a')
       response.resolve({ posts_per_page: 80 })
-      await saving
+      const saved = await saving
 
+      expect(saved).toBe(method === 'replacePreferences' ? false : undefined)
       expect(sync.isSavingPreferences.value).toBe(false)
       expect(settingsStore.settings.postsPerPage).toBe(40)
       await vi.advanceTimersByTimeAsync(500)

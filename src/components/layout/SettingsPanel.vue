@@ -629,8 +629,9 @@ async function handleResetPreferences() {
 
 async function handleReplacePreferences() {
   try {
-    await replacePreferences()
-    toastStore.success(t('settings.preferencesReplaced'))
+    if (await replacePreferences()) {
+      toastStore.success(t('settings.preferencesReplaced'))
+    }
   } catch {}
 }
 
