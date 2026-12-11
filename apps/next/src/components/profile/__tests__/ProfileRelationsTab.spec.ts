@@ -606,6 +606,49 @@ describe('ProfileRelationsTab', () => {
       expect(state.getSummary).toHaveBeenCalledTimes(2)
     })
 
+    describe.each([
+      { mode: 'following', method: 'getFollowing', action: 'unfollowUser' },
+      { mode: 'blocked', method: 'getBlockedUsers', action: 'unblockUser' },
+    ] as const)('before the $mode session watcher runs', ({ mode, method, action }) => {
+      it.each(['another account', 'same account session', 'account only'] as const)(
+        'rejects old row actions, pagination and summaries after %s',
+        async (transition) => {
+          const wrapper = mountRelationsTab(mode)
+          await flushPromises()
+          const oldAction = wrapper.get('.relation-actions .button-stub:nth-child(2)')
+          const current = Promise.withResolvers<RelationsResponse>()
+          state[method].mockReturnValueOnce(current.promise)
+
+          if (transition === 'same account session') transitionAuthSessionScope('self-user')
+          else {
+            if (transition === 'another account') transitionAuthSessionScope('another-user')
+            state.authStore.user = { id: 'another-user' }
+          }
+          oldAction.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+          const pagination: Promise<void> = Reflect.get(wrapper.vm, 'loadMore')()
+          const summary: Promise<void> = Reflect.get(wrapper.vm, 'refreshRelationsSummary')()
+
+          expect.soft(state[action]).not.toHaveBeenCalled()
+          expect.soft(state[method]).toHaveBeenCalledTimes(1)
+          expect.soft(state.getSummary).toHaveBeenCalledTimes(1)
+          expect.soft(publishedState(wrapper).action).toBeNull()
+
+          await flushPromises()
+          current.resolve(relationPage('current'))
+          await Promise.all([pagination, summary])
+          await flushPromises()
+          expect(state[method]).toHaveBeenCalledTimes(2)
+          expect(state[method]).toHaveBeenLastCalledWith(
+            { limit: 20, cursor: null },
+            { signal: expect.any(AbortSignal), skipErrorToast: true }
+          )
+          expect(wrapper.get('.relation-name').text()).toBe('current')
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+          expect(state.toastStore.error).not.toHaveBeenCalled()
+        }
+      )
+    })
+
     describe.each(['initial list', 'pagination', 'summary'] as const)(
       'with a pending %s',
       (stage) => {

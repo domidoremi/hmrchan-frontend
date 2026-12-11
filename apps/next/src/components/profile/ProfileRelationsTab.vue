@@ -137,6 +137,7 @@ const error = ref<string | null>(null)
 const actionUserId = ref<string | null>(null)
 let disposed = false
 let scopeVersion = 0
+let activeRelationsScope: (() => boolean) | null = null
 let relationsController: AbortController | null = null
 let relationsRequestToken = 0
 let pendingRelationRemovals: Set<string> | null = null
@@ -215,7 +216,8 @@ function cancelRelationsSummary() {
 }
 
 async function fetchRelations(reset = true): Promise<boolean> {
-  if (disposed || !currentUserId.value) return false
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.()) return false
   if (reset) {
     cancelRelations()
     cancelRelationsSummary()
@@ -228,7 +230,6 @@ async function fetchRelations(reset = true): Promise<boolean> {
   }
 
   error.value = null
-  const isCurrent = captureRelationsScope()
   const controller = new AbortController()
   relationsController = controller
   const removedIds = new Set<string>()
@@ -293,8 +294,8 @@ async function loadMore() {
 }
 
 async function refreshRelationsSummary() {
-  if (disposed || !currentUserId.value) return
-  const isCurrent = captureRelationsScope()
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.()) return
   cancelRelationsSummary()
   const controller = new AbortController()
   summaryController = controller
@@ -341,10 +342,9 @@ function removeConfirmedRelation(userId: string) {
 }
 
 async function handleRelationAction(target: UserListItem) {
-  if (disposed || !currentUserId.value || actionUserId.value || target.id === currentUserId.value)
-    return
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.() || actionUserId.value || target.id === currentUserId.value) return
 
-  const isCurrent = captureRelationsScope()
   actionUserId.value = target.id
   try {
     if (props.mode === 'following') {
@@ -370,6 +370,7 @@ watch(
   [currentUserId, sessionEpoch],
   () => {
     scopeVersion += 1
+    activeRelationsScope = null
     cancelRelations()
     cancelRelationsSummary()
     users.value = []
@@ -380,7 +381,10 @@ watch(
     isLoading.value = false
     isLoadingMore.value = false
     actionUserId.value = null
-    if (currentUserId.value) void fetchRelations(true)
+    if (currentUserId.value) {
+      activeRelationsScope = captureRelationsScope()
+      void fetchRelations(true)
+    }
   },
   { immediate: true }
 )
