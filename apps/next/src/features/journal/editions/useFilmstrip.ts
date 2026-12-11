@@ -66,6 +66,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     viewport?.refresh()
     schedule()
   }
+  function visibilityChanged() {
+    if (!document.hidden) resizeFilm()
+  }
   function go(next: number, focus = false) {
     const element = track.value,
       items = cards()
@@ -213,6 +216,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
       visibility.observe(track.value)
     }
     document.addEventListener('journalmotionchange', schedule)
+    document.addEventListener('visibilitychange', visibilityChanged)
     window.addEventListener('resize', resizeFilm)
     schedule()
   })
@@ -223,6 +227,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     resize?.disconnect()
     visibility?.disconnect()
     document.removeEventListener('journalmotionchange', schedule)
+    document.removeEventListener('visibilitychange', visibilityChanged)
     window.removeEventListener('resize', resizeFilm)
   })
   function setTrack(element: unknown) {

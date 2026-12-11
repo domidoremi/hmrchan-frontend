@@ -240,4 +240,70 @@ describe('EditorialFilm without visibility or animation-frame notifications', ()
     expect(progress.element.value).toBe('500')
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
   })
+
+  it('refreshes the current image and controls when a hidden album returns with fewer photos', async () => {
+    let hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    const film = await renderFilm()
+    const track = film.get<HTMLElement>('.film-track')
+    const progress = film.get<HTMLInputElement>('.film-position input')
+    let scrollWidth = 972
+    vi.spyOn(track.element, 'scrollWidth', 'get').mockImplementation(() => scrollWidth)
+    await track.trigger('keydown', { key: 'End' })
+    expect(film.get('.film-counter b').text()).toBe('03')
+    expect(progress.element.value).toBe('1000')
+
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    scrollWidth = 500
+    track.element.scrollLeft = 0
+    const remaining = { ...posts[0]!, author: 'Remaining photo author' }
+    await film.setProps({ posts: [remaining] })
+    await flushPromises()
+    await track.trigger('scroll')
+    expect(film.get('.film-counter b').text()).toBe('03')
+
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+
+    expect.soft(film.get('.film-counter b').text()).toBe('01')
+    expect.soft(film.get('.film-counter span').text()).toBe('/ 01')
+    expect.soft(film.get('.film-current-author').text()).toBe(remaining.author)
+    expect
+      .soft(
+        film
+          .findAll('.film-frame.is-current .film-photo')
+          .map((photo) => photo.attributes('data-open'))
+      )
+      .toEqual([remaining.id])
+    expect.soft(progress.element.value).toBe('0')
+    expect.soft(progress.element.disabled).toBe(true)
+    expect
+      .soft(
+        film
+          .findAll<HTMLButtonElement>('.film-heading button')
+          .map((button) => button.element.disabled)
+      )
+      .toEqual([true, true])
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+  })
+
+  it('stops refreshing the film viewport after unmount', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const film = await renderFilm()
+    const setViewportStyle = vi.spyOn(
+      film.get<HTMLElement>('.editorial-film').element.style,
+      'setProperty'
+    )
+    film.unmount()
+    wrapper = undefined
+    setViewportStyle.mockClear()
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+
+    expect(setViewportStyle).not.toHaveBeenCalled()
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+  })
 })
