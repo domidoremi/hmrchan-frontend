@@ -13,6 +13,9 @@
         <template #actions>
           <div class="page-hero-shell__actions">
             <ControlButton @click="goToExplore">{{ $t('nav.explore') }}</ControlButton>
+            <ControlButton v-if="isUsingFallback" :disabled="isLoading" @click="fetchAuthors()">
+              {{ $t('common.retry') }}
+            </ControlButton>
             <span v-if="isLoading && authors.length > 0" class="spinner spinner-sm" />
           </div>
         </template>
@@ -44,6 +47,7 @@
               v-for="author in authors"
               :key="author.id"
               :author="author"
+              :disabled="!isContractResourceId(author.id)"
               :prefetch-on-hover="true"
               @click="goToAuthor"
               @mouseenter="prefetchAuthorDetailPage"
@@ -76,6 +80,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { isContractResourceId } from '@/utils/contractResourceId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
@@ -281,6 +286,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 function goToAuthor(authorId: string) {
+  if (!isContractResourceId(authorId)) return
   router.push(`/author/${authorId}`)
 }
 
@@ -296,7 +302,7 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
-  if (authors.value.length === 0) {
+  if (authors.value.length === 0 || isUsingFallback.value) {
     void fetchAuthors()
   }
 })

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorListItem, CursorCollectionResponse } from '@/api'
 import type { CachedAuthorList } from '@/utils/cache'
 import type { PublicPageDataSource } from '@/fallbacks/publicPageFallback'
+import { resolveInvalidContractResourceRedirect } from '@/router/routeSecurityPolicy'
+import { isContractResourceId } from '@/utils/contractResourceId'
 import AuthorsPage from '@/views/AuthorsPage.vue'
 
 type Page = CursorCollectionResponse<AuthorListItem>
@@ -15,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getPublicSnapshot: vi.fn<() => Promise<Page | undefined>>(),
   setPublicSnapshot: vi.fn<() => Promise<void>>(),
   getFallbackAuthors: vi.fn<() => Page>(),
+  routerPush: vi.fn(),
 }))
 vi.mock('@/api', () => ({ authorService: { listAuthors: mocks.listAuthors }, ApiError: Error }))
 vi.mock('@/utils/cache', () => ({
@@ -27,13 +30,18 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.routerPush }) }))
 vi.mock('@/components/appearance', () => ({
   PageHeroShell: { template: '<header><slot name="heading" /><slot name="actions" /></header>' },
   ControlButton: { template: '<button><slot /></button>' },
 }))
 vi.mock('@/components/business/AuthorCard.vue', () => ({
-  default: { props: ['author'], template: '<article>{{ author.username }}</article>' },
+  default: {
+    props: ['author'],
+    emits: ['click'],
+    template:
+      '<button class="test-author-card" type="button" @click="$emit(\'click\', author.id)">{{ author.username }}</button>',
+  },
 }))
 
 const author = (id: string): AuthorListItem => ({
@@ -56,6 +64,7 @@ beforeEach(() => {
   mocks.getPublicSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.setPublicSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.getFallbackAuthors.mockReset().mockReturnValue(page([author('bundled')]))
+  mocks.routerPush.mockReset()
   vi.stubGlobal(
     'IntersectionObserver',
     class {
@@ -94,9 +103,81 @@ function render() {
 }
 
 const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
-  wrapper.findAll('.authors-grid article').map((card) => card.text())
+  wrapper.findAll('.test-author-card').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  it.each(['manual retry', 'returning to the directory'] as const)(
+    'keeps real bundled authors out of invalid routes and recovers after %s',
+    async (recoveryAction) => {
+      const { getFallbackAuthors } = await vi.importActual<
+        typeof import('@/fallbacks/authorsFallback')
+      >('@/fallbacks/authorsFallback')
+      mocks.getFallbackAuthors.mockImplementation(getFallbackAuthors)
+      const bundled = getFallbackAuthors({ limit: 24 }).items
+      const current = author('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+      const recovery = Promise.withResolvers<Page>()
+      mocks.listAuthors
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockReturnValueOnce(recovery.promise)
+      const { wrapper, readSource, leave, reopen } = render()
+      await flushPromises()
+
+      expect(bundled.length).toBeGreaterThan(0)
+      expect(visibleAuthors(wrapper)).toEqual(bundled.map((item) => item.username))
+      expect(readSource()).toBe('fallback')
+      for (const item of bundled) {
+        expect(isContractResourceId(item.id)).toBe(false)
+        expect(
+          resolveInvalidContractResourceRedirect({
+            name: 'author-detail',
+            path: `/author/${item.id}`,
+            params: { id: item.id },
+            query: {},
+            hash: '',
+          })
+        ).toMatchObject({ name: 'not-found' })
+      }
+      for (const card of wrapper.findAll<HTMLButtonElement>('.test-author-card')) {
+        card.element.click()
+        expect(card.element.disabled).toBe(true)
+      }
+      expect(mocks.routerPush).not.toHaveBeenCalled()
+      const retry = wrapper.findAll('button').find((button) => button.text() === 'common.retry')
+      expect(retry).toBeDefined()
+
+      if (recoveryAction === 'manual retry') await retry!.trigger('click')
+      else {
+        await leave()
+        await reopen()
+      }
+
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+      expect(retry!.attributes('disabled')).toBeDefined()
+      recovery.resolve(page([current]))
+      await flushPromises()
+
+      expect(visibleAuthors(wrapper)).toEqual([current.username])
+      expect(readSource()).toBe('live')
+      expect(wrapper.findAll('button').some((button) => button.text() === 'common.retry')).toBe(
+        false
+      )
+      expect(isContractResourceId(current.id)).toBe(true)
+      expect(
+        resolveInvalidContractResourceRedirect({
+          name: 'author-detail',
+          path: `/author/${current.id}`,
+          params: { id: current.id },
+          query: {},
+          hash: '',
+        })
+      ).toBeNull()
+      const card = wrapper.get<HTMLButtonElement>('.test-author-card')
+      expect(card.element.disabled).toBe(false)
+      await card.trigger('click')
+      expect(mocks.routerPush).toHaveBeenCalledWith(`/author/${current.id}`)
+    }
+  )
+
   it.each(['cached', 'fallback'] as const)(
     'still loads and paginates a current %s response',
     async (source) => {
