@@ -157,6 +157,14 @@ const { t } = useI18n()
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
+let searchRevision = 0
+watch(
+  query,
+  () => {
+    searchRevision += 1
+  },
+  { flush: 'sync' }
+)
 const suggestionInput = ref({ keyword: '' })
 const isFocused = ref(false)
 const isExpanded = ref(false)
@@ -251,6 +259,7 @@ function clearHistory() {
 }
 
 function handleFocus() {
+  searchRevision += 1
   if (blurTimer) {
     clearTimeout(blurTimer)
     blurTimer = null
@@ -347,11 +356,13 @@ async function handleSearch() {
   const term = query.value.trim()
   if (!term) return
 
+  const revision = ++searchRevision
   abortSuggestionRequest()
   saveHistory(term)
 
   // Create a navigable history entry when user confirms (Enter)
   await router.push({ name: 'search', query: { q: term } })
+  if (revision !== searchRevision) return
   handleClose()
 }
 
@@ -433,6 +444,7 @@ watch(debouncedSuggestionInput, ({ keyword }) => {
 })
 
 onUnmounted(() => {
+  searchRevision += 1
   abortSuggestionRequest()
   if (blurTimer) {
     clearTimeout(blurTimer)

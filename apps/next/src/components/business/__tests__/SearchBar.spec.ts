@@ -265,6 +265,61 @@ describe('SearchBar keyboard options', () => {
     expect(JSON.parse(localStorage.getItem('search_history')!)[0].term).toBe(savedTerms[4])
   })
 
+  it.each(['new query', 'submitted query'])(
+    'preserves a later draft %j when an earlier search navigation finishes',
+    async (draft) => {
+      const navigation = Promise.withResolvers<void>()
+      push.mockReturnValueOnce(navigation.promise)
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('submitted query')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'submitted query' },
+      })
+
+      await input.setValue('new query')
+      if (draft !== 'new query') await input.setValue(draft)
+      navigation.resolve()
+      await flushPromises()
+
+      expect(input.element.value).toBe(draft)
+      expect(document.activeElement).toBe(input.element)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(getSuggestions).toHaveBeenCalledExactlyOnceWith(
+        draft,
+        expect.objectContaining({ limit: 10 })
+      )
+    }
+  )
+
+  it('lets only the latest search submission close the unchanged input', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('submitted query')
+    await input.trigger('keydown', { key: 'Enter' })
+    await wrapper.get('.search-submit-btn').trigger('click')
+    expect(push).toHaveBeenCalledTimes(2)
+
+    first.resolve()
+    await flushPromises()
+
+    expect(input.element.value).toBe('submitted query')
+    expect(document.activeElement).toBe(input.element)
+
+    second.resolve()
+    await flushPromises()
+
+    expect(input.element.value).toBe('')
+    expect(document.activeElement).not.toBe(input.element)
+  })
+
   it('keeps simultaneous search bars associated with their own listbox', async () => {
     const wrapper = mount(
       { components: { SearchBar }, template: '<SearchBar /><SearchBar />' },
