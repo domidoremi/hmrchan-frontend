@@ -1,17 +1,21 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RequestConfig } from '@/api/client'
+import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+import type { ReportItem } from '@/api/reportService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 type ReportsSummary = { reports?: number | null }
+type ReportsPage = CursorCollectionResponse<ReportItem>
 
 const pageSize = ref(20)
 
 const state = vi.hoisted(() => ({
   getMyReports: vi.fn(),
   getSummary: vi.fn<(config?: RequestConfig) => Promise<ReportsSummary>>(),
+  authStore: { user: null as null | { id: string } },
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -19,6 +23,10 @@ vi.mock('vue-i18n', () => ({
     t: (key: string) => key,
     te: (key: string) => key.startsWith('profile.report') || key.startsWith('comment.reportReason'),
   }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAuthStore: () => state.authStore,
 }))
 
 vi.mock('@/api', () => {
@@ -49,7 +57,9 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    template: '<div class="load-more-section-stub" />',
+    emits: ['load-more'],
+    template:
+      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -70,11 +80,49 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 import ProfileReportsTab from '../ProfileReportsTab.vue'
 
+function reportPage(id: string): ReportsPage {
+  return {
+    items: [
+      {
+        id,
+        target_type: 'comment',
+        target_id: `comment-${id}`,
+        reason: 'spam',
+        created_at: '2026-04-14T07:00:00.000Z',
+      },
+    ],
+    has_more: true,
+    next_cursor: `${id}-next`,
+  }
+}
+
+function mountReportsTab() {
+  return mount(ProfileReportsTab, {
+    props: { showHeader: false },
+    global: { mocks: { $t: (key: string) => key } },
+  })
+}
+
+function publishedState(wrapper: ReturnType<typeof mountReportsTab>) {
+  const reports: ReportItem[] = Reflect.get(wrapper.vm, 'reports')
+  return {
+    reports: reports.map((report) => report.id),
+    total: Reflect.get(wrapper.vm, 'total') as unknown,
+    error: Reflect.get(wrapper.vm, 'error') as unknown,
+    cursor: Reflect.get(wrapper.vm, 'nextCursor') as unknown,
+    hasMore: Reflect.get(wrapper.vm, 'hasMore') as unknown,
+    loading: Reflect.get(wrapper.vm, 'isLoading') as unknown,
+    loadingMore: Reflect.get(wrapper.vm, 'isLoadingMore') as unknown,
+  }
+}
+
 describe('ProfileReportsTab', () => {
   beforeEach(() => {
     pageSize.value = 20
     state.getMyReports.mockReset()
     state.getSummary.mockReset()
+    state.authStore = reactive({ user: { id: 'self-user' } })
+    transitionAuthSessionScope('self-user')
   })
 
   it('renders report records with translated status and reason labels plus summary count', async () => {
@@ -147,30 +195,236 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
   })
 
-  describe('summary requests', () => {
-    function reportPage(id: string) {
-      return {
-        items: [
-          {
-            id,
-            target_type: 'comment',
-            target_id: `comment-${id}`,
-            reason: 'spam',
-            created_at: '2026-04-14T07:00:00.000Z',
-          },
-        ],
-        has_more: true,
-        next_cursor: `${id}-next`,
+  describe('session changes', () => {
+    beforeEach(() => {
+      state.getMyReports.mockResolvedValue(reportPage('initial'))
+      state.getSummary.mockResolvedValue({ reports: 12 })
+    })
+
+    function changeSession(
+      transition: 'another account' | 'same account session' | 'account only'
+    ) {
+      const owner = transition === 'same account session' ? 'self-user' : 'another-user'
+      if (transition !== 'account only') transitionAuthSessionScope(owner)
+      state.authStore.user = { id: owner }
+    }
+
+    describe.each(['another account', 'same account session'] as const)(
+      'after %s',
+      (transition) => {
+        it('clears reports, count, error and pagination before loading the current account', async () => {
+          const wrapper = mountReportsTab()
+          await flushPromises()
+          const current = Promise.withResolvers<ReportsPage>()
+          state.getMyReports.mockReturnValueOnce(current.promise)
+
+          changeSession(transition)
+          await nextTick()
+
+          expect(publishedState(wrapper)).toEqual({
+            reports: [],
+            total: null,
+            error: null,
+            cursor: null,
+            hasMore: false,
+            loading: true,
+            loadingMore: false,
+          })
+          expect(wrapper.find('.report-card').exists()).toBe(false)
+          expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+          expect(state.getMyReports).toHaveBeenLastCalledWith(
+            { limit: 20, cursor: null },
+            { signal: expect.any(AbortSignal), skipErrorToast: true }
+          )
+
+          current.resolve(reportPage('current'))
+          await flushPromises()
+          expect(publishedState(wrapper).reports).toEqual(['current'])
+          expect(publishedState(wrapper).total).toBe(12)
+          expect(state.getMyReports).toHaveBeenCalledTimes(2)
+        })
+
+        it.each([
+          { stage: 'initial list', outcome: 'success' },
+          { stage: 'initial list', outcome: 'failure' },
+          { stage: 'pagination', outcome: 'success' },
+          { stage: 'pagination', outcome: 'failure' },
+          { stage: 'summary', outcome: 'count' },
+          { stage: 'summary', outcome: 'missing count' },
+          { stage: 'summary', outcome: 'failure' },
+        ] as const)('ignores an old $stage returning $outcome', async ({ stage, outcome }) => {
+          const oldList = Promise.withResolvers<ReportsPage>()
+          const oldSummary = Promise.withResolvers<ReportsSummary>()
+          if (stage === 'initial list') state.getMyReports.mockReturnValueOnce(oldList.promise)
+          if (stage === 'summary') state.getSummary.mockReturnValueOnce(oldSummary.promise)
+          const wrapper = mountReportsTab()
+          await flushPromises()
+          if (stage === 'pagination') {
+            state.getMyReports.mockReturnValueOnce(oldList.promise)
+            await wrapper.get('.load-more-section-stub').trigger('click')
+          }
+          const oldSignal =
+            stage === 'summary'
+              ? state.getSummary.mock.lastCall?.[0]?.signal
+              : state.getMyReports.mock.lastCall?.[1]?.signal
+          const current = Promise.withResolvers<ReportsPage>()
+          state.getMyReports.mockReturnValueOnce(current.promise)
+
+          changeSession(transition)
+          await nextTick()
+          const previous = publishedState(wrapper)
+          if (outcome === 'failure') {
+            if (stage === 'summary') oldSummary.reject(new Error('Old summary failed'))
+            else oldList.reject(new Error('Old list failed'))
+          } else if (stage === 'summary') {
+            oldSummary.resolve(outcome === 'count' ? { reports: 99 } : {})
+          } else oldList.resolve(reportPage('old'))
+          await flushPromises()
+
+          expect(publishedState(wrapper)).toEqual(previous)
+          expect(previous.reports).toEqual([])
+          expect(previous.loading).toBe(true)
+          expect(oldSignal?.aborted).toBe(true)
+          expect(state.getSummary).toHaveBeenCalledTimes(stage === 'initial list' ? 0 : 1)
+
+          current.resolve(reportPage('current'))
+          await flushPromises()
+          expect(publishedState(wrapper).reports).toEqual(['current'])
+          expect(publishedState(wrapper).total).toBe(12)
+          expect(publishedState(wrapper).loading).toBe(false)
+        })
       }
-    }
+    )
 
-    function mountReportsTab() {
-      return mount(ProfileReportsTab, {
-        props: { showHeader: false },
-        global: { mocks: { $t: (key: string) => key } },
-      })
-    }
+    it.each(['list', 'summary'] as const)(
+      'clears private state on logout and ignores the pending %s',
+      async (stage) => {
+        const list = Promise.withResolvers<ReportsPage>()
+        const summary = Promise.withResolvers<ReportsSummary>()
+        if (stage === 'summary') state.getSummary.mockReturnValueOnce(summary.promise)
+        const wrapper = mountReportsTab()
+        await flushPromises()
+        if (stage === 'list') {
+          state.getMyReports.mockReturnValueOnce(list.promise)
+          pageSize.value = 30
+          await nextTick()
+        }
+        const signal =
+          stage === 'list'
+            ? state.getMyReports.mock.lastCall?.[1]?.signal
+            : state.getSummary.mock.lastCall?.[0]?.signal
+        const listCalls = state.getMyReports.mock.calls.length
 
+        transitionAuthSessionScope(null)
+        state.authStore.user = null
+        await nextTick()
+        if (stage === 'list') list.resolve(reportPage('old'))
+        else summary.resolve({ reports: 99 })
+        await flushPromises()
+        pageSize.value = 40
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual({
+          reports: [],
+          total: null,
+          error: null,
+          cursor: null,
+          hasMore: false,
+          loading: false,
+          loadingMore: false,
+        })
+        expect(signal?.aborted).toBe(true)
+        expect(state.getMyReports).toHaveBeenCalledTimes(listCalls)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it('does not read private reports without an account', async () => {
+      state.authStore.user = null
+      transitionAuthSessionScope(null)
+      const wrapper = mountReportsTab()
+      await flushPromises()
+
+      expect(publishedState(wrapper).reports).toEqual([])
+      expect(publishedState(wrapper).loading).toBe(false)
+      expect(state.getMyReports).not.toHaveBeenCalled()
+      expect(state.getSummary).not.toHaveBeenCalled()
+    })
+
+    it.each(['another account', 'same account session', 'account only'] as const)(
+      'rejects old pagination, retry and summary entries before the %s watcher runs',
+      async (transition) => {
+        const wrapper = mountReportsTab()
+        await flushPromises()
+        const current = Promise.withResolvers<ReportsPage>()
+        state.getMyReports.mockReturnValueOnce(current.promise)
+
+        changeSession(transition)
+        wrapper.get<HTMLButtonElement>('.load-more-section-stub').element.click()
+        const retry: Promise<boolean> = Reflect.get(wrapper.vm, 'fetchReports')()
+        const summary: Promise<void> = Reflect.get(wrapper.vm, 'refreshReportsSummary')()
+
+        expect(state.getMyReports).toHaveBeenCalledTimes(1)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+        expect(await retry).toBe(false)
+        await summary
+        await flushPromises()
+        expect(publishedState(wrapper).reports).toEqual([])
+        expect(publishedState(wrapper).loading).toBe(true)
+        current.resolve(reportPage('current'))
+        await flushPromises()
+        expect(publishedState(wrapper).reports).toEqual(['current'])
+      }
+    )
+
+    it.each(['success', 'failure'] as const)(
+      'ignores an old list %s queued before an account-only change is observed',
+      async (outcome) => {
+        const pending = Promise.withResolvers<ReportsPage>()
+        state.getMyReports.mockReturnValueOnce(pending.promise)
+        const wrapper = mountReportsTab()
+        const current = Promise.withResolvers<ReportsPage>()
+        state.getMyReports.mockReturnValueOnce(current.promise)
+
+        if (outcome === 'success') pending.resolve(reportPage('old'))
+        else pending.reject(new Error('Old list failed'))
+        state.authStore.user = { id: 'another-user' }
+        await flushPromises()
+
+        expect(publishedState(wrapper).reports).toEqual([])
+        expect(publishedState(wrapper).error).toBeNull()
+        expect(publishedState(wrapper).loading).toBe(true)
+        expect(state.getSummary).not.toHaveBeenCalled()
+        current.resolve(reportPage('current'))
+        await flushPromises()
+        expect(publishedState(wrapper).reports).toEqual(['current'])
+      }
+    )
+
+    it.each(['success', 'failure'] as const)(
+      'ignores a pending list %s and later session changes after unmount',
+      async (outcome) => {
+        const pending = Promise.withResolvers<ReportsPage>()
+        state.getMyReports.mockReturnValueOnce(pending.promise)
+        const wrapper = mountReportsTab()
+        const signal = state.getMyReports.mock.lastCall?.[1]?.signal
+        const previous = publishedState(wrapper)
+
+        wrapper.unmount()
+        changeSession('another account')
+        if (outcome === 'success') pending.resolve(reportPage('old'))
+        else pending.reject(new Error('Old list failed'))
+        await flushPromises()
+
+        expect(publishedState(wrapper)).toEqual(previous)
+        expect(signal?.aborted).toBe(true)
+        expect(state.getMyReports).toHaveBeenCalledTimes(1)
+        expect(state.getSummary).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  describe('summary requests', () => {
     beforeEach(() => {
       state.getMyReports.mockResolvedValue(reportPage('initial'))
       state.getSummary.mockResolvedValue({ reports: 12 })
