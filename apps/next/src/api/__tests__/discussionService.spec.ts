@@ -190,6 +190,53 @@ describe('discussionService', () => {
     )
   })
 
+  describe('addComment', () => {
+    const request = { content: 'A reply', parent_id: 'parent-1' }
+    const response = {
+      uuid: 'comment-1',
+      discussion_id: 'discussion-1',
+      content: request.content,
+      author: { user_id: 'reader-1', name: 'Reader' },
+      likes_count: '3',
+      replies_count: '2',
+    }
+    const normalized = {
+      id: 'comment-1',
+      discussion_id: 'discussion-1',
+      content: request.content,
+      user: { id: 'reader-1', username: 'Reader' },
+      like_count: 3,
+      reply_count: 2,
+    }
+
+    it('preserves two-argument calls and normalizes the created comment', async () => {
+      clientMocks.post.mockResolvedValueOnce(response)
+
+      const comment = await discussionService.addComment('discussion-1', request)
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/discussion-1/comments',
+        request,
+        undefined
+      )
+      expect(comment).toMatchObject(normalized)
+    })
+
+    it('forwards request cancellation and error feedback options while normalizing the comment', async () => {
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      clientMocks.post.mockResolvedValueOnce(response)
+
+      const comment = await discussionService.addComment('discussion-1', request, config)
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/discussion-1/comments',
+        request,
+        config
+      )
+      expect(comment).toMatchObject(normalized)
+    })
+  })
+
   it('builds cursor-based discussion comment replies queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

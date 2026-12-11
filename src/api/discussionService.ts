@@ -292,10 +292,15 @@ export const discussionService = {
     return normalizeCursorCollection(data, normalizeDiscussionComment)
   },
 
-  async addComment(discussionId: string, data: CreateCommentRequest): Promise<DiscussionComment> {
+  async addComment(
+    discussionId: string,
+    data: CreateCommentRequest,
+    config?: RequestConfig
+  ): Promise<DiscussionComment> {
     const response = await apiClient.post<DiscussionComment>(
       `/discussions/${discussionId}/comments`,
-      data
+      data,
+      config
     )
     return normalizeDiscussionComment(response)
   },
