@@ -26,6 +26,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
   let version = 0
+  let notificationController: AbortController | null = null
   const ui = () => runtime.value!.UI
   let notificationState = { loading: false, failed: false, count: 0 }
   function notificationSummary() {
@@ -125,25 +126,39 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const missing = ids.filter((id) => !findEvent(id))
     render(Boolean(missing.length))
     const request = version
+    const controller = new AbortController()
+    notificationController = controller
     let failed = false
-    for (let index = 0; index < missing.length; index += 3) {
-      const loaded = await Promise.allSettled(
-        missing
-          .slice(index, index + 3)
-          .map((id) =>
-            scheduleService.getById(id, { signal: lifetime.signal, skipErrorToast: true })
+    try {
+      for (let index = 0; index < missing.length; index += 3) {
+        const loaded = await Promise.allSettled(
+          missing.slice(index, index + 3).map((id) =>
+            scheduleService.getById(id, {
+              signal: controller.signal,
+              skipErrorToast: true,
+            })
           )
-      )
-      if (owner !== key.value || request !== version || lifetime.signal.aborted) return
-      for (const value of loaded) {
-        if (value.status === 'fulfilled') {
-          const event = value.value
-          const source = resolveScheduleSourceDays(event)
-          cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
-        } else failed = true
+        )
+        if (
+          owner !== key.value ||
+          request !== version ||
+          lifetime.signal.aborted ||
+          controller.signal.aborted
+        ) {
+          return
+        }
+        for (const value of loaded) {
+          if (value.status === 'fulfilled') {
+            const event = value.value
+            const source = resolveScheduleSourceDays(event)
+            cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
+          } else failed = true
+        }
       }
+      if (missing.length && request === version) render(false, failed)
+    } finally {
+      if (notificationController === controller) notificationController = null
     }
-    if (missing.length && request === version) render(false, failed)
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
@@ -197,7 +212,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
   onMounted(() => {
-    document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
+    document.addEventListener(
+      'dialogwillchange',
+      () => {
+        version++
+        notificationController?.abort()
+        notificationController = null
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'journalnotifications',
       () => {
@@ -218,7 +241,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { signal: lifetime.signal }
     )
   })
-  onBeforeUnmount(() => lifetime.abort())
+  onBeforeUnmount(() => {
+    notificationController?.abort()
+    lifetime.abort()
+  })
   const controller = { remember }
   provide(journalEventsKey, controller)
   return controller

@@ -286,6 +286,28 @@ describe('event dialog language', () => {
     )
   })
 
+  it('cancels a pending saved-events request when another dialog replaces it', async () => {
+    values = JSON.stringify([id])
+    let finish!: (value: unknown) => void
+    mocks.getById.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+
+    document.dispatchEvent(new Event('journalnotifications'))
+    const signal = mocks.getById.mock.calls[0]![1].signal as AbortSignal
+    const otherEvent = { ...item(), id: 'different-event', title: 'Other event' }
+    openEvent(otherEvent)
+
+    expect(signal.aborted).toBe(true)
+    finish(detailItem())
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(otherEvent.title)
+    expect(document.querySelector('.search-result')).toBeNull()
+  })
+
   it('retains the owner guard when language changes during a saved-events load', async () => {
     values = JSON.stringify([id])
     let finish!: (value: unknown) => void
