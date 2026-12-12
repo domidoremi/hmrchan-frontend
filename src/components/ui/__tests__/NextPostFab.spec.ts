@@ -1,0 +1,109 @@
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import NextPostFab from '../NextPostFab.vue'
+
+enableAutoUnmount(afterEach)
+
+function geometry(selector: string, top: number, height: number, offsetTop: number) {
+  const element = document.querySelector<HTMLElement>(selector)!
+  vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 300, height))
+  Object.defineProperties(element, {
+    offsetTop: { configurable: true, value: offsetTop },
+    offsetHeight: { configurable: true, value: height },
+  })
+}
+
+async function render(props = {}) {
+  const wrapper = mount(NextPostFab, {
+    attachTo: document.body,
+    props,
+    global: { mocks: { $t: (key: string) => key }, stubs: { teleport: true } },
+  })
+  await vi.runAllTimersAsync()
+  return wrapper
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+    window.setTimeout(() => callback(performance.now()), 16)
+  )
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+  vi.stubGlobal('scrollY', 600)
+  vi.stubGlobal('pageYOffset', 600)
+  vi.stubGlobal('innerHeight', 800)
+  vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  vi.clearAllTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
+
+describe('NextPostFab', () => {
+  it('uses viewport coordinates when the cards and container share an offset parent', async () => {
+    document.body.innerHTML = `
+      <main class="posts-masonry-js">
+        <div class="masonry-column"><article id="current"></article><article id="next"></article></div>
+      </main>
+    `
+    geometry('main', 0, 1000, 400)
+    geometry('#current', 350, 100, 750)
+    geometry('#next', 550, 200, 950)
+    const wrapper = await render()
+
+    await wrapper.get('button').trigger('click')
+
+    expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 250, behavior: 'smooth' })
+  })
+
+  it('ignores matching cards outside the configured container', async () => {
+    document.body.innerHTML = `
+      <div class="masonry-column"><article id="unrelated"></article></div>
+      <main class="posts-masonry-js"><div class="masonry-column"><article id="next"></article></div></main>
+    `
+    geometry('main', 0, 1000, 0)
+    geometry('#unrelated', 450, 100, 1050)
+    geometry('#next', 600, 200, 1200)
+    const wrapper = await render()
+
+    await wrapper.get('button').trigger('click')
+
+    expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 300, behavior: 'smooth' })
+  })
+
+  it.each(['grid', 'list'])(
+    'navigates collection %s cards using the configured page selectors',
+    async (layout) => {
+      document.body.innerHTML = `
+        <main class="explore-page"><div class="collection-feed collection-feed--${layout}"><article id="next"></article></div></main>
+      `
+      geometry('main', 0, 1000, 0)
+      geometry('#next', 550, 200, 1150)
+      const wrapper = await render({
+        containerSelector: '.explore-page',
+        cardSelector: '.explore-story, .masonry-column > *, .collection-feed > *',
+      })
+
+      await wrapper.get('button').trigger('click')
+
+      expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 250, behavior: 'smooth' })
+    }
+  )
+
+  it('advances by part of the viewport after the final card', async () => {
+    document.body.innerHTML = `
+      <main class="posts-masonry-js"><div class="masonry-column"><article id="last"></article></div></main>
+    `
+    geometry('main', 0, 1000, 0)
+    geometry('#last', 200, 100, 800)
+    const wrapper = await render()
+
+    await wrapper.get('button').trigger('click')
+
+    expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 600, behavior: 'smooth' })
+  })
+})

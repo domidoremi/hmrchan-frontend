@@ -221,7 +221,10 @@
       </template>
     </div>
 
-    <NextPostFab />
+    <NextPostFab
+      container-selector=".explore-page"
+      card-selector=".explore-story, .masonry-column > *, .collection-feed > *"
+    />
   </div>
 </template>
 

@@ -46,13 +46,12 @@ function updateVisibility() {
 const handleScroll = throttleRAF(updateVisibility)
 
 function scrollToNextPost() {
-  const cards = document.querySelectorAll(props.cardSelector)
-  if (!cards.length) return
-
-  const container = document.querySelector(props.containerSelector) as HTMLElement | null
+  const container = document.querySelector(props.containerSelector)
   if (!container) return
 
-  const containerTop = container.offsetTop
+  const cards = container.querySelectorAll(props.cardSelector)
+  if (!cards.length) return
+
   const scrollTop = window.scrollY || document.documentElement.scrollTop
   const viewHeight = window.innerHeight
   const viewCenter = viewHeight / 2
@@ -60,13 +59,10 @@ function scrollToNextPost() {
 
   const cardEntries = Array.from(cards)
     .map((card) => {
-      const el = card as HTMLElement
-      const top = containerTop + el.offsetTop
-      const height = el.offsetHeight
+      const rect = card.getBoundingClientRect()
       return {
-        el,
-        top,
-        height,
+        top: scrollTop + rect.top,
+        height: rect.height,
       }
     })
     .sort((a, b) => a.top - b.top)
