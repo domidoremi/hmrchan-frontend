@@ -276,6 +276,13 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function clearTransientState() {
+    touchState.value.isDragging = false
+    touchState.value.isPointerDown = false
+    touchState.value.gestureAxis = null
+    touchState.value.lastTapTime = 0
+    showVolumeIndicator.value = false
+    showBrightnessIndicator.value = false
+    showSeekIndicator.value = false
     if (indicatorTimeout) {
       clearTimeout(indicatorTimeout)
       indicatorTimeout = null

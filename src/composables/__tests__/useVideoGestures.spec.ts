@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useVideoGestures } from '../useVideoGestures'
 
@@ -12,24 +12,26 @@ function setup(mode: InputMode) {
   if (mode === 'touch') Reflect.deleteProperty(window, 'PointerEvent')
   const onTogglePlay = vi.fn()
   const onDoubleTap = vi.fn()
+  const containerVersion = ref(0)
+  let gestures!: ReturnType<typeof useVideoGestures>
   wrapper = mount(
     defineComponent({
       setup() {
         const container = ref<HTMLElement | null>(null)
-        useVideoGestures({
+        gestures = useVideoGestures({
           containerRef: container,
           videoRef: document.createElement('video'),
           onTogglePlay,
           onDoubleTap,
         })
-        return { container }
+        return { container, containerVersion }
       },
-      template: '<div ref="container" />',
+      template: '<div :key="containerVersion" ref="container" />',
     })
   )
-  const element = wrapper.element
 
   function send(phase: 'start' | 'end' | 'cancel') {
+    const element = wrapper!.element
     if (mode === 'pointer') {
       const eventType =
         phase === 'start' ? 'pointerdown' : `pointer${phase === 'end' ? 'up' : phase}`
@@ -45,7 +47,12 @@ function setup(mode: InputMode) {
     }
   }
 
-  return { send, onTogglePlay, onDoubleTap }
+  async function replaceContainer() {
+    containerVersion.value++
+    await nextTick()
+  }
+
+  return { send, onTogglePlay, onDoubleTap, gestures, replaceContainer }
 }
 
 beforeEach(() => {
@@ -100,5 +107,55 @@ describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
     vi.advanceTimersByTime(350)
     expect(onTogglePlay).toHaveBeenCalledOnce()
     expect(onDoubleTap).toHaveBeenCalledOnce()
+  })
+
+  it('does not complete an old gesture on a replacement container', async () => {
+    const { send, onTogglePlay, onDoubleTap, replaceContainer } = setup(mode)
+    send('start')
+    await replaceContainer()
+    send('end')
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).not.toHaveBeenCalled()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+
+  it('starts a fresh tap sequence when the container changes', async () => {
+    const { send, onTogglePlay, onDoubleTap, replaceContainer } = setup(mode)
+    send('start')
+    send('end')
+    await replaceContainer()
+    vi.advanceTimersByTime(100)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+
+  it('hides transient indicators when their container is replaced', async () => {
+    const { gestures, replaceContainer } = setup(mode)
+    gestures.triggerVolumeIndicator(50)
+    expect(gestures.showVolumeIndicator.value).toBe(true)
+
+    await replaceContainer()
+    vi.advanceTimersByTime(1_100)
+
+    expect(gestures.showVolumeIndicator.value).toBe(false)
+    expect(gestures.showBrightnessIndicator.value).toBe(false)
+    expect(gestures.showSeekIndicator.value).toBe(false)
+  })
+
+  it('cancels a pending playback toggle when unmounted', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('end')
+    wrapper!.unmount()
+    wrapper = undefined
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).not.toHaveBeenCalled()
+    expect(onDoubleTap).not.toHaveBeenCalled()
   })
 })
