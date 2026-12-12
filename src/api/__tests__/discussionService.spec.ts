@@ -180,4 +180,20 @@ describe('discussionService', () => {
       undefined
     )
   })
+
+  it('forwards request config when adding a discussion comment', async () => {
+    vi.mocked(clientMocks.post).mockResolvedValueOnce({
+      id: 'comment-1',
+      content: 'reply',
+    })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await discussionService.addComment('discussion-1', { content: 'reply' }, config)
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/discussion-1/comments',
+      { content: 'reply' },
+      config
+    )
+  })
 })

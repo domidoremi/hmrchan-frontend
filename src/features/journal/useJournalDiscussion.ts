@@ -60,7 +60,11 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               return
             }
             const user = auth.user?.id
-            const response = await discussionService.addComment(item.id, { content })
+            const response = await discussionService.addComment(
+              item.id,
+              { content },
+              { signal: controller.signal, skipErrorToast: true }
+            )
             if (user !== auth.user?.id || current !== version) return
             comments.push(response)
             const target = document.querySelector('#journal-comments')

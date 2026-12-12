@@ -152,7 +152,11 @@ describe('discussion dialog language', () => {
     expect(form.querySelector('input')).toBe(input)
     expect(submit.disabled).toBe(true)
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
-    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: '作者原回复 <&>' })
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { content: '作者原回复 <&>' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
     finish({
       user: { username: '原作者 <&>' },
       created_at: '2026-11-11T00:00:00Z',
@@ -183,6 +187,39 @@ describe('discussion dialog language', () => {
     expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
     expect(document.querySelector('#comment-form')).toBeNull()
     expect(mocks.get).toHaveBeenCalledOnce()
+  })
+
+  it('aborts a pending reply submission when a different discussion replaces the dialog', async () => {
+    discussion.open(item())
+    await flushPromises()
+
+    let finish!: (value: unknown) => void
+    mocks.addComment.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = form.querySelector<HTMLInputElement>('input')!
+    input.value = '待取消回复'
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    const signal = mocks.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    const otherId = '019ab001-0000-7000-8000-000000000002'
+    mocks.get.mockResolvedValueOnce({ ...item('另一个讨论'), id: otherId, is_closed: false })
+    discussion.open({ ...item(), id: otherId, title: '另一个讨论' })
+    expect(signal.aborted).toBe(true)
+
+    finish({
+      user: { username: '迟到作者' },
+      created_at: '2026-11-11T00:00:00Z',
+      content: '待取消回复',
+    })
+    await flushPromises()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('另一个讨论')
+    expect(document.querySelector('#journal-comments')?.textContent).not.toContain('待取消回复')
   })
 
   it('aborts reply pagination when a different dialog replaces the discussion', async () => {
