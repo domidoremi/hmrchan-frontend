@@ -726,17 +726,18 @@ function calculateColumnCount(): number {
 
 function updateMasonryLayout(items: PostListItem[], reset = false) {
   const newColumnCount = calculateColumnCount()
+  const shouldReset = reset || newColumnCount !== columnCount.value
+  columnCount.value = newColumnCount
   const containerWidth = masonryContainerRef.value?.clientWidth || 1200
   const colWidth = getColumnWidth(containerWidth)
 
-  if (reset || newColumnCount !== columnCount.value) {
-    columnCount.value = newColumnCount
+  if (shouldReset) {
     initColumns()
 
     if (isMobile) {
-      distributePostsRoundRobin(items, 0)
+      distributePostsRoundRobin(masonryVisiblePosts.value, 0)
     } else {
-      redistribute(items, colWidth)
+      redistribute(masonryVisiblePosts.value, colWidth)
     }
   } else {
     const realHeights =
@@ -759,10 +760,10 @@ let observedResizeElement: HTMLElement | null = null
 let lastContainerWidth = 0
 
 const handleContainerResize = throttleRAF((width: number) => {
-  if (Math.abs(width - lastContainerWidth) < 24) return
+  const newColumnCount = calculateColumnCount()
+  if (newColumnCount === columnCount.value && Math.abs(width - lastContainerWidth) < 24) return
   lastContainerWidth = width
 
-  const newColumnCount = calculateColumnCount()
   if (newColumnCount !== columnCount.value) {
     columnCount.value = newColumnCount
     const colWidth = getColumnWidth(width)

@@ -87,51 +87,6 @@ vi.mock('@/composables/useProgressiveRender', async () => {
   }
 })
 
-vi.mock('@/composables/useMasonryColumns', async () => {
-  const { ref } = await import('vue')
-
-  return {
-    useMasonryColumns: ({ initialColumnCount }: { initialColumnCount: number }) => {
-      const columnCount = ref(initialColumnCount)
-      const columns = ref<unknown[][]>(Array.from({ length: columnCount.value }, () => []))
-      const columnHeights = ref<number[]>(Array.from({ length: columnCount.value }, () => 0))
-
-      const initColumns = () => {
-        columns.value = Array.from({ length: columnCount.value }, () => [])
-        columnHeights.value = Array.from({ length: columnCount.value }, () => 0)
-      }
-
-      const fillColumns = (items: unknown[]) => {
-        initColumns()
-        items.forEach((item, index) => {
-          columns.value[index % columnCount.value].push(item)
-        })
-      }
-
-      return {
-        columns,
-        columnCount,
-        columnHeights,
-        distributePosts: (items: unknown[]) => {
-          items.forEach((item, index) => {
-            columns.value[index % columnCount.value].push(item)
-          })
-        },
-        distributePostsRoundRobin: (items: unknown[], startIndex = 0) => {
-          items.forEach((item, index) => {
-            columns.value[(startIndex + index) % columnCount.value].push(item)
-          })
-        },
-        redistribute: (items: unknown[]) => {
-          fillColumns(items)
-        },
-        getColumnWidth: () => 320,
-        initColumns,
-      }
-    },
-  }
-})
-
 vi.mock('@/utils/performance', () => ({
   throttleRAF: (fn: (...args: unknown[]) => unknown) => {
     const wrapped = (...args: unknown[]) => fn(...args)
@@ -212,6 +167,7 @@ vi.mock('@/components/ui/LoadMoreSection.vue', async () => {
     default: defineComponent({
       name: 'LoadMoreSection',
       props: ['count', 'total', 'hasMore', 'loading'],
+      emits: ['load-more'],
       template:
         '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" />',
     }),
@@ -475,4 +431,105 @@ describe('ExplorePage', () => {
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(3)
     wrapper.unmount()
   })
+
+  it.each([
+    { width: 1280, columnCount: 3 },
+    { width: 1600, columnCount: 4 },
+    { width: 1920, columnCount: 5 },
+  ])(
+    'preserves earlier cards when loading more at width $width',
+    async ({ width, columnCount }) => {
+      const posts = Array.from({ length: 13 }, (_, index) => ({
+        id: `post-${index + 1}`,
+        title: `Post ${index + 1}`,
+        platform: 'twitter',
+      }))
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce({
+          data: posts.slice(0, 10),
+          meta: { next_cursor: 'next-page', has_more: true },
+          source: 'network',
+        })
+        .mockResolvedValueOnce({
+          data: posts.slice(10),
+          meta: { next_cursor: null, has_more: false },
+          source: 'network',
+        })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=wall')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.explore-archive .post-card-stub')).toHaveLength(3)
+
+        window.innerWidth = width
+        wrapper.findComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(columnCount)
+        expect(
+          wrapper
+            .findAll('.explore-archive .post-card-stub')
+            .map((card) => card.text())
+            .sort()
+        ).toEqual(
+          posts
+            .slice(7)
+            .map((post) => post.title)
+            .sort()
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    { initialWidth: 1023, nextWidth: 1024, initialColumns: 2, nextColumns: 3 },
+    { initialWidth: 1024, nextWidth: 1023, initialColumns: 3, nextColumns: 2 },
+  ])(
+    'updates columns across the $initialWidth/$nextWidth breakpoint',
+    async ({ initialWidth, nextWidth, initialColumns, nextColumns }) => {
+      window.innerWidth = initialWidth
+      const rectSpy = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, 0, initialWidth, 800))
+      exploreMocks.getPublicPostList.mockResolvedValue({
+        data: Array.from({ length: 10 }, (_, index) => ({
+          id: `post-${index + 1}`,
+          title: `Post ${index + 1}`,
+          platform: 'twitter',
+        })),
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=wall')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(initialColumns)
+
+        window.innerWidth = nextWidth
+        const onResize = exploreMocks.createResizeObserver.mock.calls[0]![0]
+        onResize([{ contentRect: { width: nextWidth } }])
+        await flushPromises()
+
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(nextColumns)
+        expect(wrapper.findAll('.explore-archive .post-card-stub')).toHaveLength(3)
+      } finally {
+        wrapper.unmount()
+        rectSpy.mockRestore()
+      }
+    }
+  )
 })
