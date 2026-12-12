@@ -236,6 +236,32 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('aborts a pending search-history write when the authenticated account changes', async () => {
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const pendingRecord = deferred<void>()
+    mocks.recordSearch.mockReturnValueOnce(pendingRecord.promise)
+    const { wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(mocks.recordSearch).toHaveBeenCalledTimes(1)
+      const requestSignal = mocks.recordSearch.mock.calls[0]?.[4]?.signal as AbortSignal
+      expect(requestSignal).toBeInstanceOf(AbortSignal)
+      expect(requestSignal.aborted).toBe(false)
+
+      transitionAuthSessionScope('user-b')
+      await flushAsync()
+
+      expect(requestSignal.aborted).toBe(true)
+      expect(mocks.recordSearch).toHaveBeenCalledTimes(2)
+    } finally {
+      pendingRecord.resolve()
+      wrapper.unmount()
+      await flushAsync()
+    }
+  })
+
   it('clears cached results and cancels pagination when the account changes off the search route', async () => {
     authState.value = true
     transitionAuthSessionScope('user-a')
