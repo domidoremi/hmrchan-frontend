@@ -50,6 +50,38 @@ describe('EmailCodeInput', () => {
     expect(input.emitted('complete')).toHaveLength(1)
   })
 
+  it.each([0, 5])('fills the entire code received through input at digit %s', async (index) => {
+    const input = render()
+    const digits = input.findAll('input')
+    await digits[index]!.setValue('123456')
+
+    expect(digits.map((digit) => digit.element.value)).toEqual(['1', '2', '3', '4', '5', '6'])
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['123456'])
+    expect(input.emitted('complete')).toEqual([['123456']])
+    expect(document.activeElement).toBe(digits[5]!.element)
+  })
+
+  it('normalizes an autofilled code to the configured length', async () => {
+    const input = render()
+    await input.setProps({ length: 4 })
+    await input.get('input').setValue('98 76-54')
+
+    expect(input.findAll('input').map((digit) => digit.element.value)).toEqual(['9', '8', '7', '6'])
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['9876'])
+    expect(input.emitted('complete')).toEqual([['9876']])
+  })
+
+  it('moves to the next empty digit after a partial autofill without completing', async () => {
+    const input = render('987654')
+    await input.get('input').setValue('12')
+    const digits = input.findAll('input')
+
+    expect(digits.map((digit) => digit.element.value)).toEqual(['1', '2', '', '', '', ''])
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['12'])
+    expect(input.emitted('complete')).toBeUndefined()
+    expect(document.activeElement).toBe(digits[2]!.element)
+  })
+
   it('keeps replacement input when an earlier error reset is pending', async () => {
     vi.useFakeTimers()
     const input = render('123456')

@@ -61,10 +61,10 @@ function getCode(): string {
 
 function handleInput(index: number) {
   clearResetTimer()
-  // Only keep last digit if multiple chars somehow entered
   const val = digits.value[index] ?? ''
   if (val.length > 1) {
-    digits.value[index] = val.slice(-1)
+    applyCode(val)
+    return
   }
 
   // Strip non-numeric
@@ -110,11 +110,11 @@ function handlePaste(event: ClipboardEvent) {
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
   clearResetTimer()
+  applyCode(pasted)
+}
 
-  for (let i = 0; i < props.length; i++) {
-    digits.value[i] = pasted[i] || ''
-  }
-
+function applyCode(value: string) {
+  digits.value = createDigitsFromCode(value)
   modelValue.value = getCode()
 
   // Focus the next empty or last filled

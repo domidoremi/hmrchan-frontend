@@ -57,20 +57,28 @@ afterEach(() => {
 })
 
 describe('EmailVerifyDialog code state', () => {
-  it('automatically verifies the completed model value', async () => {
-    const dialog = await renderCodeStep()
-    await fillCode(dialog, '123456')
+  it.each(['typing', 'autofill'])(
+    'automatically verifies the completed model value from %s',
+    async (method) => {
+      const dialog = await renderCodeStep()
+      if (method === 'typing') {
+        await fillCode(dialog, '123456')
+      } else {
+        await dialog.get('.code-digit').setValue('123456')
+        await flushPromises()
+      }
 
-    expect(mocks.verifyEmailCode).toHaveBeenCalledExactlyOnceWith(
-      {
-        action: 'change_email',
-        verification_code: '123456',
-        verification_token: 'fixture-token',
-      },
-      { signal: expect.any(AbortSignal) }
-    )
-    expect(dialog.emitted('verified')).toEqual([['verified']])
-  })
+      expect(mocks.verifyEmailCode).toHaveBeenCalledExactlyOnceWith(
+        {
+          action: 'change_email',
+          verification_code: '123456',
+          verification_token: 'fixture-token',
+        },
+        { signal: expect.any(AbortSignal) }
+      )
+      expect(dialog.emitted('verified')).toEqual([['verified']])
+    }
+  )
 
   it('disables retry after an invalid edit or an error reset empties the code', async () => {
     mocks.verifyEmailCode.mockRejectedValue(new Error('Verification failed'))
