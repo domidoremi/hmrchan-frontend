@@ -250,7 +250,11 @@ useFocusTrap(containerRef, isLightboxOpen, {
   initialFocus: '.lightbox-shell',
 })
 
-const currentIndex = ref(props.initialIndex)
+function clampMediaIndex(index: number) {
+  return Math.max(0, Math.min(index, props.mediaList.length - 1))
+}
+
+const currentIndex = ref(clampMediaIndex(props.initialIndex))
 const isLoaded = ref(false)
 const hasError = ref(false)
 const imageReloadToken = ref(0)
@@ -317,7 +321,7 @@ watch(
   (open) => {
     if (open) {
       bindGlobalEvents()
-      currentIndex.value = props.initialIndex
+      currentIndex.value = clampMediaIndex(props.initialIndex)
       resetZoom()
       swipeOffsetX.value = 0
       swipeOffsetY.value = 0
@@ -351,23 +355,36 @@ watch(
   () => props.initialIndex,
   (idx) => {
     if (props.isOpen) {
-      currentIndex.value = idx
+      currentIndex.value = clampMediaIndex(idx)
     }
   }
 )
 
-watch(currentIndex, (idx) => {
-  isLoaded.value = false
-  hasError.value = false
-  imageReloadToken.value += 1
-  resetZoom()
-  swipeOffsetX.value = 0
-  swipeOffsetY.value = 0
-  swipeStart.value = null
-  isSwiping.value = false
-  warmCurrentImage()
-  prefetchAround(idx)
-})
+watch(
+  () => props.mediaList.length,
+  () => {
+    currentIndex.value = clampMediaIndex(currentIndex.value)
+  }
+)
+
+watch(
+  [currentIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
+  ([idx]) => {
+    isLoaded.value = false
+    hasError.value = false
+    imageReloadToken.value += 1
+    stopDrag()
+    resetZoom()
+    swipeOffsetX.value = 0
+    swipeOffsetY.value = 0
+    swipeStart.value = null
+    isSwiping.value = false
+    if (props.isOpen) {
+      warmCurrentImage()
+      prefetchAround(idx)
+    }
+  }
+)
 
 watchSyncEffect(() => {
   if (scale.value > 1) return

@@ -112,6 +112,83 @@ describe('MediaLightbox', () => {
     wrapper.unmount()
   })
 
+  it.each(['load', 'error'])(
+    'resets the image %s state when the media at the current index changes',
+    async (event) => {
+      const wrapper = createWrapper()
+      await wrapper.get('img').trigger(event)
+      await wrapper.get('.media-stage').trigger('dblclick')
+
+      await wrapper.setProps({
+        mediaList: [{ id: 'replacement', file_type: 'image' }, mediaList[1]!],
+      })
+
+      expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/replacement')
+      expect(wrapper.get('img').classes()).not.toContain('is-loaded')
+      expect(wrapper.find('.media-error').exists()).toBe(false)
+      expect(wrapper.find('.media-loading').exists()).toBe(true)
+      expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+      expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith(
+        'https://cdn.example.com/media/replacement'
+      )
+    }
+  )
+
+  it('keeps the current index within the shortened media list', async () => {
+    const wrapper = createWrapper({ initialIndex: 1 })
+    await wrapper.get('img').trigger('load')
+
+    await wrapper.setProps({ mediaList: [mediaList[0]!] })
+
+    expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-1')
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    expect(wrapper.find('.lightbox-count').exists()).toBe(false)
+  })
+
+  it('keeps the loaded image and zoom when only media metadata changes', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('img').trigger('load')
+    await wrapper.get('.media-stage').trigger('dblclick')
+
+    await wrapper.setProps({
+      mediaList: mediaList.map((item) => ({ ...item, width: 1200, height: 800 })),
+    })
+
+    expect(wrapper.get('img').classes()).toContain('is-loaded')
+    expect(wrapper.get('.zoom-indicator').text()).toBe('200%')
+  })
+
+  it('does not prefetch replacement media while the viewer is closed', async () => {
+    const wrapper = createWrapper({ isOpen: false })
+
+    await wrapper.setProps({ mediaList: [{ id: 'replacement', file_type: 'image' }] })
+
+    expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
+  })
+
+  it.each(['navigation', 'replacement'])(
+    'ends the active drag when the image changes through %s',
+    async (change) => {
+      const wrapper = createWrapper()
+      await wrapper.get('.media-stage').trigger('dblclick')
+      await wrapper.get('.media-stage').trigger('mousedown', { clientX: 10, clientY: 20 })
+      expect(wrapper.get('img').classes()).toContain('is-dragging')
+
+      if (change === 'navigation') await wrapper.get('.lightbox-nav.next').trigger('click')
+      else await wrapper.setProps({ mediaList: [{ id: 'replacement', file_type: 'image' }] })
+      await vi.advanceTimersByTimeAsync(100)
+      const event = new MouseEvent('mousemove', { clientX: 100, clientY: 120, cancelable: true })
+      document.dispatchEvent(event)
+      await wrapper.vm.$nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+      expect(wrapper.get<HTMLElement>('.media-stage').element.style.transform).toMatch(
+        /^translate\(0px(?:, 0px)?\) scale\(1\)$/
+      )
+    }
+  )
+
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
     const wrapper = createWrapper()
 
