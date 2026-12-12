@@ -30,18 +30,23 @@ function setup(mode: InputMode) {
     })
   )
 
-  function send(phase: 'start' | 'move' | 'end' | 'cancel', clientX = 20, clientY = 20) {
+  function send(
+    phase: 'start' | 'move' | 'end' | 'cancel',
+    clientX = 20,
+    clientY = 20,
+    pointerId = 1
+  ) {
     const element = wrapper!.element
     if (mode === 'pointer') {
       const eventType = `pointer${phase === 'start' ? 'down' : phase === 'end' ? 'up' : phase}`
-      element.dispatchEvent(
-        new MouseEvent(eventType, {
-          bubbles: true,
-          buttons: phase === 'start' || phase === 'move' ? 1 : 0,
-          clientX,
-          clientY,
-        })
-      )
+      const event = new MouseEvent(eventType, {
+        bubbles: true,
+        buttons: phase === 'start' || phase === 'move' ? 1 : 0,
+        clientX,
+        clientY,
+      })
+      Object.defineProperty(event, 'pointerId', { value: pointerId })
+      element.dispatchEvent(event)
     } else {
       const event = new Event(`touch${phase}`, { bubbles: true })
       Object.defineProperty(event, 'touches', {
@@ -73,6 +78,33 @@ afterEach(() => {
 })
 
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
+  it.skipIf(mode !== 'pointer')(
+    'ignores movement from a secondary pointer while preserving the active tap',
+    () => {
+      const { send, onTogglePlay } = setup(mode)
+      send('start', 20, 20, 1)
+      send('move', 60, 90, 2)
+      send('end', 20, 20, 1)
+      vi.advanceTimersByTime(350)
+
+      expect(onTogglePlay).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.skipIf(mode !== 'pointer')(
+    'does not let a secondary pointer replace or cancel the active input',
+    () => {
+      const { send, onTogglePlay } = setup(mode)
+      send('start', 20, 20, 1)
+      send('start', 20, 20, 2)
+      send('cancel', 20, 20, 2)
+      send('end', 20, 20, 1)
+      vi.advanceTimersByTime(350)
+
+      expect(onTogglePlay).toHaveBeenCalledOnce()
+    }
+  )
+
   it('does not toggle playback when the input is cancelled', () => {
     const { send, onTogglePlay, onDoubleTap } = setup(mode)
     send('start')

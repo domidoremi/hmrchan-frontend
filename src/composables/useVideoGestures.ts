@@ -57,6 +57,7 @@ export function useVideoGestures(options: GestureOptions) {
   const getContainerElement = () => toValue(containerRef)
 
   let singleTapTimer: ReturnType<typeof setTimeout> | null = null
+  let activePointerId: number | null = null
 
   const touchState = ref<TouchState>({
     startX: 0,
@@ -124,6 +125,7 @@ export function useVideoGestures(options: GestureOptions) {
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
+    if ('pointerId' in event && activePointerId !== null) return
     if (isInteractiveTarget(event)) return
 
     if ('buttons' in event && event.buttons === 0) return
@@ -136,6 +138,10 @@ export function useVideoGestures(options: GestureOptions) {
     const rect = container.getBoundingClientRect()
     const x = clientX - rect.left
     const y = clientY - rect.top
+
+    if ('pointerId' in event && typeof event.pointerId === 'number') {
+      activePointerId = event.pointerId
+    }
 
     touchState.value = {
       startX: x,
@@ -152,6 +158,10 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function handleEnd(event: Event) {
+    if ('pointerId' in event) {
+      if (event.pointerId !== activePointerId) return
+      activePointerId = null
+    }
     if (!touchState.value.isPointerDown) return
     const wasDragging = touchState.value.isDragging
     touchState.value.isDragging = false
@@ -184,6 +194,7 @@ export function useVideoGestures(options: GestureOptions) {
     const container = getContainerElement()
     const videoElement = getVideoElement()
     if (!container || !videoElement) return
+    if ('pointerId' in event && event.pointerId !== activePointerId) return
     if (!touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
     if ('buttons' in event && event.buttons === 0) return
@@ -268,6 +279,7 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function clearTransientState() {
+    activePointerId = null
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null
