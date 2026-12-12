@@ -1,13 +1,18 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { h, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), success: vi.fn(), error: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  searchPosts: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+}))
 const auth = reactive({ user: { id: 'alice' } })
 vi.mock('@/api', () => ({
   discussionService: { create: mocks.create },
-  searchService: { searchPosts: vi.fn() },
+  searchService: { searchPosts: mocks.searchPosts },
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
@@ -28,10 +33,22 @@ const makeWrapper = () => {
             '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
         Textarea: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+          setup(
+            _props: unknown,
+            {
+              emit,
+              expose,
+            }: { emit: (event: string, value: string) => void; expose: (value: object) => void }
+          ) {
+            const el = ref<HTMLTextAreaElement | null>(null)
+            expose({ el })
+            return () =>
+              h('textarea', {
+                ref: el,
+                onInput: (event: Event) =>
+                  emit('update:modelValue', (event.target as HTMLTextAreaElement).value),
+              })
+          },
         },
         Button: { template: '<button class="submit-draft"><slot /></button>' },
         PlainTextToolbar: true,
@@ -46,8 +63,11 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
   vi.clearAllMocks()
+  mocks.searchPosts.mockReset()
+  vi.useRealTimers()
 })
 afterEach(() => {
+  vi.useRealTimers()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
@@ -88,5 +108,56 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
     expect(mocks.error).toHaveBeenCalled()
+  })
+
+  it('ignores an earlier mention result after the query changes', async () => {
+    vi.useFakeTimers()
+    const requests: Array<{
+      resolve: (value: { items: Array<{ id: string; title: string }> }) => void
+      signal: AbortSignal
+    }> = []
+    mocks.searchPosts.mockImplementation(
+      (_params: unknown, { signal }: { signal: AbortSignal }) =>
+        new Promise((resolve) => requests.push({ resolve, signal }))
+    )
+    const wrapper = makeWrapper()
+    const textarea = wrapper.find('textarea').element as HTMLTextAreaElement
+    const input = async (value: string) => {
+      textarea.value = value
+      textarea.setSelectionRange(value.length, value.length)
+      await wrapper.find('textarea').trigger('input')
+    }
+
+    await input('@old')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(requests).toHaveLength(1)
+
+    await input('@new')
+    expect(requests[0]!.signal.aborted).toBe(true)
+    requests[0]!.resolve({ items: [{ id: 'old', title: 'Old result' }] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Old result')
+
+    await vi.advanceTimersByTimeAsync(300)
+    expect(requests).toHaveLength(2)
+    requests[1]!.resolve({ items: [{ id: 'new', title: 'New result' }] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('New result')
+  })
+
+  it('cancels a pending mention search when the text leaves the mention context', async () => {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper()
+    const textarea = wrapper.find('textarea').element as HTMLTextAreaElement
+    const input = async (value: string) => {
+      textarea.value = value
+      textarea.setSelectionRange(value.length, value.length)
+      await wrapper.find('textarea').trigger('input')
+    }
+
+    await input('@pending')
+    await input('plain text')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
   })
 })

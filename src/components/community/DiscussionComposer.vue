@@ -340,15 +340,20 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   } finally {
     if (requestToken === mentionSearchToken) {
       isSearching.value = false
+      mentionSearchController = null
     }
   }
 }, 300)
 
-onUnmounted(() => {
+function cancelMentionSearch() {
   mentionSearchController?.abort()
   mentionSearchController = null
+  mentionSearchToken += 1
   debouncedSearchPosts.cancel?.()
-})
+  isSearching.value = false
+}
+
+onUnmounted(cancelMentionSearch)
 
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
 
@@ -366,16 +371,20 @@ function handleInput() {
     const query = atMatch[1]
 
     if (query.length > 0) {
+      cancelMentionSearch()
       showMentions.value = true
+      searchResults.value = []
+      isSearching.value = true
       debouncedSearchPosts(query)
     } else {
-      mentionSearchController?.abort()
+      cancelMentionSearch()
       showMentions.value = true
       searchResults.value = []
     }
   } else {
-    mentionSearchController?.abort()
+    cancelMentionSearch()
     showMentions.value = false
+    searchResults.value = []
   }
 }
 
@@ -392,6 +401,7 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     selectMention(searchResults.value[selectedIndex.value]!)
   } else if (e.key === 'Escape') {
+    cancelMentionSearch()
     showMentions.value = false
   }
 }
@@ -424,6 +434,7 @@ function selectMention(post: PostReference) {
     content.value = before + `@${post.title} ` + after
   }
 
+  cancelMentionSearch()
   showMentions.value = false
   selectedIndex.value = 0
   textareaRef.value?.el?.focus()
