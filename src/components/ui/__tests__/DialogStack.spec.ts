@@ -96,6 +96,34 @@ describe('dialog focus and keyboard ownership', () => {
     expect(lower.emitted('close')).toHaveLength(1)
   })
 
+  it.each([
+    { initial: true, enabled: false, closeCount: 0 },
+    { initial: false, enabled: true, closeCount: 1 },
+    { initial: false, enabled: false, closeCount: 0 },
+  ])(
+    'honors current closeOnEscape=$enabled (initially $initial) without leaking Escape',
+    async ({ initial, enabled, closeCount }) => {
+      const lower = createDialog({ title: 'Edit comment' })
+      await flushFrame()
+      const upper = createDialog({ title: 'Verification', closeOnEscape: initial })
+      await flushFrame()
+      const windowKeydown = vi.fn()
+      window.addEventListener('keydown', windowKeydown)
+
+      try {
+        await upper.setProps({ closeOnEscape: enabled })
+        pressKey('Escape')
+
+        expect(upper.emitted('close') ?? []).toHaveLength(closeCount)
+        expect(upper.emitted('update:isOpen') ?? []).toEqual(enabled ? [[false]] : [])
+        expect(lower.emitted('close')).toBeUndefined()
+        expect(windowKeydown).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('keydown', windowKeydown)
+      }
+    }
+  )
+
   it('suspends lightbox shortcuts under a non-dismissible Dialog and resumes them after closing', async () => {
     const trigger = document.createElement('button')
     document.body.append(trigger)
