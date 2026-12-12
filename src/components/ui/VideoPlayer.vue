@@ -10,6 +10,7 @@
     tabindex="0"
     role="group"
     :aria-label="$t('video.player')"
+    @keydown="handleKeydown"
     @mousemove="handleMouseMove"
     @mouseleave="handleMouseLeave"
   >

@@ -1,6 +1,8 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import vClickOutside from '@/directives/clickOutside'
 
 enableAutoUnmount(afterEach)
 
@@ -29,7 +31,7 @@ const mediaList = [
   { id: 'img-2', file_type: 'image' },
 ]
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, renderVideo = false) {
   return mount(MediaLightbox, {
     attachTo: document.body,
     props: {
@@ -39,6 +41,16 @@ function createWrapper(props: Record<string, unknown> = {}) {
       ...props,
     },
     global: {
+      plugins: [
+        createI18n({
+          legacy: false,
+          locale: 'en',
+          messages: { en: {} },
+          missingWarn: false,
+          fallbackWarn: false,
+        }),
+      ],
+      directives: { 'click-outside': vClickOutside },
       mocks: {
         $t: (key: string) => key,
       },
@@ -52,9 +64,7 @@ function createWrapper(props: Record<string, unknown> = {}) {
           emits: ['click'],
           template: '<button type="button" @click="$emit(\'click\', $event)"><slot /></button>',
         },
-        VideoPlayer: {
-          template: '<div data-testid="video-player" />',
-        },
+        VideoPlayer: renderVideo ? false : { template: '<div data-testid="video-player" />' },
       },
     },
   })
@@ -110,6 +120,84 @@ describe('MediaLightbox', () => {
     await slider.trigger('keydown', { key: 'Escape' })
     expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('seeks the focused video without also switching the lightbox media', async () => {
+    const wrapper = createWrapper(
+      { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },
+      true
+    )
+    const video = wrapper.get<HTMLVideoElement>('video')
+    Object.defineProperty(video.element, 'duration', { value: 120, configurable: true })
+    video.element.currentTime = 30
+    await video.trigger('loadedmetadata')
+    await video.trigger('timeupdate')
+    const player = wrapper.get<HTMLElement>('.vp').element
+    player.focus()
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+
+    player.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.get('video').element).toBe(video.element)
+    expect(video.element.currentTime).toBe(35)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('leaves the video volume slider arrow keys to the native control', async () => {
+    const wrapper = createWrapper(
+      { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },
+      true
+    )
+    const slider = wrapper.get<HTMLInputElement>('.vp__volume-track input')
+    slider.element.focus()
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+
+    slider.element.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(document.activeElement).toBe(slider.element)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it.each([
+    { key: 'ArrowRight', ctrlKey: true },
+    { key: 'ArrowLeft', metaKey: true },
+    { key: 'ArrowRight', altKey: true },
+    { key: 'ArrowRight', isComposing: true },
+    { key: 'Escape', keyCode: 229 },
+  ])('ignores modified or composing shortcuts (%j)', async (shortcut) => {
+    const wrapper = createWrapper()
+    const shell = wrapper.get<HTMLElement>('.lightbox-shell').element
+    shell.dispatchEvent(
+      new KeyboardEvent('keydown', { ...shortcut, bubbles: true, cancelable: true })
+    )
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('keeps Shift-plus available for keyboard zoom', async () => {
+    const wrapper = createWrapper()
+    wrapper
+      .get('.lightbox-shell')
+      .element.dispatchEvent(
+        new KeyboardEvent('keydown', { key: '+', shiftKey: true, bubbles: true })
+      )
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.zoom-indicator').text()).toBe('125%')
   })
 
   it.each(['load', 'error'])(

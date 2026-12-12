@@ -603,7 +603,14 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!props.isOpen) return
+  if (!props.isOpen || e.defaultPrevented) return
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return
+  if (
+    e.key !== 'Escape' &&
+    e.target instanceof HTMLElement &&
+    e.target.matches('input, select, textarea')
+  )
+    return
   switch (e.key) {
     case 'Escape':
       close()
