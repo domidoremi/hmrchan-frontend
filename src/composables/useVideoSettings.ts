@@ -51,6 +51,11 @@ const defaultSettings: VideoSettings = {
   subtitleAlign: 'center',
 }
 
+function normalizeUnitSetting(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.min(1, value))
+}
+
 function loadSettings(): VideoSettings {
   try {
     if (typeof localStorage === 'undefined') return { ...defaultSettings }
@@ -63,7 +68,8 @@ function loadSettings(): VideoSettings {
     return {
       ...defaultSettings,
       ...(parsed || {}),
-      brightness: Number.isFinite(brightness) ? brightness : defaultSettings.brightness,
+      volume: normalizeUnitSetting(parsed?.volume, defaultSettings.volume),
+      brightness: normalizeUnitSetting(brightness, defaultSettings.brightness),
     }
   } catch (error) {
     console.error('Failed to load video settings:', error)
@@ -99,7 +105,7 @@ if (import.meta.hot) {
 
 export function useVideoSettings() {
   function setVolume(volume: number) {
-    settings.value.volume = Math.max(0, Math.min(1, volume))
+    settings.value.volume = normalizeUnitSetting(volume, settings.value.volume)
   }
 
   function setMuted(muted: boolean) {
@@ -115,7 +121,7 @@ export function useVideoSettings() {
   }
 
   function setBrightness(brightness: number) {
-    settings.value.brightness = Math.max(0, Math.min(1, brightness))
+    settings.value.brightness = normalizeUnitSetting(brightness, settings.value.brightness)
   }
 
   function setSubtitleLanguage(language: string | null) {

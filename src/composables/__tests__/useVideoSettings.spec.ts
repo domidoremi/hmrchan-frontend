@@ -1,0 +1,119 @@
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const SETTINGS_KEY = 'video-player-settings'
+const BRIGHTNESS_KEY = 'video-player-brightness'
+
+beforeEach(() => {
+  vi.resetModules()
+  localStorage.removeItem(SETTINGS_KEY)
+  sessionStorage.removeItem(BRIGHTNESS_KEY)
+})
+
+afterEach(async () => {
+  await nextTick()
+  localStorage.removeItem(SETTINGS_KEY)
+  sessionStorage.removeItem(BRIGHTNESS_KEY)
+})
+
+async function loadSettings() {
+  const { useVideoSettings } = await import('../useVideoSettings')
+  return useVideoSettings()
+}
+
+describe('useVideoSettings', () => {
+  it('uses defaults when no volume or brightness is stored', async () => {
+    const { settings } = await loadSettings()
+
+    expect(settings.value.volume).toBe(0.5)
+    expect(settings.value.brightness).toBe(1)
+  })
+
+  it('preserves valid saved preferences and session brightness', async () => {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ volume: 0.35, muted: true, playbackRate: 1.5, loop: true })
+    )
+    sessionStorage.setItem(BRIGHTNESS_KEY, '0.65')
+    const { settings } = await loadSettings()
+
+    expect(settings.value).toMatchObject({
+      volume: 0.35,
+      muted: true,
+      playbackRate: 1.5,
+      loop: true,
+      brightness: 0.65,
+    })
+  })
+
+  it.each([
+    [-0.25, 0],
+    [1.25, 1],
+    [0, 0],
+    [1, 1],
+  ] as const)(
+    'restores volume %s within the media element range as %s',
+    async (stored, expected) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ volume: stored }))
+      const { settings } = await loadSettings()
+      const video = document.createElement('video')
+
+      expect(() => {
+        video.volume = settings.value.volume
+      }).not.toThrow()
+      expect(settings.value.volume).toBe(expected)
+      expect(video.volume).toBe(expected)
+    }
+  )
+
+  it.each([null, '0.35', true])(
+    'falls back to default volume for invalid stored value %s',
+    async (volume) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ volume }))
+      const { settings } = await loadSettings()
+
+      expect(settings.value.volume).toBe(0.5)
+    }
+  )
+
+  it.each([
+    ['-0.25', 0],
+    ['1.25', 1],
+    ['0', 0],
+    ['invalid', 1],
+  ] as const)('restores session brightness %s within its range as %s', async (stored, expected) => {
+    sessionStorage.setItem(BRIGHTNESS_KEY, stored)
+    const { settings } = await loadSettings()
+
+    expect(settings.value.brightness).toBe(expected)
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'preserves valid volume and brightness when setters receive %s',
+    async (value) => {
+      const { settings, setVolume, setBrightness } = await loadSettings()
+      setVolume(0.35)
+      setBrightness(0.65)
+      setVolume(value)
+      setBrightness(value)
+      await nextTick()
+
+      expect(settings.value.volume).toBe(0.35)
+      expect(settings.value.brightness).toBe(0.65)
+      expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({ volume: 0.35 })
+      expect(sessionStorage.getItem(BRIGHTNESS_KEY)).toBe('0.65')
+    }
+  )
+
+  it('persists volume locally and keeps brightness in session storage', async () => {
+    const { setVolume, setBrightness } = await loadSettings()
+    setVolume(0.4)
+    setBrightness(0.6)
+    await nextTick()
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)!)
+
+    expect(saved.volume).toBe(0.4)
+    expect(saved).not.toHaveProperty('brightness')
+    expect(sessionStorage.getItem(BRIGHTNESS_KEY)).toBe('0.6')
+  })
+})
