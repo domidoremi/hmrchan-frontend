@@ -1,7 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-import { scrollWithSmoothScroll } from '@/composables/useSmoothScroll'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 
 import { useHomeQuickNav } from '../useHomeQuickNav'
@@ -39,10 +38,6 @@ vi.mock('@/utils/modernAPIs', () => ({
   createVisibilityObserver: modernApiMocks.createVisibilityObserver,
 }))
 
-vi.mock('@/composables/useSmoothScroll', () => ({
-  scrollWithSmoothScroll: vi.fn(),
-}))
-
 function createSection(id: string, top: number) {
   const element = document.createElement('section')
   element.id = id
@@ -54,12 +49,16 @@ function createSection(id: string, top: number) {
 describe('useHomeQuickNav', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
-    vi.mocked(scrollWithSmoothScroll).mockClear()
     modernApiMocks.reset()
-    Object.defineProperty(window, 'IntersectionObserver', {
-      configurable: true,
-      value: vi.fn(),
-    })
+    vi.stubGlobal('IntersectionObserver', vi.fn())
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    document.documentElement.style.scrollBehavior = 'smooth'
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    document.documentElement.style.removeProperty('scroll-behavior')
   })
 
   it('updates the persisted quick-nav side through the provided setter', () => {
@@ -107,20 +106,24 @@ describe('useHomeQuickNav', () => {
     expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
   })
 
-  it('scrolls to a known section using the current animation preference', () => {
-    const quickNav = useHomeQuickNav({
-      setHomeQuickNavSide: vi.fn(),
-      shouldAnimate: ref(false),
-    })
-    createSection('home-rail', 240)
+  it.each([false, true])(
+    'scrolls to a known section with animations=%s despite the document smooth-scroll style',
+    (shouldAnimate) => {
+      const quickNav = useHomeQuickNav({
+        setHomeQuickNavSide: vi.fn(),
+        shouldAnimate: ref(shouldAnimate),
+      })
+      createSection('home-rail', 240)
 
-    quickNav.scrollToHomeSection('home-rail')
+      quickNav.scrollToHomeSection('home-rail')
 
-    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
-    expect(scrollWithSmoothScroll).toHaveBeenCalledWith(240, {
-      immediate: true,
-    })
-  })
+      expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+      expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: 240,
+        behavior: shouldAnimate ? 'smooth' : 'instant',
+      })
+    }
+  )
 
   it('disconnects the current observer before observing a fresh section set', () => {
     const quickNav = useHomeQuickNav({

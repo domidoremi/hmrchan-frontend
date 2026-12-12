@@ -41,7 +41,7 @@ function resolveMode(
 function nativeScrollTo(target: number | string | HTMLElement, options: ScrollToOptions = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-  const behavior: ScrollBehavior = options.immediate ? 'auto' : 'smooth'
+  const behavior: ScrollBehavior = options.immediate ? 'instant' : 'smooth'
   const offset = options.offset ?? 0
 
   if (typeof target === 'number') {
