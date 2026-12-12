@@ -285,6 +285,21 @@ describe('public discussions', () => {
     }
   )
 
+  it('ignores an externally signaled detail request after private state reset', async () => {
+    const pending = Promise.withResolvers<Discussion>()
+    const controller = new AbortController()
+    mocks.get.mockReturnValueOnce(pending.promise)
+    const store = useDiscussionsStore()
+
+    const request = store.fetchDiscussion('previous-session', { signal: controller.signal })
+    store.$reset()
+    pending.resolve({ ...discussion('previous-session'), is_liked: true })
+
+    await expect(request).resolves.toBeNull()
+    expect(controller.signal.aborted).toBe(false)
+    expect(store.currentDiscussion).toBeNull()
+  })
+
   it('keeps the accepted detail when its next snapshot read is externally aborted', async () => {
     mocks.get
       .mockResolvedValueOnce(discussion('current'))

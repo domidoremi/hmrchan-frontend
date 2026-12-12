@@ -412,6 +412,9 @@ export const useDiscussionsStore = defineStore('discussions', () => {
 
   function $reset() {
     privateSessionVersion += 1
+    fetchDiscussionToken += 1
+    fetchDiscussionsToken += 1
+    fetchCommentsToken += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()
