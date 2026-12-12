@@ -138,12 +138,16 @@ function handleFocus(index: number) {
   nextTick(() => inputRefs[index]?.select())
 }
 
-/** Reset all digits */
-function reset() {
+function clearCode() {
   clearResetTimer()
   digits.value = createDigitsFromCode('')
   modelValue.value = ''
-  nextTick(() => inputRefs[0]?.focus())
+}
+
+/** Reset all digits */
+function reset() {
+  clearCode()
+  nextTick(focus)
 }
 
 /** Focus first input */
@@ -177,7 +181,12 @@ watch(
     clearResetTimer()
     if (hasError) {
       // Reset after shake animation
-      resetTimer = setTimeout(reset, 600)
+      resetTimer = setTimeout(() => {
+        const page = inputRefs[0]?.ownerDocument
+        const focused = page?.activeElement
+        if (focused === page?.body || inputRefs.some((input) => input === focused)) reset()
+        else clearCode()
+      }, 600)
     }
   }
 )

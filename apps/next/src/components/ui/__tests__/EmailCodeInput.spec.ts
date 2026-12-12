@@ -6,7 +6,7 @@ import EmailCodeInput from '../EmailCodeInput.vue'
 enableAutoUnmount(afterEach)
 afterEach(() => vi.useRealTimers())
 
-function mountInput(initialCode = '') {
+function mountInput(initialCode = '', attachTo?: HTMLElement) {
   const code = ref(initialCode)
   const error = ref(false)
   const complete = vi.fn()
@@ -14,11 +14,12 @@ function mountInput(initialCode = '') {
     defineComponent({
       components: { EmailCodeInput },
       setup: () => ({ code, error, complete }),
-      template: '<EmailCodeInput v-model="code" :error="error" @complete="complete" />',
+      template:
+        '<EmailCodeInput v-model="code" :error="error" @complete="complete" /><button type="button">Resend code</button>',
     }),
-    { global: { mocks: { $t: (key: string) => key } } }
+    { attachTo, global: { mocks: { $t: (key: string) => key } } }
   )
-  return { code, error, complete, input: host.getComponent(EmailCodeInput) }
+  return { host, code, error, complete, input: host.getComponent(EmailCodeInput) }
 }
 
 describe('EmailCodeInput model synchronization', () => {
@@ -119,6 +120,45 @@ describe('EmailCodeInput model synchronization', () => {
 
     expect(code.value).toBe('')
     expect(input.findAll('input').every((node) => node.element.value === '')).toBe(true)
+  })
+
+  it.each(['another digit', 'resend', 'the page'] as const)(
+    'respects focus moved to %s before the delayed error reset',
+    async (destination) => {
+      vi.useFakeTimers()
+      const { host, input, code, error } = mountInput('123456', document.body)
+      const first = input.get('input').element
+      first.focus()
+      error.value = true
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(100)
+      const target =
+        destination === 'another digit'
+          ? input.findAll('input')[5]!.element
+          : destination === 'resend'
+            ? host.get('button').element
+            : document.body
+      if (target === document.body) first.blur()
+      else target.focus()
+      expect(document.activeElement).toBe(target)
+
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(code.value).toBe('')
+      expect(input.findAll('input').every((node) => node.element.value === '')).toBe(true)
+      expect(document.activeElement).toBe(destination === 'resend' ? target : first)
+    }
+  )
+
+  it('focuses the first digit when reset is explicitly requested', async () => {
+    const { host, input, code } = mountInput('123456', document.body)
+    host.get('button').element.focus()
+
+    input.vm.reset()
+    await nextTick()
+
+    expect(code.value).toBe('')
+    expect(document.activeElement).toBe(input.get('input').element)
   })
 
   it.each([
