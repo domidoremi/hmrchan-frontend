@@ -3,18 +3,30 @@ import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { InboxListResponse, InboxMessage } from '@/api/inboxService'
+import type {
+  InboxListResponse,
+  InboxMessage,
+  InboxMessageActionResponse,
+} from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
 import { useNotificationsStore } from '@/stores/notifications'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
 vi.mock('@/api/inboxService', () => ({
-  inboxService: { getInbox: vi.fn(), getInboxSummary: vi.fn(), openInboxStreamResponse: vi.fn() },
+  inboxService: {
+    getInbox: vi.fn(),
+    getInboxSummary: vi.fn(),
+    openInboxStreamResponse: vi.fn(),
+    markInboxRead: vi.fn(),
+    archiveInboxMessage: vi.fn(),
+  },
   consumeInboxStream: vi.fn(),
 }))
 
 const getInbox = vi.mocked(inboxService.getInbox)
+const markInboxRead = vi.mocked(inboxService.markInboxRead)
+const archiveInboxMessage = vi.mocked(inboxService.archiveInboxMessage)
 const cursor = 'next?offset=+1&key=two'
 const apiUnavailable = { status: 503 }
 
@@ -88,10 +100,49 @@ async function renderStreamingTab() {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   getInbox.mockReset()
+  markInboxRead.mockReset()
+  archiveInboxMessage.mockReset()
   vi.mocked(consumeInboxStream).mockReset()
 })
 
-describe('ProfileNotificationsTab pagination', () => {
+describe('ProfileNotificationsTab', () => {
+  it.each(['read', 'archive'] as const)(
+    'keeps each %s action loading until its own request settles',
+    async (action) => {
+      const firstRequest = Promise.withResolvers<InboxMessageActionResponse>()
+      const secondRequest = Promise.withResolvers<InboxMessageActionResponse>()
+      const firstMessage = { ...message('first'), is_read: false }
+      const secondMessage = { ...message('second'), is_read: false }
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(firstRequest.promise).mockReturnValueOnce(secondRequest.promise)
+
+      const { wrapper } = await renderTab({
+        items: [firstMessage, secondMessage],
+        has_more: false,
+      })
+      const rows = wrapper.findAll('.notification-item')
+      const actionIndex = action === 'read' ? 0 : 1
+      const firstButton = rows[0]!.findAll('button')[actionIndex]!
+      const secondButton = rows[1]!.findAll('button')[actionIndex]!
+
+      await firstButton.trigger('click')
+      await secondButton.trigger('click')
+      expect(firstButton.element.disabled).toBe(true)
+      expect(secondButton.element.disabled).toBe(true)
+
+      firstRequest.reject(new Error('First action failed'))
+      await flushPromises()
+      expect(firstButton.element.disabled).toBe(false)
+      expect(secondButton.element.disabled).toBe(true)
+
+      secondRequest.reject(new Error('Second action failed'))
+      await flushPromises()
+      expect(firstButton.element.disabled).toBe(false)
+      expect(secondButton.element.disabled).toBe(false)
+      expect(operation).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('keeps the focused button usable for retry and sends the same cursor after two failures', async () => {
     const { wrapper } = await renderTab()
     const original = wrapper.get<HTMLButtonElement>('.notifications-load-more button')

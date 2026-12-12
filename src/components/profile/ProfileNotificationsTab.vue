@@ -118,7 +118,7 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadId === message.id"
+              :loading="pendingReadIds.has(message.id)"
               @click.stop="handleMarkAsRead(message.id)"
             >
               {{ t('profile.markAsRead') }}
@@ -127,7 +127,7 @@
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveId === message.id"
+              :loading="pendingArchiveIds.has(message.id)"
               @click.stop="handleArchive(message.id)"
             >
               {{ t('profile.archiveAction') }}
@@ -223,8 +223,8 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadId = ref<string | null>(null)
-const pendingArchiveId = ref<string | null>(null)
+const pendingReadIds = shallowRef<ReadonlySet<string>>(new Set())
+const pendingArchiveIds = shallowRef<ReadonlySet<string>>(new Set())
 
 watch(
   () => isLoading.value && !hasMore.value,
@@ -300,20 +300,26 @@ async function loadMore(event: MouseEvent) {
 }
 
 async function handleMarkAsRead(messageId: string) {
-  pendingReadId.value = messageId
+  if (pendingReadIds.value.has(messageId)) return
+  pendingReadIds.value = new Set([...pendingReadIds.value, messageId])
   try {
     await notifStore.markAsRead(messageId)
   } finally {
-    pendingReadId.value = null
+    const nextPending = new Set(pendingReadIds.value)
+    nextPending.delete(messageId)
+    pendingReadIds.value = nextPending
   }
 }
 
 async function handleArchive(messageId: string) {
-  pendingArchiveId.value = messageId
+  if (pendingArchiveIds.value.has(messageId)) return
+  pendingArchiveIds.value = new Set([...pendingArchiveIds.value, messageId])
   try {
     await notifStore.archiveMessage(messageId)
   } finally {
-    pendingArchiveId.value = null
+    const nextPending = new Set(pendingArchiveIds.value)
+    nextPending.delete(messageId)
+    pendingArchiveIds.value = nextPending
   }
 }
 
