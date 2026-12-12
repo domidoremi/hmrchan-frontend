@@ -7,7 +7,7 @@
     <ProfileTabHeader v-if="props.showHeader" :title="tabTitle" :count="displayTotal" />
 
     <StateIndicator
-      v-if="error"
+      v-if="error && users.length === 0"
       variant="error"
       :description="error"
       @action="() => fetchRelations(true)"
@@ -83,6 +83,7 @@
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="error"
         @load-more="loadMore"
       />
     </template>
@@ -232,9 +233,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
-    if (users.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (requestToken === relationsRequestToken) {

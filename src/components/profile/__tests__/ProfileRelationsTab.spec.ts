@@ -119,12 +119,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    template: '<div class="load-more-section-stub" />',
-  },
-}))
-
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: {
     template: '<div class="skeleton-stub" />',
@@ -134,8 +128,9 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     props: ['variant', 'description'],
+    emits: ['action'],
     template:
-      '<div class="state-indicator-stub" :data-variant="variant" :data-description="description" />',
+      '<button type="button" class="state-indicator-stub" :data-variant="variant" :data-description="description" @click="$emit(\'action\')" />',
   },
 }))
 
@@ -301,6 +296,75 @@ describe('ProfileRelationsTab', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
   }
+
+  it('shows an initial loading error and retries the current mode', async () => {
+    state.getBlockedUsers
+      .mockRejectedValueOnce(new Error('List unavailable'))
+      .mockResolvedValueOnce(list('blocked-user'))
+    state.getSummary.mockResolvedValue({ blocked: 1 })
+    const wrapper = mountRelations('blocked')
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.getBlockedUsers).toHaveBeenCalledTimes(2)
+    expect(state.getBlockedUsers.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: null })
+    expect(wrapper.text()).toContain('blocked-user')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('keeps the loaded users and cursor for a visible pagination retry', async () => {
+    const pending = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getFollowing
+      .mockResolvedValueOnce({ ...list('first-user'), has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockReturnValueOnce(pending.promise)
+    state.getSummary.mockResolvedValue({ following: 2 })
+    const wrapper = mountRelations()
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+    expect(wrapper.text()).toContain('first-user')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.getFollowing.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    expect(state.getFollowing.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+    pending.resolve(list('second-user'))
+    await flushPromises()
+    expect(wrapper.findAll('.relation-card')).toHaveLength(2)
+    expect(wrapper.text()).toContain('first-user')
+    expect(wrapper.text()).toContain('second-user')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('clears a pagination error when switching to a different list', async () => {
+    state.getFollowing
+      .mockResolvedValueOnce({ ...list('followed-user'), has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+    state.getBlockedUsers.mockResolvedValueOnce(list('blocked-user'))
+    state.getSummary.mockResolvedValue({ following: 2, blocked: 1 })
+    const wrapper = mountRelations()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+
+    await wrapper.setProps({ mode: 'blocked' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('blocked-user')
+    expect(wrapper.text()).not.toContain('followed-user')
+    expect(wrapper.text()).not.toContain('common.error')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
 
   it.each(['resolve', 'reject'] as const)(
     'ignores a previous mode action that %ss without clearing a newer action',
