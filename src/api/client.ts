@@ -39,14 +39,8 @@ export type { ApiResponse, CursorCollectionResponse, RequestConfig }
 const textEncoder = new TextEncoder()
 const inflightRequests = new Map<string, Promise<unknown>>()
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeout: number,
-  useTransportGuards = false
-): Promise<Response> {
+function createRequestTimeout(externalSignal: AbortSignal | null | undefined, timeout: number) {
   const timeoutController = new AbortController()
-  const externalSignal = init.signal
   const timeoutId = setTimeout(() => timeoutController.abort(), timeout)
 
   const forwardAbort = () => {
@@ -61,20 +55,12 @@ async function fetchWithTimeout(
     }
   }
 
-  try {
-    const requestInit = {
-      ...init,
-      signal: timeoutController.signal,
-    }
-
-    return useTransportGuards
-      ? await fetchWithTransportGuards(url, requestInit)
-      : await fetch(url, requestInit)
-  } finally {
-    clearTimeout(timeoutId)
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', forwardAbort)
-    }
+  return {
+    signal: timeoutController.signal,
+    dispose() {
+      clearTimeout(timeoutId)
+      externalSignal?.removeEventListener('abort', forwardAbort)
+    },
   }
 }
 
@@ -445,8 +431,14 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     credentials: 'include',
   }
 
+  const requestTimeout = createRequestTimeout(requestInit.signal, timeout)
   try {
-    const response = await fetchWithTimeout(url, requestInit, timeout, true)
+    const response = await fetchWithTransportGuards(url, {
+      ...requestInit,
+      signal: requestTimeout.signal,
+    })
+    // Error responses may enter interactive verification or start a separate retry.
+    if (!response.ok) requestTimeout.dispose()
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
@@ -577,6 +569,8 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       }
     )
     return handleTransportError(error, skipErrorToast)
+  } finally {
+    requestTimeout.dispose()
   }
 }
 

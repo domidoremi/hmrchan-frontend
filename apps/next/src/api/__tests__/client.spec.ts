@@ -159,6 +159,7 @@ describe('apiClient', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.useRealTimers()
     clearCsrfCookie()
     clearAuthRuntimeSession()
   })
@@ -381,6 +382,111 @@ describe('apiClient', () => {
 
       await expect(requestPromise).rejects.toBeInstanceOf(Error)
       expect(capturedSignal?.aborted).toBe(true)
+    })
+
+    describe.each(['json', 'text', 'blob'] as const)('%s response lifetime', (responseType) => {
+      it.each(['timeout', 'cancel'] as const)(
+        'keeps %s active while consuming the response body',
+        async (action) => {
+          vi.useFakeTimers()
+          const controller = new AbortController()
+          let capturedSignal: AbortSignal | null | undefined
+          let bodyController!: ReadableStreamDefaultController<Uint8Array>
+          const response = new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                bodyController = streamController
+              },
+            })
+          )
+          mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+            capturedSignal = init?.signal
+            capturedSignal?.addEventListener(
+              'abort',
+              () =>
+                bodyController.error(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+              { once: true }
+            )
+            return Promise.resolve(response)
+          })
+          const result = apiClient
+            .request('/download', {
+              responseType,
+              timeout: 1000,
+              signal: controller.signal,
+              skipSecurity: true,
+              skipErrorToast: true,
+            })
+            .catch((error: unknown) => error)
+
+          try {
+            await vi.waitFor(() => expect(response.bodyUsed).toBe(true))
+            if (action === 'timeout') await vi.advanceTimersByTimeAsync(1000)
+            else controller.abort()
+
+            expect(capturedSignal?.aborted).toBe(true)
+            expect(await result).toMatchObject({
+              name: 'ApiError',
+              message: 'error.timeout',
+              status: 408,
+            })
+          } finally {
+            bodyController.error(new Error('Test finished'))
+          }
+        }
+      )
+    })
+
+    it.each(['json', 'text', 'blob', 'response'] as const)(
+      'releases timeout and abort forwarding after returning a %s response',
+      async (responseType) => {
+        vi.useFakeTimers()
+        const controller = new AbortController()
+        let capturedSignal: AbortSignal | null | undefined
+        mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+          capturedSignal = init?.signal
+          return Promise.resolve(jsonResponse({ ok: true }))
+        })
+
+        await apiClient.request('/ready', {
+          responseType,
+          timeout: 1000,
+          signal: controller.signal,
+          skipSecurity: true,
+        })
+        await vi.advanceTimersByTimeAsync(2000)
+        controller.abort()
+
+        expect(capturedSignal?.aborted).toBe(false)
+      }
+    )
+
+    it('releases the original timeout while interactive verification is pending', async () => {
+      vi.useFakeTimers()
+      const verification = Promise.withResolvers<string>()
+      mockEnsureVerificationToken.mockReturnValueOnce(verification.promise)
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { detail: 'verification required' },
+            { status: 403, headers: { 'X-Verification-Required': 'true' } }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+      const result = apiClient.post(
+        '/settings',
+        { value: 1 },
+        { timeout: 1000, verificationAction: 'update_security_settings' }
+      )
+      await vi.waitFor(() => expect(mockEnsureVerificationToken).toHaveBeenCalledOnce())
+      const originalSignal = getLastRequestInit().signal
+
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(originalSignal?.aborted).toBe(false)
+      verification.resolve('fixture-verification-token')
+
+      await expect(result).resolves.toEqual({ ok: true })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
     })
 
     it('raises the hard reload gate on 426 upgrade required responses', async () => {
