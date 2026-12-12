@@ -1,6 +1,4 @@
-import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const preferencesMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -14,9 +12,15 @@ vi.mock('@/api', async (importOriginal) => ({
   preferencesService: preferencesMocks,
 }))
 
-import { useAuthStore, useSettingsStore } from '@/stores'
-import { transitionAuthSessionScope } from '../authSessionScope'
-import { usePreferencesSyncService } from '../preferencesSyncService'
+let createPinia: (typeof import('pinia'))['createPinia']
+let setActivePinia: (typeof import('pinia'))['setActivePinia']
+let nextTick: (typeof import('vue'))['nextTick']
+let useAuthStore: (typeof import('@/stores'))['useAuthStore']
+let useSettingsStore: (typeof import('@/stores'))['useSettingsStore']
+let transitionAuthSessionScope: (typeof import('../authSessionScope'))['transitionAuthSessionScope']
+let usePreferencesSyncService: (typeof import('../preferencesSyncService'))['usePreferencesSyncService']
+
+afterEach(() => vi.useRealTimers())
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -27,9 +31,27 @@ function deferred<T>() {
 }
 
 describe('preferencesSyncService', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
+  beforeEach(async () => {
+    vi.resetModules()
     vi.clearAllMocks()
+
+    const [pinia, vue, stores, authSession, preferencesSync] = await Promise.all([
+      import('pinia'),
+      import('vue'),
+      import('@/stores'),
+      import('../authSessionScope'),
+      import('../preferencesSyncService'),
+    ])
+
+    createPinia = pinia.createPinia
+    setActivePinia = pinia.setActivePinia
+    nextTick = vue.nextTick
+    useAuthStore = stores.useAuthStore
+    useSettingsStore = stores.useSettingsStore
+    transitionAuthSessionScope = authSession.transitionAuthSessionScope
+    usePreferencesSyncService = preferencesSync.usePreferencesSyncService
+
+    setActivePinia(createPinia())
     transitionAuthSessionScope(null)
   })
 
@@ -61,5 +83,42 @@ describe('preferencesSyncService', () => {
     await Promise.resolve()
     await nextTick()
     expect(settingsStore.exportPreferences().show_hero_section).toBe(true)
+  })
+
+  it('preserves a setting changed back to its saved value while an update is pending', async () => {
+    vi.useFakeTimers()
+    preferencesMocks.get.mockResolvedValue({ show_hero_section: true })
+    const staleUpdate = deferred<{ show_hero_section: boolean }>()
+    preferencesMocks.update
+      .mockReturnValueOnce(staleUpdate.promise)
+      .mockResolvedValue({ show_hero_section: true })
+
+    const authStore = useAuthStore()
+    const settingsStore = useSettingsStore()
+    transitionAuthSessionScope('user-a')
+    authStore.$patch({ user: { id: 'user-a' } as never })
+    const sync = usePreferencesSyncService()
+    await vi.advanceTimersByTimeAsync(0)
+
+    settingsStore.updateSetting('showHeroSection', false)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledOnce()
+    expect(preferencesMocks.update.mock.calls[0]?.[0]?.show_hero_section).toBe(false)
+
+    settingsStore.updateSetting('showHeroSection', true)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledOnce()
+
+    staleUpdate.resolve({ show_hero_section: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settingsStore.settings.showHeroSection).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+    expect(preferencesMocks.update.mock.calls[1]?.[0]?.show_hero_section).toBe(true)
+    expect(settingsStore.settings.showHeroSection).toBe(true)
+    expect(sync.isSavingPreferences.value).toBe(false)
   })
 })

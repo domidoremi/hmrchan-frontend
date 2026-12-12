@@ -15,11 +15,21 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
 let installed = false
 let operationGeneration = 0
+let activePreferencesPush: { userId: string } | null = null
+let queuedPreferencesPushUserId: string | null = null
 
 function clearSyncTimer() {
   if (syncTimer === null) return
   clearTimeout(syncTimer)
   syncTimer = null
+}
+
+function schedulePreferencesSync(push: () => void) {
+  clearSyncTimer()
+  syncTimer = setTimeout(() => {
+    syncTimer = null
+    push()
+  }, 500)
 }
 
 function serializePreferences(preferences: UserPreferences): string {
@@ -66,6 +76,11 @@ export function usePreferencesSyncService() {
     generation: number
     operation: AuthSessionOperation
   } {
+    if (activePreferencesPush?.userId === userId) {
+      activePreferencesPush = null
+      queuedPreferencesPushUserId = null
+    }
+
     return {
       generation: ++operationGeneration,
       operation: createAuthSessionOperation(userId),
@@ -88,6 +103,8 @@ export function usePreferencesSyncService() {
   function resetSyncState() {
     operationGeneration += 1
     clearSyncTimer()
+    activePreferencesPush = null
+    queuedPreferencesPushUserId = null
     loadedUserId = null
     lastSyncedSnapshot = ''
     hasLoadedPreferences.value = false
@@ -151,6 +168,11 @@ export function usePreferencesSyncService() {
       return
     }
 
+    if (activePreferencesPush?.userId === userId) {
+      queuedPreferencesPushUserId = userId
+      return
+    }
+
     const payload = settingsStore.exportPreferences()
     const snapshot = serializePreferences(payload)
     if (snapshot === lastSyncedSnapshot) {
@@ -163,15 +185,24 @@ export function usePreferencesSyncService() {
       operation.dispose()
       return
     }
+    const pushOperation = { userId }
+    activePreferencesPush = pushOperation
+    clearSyncTimer()
+    let saved = false
 
     try {
       const remotePreferences = await preferencesService.update(payload, {
         signal: operation.signal,
       })
       if (!isOperationCurrent(userId, generation, operation)) return
-      suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      if (localSnapshot.value === snapshot) {
+        suspendRemoteSync = true
+        settingsStore.applyPreferences(remotePreferences)
+        lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      } else {
+        lastSyncedSnapshot = snapshot
+      }
+      saved = true
     } catch (error) {
       if (
         isOperationCurrent(userId, generation, operation) &&
@@ -180,9 +211,17 @@ export function usePreferencesSyncService() {
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
     } finally {
+      if (activePreferencesPush === pushOperation) {
+        activePreferencesPush = null
+      }
       if (isOperationCurrent(userId, generation, operation)) {
         suspendRemoteSync = false
         isSavingPreferences.value = false
+        const hasQueuedPush = queuedPreferencesPushUserId === userId
+        if (hasQueuedPush) queuedPreferencesPushUserId = null
+        if (hasQueuedPush || (saved && localSnapshot.value !== lastSyncedSnapshot)) {
+          schedulePreferencesSync(() => void pushPreferences())
+        }
       }
       operation.dispose()
     }
@@ -293,12 +332,15 @@ export function usePreferencesSyncService() {
       if (suspendRemoteSync) return
       if (!isAuthenticated.value || !hasLoadedPreferences.value) return
       if (!currentUserId.value || loadedUserId !== currentUserId.value) return
-      if (snapshot === lastSyncedSnapshot) return
+      if (
+        snapshot === lastSyncedSnapshot &&
+        activePreferencesPush?.userId !== currentUserId.value
+      ) {
+        clearSyncTimer()
+        return
+      }
 
-      clearSyncTimer()
-      syncTimer = setTimeout(() => {
-        void pushPreferences()
-      }, 500)
+      schedulePreferencesSync(() => void pushPreferences())
     })
   }
 
