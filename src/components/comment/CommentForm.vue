@@ -249,8 +249,11 @@ function validateCommentImage(file: File, queuedItems: UploadQueueItem[]): strin
   return null
 }
 
-async function uploadCommentImage(file: File): Promise<CommentImageUploadResponse> {
-  return commentService.uploadImage(file)
+async function uploadCommentImage(
+  file: File,
+  signal: AbortSignal
+): Promise<CommentImageUploadResponse> {
+  return commentService.uploadImage(file, { signal, skipErrorToast: true })
 }
 
 async function deleteCommentImage(item: UploadQueueItem) {

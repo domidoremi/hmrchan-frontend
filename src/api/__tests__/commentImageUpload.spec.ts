@@ -22,6 +22,42 @@ describe('single comment image upload', () => {
     expect((body as FormData).getAll('files')).toEqual([file])
   })
 
+  it.each(['single', 'batch'])(
+    'forwards cancellation and error options for a %s upload',
+    async (mode) => {
+      const file = new File(['image'], 'comment.png', { type: 'image/png' })
+      const image = { id: 'image-id', url: '/images/comment.png' }
+      const controller = new AbortController()
+      const config = { signal: controller.signal, skipErrorToast: true }
+      vi.mocked(apiClient.post).mockResolvedValue({ images: [image] })
+
+      if (mode === 'single') await commentService.uploadImage(file, config)
+      else await commentService.uploadImages([file], config)
+
+      expect(apiClient.post).toHaveBeenCalledWith('/comment-images', expect.any(FormData), {
+        ...config,
+        headers: {},
+      })
+    }
+  )
+
+  it('propagates a canceled upload without returning a successful image', async () => {
+    const controller = new AbortController()
+    const canceled = new DOMException('Canceled', 'AbortError')
+    vi.mocked(apiClient.post).mockImplementation((_path, _body, config) => {
+      return new Promise((_resolve, reject) => {
+        config?.signal?.addEventListener('abort', () => reject(canceled), { once: true })
+      })
+    })
+
+    const result = commentService.uploadImage(new File(['image'], 'comment.png'), {
+      signal: controller.signal,
+    })
+    controller.abort()
+    await expect(result).rejects.toBe(canceled)
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     { label: 'empty', images: [] },
     { label: 'multiple', images: [{ id: 'one' }, { id: 'two' }] },
