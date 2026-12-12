@@ -182,6 +182,47 @@ describe('discussion publishing with a saved draft', () => {
 })
 
 describe('discussion post mentions', () => {
+  describe.each([
+    { label: 'IME composition', isComposing: true, keyCode: 0 },
+    { label: 'legacy IME confirmation', isComposing: false, keyCode: 229 },
+  ])('$label', (eventOptions) => {
+    it.each(['ArrowDown', 'ArrowUp', 'Enter', 'Escape'])(
+      'leaves %s to the input method while mention results are open',
+      async (key) => {
+        mocks.searchPosts.mockResolvedValue({
+          items: [
+            { id: 'alpha-post', title: 'Alpha post' },
+            { id: 'beta-post', title: 'Beta post' },
+          ],
+        })
+        const wrapper = makeWrapper()
+        const textarea = wrapper.get('textarea')
+        await textarea.setValue('@alpha')
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        expect(wrapper.findAll('.mention-item')).toHaveLength(2)
+
+        const event = new KeyboardEvent('keydown', {
+          key,
+          isComposing: eventOptions.isComposing,
+          keyCode: eventOptions.keyCode,
+          bubbles: true,
+          cancelable: true,
+        })
+        textarea.element.dispatchEvent(event)
+        await flushPromises()
+
+        expect(event.defaultPrevented).toBe(false)
+        expect(wrapper.findAll('.mention-item')).toHaveLength(2)
+        expect(wrapper.find('.selected-post-tag').exists()).toBe(false)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('@alpha')
+
+        await textarea.trigger('keydown', { key: 'Enter' })
+        expect(wrapper.get('.selected-post-tag').text()).toContain('@Alpha post')
+      }
+    )
+  })
+
   it('cancels the keyword search when the draft is cleared', async () => {
     mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
     const wrapper = makeWrapper()

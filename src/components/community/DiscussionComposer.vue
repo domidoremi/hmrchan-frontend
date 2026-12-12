@@ -389,6 +389,7 @@ function handleInput() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (!showMentions.value) return
 
   if (e.key === 'ArrowDown') {
