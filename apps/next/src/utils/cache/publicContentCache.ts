@@ -127,22 +127,27 @@ export async function getPublicPostList(
   ) => Promise<CursorCollectionResponse<PostListItem>>,
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<PostListItem>> {
+  config?.signal?.throwIfAborted()
   const normalizedParams = normalizePostListParams(params)
   const key = keyFor('post-list', normalizedParams)
   const cached = await postCache.getList(normalizedParams)
+  config?.signal?.throwIfAborted()
 
   try {
     const response = await fetcher(params, config)
+    config?.signal?.throwIfAborted()
     const items = response.items ?? []
     await postCache.setList(normalizedParams, items, items.length, undefined, {
       next_cursor: response.next_cursor ?? null,
       has_more: Boolean(response.has_more),
     })
+    config?.signal?.throwIfAborted()
     await setPublicSnapshot(key, normalizedParams, {
       items,
       next_cursor: response.next_cursor ?? null,
       has_more: Boolean(response.has_more),
     })
+    config?.signal?.throwIfAborted()
     cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'network')
     return {
       data: items,
@@ -158,7 +163,9 @@ export async function getPublicPostList(
       key,
     }
   } catch (error) {
-    if (cached && canUseStale(error)) {
+    config?.signal?.throwIfAborted()
+    if (!canUseStale(error)) throw error
+    if (cached) {
       cacheStats.recordStale('PUBLIC_POST_LIST')
       cacheStats.recordFallback('PUBLIC_POST_LIST')
       cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
@@ -179,7 +186,8 @@ export async function getPublicPostList(
       key,
       normalizedParams
     )
-    if (snapshot && canUseStale(error)) {
+    config?.signal?.throwIfAborted()
+    if (snapshot) {
       cacheStats.recordFallback('PUBLIC_POST_LIST')
       cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
       return {
@@ -257,17 +265,21 @@ export async function getPublicAuthorList(
   ) => Promise<CursorCollectionResponse<AuthorListItem>>,
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<AuthorListItem>> {
+  config?.signal?.throwIfAborted()
   const normalizedParams = normalizeAuthorListParams(params)
   const key = keyFor('author-list', normalizedParams)
   const cached = await authorCache.getList(normalizedParams)
+  config?.signal?.throwIfAborted()
 
   try {
     const response = await fetcher(params, config)
+    config?.signal?.throwIfAborted()
     const items = response.items ?? []
     await authorCache.setList(normalizedParams, items, items.length, undefined, {
       next_cursor: response.next_cursor ?? null,
       has_more: Boolean(response.has_more),
     })
+    config?.signal?.throwIfAborted()
     cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
     return {
       data: items,
@@ -283,6 +295,7 @@ export async function getPublicAuthorList(
       key,
     }
   } catch (error) {
+    config?.signal?.throwIfAborted()
     if (!cached || !canUseStale(error)) throw error
     const meta = cursorMeta(cached.meta)
     cacheStats.recordStale('PUBLIC_AUTHOR_LIST')

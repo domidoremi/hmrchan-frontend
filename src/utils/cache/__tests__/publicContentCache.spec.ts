@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import type { PostListItem } from '@/api/postService'
 import {
+  getPublicAuthorList,
   getPublicPostDetail,
   getPublicPostList,
   isPublicCacheableUrl,
   shouldBypassPublicCache,
 } from '../publicContentCache'
 import { postCache } from '../postCache'
+import { authorCache } from '../authorCache'
 import { getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
 
 vi.mock('../postCache', () => ({
@@ -16,6 +19,10 @@ vi.mock('../postCache', () => ({
     getPostEntity: vi.fn(),
     setPostEntity: vi.fn(),
   },
+}))
+
+vi.mock('../authorCache', () => ({
+  authorCache: { getList: vi.fn(), setList: vi.fn() },
 }))
 
 vi.mock('../publicSnapshotCache', () => ({
@@ -40,9 +47,14 @@ const firstPost: PostListItem = {
   media_count: 1,
 }
 
+async function expectCancelled(pending: Promise<unknown>, reason?: Error) {
+  if (reason) await expect(pending).rejects.toBe(reason)
+  else await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+}
+
 describe('publicContentCache', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('uses network-first for public post lists and writes list plus last-good snapshot', async () => {
@@ -131,6 +143,152 @@ describe('publicContentCache', () => {
     await Promise.resolve()
 
     expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
+  })
+
+  describe.each(['posts', 'authors'] as const)('%s list cancellation', (resource) => {
+    const load = resource === 'posts' ? getPublicPostList : getPublicAuthorList
+    const cache = resource === 'posts' ? postCache : authorCache
+
+    it('does not read the cache or fetch when the signal is already aborted', async () => {
+      const controller = new AbortController()
+      const reason = new Error('List request cancelled')
+      controller.abort(reason)
+      const fetcher = vi.fn().mockResolvedValue({ items: [] })
+
+      await expect(load({}, fetcher, { signal: controller.signal })).rejects.toBe(reason)
+
+      expect(cache.getList).not.toHaveBeenCalled()
+      expect(fetcher).not.toHaveBeenCalled()
+    })
+
+    it('does not fetch when cancellation happens during the cache read', async () => {
+      const read = Promise.withResolvers<undefined>()
+      vi.mocked(cache.getList).mockReturnValueOnce(read.promise)
+      const fetcher = vi.fn().mockResolvedValue({ items: [] })
+      const controller = new AbortController()
+      const pending = load({}, fetcher, { signal: controller.signal })
+      const rejected = expectCancelled(pending)
+      controller.abort()
+      read.resolve(undefined)
+      await rejected
+
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(cache.setList).not.toHaveBeenCalled()
+    })
+
+    it('does not cache a successful response received after cancellation', async () => {
+      vi.mocked(cache.getList).mockResolvedValueOnce(undefined)
+      const response = Promise.withResolvers<{ items: [] }>()
+      const fetcher = vi.fn().mockReturnValue(response.promise)
+      const controller = new AbortController()
+      const reason = new Error('List request cancelled')
+      const pending = load({}, fetcher, { signal: controller.signal })
+      const rejected = expectCancelled(pending, reason)
+      await flushPromises()
+      controller.abort(reason)
+      response.resolve({ items: [] })
+      await rejected
+
+      expect(cache.setList).not.toHaveBeenCalled()
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+    })
+
+    it('preserves the cancellation reason instead of returning a cached list', async () => {
+      vi.mocked(cache.getList).mockResolvedValueOnce({
+        cache_key: 'list',
+        cached_at: 0,
+        data: [],
+        total: 0,
+        fromCache: true,
+      })
+      const response = Promise.withResolvers<never>()
+      const fetcher = vi.fn().mockReturnValue(response.promise)
+      const controller = new AbortController()
+      const reason = new Error('List request cancelled')
+      const pending = load({}, fetcher, { signal: controller.signal })
+      const rejected = expectCancelled(pending, reason)
+      await flushPromises()
+      controller.abort(reason)
+      response.reject(new Error('Network stopped'))
+      await rejected
+
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+    })
+
+    it('does not publish a result or start another write after cancellation during a cache write', async () => {
+      vi.mocked(cache.getList).mockResolvedValueOnce(undefined)
+      const write = Promise.withResolvers<void>()
+      vi.mocked(cache.setList).mockReturnValueOnce(write.promise)
+      const fetcher = vi.fn().mockResolvedValue({ items: [] })
+      const controller = new AbortController()
+      const pending = load({}, fetcher, { signal: controller.signal })
+      const rejected = expectCancelled(pending)
+      await flushPromises()
+      expect(cache.setList).toHaveBeenCalledOnce()
+      controller.abort()
+      write.resolve()
+      await rejected
+
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+    })
+  })
+
+  it('keeps a transport AbortError from starting a snapshot fallback read', async () => {
+    vi.mocked(postCache.getList).mockResolvedValueOnce(undefined)
+    const error = new DOMException('Request aborted', 'AbortError')
+    const fetcher = vi.fn().mockRejectedValue(error)
+
+    await expect(getPublicPostList({}, fetcher)).rejects.toBe(error)
+
+    expect(getPublicSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('keeps author list network results and offline fallback available', async () => {
+    vi.mocked(authorCache.getList).mockResolvedValueOnce(undefined)
+    const author = { id: 'author', platform: 'youtube', username: 'author', is_verified: false }
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue({ items: [author], next_cursor: null, has_more: false })
+    await expect(getPublicAuthorList({}, fetcher)).resolves.toMatchObject({
+      data: [author],
+      source: 'network',
+      stale: false,
+    })
+    expect(authorCache.setList).toHaveBeenCalledExactlyOnceWith(
+      { cursor: null },
+      [author],
+      1,
+      undefined,
+      { next_cursor: null, has_more: false }
+    )
+
+    vi.mocked(authorCache.getList).mockResolvedValueOnce({
+      cache_key: 'authors',
+      data: [author],
+      total: 1,
+      cached_at: 0,
+    })
+    fetcher.mockRejectedValueOnce(new Error('offline'))
+    await expect(getPublicAuthorList({}, fetcher)).resolves.toMatchObject({
+      data: [author],
+      source: 'cache',
+      stale: true,
+    })
+  })
+
+  it('does not return a snapshot read that completes after cancellation', async () => {
+    vi.mocked(postCache.getList).mockResolvedValueOnce(undefined)
+    const read = Promise.withResolvers<{ items: PostListItem[] }>()
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(read.promise)
+    const fetcher = vi.fn().mockRejectedValue(new Error('offline'))
+    const controller = new AbortController()
+    const pending = getPublicPostList({}, fetcher, { signal: controller.signal })
+    const rejected = expectCancelled(pending)
+    await flushPromises()
+    expect(getPublicSnapshot).toHaveBeenCalledOnce()
+    controller.abort()
+    read.resolve({ items: [firstPost] })
+    await rejected
   })
 
   it('keeps public cache boundaries away from private endpoints and no-store requests', () => {
