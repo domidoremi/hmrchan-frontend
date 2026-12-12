@@ -90,7 +90,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (field) {
               if (field.value.trim() === content) field.value = ''
               completedContent = null
-              field.focus({ preventScroll: true })
+              const focused = field.ownerDocument.activeElement
+              if (focused === field.ownerDocument.body || field.form?.contains(focused))
+                field.focus({ preventScroll: true })
             }
             ui.toast(t('comment.submitSuccess'))
           } catch {

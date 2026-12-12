@@ -224,6 +224,39 @@ describe('discussion dialog loading', () => {
     return { input, button }
   }
 
+  it.each([
+    { destination: 'the reply input', selector: '#comment-form input', returnToInput: true },
+    { destination: 'the close control', selector: '[data-close]', returnToInput: false },
+    { destination: 'more replies', selector: '[data-more-comments]', returnToInput: false },
+    { destination: 'an unfocused page', selector: '', returnToInput: true },
+  ])(
+    'respects focus on $destination when a reply completes',
+    async ({ selector, returnToInput }) => {
+      const request = Promise.withResolvers<typeof reply>()
+      mocks.addComment.mockReturnValueOnce(request.promise)
+      discussion.open(item())
+      await flushPromises()
+      const { input, button } = submitReply()
+      input.focus()
+      await flushPromises()
+      const target = selector ? host.dialog.querySelector<HTMLElement>(selector)! : document.body
+      if (target === document.body) input.blur()
+      else target.focus()
+      expect(document.activeElement).toBe(target)
+
+      request.resolve(reply)
+      await flushPromises()
+
+      expect(document.activeElement).toBe(returnToInput ? input : target)
+      expect(input.value).toBe('')
+      expect(button.disabled).toBe(false)
+      expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('comment.submitSuccess')
+      )
+    }
+  )
+
   function coverDiscussion() {
     runtime.UI.openDialog('<h2 id="dialog-title">Search overlay</h2>', 'search-dialog', {
       key: 'search:overlay',
