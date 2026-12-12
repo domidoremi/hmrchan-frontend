@@ -119,6 +119,7 @@ export function useInfiniteScroll(
     if (!sentinel || observerState.observedElement !== sentinel) return
     if (!observerState.lastIsIntersecting) return
 
+    const observer = observerState.observer
     observerState.isTriggering = true
     try {
       const result = await loadMore()
@@ -135,10 +136,14 @@ export function useInfiniteScroll(
       return
     } finally {
       observerState.isTriggering = false
+      if (observerState.observer !== observer || observerState.observedElement !== sentinel) {
+        rearmObservedSentinel()
+      }
     }
   }
 
-  function handleIntersect(entries: IntersectionObserverEntry[]) {
+  function handleIntersect(entries: IntersectionObserverEntry[], observer: IntersectionObserver) {
+    if (observer !== observerState.observer) return
     const activeSentinel = observerState.observedElement
     if (!activeSentinel) return
 

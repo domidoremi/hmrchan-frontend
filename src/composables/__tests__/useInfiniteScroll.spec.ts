@@ -336,4 +336,150 @@ describe('useInfiniteScroll', () => {
 
     wrapper.unmount()
   })
+
+  it.each(['success', 'no-more', 'failure'] as const)(
+    '旧节点加载以 %s 结束后应重新观察加载期间已可见的新节点',
+    async (outcome) => {
+      const pendingLoad = Promise.withResolvers<boolean>()
+      const loadMore = vi.fn().mockReturnValueOnce(pendingLoad.promise).mockResolvedValue(false)
+      const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, true)
+      await nextTick()
+
+      const observer = MockIntersectionObserver.instances[0]!
+      const primarySentinel = wrapper.get('[data-testid="sentinel-primary"]').element
+      observer.trigger({ isIntersecting: true, target: primarySentinel })
+
+      useSecondarySentinel.value = true
+      await nextTick()
+      const secondarySentinel = wrapper.get('[data-testid="sentinel-secondary"]').element
+      observer.trigger({ isIntersecting: true, target: secondarySentinel })
+      expect(loadMore).toHaveBeenCalledTimes(1)
+
+      if (outcome === 'failure') pendingLoad.reject(new Error('Previous list failed'))
+      else pendingLoad.resolve(outcome === 'success')
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(observer.observe).toHaveBeenCalledTimes(3)
+      expect(observer.observe).toHaveBeenLastCalledWith(secondarySentinel)
+      observer.trigger({ isIntersecting: true, target: secondarySentinel })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    }
+  )
+
+  it('新节点在旧加载完成前移出视口时不应重新观察或加载', async () => {
+    const pendingLoad = Promise.withResolvers<boolean>()
+    const loadMore = vi.fn().mockReturnValueOnce(pendingLoad.promise).mockResolvedValue(false)
+    const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, true)
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const primarySentinel = wrapper.get('[data-testid="sentinel-primary"]').element
+    observer.trigger({ isIntersecting: true, target: primarySentinel })
+    useSecondarySentinel.value = true
+    await nextTick()
+    const secondarySentinel = wrapper.get('[data-testid="sentinel-secondary"]').element
+    observer.trigger({ isIntersecting: true, target: secondarySentinel })
+    observer.trigger({ isIntersecting: false, target: secondarySentinel })
+    pendingLoad.resolve(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(observer.observe).toHaveBeenCalledTimes(2)
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it.each(['disable', 'unmount'] as const)(
+    '切换节点后发生 %s 时不应在旧加载结束后重新观察',
+    async (action) => {
+      const pendingLoad = Promise.withResolvers<boolean>()
+      const loadMore = vi.fn().mockReturnValueOnce(pendingLoad.promise).mockResolvedValue(false)
+      const enabled = ref(true)
+      const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, enabled)
+      await nextTick()
+
+      const observer = MockIntersectionObserver.instances[0]!
+      const primarySentinel = wrapper.get('[data-testid="sentinel-primary"]').element
+      observer.trigger({ isIntersecting: true, target: primarySentinel })
+      useSecondarySentinel.value = true
+      await nextTick()
+      const secondarySentinel = wrapper.get('[data-testid="sentinel-secondary"]').element
+      observer.trigger({ isIntersecting: true, target: secondarySentinel })
+
+      if (action === 'disable') {
+        enabled.value = false
+        await nextTick()
+      } else {
+        wrapper.unmount()
+      }
+      pendingLoad.resolve(true)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(observer.observe).toHaveBeenCalledTimes(2)
+      expect(loadMore).toHaveBeenCalledTimes(1)
+
+      if (action === 'disable') wrapper.unmount()
+    }
+  )
+
+  it('同一节点的加载失败后不应自动重试', async () => {
+    const loadMore = vi.fn().mockRejectedValue(new Error('List failed'))
+    const wrapper = mountHost(loadMore, true)
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+    observer.trigger({ isIntersecting: true, target: sentinel })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(observer.observe).toHaveBeenCalledTimes(1)
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('observer 重建后应忽略旧加载与过期回调（%s）', async (staleEntry) => {
+    const pendingLoad = Promise.withResolvers<boolean>()
+    const loadMore = vi.fn().mockReturnValueOnce(pendingLoad.promise).mockResolvedValue(false)
+    const sentinel = ref<HTMLElement | null>(null)
+    let controls!: ReturnType<typeof useInfiniteScroll>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          controls = useInfiniteScroll(sentinel, loadMore)
+          return () => h('div', { ref: sentinel })
+        },
+      })
+    )
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    observer.trigger({ isIntersecting: true, target: wrapper.element })
+    controls.stopObserving()
+    controls.startObserving()
+    const nextObserver = MockIntersectionObserver.instances[1]!
+    nextObserver.trigger({ isIntersecting: true, target: wrapper.element })
+    expect(loadMore).toHaveBeenCalledTimes(1)
+    if (staleEntry) observer.trigger({ isIntersecting: false, target: wrapper.element })
+
+    pendingLoad.reject(new Error('Previous observation failed'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+    expect(observer.observe).toHaveBeenCalledTimes(1)
+    expect(nextObserver.observe).toHaveBeenCalledTimes(2)
+    nextObserver.trigger({ isIntersecting: true, target: wrapper.element })
+    await Promise.resolve()
+    expect(loadMore).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+  })
 })
