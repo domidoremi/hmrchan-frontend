@@ -664,10 +664,12 @@ function handleTouchStart() {
 
 function bindGlobalEvents() {
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('blur', resetGesture)
 }
 
 function unbindGlobalEvents() {
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('blur', resetGesture)
 
   stopDrag()
 }

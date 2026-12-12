@@ -424,6 +424,55 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
   })
 
+  it('stops panning when the window loses focus and accepts a new drag', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 130 }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+    const interruptedTransform = stage.element.style.transform
+
+    window.dispatchEvent(new Event('blur'))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 180 }))
+    await wrapper.vm.$nextTick()
+    expect(stage.element.style.transform).toBe(interruptedTransform)
+
+    await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 100 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await wrapper.vm.$nextTick()
+    expect(stage.element.style.transform).not.toBe(interruptedTransform)
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('discards a swipe interrupted by window blur without navigating on a later touchend', async () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    const restingTransform = stage.element.style.transform
+    await stage.trigger('touchstart', { touches: [{ clientX: 200, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 50, clientY: 100 }] })
+    expect(stage.element.style.transform).not.toBe(restingTransform)
+
+    window.dispatchEvent(new Event('blur'))
+    await wrapper.vm.$nextTick()
+
+    expect(stage.element.style.transform).toBe(restingTransform)
+    await stage.trigger('touchend', { touches: [] })
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await stage.trigger('touchstart', { touches: [{ clientX: 200, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 50, clientY: 100 }] })
+    await stage.trigger('touchend', { touches: [] })
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+  })
+
   it('releases an active pan when switching to another image', async () => {
     const wrapper = createWrapper()
     await wrapper.get('input[type="range"]').setValue('2')
