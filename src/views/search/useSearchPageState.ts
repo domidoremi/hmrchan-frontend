@@ -117,7 +117,6 @@ export function useSearchPageState() {
   async function fetchDiscoverPosts(signal?: AbortSignal) {
     const requestToken = ++discoverRequestToken
 
-    if (isDiscoverLoading.value) return
     abortDiscoverRequest()
     const controller = signal ? null : new AbortController()
     if (controller) {

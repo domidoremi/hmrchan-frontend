@@ -526,6 +526,58 @@ describe('useSearchPageState', () => {
     void emptyState
   })
 
+  it('replaces an in-flight discover request when page size changes', async () => {
+    routeState.query = {}
+    routeState.fullPath = '/search'
+    const older = Promise.withResolvers<{
+      items: { id: string; created_at: string }[]
+      next_cursor: null
+      has_more: false
+    }>()
+    mocks.listPosts.mockReturnValueOnce(older.promise).mockResolvedValueOnce({
+      items: [{ id: 'fresh-discover', created_at: '2026-04-15T00:00:00Z' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    let state!: ReturnType<typeof useSearchPageState>
+
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      expect(state.isDiscoverLoading.value).toBe(true)
+      expect(mocks.listPosts).toHaveBeenCalledOnce()
+
+      pageSizeState.value = 30
+      await flushAsync()
+
+      expect(mocks.listPosts).toHaveBeenCalledTimes(2)
+      expect(mocks.listPosts.mock.calls[0]?.[1]).toEqual({ signal: expect.any(AbortSignal) })
+      expect(mocks.listPosts.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      expect(state.discoverPosts.value[0]?.id).toBe('fresh-discover')
+      expect(state.isDiscoverLoading.value).toBe(false)
+
+      older.resolve({
+        items: [{ id: 'stale-discover', created_at: '2026-04-14T00:00:00Z' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      await flushAsync()
+
+      expect(state.discoverPosts.value[0]?.id).toBe('fresh-discover')
+      expect(state.isDiscoverLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('reacts to auth state changes, supports route helpers, and deduplicates load-more results', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
