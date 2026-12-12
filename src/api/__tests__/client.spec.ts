@@ -437,6 +437,63 @@ describe('apiClient', () => {
       )
     })
 
+    describe.each([403, 500])('%s error response lifetime', (status) => {
+      it.each(['timeout', 'cancel'] as const)(
+        'keeps %s active while reading the error body',
+        async (action) => {
+          vi.useFakeTimers()
+          const controller = new AbortController()
+          let capturedSignal: AbortSignal | null | undefined
+          let bodyController!: ReadableStreamDefaultController<Uint8Array>
+          const response = new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                bodyController = streamController
+              },
+            }),
+            { status }
+          )
+          const readBody = vi.spyOn(response, 'clone')
+          mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+            capturedSignal = init?.signal
+            capturedSignal?.addEventListener(
+              'abort',
+              () =>
+                bodyController.error(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+              { once: true }
+            )
+            return Promise.resolve(response)
+          })
+          const result = apiClient
+            .get('/interrupted-error', {
+              timeout: 1000,
+              signal: controller.signal,
+              skipSecurity: true,
+              skipErrorToast: true,
+            })
+            .catch((error: unknown) => error)
+
+          try {
+            await vi.waitFor(() => expect(readBody).toHaveBeenCalledOnce())
+            if (action === 'timeout') await vi.advanceTimersByTimeAsync(1000)
+            else controller.abort()
+
+            expect(capturedSignal?.aborted).toBe(true)
+            expect(await result).toMatchObject({
+              name: 'ApiError',
+              message: 'error.timeout',
+              status: 408,
+            })
+            expect(mockFetch).toHaveBeenCalledOnce()
+            expect(mockEnsureVerificationToken).not.toHaveBeenCalled()
+          } finally {
+            bodyController.error(new Error('Test finished'))
+            await result
+          }
+        }
+      )
+    })
+
     it.each(['json', 'text', 'blob', 'response'] as const)(
       'releases timeout and abort forwarding after returning a %s response',
       async (responseType) => {

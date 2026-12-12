@@ -127,11 +127,15 @@ function triggerHardReloadGate(): never {
   throw new ApiError('Client upgrade required', 426, 'CLIENT_UPGRADE_REQUIRED')
 }
 
-async function readErrorMeta(response: Response): Promise<{ code?: string; message: string }> {
+async function readErrorMeta(
+  response: Response,
+  signal: AbortSignal
+): Promise<{ code?: string; message: string }> {
   try {
     const body = await response.clone().json()
     return extractApiErrorMeta(body)
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw error
     return { message: '' }
   }
 }
@@ -437,9 +441,6 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       ...requestInit,
       signal: requestTimeout.signal,
     })
-    // Error responses may enter interactive verification or start a separate retry.
-    if (!response.ok) requestTimeout.dispose()
-
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
       const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
@@ -450,7 +451,9 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       triggerHardReloadGate()
     }
 
-    const errorMeta = response.ok ? null : await readErrorMeta(response)
+    const errorMeta = response.ok ? null : await readErrorMeta(response, requestTimeout.signal)
+    // Error bodies are buffered before interactive verification or a separate retry starts.
+    if (!response.ok) requestTimeout.dispose()
 
     if (!response.ok && errorMeta?.code === 'CLIENT_CONTRACT_MISMATCH') {
       triggerHardReloadGate()
