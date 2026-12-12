@@ -249,7 +249,7 @@ export function useSearchPageState() {
       total.value = res.items.length
       nextCursor.value = res.next_cursor ?? null
       hasMoreState.value = Boolean(res.has_more && res.next_cursor)
-      recordSearchHistory(res.items.length)
+      recordSearchHistory(res.items.length, 'posts')
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')
@@ -452,7 +452,7 @@ export function useSearchPageState() {
     void router.push({ name: 'search', query: { q: queryText } })
   }
 
-  function recordSearchHistory(resultCount: number) {
+  function recordSearchHistory(resultCount: number, searchTab: SearchTabId) {
     if (!isAuthenticated.value) return
 
     const normalizedQuery = buildSearchRecordKey(query.value)
@@ -471,9 +471,9 @@ export function useSearchPageState() {
     void historyService
       .recordSearch(
         query.value.trim(),
-        activeTab.value,
+        searchTab,
         resultCount,
-        buildSearchHistoryFilters(activeTab.value),
+        buildSearchHistoryFilters(searchTab),
         ...(operation ? [{ signal: operation.signal }] : [])
       )
       .catch(() => {
@@ -646,7 +646,8 @@ export function useSearchPageState() {
 
     if (nextQuery) {
       if (reloadResults || pageSizeChanged) void search()
-      else if (pendingSearchRecordCount !== null) recordSearchHistory(pendingSearchRecordCount)
+      else if (pendingSearchRecordCount !== null)
+        recordSearchHistory(pendingSearchRecordCount, 'posts')
       if (reloadResults || (pageSizeChanged && activeTab.value === 'authors')) void searchAuthors()
       return
     }

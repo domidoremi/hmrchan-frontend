@@ -236,6 +236,32 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('records a pending post search as posts after switching to the authors tab', async () => {
+    authState.value = true
+    const request = deferred<{
+      items: Array<{ id: string }>
+      next_cursor: string | null
+      has_more: boolean
+    }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      state.activeTab.value = 'authors'
+      await flushAsync()
+
+      request.resolve({ items: [{ id: 'post-result' }], next_cursor: null, has_more: false })
+      await flushAsync()
+
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 1, {
+        tab: 'posts',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('aborts a pending search-history write when the authenticated account changes', async () => {
     authState.value = true
     transitionAuthSessionScope('user-a')
