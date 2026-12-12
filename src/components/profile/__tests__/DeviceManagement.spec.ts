@@ -191,6 +191,66 @@ describe('DeviceManagement', () => {
   })
 
   it.each([
+    { action: 'trust', isCurrent: true, isTrusted: false },
+    { action: 'untrust', isCurrent: true, isTrusted: true },
+    { action: 'revoke', isCurrent: false, isTrusted: false },
+  ])('blocks repeated $action clicks while keeping other devices available', async (testCase) => {
+    const pending = Promise.withResolvers<void>()
+    const request = testCase.isCurrent ? deviceMocks.toggleTrust : deviceMocks.revokeSession
+    const otherRequest = testCase.isCurrent ? deviceMocks.revokeSession : deviceMocks.toggleTrust
+    request.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          {
+            id: currentDeviceId,
+            is_current: true,
+            is_trusted: testCase.isTrusted,
+            device_type: 'desktop',
+          },
+          {
+            id: otherDeviceId,
+            is_current: false,
+            is_trusted: false,
+            device_type: 'mobile',
+          },
+        ],
+      },
+    })
+
+    try {
+      const control = wrapper.get<HTMLButtonElement>(
+        testCase.isCurrent ? '.btn-trust' : '.btn-revoke'
+      )
+      await Promise.all([control.trigger('click'), control.trigger('click')])
+
+      expect(request).toHaveBeenCalledOnce()
+      expect(control.element.disabled).toBe(true)
+      expect(control.attributes('aria-busy')).toBe('true')
+
+      const otherControl = wrapper.get<HTMLButtonElement>(
+        testCase.isCurrent ? '.btn-revoke' : '.btn-trust'
+      )
+      expect(otherControl.element.disabled).toBe(false)
+      await otherControl.trigger('click')
+      expect(otherRequest).toHaveBeenCalledOnce()
+
+      pending.resolve()
+      await flushPromises()
+
+      expect(control.element.disabled).toBe(false)
+      expect(control.attributes('aria-busy')).toBe('false')
+      await control.trigger('click')
+      await flushPromises()
+      expect(request).toHaveBeenCalledTimes(2)
+    } finally {
+      pending.resolve()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     { key: 'Enter', isComposing: true, keyCode: 13 },
     { key: 'Enter', isComposing: false, keyCode: 229 },
     { key: 'Escape', isComposing: true, keyCode: 27 },

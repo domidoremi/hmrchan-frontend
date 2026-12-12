@@ -41,6 +41,7 @@ const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const savingSessionIds = shallowReactive(new Set<Device['id']>())
+const pendingDeviceActions = shallowReactive(new Set<Device['id']>())
 let disposed = false
 let editRevision = 0
 
@@ -75,6 +76,18 @@ async function saveDeviceName(sessionId: Device['id']) {
     }
   } finally {
     savingSessionIds.delete(sessionId)
+  }
+}
+
+async function handleDeviceAction(session: Device, action: 'trust' | 'revoke') {
+  if (disposed || pendingDeviceActions.has(session.id)) return
+
+  pendingDeviceActions.add(session.id)
+  try {
+    if (action === 'trust') await toggleTrust(session)
+    else await revokeSession(session.id)
+  } finally {
+    pendingDeviceActions.delete(session.id)
   }
 }
 
@@ -259,7 +272,9 @@ function getLocationText(session: Device): string {
             type="button"
             class="btn-trust"
             :class="{ trusted: session.is_trusted }"
-            @click="toggleTrust(session)"
+            :disabled="pendingDeviceActions.has(session.id)"
+            :aria-busy="pendingDeviceActions.has(session.id)"
+            @click="handleDeviceAction(session, 'trust')"
           >
             <AnimatedIcon
               name="sparkle"
@@ -272,7 +287,9 @@ function getLocationText(session: Device): string {
             v-if="!session.is_current"
             type="button"
             class="btn-revoke"
-            @click="revokeSession(session.id)"
+            :disabled="pendingDeviceActions.has(session.id)"
+            :aria-busy="pendingDeviceActions.has(session.id)"
+            @click="handleDeviceAction(session, 'revoke')"
           >
             <AnimatedIcon name="sparkle" :fallback-icon="Trash2" size="md" />
             {{ t('devices.revoke') }}
@@ -541,7 +558,7 @@ function getLocationText(session: Device): string {
   color: var(--color-text-secondary);
 }
 
-.btn-trust:hover {
+.btn-trust:hover:not(:disabled) {
   background: rgba(var(--color-success-rgb), 0.08);
   border-color: var(--color-success);
   color: var(--color-success);
@@ -560,11 +577,17 @@ function getLocationText(session: Device): string {
   border-color: rgba(239, 68, 68, 0.2);
 }
 
-.btn-revoke:hover {
+.btn-revoke:hover:not(:disabled) {
   background: var(--color-error);
   color: var(--color-white);
   border-color: var(--color-error);
   transform: var(--lift-sm);
+}
+
+.btn-trust:disabled,
+.btn-revoke:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 
 /* ===== Responsive ===== */
