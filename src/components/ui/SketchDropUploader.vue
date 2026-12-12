@@ -88,6 +88,7 @@
             type="button"
             class="sketch-uploader__action"
             :disabled="disabled"
+            :aria-label="`${t('common.cancel')}: ${item.name}`"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
@@ -97,6 +98,7 @@
             type="button"
             class="sketch-uploader__action"
             :disabled="disabled"
+            :aria-label="`${t('common.retry')}: ${item.name}`"
             @click="retryUpload(item.id)"
           >
             <RotateCcw :size="16" />
@@ -105,6 +107,7 @@
             type="button"
             class="sketch-uploader__action"
             :disabled="disabled"
+            :aria-label="`${t('common.remove')}: ${item.name}`"
             @click="removeItem(item.id)"
           >
             <Trash2 :size="16" />
