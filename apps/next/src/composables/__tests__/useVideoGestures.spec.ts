@@ -199,6 +199,73 @@ describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', 
 })
 
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it('页面隐藏应取消拖动并忽略返回后没有重新按下的事件', async () => {
+    await withGestureHost(input, (host) => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      host.send('start', { x: 160, y: 120 })
+      host.send('move', { x: 200, y: 120 })
+      const adjustments = host.readAdjustments()
+      expect(adjustments.seek).toHaveLength(1)
+
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      host.send('move', { x: 260, y: 120 })
+      host.send('end', { x: 260, y: 120 })
+      vi.advanceTimersByTime(350)
+      expect(host.readAdjustments()).toEqual(adjustments)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+    })
+  })
+
+  it.each([0, 350])('页面隐藏应取消单击且在 %d 毫秒后返回时独立结算新点击', async (delay) => {
+    await withGestureHost(input, (host) => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(100)
+
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(delay)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
+  it('页面仍可见时的可见性事件不应中断拖动或取消完整单击', async () => {
+    await withGestureHost(input, (host) => {
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      host.send('start', { x: 160, y: 120 })
+      host.send('move', { x: 200, y: 120 })
+      document.dispatchEvent(new Event('visibilitychange'))
+      host.send('move', { x: 260, y: 120 })
+      expect(host.onSeek).toHaveBeenCalledTimes(2)
+      host.send('end')
+
+      host.send('start')
+      host.send('end')
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
   it('窗口失焦应取消未完成拖动并在新的完整点击后恢复播放操作', async () => {
     await withGestureHost(input, (host) => {
       host.send('start', { x: 160, y: 120 })

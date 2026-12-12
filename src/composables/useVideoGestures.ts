@@ -277,6 +277,7 @@ export function useVideoGestures(options: GestureOptions) {
   function initListeners(container: HTMLElement) {
     boundContainer = container
     window.addEventListener('blur', clearTransientState)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
 
     if ('PointerEvent' in window) {
       container.addEventListener('pointerdown', handleStart as EventListener)
@@ -310,8 +311,13 @@ export function useVideoGestures(options: GestureOptions) {
     resetContact()
   }
 
+  function handleVisibilityChange() {
+    if (document.hidden) clearTransientState()
+  }
+
   function cleanupListeners() {
     window.removeEventListener('blur', clearTransientState)
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
     // Use the saved container reference to ensure cleanup works even if
     // the ref has already been nulled during component unmount.
     const container = boundContainer ?? getContainerElement()
