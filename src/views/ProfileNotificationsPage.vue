@@ -369,6 +369,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  activeBulkAction.value = null
   notifStore.stopStream()
 })
 
@@ -404,6 +405,7 @@ async function handleMarkAllRead() {
   activeBulkAction.value = 'markAllRead'
   try {
     const ok = await notifStore.markAllAsRead()
+    if (activeBulkAction.value !== 'markAllRead') return
     if (ok) {
       toastStore.success(t('profile.allMarkedRead'))
       return
@@ -419,6 +421,7 @@ async function handleArchiveRead() {
   activeBulkAction.value = 'archiveRead'
   try {
     const ok = await notifStore.archiveRead()
+    if (activeBulkAction.value !== 'archiveRead') return
     if (ok) {
       toastStore.success(t('profile.archiveReadSuccess'))
       return

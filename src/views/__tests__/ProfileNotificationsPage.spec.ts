@@ -273,4 +273,29 @@ describe('ProfileNotificationsPage', () => {
     await flushPromises()
     expect(testState.store.archiveRead).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    { label: 'profile.markAllRead', storeAction: 'markAllAsRead' as const },
+    { label: 'profile.archiveRead', storeAction: 'archiveRead' as const },
+  ])(
+    'does not toast a stale $label result after leaving the page',
+    async ({ label, storeAction }) => {
+      const pendingAction = Promise.withResolvers<boolean>()
+      testState.store[storeAction].mockReturnValueOnce(pendingAction.promise)
+
+      const wrapper = mount(ProfileNotificationsPage, {
+        global: globalConfig,
+      })
+      const actionButton = wrapper.findAll('button').find((button) => button.text().includes(label))
+
+      expect(actionButton).toBeDefined()
+      await actionButton!.trigger('click')
+      wrapper.unmount()
+
+      pendingAction.resolve(false)
+      await flushPromises()
+
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 })
