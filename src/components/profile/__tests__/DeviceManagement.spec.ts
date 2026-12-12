@@ -1,6 +1,9 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Device } from '@/api'
+import type { useSessionManagement } from '@/composables/useSessionManagement'
+import { assertUuidV7String } from '@/types/publicId'
 
 enableAutoUnmount(afterEach)
 
@@ -122,6 +125,85 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.fetchSessions).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+  })
+
+  it('follows its own loading state when no loading prop is provided', async () => {
+    ownSessionState.isLoading.value = true
+    const wrapper = mount(DeviceManagement)
+    expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+
+    ownSessionState.isLoading.value = false
+    await flushPromises()
+    expect(wrapper.findAll('.skeleton-card')).toHaveLength(0)
+    expect(wrapper.find('.device-list').exists()).toBe(true)
+  })
+
+  it('renders the supplied management state after rename, trust and revoke actions', async () => {
+    const sharedSessions = ref<Device[]>([
+      {
+        id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a001'),
+        device_type: 'desktop',
+        is_current: true,
+        is_trusted: false,
+        device_name: 'Shared device',
+      },
+      {
+        id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a002'),
+        device_type: 'mobile',
+        is_current: false,
+        is_trusted: false,
+        device_name: 'Other device',
+      },
+    ])
+    const management: ReturnType<typeof useSessionManagement> = {
+      sessions: sharedSessions,
+      isLoading: ref(false),
+      isRevoking: ref(false),
+      otherSessionsCount: computed(() => sharedSessions.value.filter((s) => !s.is_current).length),
+      fetchSessions: vi.fn(async () => {}),
+      revokeAllOthers: vi.fn(async () => {}),
+      revokeSession: vi.fn(async (id) => {
+        sharedSessions.value = sharedSessions.value.filter((session) => session.id !== id)
+      }),
+      toggleTrust: vi.fn(async (device) => {
+        sharedSessions.value = sharedSessions.value.map((session) =>
+          session.id === device.id ? { ...session, is_trusted: !device.is_trusted } : session
+        )
+      }),
+      updateDeviceName: vi.fn(async (id, name) => {
+        sharedSessions.value = sharedSessions.value.map((session) =>
+          session.id === id ? { ...session, device_name: name } : session
+        )
+        return true
+      }),
+    }
+    const wrapper = mount(DeviceManagement, { props: { management } })
+
+    expect(wrapper.text()).toContain('Shared device')
+    expect(management.fetchSessions).not.toHaveBeenCalled()
+    expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
+    management.isLoading.value = true
+    await flushPromises()
+    expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+    management.isLoading.value = false
+    await flushPromises()
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').setValue('Renamed shared device')
+    await wrapper.get('[aria-label="common.save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('h3').text()).toContain('Renamed shared device')
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+
+    await wrapper.get('.btn-trust').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.badge-trusted').exists()).toBe(true)
+    expect(deviceMocks.toggleTrust).not.toHaveBeenCalled()
+
+    await wrapper.get('.btn-revoke').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.device-card')).toHaveLength(1)
+    expect(management.otherSessionsCount.value).toBe(0)
+    expect(deviceMocks.revokeSession).not.toHaveBeenCalled()
   })
 
   it('renders provided sessions and supports trust/revoke/edit actions', async () => {

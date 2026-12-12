@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, toRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -21,20 +21,23 @@ import { getDeviceIcon, formatRelativeTime } from '@/utils/deviceHelpers'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import type { Device } from '@/api'
 
-const props = defineProps<{
-  sessions?: Device[]
-  isLoading?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    sessions?: Device[]
+    isLoading?: boolean | undefined
+    management?: ReturnType<typeof useSessionManagement>
+  }>(),
+  { isLoading: undefined }
+)
 
 const { t } = useI18n()
 
-const ownSession = useSessionManagement()
+const sessionManagement = props.management ?? useSessionManagement()
 
-// If sessions are provided externally, use them; otherwise use own fetch
-const sessions = props.sessions !== undefined ? toRef(props, 'sessions') : ownSession.sessions
-const isLoading = props.isLoading !== undefined ? toRef(props, 'isLoading') : ownSession.isLoading
+const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
+const isLoading = computed(() => props.isLoading ?? sessionManagement.isLoading.value)
 
-const { revokeSession, toggleTrust, updateDeviceName } = ownSession
+const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const savingSessionIds = ref(new Set<Device['id']>())
@@ -55,9 +58,8 @@ onBeforeUnmount(() => {
 })
 
 onMounted(() => {
-  // Only fetch if no external sessions provided
-  if (props.sessions === undefined) {
-    ownSession.fetchSessions()
+  if (props.sessions === undefined && props.management === undefined) {
+    sessionManagement.fetchSessions()
   }
 })
 
