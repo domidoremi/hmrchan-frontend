@@ -56,6 +56,7 @@
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
+                @touchcancel="handleTouchCancel"
                 @dblclick="toggleZoom"
               >
                 <div v-if="!isLoaded && !hasError" class="media-loading">
@@ -500,6 +501,7 @@ function startDrag(e: MouseEvent | TouchEvent) {
   document.addEventListener('mouseup', stopDrag)
   document.addEventListener('touchmove', onDrag, { passive: false })
   document.addEventListener('touchend', stopDrag)
+  document.addEventListener('touchcancel', handleTouchCancel)
 }
 
 function handleStageTouchStart(e: TouchEvent) {
@@ -580,6 +582,14 @@ function handleStageTouchEnd() {
   swipeOffsetY.value = 0
 }
 
+function handleTouchCancel() {
+  stopDrag()
+  swipeStart.value = null
+  isSwiping.value = false
+  swipeOffsetX.value = 0
+  swipeOffsetY.value = 0
+}
+
 function onDrag(e: MouseEvent | TouchEvent) {
   if (!isDragging.value) return
   if ('preventDefault' in e) {
@@ -599,6 +609,7 @@ function stopDrag() {
   document.removeEventListener('mouseup', stopDrag)
   document.removeEventListener('touchmove', onDrag)
   document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', handleTouchCancel)
 }
 
 function handleKeydown(e: KeyboardEvent) {

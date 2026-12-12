@@ -65,6 +65,17 @@ function createWrapper(props: Record<string, unknown> = {}, renderVideo = false)
   })
 }
 
+function dispatchTouchEvent(
+  target: Element,
+  type: string,
+  touches: Array<{ clientX: number; clientY: number }>
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'touches', { value: touches })
+  target.dispatchEvent(event)
+  return event
+}
+
 describe('MediaLightbox', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -335,6 +346,42 @@ describe('MediaLightbox', () => {
       )
     }
   )
+
+  it('ends image panning when a touch is cancelled', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get<HTMLInputElement>('input[type="range"]').setValue('2')
+    expect(wrapper.get('.zoom-indicator').text()).toBe('200%')
+    const stage = wrapper.get<HTMLElement>('.media-stage').element
+
+    dispatchTouchEvent(stage, 'touchstart', [{ clientX: 10, clientY: 20 }])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('img').classes()).toContain('is-dragging')
+
+    dispatchTouchEvent(stage, 'touchcancel', [])
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+    const move = dispatchTouchEvent(document, 'touchmove', [{ clientX: 100, clientY: 120 }])
+    expect(move.defaultPrevented).toBe(false)
+    expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(2\)$/)
+  })
+
+  it('resets swipe state without navigating or closing when a touch is cancelled', async () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get<HTMLElement>('.media-stage').element
+
+    dispatchTouchEvent(stage, 'touchstart', [{ clientX: 0, clientY: 0 }])
+    dispatchTouchEvent(stage, 'touchmove', [{ clientX: -150, clientY: 0 }])
+    await wrapper.vm.$nextTick()
+    expect(stage.style.transform).toMatch(/^translate\(-150px(?:, 0px)?\) scale\(1\)$/)
+
+    dispatchTouchEvent(stage, 'touchcancel', [])
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
+  })
 
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
     const wrapper = createWrapper()
