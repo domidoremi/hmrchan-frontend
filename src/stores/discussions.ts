@@ -45,6 +45,9 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   let fetchDiscussionsToken = 0
   let fetchCommentsController: AbortController | null = null
   let fetchCommentsToken = 0
+  // Mutations do not own a fetch controller, so invalidate their local writes
+  // when private state is reset during an account transition.
+  let privateSessionVersion = 0
 
   const hasMoreState = ref(false)
   const hasMore = computed(() => hasMoreState.value)
@@ -315,8 +318,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function likeDiscussion(discussionId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       const res = await discussionService.like(discussionId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateDiscussionLocally(discussionId, {
         is_liked: true,
         likes_count: res.like_count,
@@ -329,8 +334,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function unlikeDiscussion(discussionId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       const res = await discussionService.unlike(discussionId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateDiscussionLocally(discussionId, {
         is_liked: false,
         likes_count: res.like_count,
@@ -343,8 +350,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function likeComment(commentId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       await discussionService.likeComment(commentId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateCommentLocally(commentId, (c) => {
         c.is_liked = true
         c.like_count++
@@ -357,8 +366,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function unlikeComment(commentId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       await discussionService.unlikeComment(commentId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateCommentLocally(commentId, (c) => {
         c.is_liked = false
         c.like_count = Math.max(0, c.like_count - 1)
@@ -400,6 +411,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function $reset() {
+    privateSessionVersion += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()

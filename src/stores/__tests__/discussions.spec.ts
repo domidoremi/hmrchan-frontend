@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   getComments: vi.fn(),
+  like: vi.fn(),
+  unlike: vi.fn(),
+  likeComment: vi.fn(),
+  unlikeComment: vi.fn(),
   getSummary: vi.fn(),
   snapshot: vi.fn(),
 }))
@@ -63,6 +67,10 @@ describe('public discussions', () => {
     mocks.list.mockReset()
     mocks.get.mockReset()
     mocks.getComments.mockReset()
+    mocks.like.mockReset()
+    mocks.unlike.mockReset()
+    mocks.likeComment.mockReset()
+    mocks.unlikeComment.mockReset()
     mocks.snapshot.mockReset()
   })
 
@@ -139,6 +147,66 @@ describe('public discussions', () => {
     await store.fetchDiscussions(true)
     expect(store.total).toBe(0)
     expect(mocks.getSummary).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      name: 'discussion like',
+      method: 'likeDiscussion' as const,
+      request: 'like' as const,
+      prepare: (store: ReturnType<typeof useDiscussionsStore>) => {
+        store.items = [discussion('one')]
+      },
+      resolve: { message: 'ok', like_count: 1 },
+      read: (store: ReturnType<typeof useDiscussionsStore>) => store.items[0]?.is_liked,
+    },
+    {
+      name: 'discussion unlike',
+      method: 'unlikeDiscussion' as const,
+      request: 'unlike' as const,
+      prepare: (store: ReturnType<typeof useDiscussionsStore>) => {
+        store.items = [{ ...discussion('one'), is_liked: true, likes_count: 1, like_count: 1 }]
+      },
+      resolve: { message: 'ok', like_count: 0 },
+      read: (store: ReturnType<typeof useDiscussionsStore>) => store.items[0]?.is_liked,
+    },
+    {
+      name: 'comment like',
+      method: 'likeComment' as const,
+      request: 'likeComment' as const,
+      prepare: (store: ReturnType<typeof useDiscussionsStore>) => {
+        store.currentComments = [comment('comment', 'one')]
+      },
+      resolve: undefined,
+      read: (store: ReturnType<typeof useDiscussionsStore>) => store.currentComments[0]?.is_liked,
+    },
+    {
+      name: 'comment unlike',
+      method: 'unlikeComment' as const,
+      request: 'unlikeComment' as const,
+      prepare: (store: ReturnType<typeof useDiscussionsStore>) => {
+        store.currentComments = [{ ...comment('comment', 'one'), is_liked: true, like_count: 1 }]
+      },
+      resolve: undefined,
+      read: (store: ReturnType<typeof useDiscussionsStore>) => store.currentComments[0]?.is_liked,
+    },
+  ])('does not apply a stale $name mutation after private state reset', async (scenario) => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks[scenario.request].mockReturnValueOnce(pending.promise)
+    const store = useDiscussionsStore()
+    scenario.prepare(store)
+    const mutation = store[scenario.method](scenario.method.includes('Comment') ? 'comment' : 'one')
+
+    store.$reset()
+    scenario.prepare(store)
+    pending.resolve(scenario.resolve)
+
+    await expect(mutation).resolves.toEqual({ success: true })
+    expect(scenario.read(store)).toBe(
+      scenario.method === 'unlikeDiscussion' || scenario.method === 'unlikeComment'
+        ? true
+        : undefined
+    )
   })
 
   it.each(['cached', 'missing'])(
