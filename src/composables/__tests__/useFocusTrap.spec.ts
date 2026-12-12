@@ -108,4 +108,27 @@ describe('useFocusTrap keyboard navigation', () => {
 
     expect(pressTab().defaultPrevented).toBe(false)
   })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves Tab in the input method while composing (%j)',
+    async (composition) => {
+      const wrapper = await setup('<button id="first">First</button><input aria-label="Name">')
+      const input = wrapper.get<HTMLInputElement>('input').element
+      input.focus()
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(input)
+
+      expect(pressTab().defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('#first').element)
+    }
+  )
 })

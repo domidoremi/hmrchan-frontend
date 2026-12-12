@@ -17,10 +17,11 @@ const i18n = createI18n({
   },
 })
 
-function createWrapper(props: Record<string, unknown>) {
+function createWrapper(props: Record<string, unknown>, content = '') {
   return mount(Dialog, {
     attachTo: document.body,
     props,
+    slots: { default: content },
     global: {
       plugins: [i18n],
       stubs: {
@@ -110,6 +111,31 @@ describe('Dialog', () => {
       expect(event.defaultPrevented).toBe(!initialValue)
       expect(wrapper.emitted('close')?.length ?? 0).toBe(initialValue ? 0 : 1)
       expect(wrapper.emitted('update:isOpen') ?? []).toEqual(initialValue ? [] : [[false]])
+    }
+  )
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'keeps Escape in the input method while composing (%j)',
+    async (composition) => {
+      const wrapper = createWrapper({ isOpen: true }, '<textarea aria-label="Description" />')
+      await flushAnimationFrame()
+      const input = wrapper.get<HTMLTextAreaElement>('textarea').element
+      input.focus()
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(document.activeElement).toBe(input)
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(wrapper.emitted('close')).toHaveLength(1)
     }
   )
 })

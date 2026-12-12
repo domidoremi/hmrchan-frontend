@@ -351,6 +351,33 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'preserves the desktop search while the input method handles Escape (%j)',
+    async (composition) => {
+      const { wrapper, router } = await createWrapper('/search?q=previous')
+      const input = wrapper.get<HTMLInputElement>('.nav-search-shell__input')
+      input.element.focus()
+      await input.setValue('にほん')
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.element.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(input.element.value).toBe('にほん')
+      expect(wrapper.get('.nav-search-shell').classes()).toContain('nav-search-shell--expanded')
+      expect(router.currentRoute.value.fullPath).toBe('/search?q=previous')
+
+      await input.trigger('keydown', { key: 'Escape' })
+      expect(input.element.value).toBe('previous')
+    }
+  )
+
   it('renders the desktop transparent shell without top-level route links', async () => {
     const { wrapper } = await createWrapper()
 
@@ -413,6 +440,34 @@ describe('AppNavbar', () => {
 
     wrapper.unmount()
   })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'keeps the settings dropdown open while the input method handles Escape (%j)',
+    async (composition) => {
+      const { wrapper } = await createWrapper()
+      await wrapper.get('button[aria-label="Settings"]').trigger('click')
+      const input = document.createElement('input')
+      wrapper.get('.settings-panel-stub').element.append(input)
+      input.focus()
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+      expect(document.activeElement).toBe(input)
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
+    }
+  )
 
   it('passes external scrolling mode to the navbar settings panel', async () => {
     const { wrapper } = await createWrapper()

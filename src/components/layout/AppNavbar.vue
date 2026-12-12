@@ -49,7 +49,7 @@
                 :placeholder="$t('common.search')"
                 autocomplete="off"
                 enterkeyhint="search"
-                @keydown.esc.prevent="handleDesktopSearchEscape"
+                @keydown.esc="handleDesktopSearchEscape"
               />
             </label>
             <button
@@ -622,7 +622,9 @@ function handleNavbarActionsFocusOut(event: FocusEvent) {
   collapseDesktopSearch(true)
 }
 
-function handleDesktopSearchEscape() {
+function handleDesktopSearchEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   desktopSearchQuery.value = typeof route.query['q'] === 'string' ? route.query['q'] : ''
   collapseDesktopSearch(!desktopSearchQuery.value)
 }
@@ -708,6 +710,7 @@ async function handleLogout() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key !== 'Escape') return
 
   if (showUserMenu.value) {
