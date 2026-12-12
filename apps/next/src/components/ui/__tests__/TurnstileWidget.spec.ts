@@ -196,6 +196,91 @@ describe('TurnstileWidget', () => {
     wrapper.unmount()
   })
 
+  it.each(['reset', 'rerender'] as const)(
+    'ignores an older execute rejection after %s starts a fresh execution',
+    async (method) => {
+      const turnstile = createTurnstileApi()
+      const previous = Promise.withResolvers<void>()
+      turnstile.api.execute.mockImplementationOnce(() => previous.promise)
+      turnstile.api.execute.mockImplementation(() => {})
+      window.turnstile = turnstile.api
+      const wrapper = mount(TurnstileWidget, {
+        props: { siteKey: 'site-key', execution: 'execute' },
+      })
+      try {
+        await flushPromises()
+        const first = wrapper.vm.execute().catch((error: Error) => error)
+        await flushPromises()
+        await wrapper.vm[method]()
+        expect(await first).toBeInstanceOf(Error)
+        const retry = wrapper.vm.execute().catch((error: Error) => error)
+        await flushPromises()
+
+        previous.reject(new Error('Previous execution failed late'))
+        await flushPromises()
+
+        expect(wrapper.emitted('error')).toBeUndefined()
+        expect(wrapper.attributes('data-status')).toBe('executing')
+        ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('fresh-token')
+        expect(await retry).toBe('fresh-token')
+        expect(wrapper.emitted('verify')).toEqual([['fresh-token']])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps a verified result when its execute promise rejects later', async () => {
+    const turnstile = createTurnstileApi()
+    const result = Promise.withResolvers<void>()
+    turnstile.api.execute.mockImplementation(() => result.promise)
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute' },
+    })
+    try {
+      await flushPromises()
+      const execution = wrapper.vm.execute()
+      await flushPromises()
+      ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('verified-token')
+      await expect(execution).resolves.toBe('verified-token')
+
+      result.reject(new Error('Execution failed after completion'))
+      await flushPromises()
+
+      expect(wrapper.emitted('error')).toBeUndefined()
+      expect(wrapper.attributes('data-status')).toBe('verified')
+      expect(wrapper.emitted('verify')).toEqual([['verified-token']])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reports a rejection belonging to the current execution', async () => {
+    const turnstile = createTurnstileApi()
+    const result = Promise.withResolvers<void>()
+    turnstile.api.execute.mockImplementation(() => result.promise)
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute' },
+    })
+    try {
+      await flushPromises()
+      const execution = wrapper.vm.execute().catch((error: Error) => error)
+      await flushPromises()
+
+      result.reject(new Error('Current execution failed'))
+      await flushPromises()
+
+      expect(await execution).toBeInstanceOf(Error)
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+      expect(wrapper.emitted('verify')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('bounds a stalled execution instead of leaving the form busy forever', async () => {
     const turnstile = createTurnstileApi()
     turnstile.api.execute.mockImplementation(() => {})
