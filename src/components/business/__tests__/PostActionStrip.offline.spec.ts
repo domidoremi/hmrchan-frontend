@@ -119,4 +119,19 @@ describe('PostActionStrip durable queue confirmation', () => {
     expect(info).not.toHaveBeenCalled()
     expect(error).not.toHaveBeenCalled()
   })
+
+  it('does not show a favorite result after the action strip unmounts', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.create>>>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(pending.promise)
+
+    const { wrapper, info, error, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    wrapper.unmount()
+    pending.resolve({} as Awaited<ReturnType<typeof favoriteService.create>>)
+    await flushPromises()
+
+    expect(success).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
 })

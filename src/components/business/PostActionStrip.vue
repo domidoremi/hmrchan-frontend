@@ -271,6 +271,7 @@ async function toggleFavorite() {
 }
 
 onBeforeUnmount(() => {
+  favoriteActionToken += 1
   abortFavoriteStatusRequest()
 })
 
