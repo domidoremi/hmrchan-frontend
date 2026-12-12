@@ -1,4 +1,4 @@
-import { computed, reactive, ref, toRefs } from 'vue'
+import { computed, nextTick, reactive, ref, toRefs } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -104,7 +104,19 @@ vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: { template: '<div class="state-indicator-stub" />' },
+  default: {
+    props: ['variant'],
+    emits: ['action'],
+    template: `
+      <div class="state-indicator-stub">
+        <button
+          v-if="variant === 'error'"
+          data-testid="retry-favorites"
+          @click="$emit('action')"
+        >Retry</button>
+      </div>
+    `,
+  },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
@@ -268,6 +280,36 @@ describe('ProfileFavoritesTab', () => {
     state.authStore.user.id = 'bob'
     await state.toastStore.info.mock.calls[0]![2].action.onClick()
     expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reuses the pending bootstrap when retry is clicked', async () => {
+    let resolveAuth: ((ready: boolean) => void) | undefined
+    state.ensureProtectedPageReady.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAuth = resolve
+        })
+    )
+    state.favoritesStore.items = []
+    state.favoritesStore.error = 'common.error'
+
+    const wrapper = mount(ProfileFavoritesTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await nextTick()
+
+    expect(state.ensureProtectedPageReady).toHaveBeenCalledTimes(1)
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="retry-favorites"]').trigger('click')
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    resolveAuth?.(true)
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
     wrapper.unmount()
   })
 
