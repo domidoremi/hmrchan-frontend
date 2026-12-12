@@ -56,7 +56,7 @@
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
-                @touchcancel="handleStageTouchCancel"
+                @touchcancel="resetGesture"
                 @dblclick="toggleZoom"
               >
                 <div v-if="!isLoaded && !hasError" class="media-loading">
@@ -330,10 +330,7 @@ watch(
       if (wasOpen) return
       bindGlobalEvents()
       resetZoom()
-      swipeOffsetX.value = 0
-      swipeOffsetY.value = 0
-      swipeStart.value = null
-      isSwiping.value = false
+      resetGesture()
       isLoaded.value = false
       hasError.value = false
       imageReloadToken.value += 1
@@ -371,10 +368,7 @@ function resetCurrentMediaState() {
   hasError.value = false
   imageReloadToken.value += 1
   resetZoom()
-  swipeOffsetX.value = 0
-  swipeOffsetY.value = 0
-  swipeStart.value = null
-  isSwiping.value = false
+  resetGesture()
   warmCurrentImage()
   prefetchAround(currentIndex.value)
 }
@@ -555,8 +549,7 @@ function handleStageTouchEnd() {
   const dx = swipeOffsetX.value
   const dy = swipeOffsetY.value
 
-  swipeStart.value = null
-  isSwiping.value = false
+  resetGesture()
 
   // Horizontal swipe => prev/next
   if (hasMultiple.value && Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy)) {
@@ -571,12 +564,9 @@ function handleStageTouchEnd() {
   if (dy > 120 && Math.abs(dy) > Math.abs(dx)) {
     close()
   }
-
-  swipeOffsetX.value = 0
-  swipeOffsetY.value = 0
 }
 
-function handleStageTouchCancel() {
+function resetGesture() {
   swipeStart.value = null
   swipeOffsetX.value = 0
   swipeOffsetY.value = 0

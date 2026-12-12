@@ -403,6 +403,26 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
   })
 
+  it('releases an active pan when switching to another image', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get('.media-stage')
+    await stage.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 150, clientY: 130 }] })
+    expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    const nextStage = wrapper.get<HTMLElement>('.media-stage')
+    const settledTransform = nextStage.element.style.transform
+    await nextStage.trigger('touchmove', { touches: [{ clientX: 220, clientY: 180 }] })
+    expect(nextStage.element.style.transform).toBe(settledTransform)
+  })
+
   it('downloads current image and unlocks body scroll when closed/unmounted', async () => {
     const originalCreateElement = document.createElement.bind(document)
     const clickMock = vi.fn()
