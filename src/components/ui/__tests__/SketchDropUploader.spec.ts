@@ -37,7 +37,13 @@ function mountUploader(uploadFn?: Upload) {
     },
     global: {
       plugins: [
-        createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
+        createI18n({
+          legacy: false,
+          locale: 'en',
+          messages: { en: { common: { cancel: 'Cancel', retry: 'Retry', remove: 'Remove' } } },
+          missingWarn: false,
+          fallbackWarn: false,
+        }),
       ],
     },
   })
@@ -101,4 +107,45 @@ it('returns the selected avatar file and clears its local preview without upload
   await nextTick()
   expect(app.queue()).toEqual([])
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned')
+})
+
+it('locks queue actions while disabled and restores them afterward', async () => {
+  const pending = Promise.withResolvers<{ id: string }>()
+  const upload = vi
+    .fn<Upload>()
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ id: 'uploaded' })
+    .mockResolvedValueOnce({ id: 'retried' })
+  const remove = vi.fn().mockResolvedValue(undefined)
+  const app = mountUploader(upload)
+  await app.wrapper.setProps({ deleteFn: remove })
+  await app.select(png('pending'), png('failed'), png('uploaded'))
+
+  const cancel = app.wrapper.get<HTMLButtonElement>('[aria-label="Cancel"]')
+  const retry = app.wrapper.get<HTMLButtonElement>('[aria-label="Retry"]')
+  const removeUploaded = app.wrapper.get<HTMLButtonElement>('.is-success [aria-label="Remove"]')
+  await app.wrapper.setProps({ disabled: true })
+  expect(
+    app.wrapper.findAll<HTMLButtonElement>('button').every((button) => button.element.disabled)
+  ).toBe(true)
+
+  cancel.element.click()
+  retry.element.click()
+  removeUploaded.element.click()
+  await flushPromises()
+  expect(upload).toHaveBeenCalledTimes(3)
+  expect(upload.mock.calls[0]![1].aborted).toBe(false)
+  expect(remove).not.toHaveBeenCalled()
+  expect(app.queue()).toHaveLength(3)
+
+  await app.wrapper.setProps({ disabled: false })
+  await cancel.trigger('click')
+  await retry.trigger('click')
+  await removeUploaded.trigger('click')
+  await flushPromises()
+  expect(upload.mock.calls[0]![1].aborted).toBe(true)
+  expect(upload).toHaveBeenCalledTimes(4)
+  expect(remove).toHaveBeenCalledOnce()
+  expect(app.queue().map((item) => item.status)).toEqual(['canceled', 'success'])
 })

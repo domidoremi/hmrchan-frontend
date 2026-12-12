@@ -87,6 +87,8 @@
             v-if="item.status === 'uploading'"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="t('common.cancel')"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
@@ -95,11 +97,19 @@
             v-else-if="item.status === 'error' && Boolean(uploadFn)"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="t('common.retry')"
             @click="retryUpload(item.id)"
           >
             <RotateCcw :size="16" />
           </button>
-          <button type="button" class="sketch-uploader__action" @click="removeItem(item.id)">
+          <button
+            type="button"
+            class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="t('common.remove')"
+            @click="removeItem(item.id)"
+          >
             <Trash2 :size="16" />
           </button>
         </div>
