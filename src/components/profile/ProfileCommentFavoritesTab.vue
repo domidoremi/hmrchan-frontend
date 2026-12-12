@@ -309,6 +309,7 @@ async function confirmUnfavorite() {
 
   try {
     await commentService.unfavoriteComment(String(item.id))
+    abortCommentFavoritesRequest()
     abortCommentFavoritesSummary()
     items.value = items.value.filter((c) => c.id !== item.id)
     if (typeof total.value === 'number') {

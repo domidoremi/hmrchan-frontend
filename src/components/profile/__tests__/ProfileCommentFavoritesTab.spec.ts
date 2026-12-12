@@ -71,7 +71,9 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    template: '<div class="load-more-section-stub" />',
+    emits: ['load-more'],
+    template:
+      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -269,6 +271,69 @@ describe('ProfileCommentFavoritesTab', () => {
 
     expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('none')
     expect(summarySignal?.aborted).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not restore an unfavorited comment from a pending page load', async () => {
+    const favoritedComment = {
+      id: 'fav-comment-4',
+      created_at: '2026-04-14T08:00:00.000Z',
+      content: 'Favorite removed during pagination',
+      author_username: 'dana',
+      post_id: 'post-pending-page',
+      post_title: 'Pending page post',
+      likes_count: 1,
+    }
+    const pendingPage = Promise.withResolvers<{
+      items: Array<typeof favoritedComment>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getMyCommentFavorites.mockResolvedValueOnce({
+      items: [favoritedComment],
+      has_more: true,
+      next_cursor: 'next-page',
+    })
+    state.getMyCommentFavorites.mockReturnValueOnce(pendingPage.promise)
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileCommentFavoritesTab, {
+      props: { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          Bookmark: true,
+          BookmarkMinus: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await vi.waitFor(() => expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2))
+
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+
+    const pendingPageSignal = state.getMyCommentFavorites.mock.calls[1]?.[1]?.signal as
+      AbortSignal | undefined
+
+    pendingPage.resolve({ items: [favoritedComment], has_more: false, next_cursor: null })
+    await flushPromises()
+
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(pendingPageSignal?.aborted).toBe(true)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })
