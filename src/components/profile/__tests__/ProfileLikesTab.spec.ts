@@ -64,7 +64,8 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: {
-    template: '<div class="profile-tab-header-stub" />',
+    props: ['count'],
+    template: '<div class="profile-tab-header-stub" :data-count="count ?? \'none\'" />',
   },
 }))
 
@@ -219,5 +220,55 @@ describe('ProfileLikesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+  })
+
+  it('does not restore the like count from a pending summary after unlike succeeds', async () => {
+    state.getMyLikes.mockResolvedValue({
+      items: [
+        {
+          id: '12',
+          created_at: '2026-04-14T07:00:00.000Z',
+          content: 'Like being removed',
+          post_uuid: 'post-stale-like',
+          post_title: 'Stale like post',
+          like_count: 1,
+          reply_count: 0,
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const pendingSummary = Promise.withResolvers<{ likes: number }>()
+    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileLikesTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          MessageCircle: true,
+          HeartOff: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
+    await wrapper.get('.unlike-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    pendingSummary.resolve({ likes: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('none')
+    expect(summarySignal?.aborted).toBe(true)
+    wrapper.unmount()
   })
 })

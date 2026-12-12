@@ -162,6 +162,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let likesController: AbortController | null = null
 let likesRequestToken = 0
+let likesSummaryController: AbortController | null = null
+let likesSummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -172,9 +174,16 @@ function abortLikesRequest() {
   likesController = null
 }
 
+function abortLikesSummary() {
+  likesSummaryRequestToken += 1
+  likesSummaryController?.abort()
+  likesSummaryController = null
+}
+
 async function fetchLikes(reset = true): Promise<boolean> {
   if (reset) {
     abortLikesRequest()
+    abortLikesSummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -235,16 +244,38 @@ async function loadMore() {
 }
 
 async function refreshLikesSummary() {
+  abortLikesSummary()
+  const requestToken = ++likesSummaryRequestToken
+  const controller = new AbortController()
+  likesSummaryController = controller
+  const isCurrent = () =>
+    likesSummaryController === controller &&
+    requestToken === likesSummaryRequestToken &&
+    !controller.signal.aborted
+
   try {
-    const summary = await historyService.getSummary()
+    const summary = await historyService.getSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.likes
     if (total.value === null) {
-      const stats = await historyService.getStats()
+      const stats = await historyService.getStats({
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+      if (!isCurrent()) return
       total.value = normalizeHistorySummaryCounts(stats).likes
     }
   } catch {
+    if (!isCurrent()) return
     total.value = comments.value.length > 0 ? comments.value.length : null
+  } finally {
+    if (likesSummaryController === controller) {
+      likesSummaryController = null
+    }
   }
 }
 
@@ -284,6 +315,7 @@ async function confirmUnlike() {
 
   try {
     await commentService.unlikeComment(String(comment.id))
+    abortLikesSummary()
     comments.value = comments.value.filter((c) => c.id !== comment.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
@@ -303,6 +335,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   abortLikesRequest()
+  abortLikesSummary()
 })
 </script>
 

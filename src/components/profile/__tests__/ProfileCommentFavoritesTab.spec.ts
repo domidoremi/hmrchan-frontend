@@ -64,7 +64,8 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: {
-    template: '<div class="profile-tab-header-stub" />',
+    props: ['count'],
+    template: '<div class="profile-tab-header-stub" :data-count="count ?? \'none\'" />',
   },
 }))
 
@@ -219,5 +220,55 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+  })
+
+  it('does not restore the favorite count from a pending summary after unfavorite succeeds', async () => {
+    state.getMyCommentFavorites.mockResolvedValue({
+      items: [
+        {
+          id: 'fav-comment-3',
+          created_at: '2026-04-14T07:00:00.000Z',
+          content: 'Favorite being removed',
+          author_username: 'carol',
+          post_id: 'post-stale-favorite',
+          post_title: 'Stale favorite post',
+          likes_count: 1,
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const pendingSummary = Promise.withResolvers<{ commentFavorites: number }>()
+    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileCommentFavoritesTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          Bookmark: true,
+          BookmarkMinus: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    pendingSummary.resolve({ commentFavorites: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('none')
+    expect(summarySignal?.aborted).toBe(true)
+    wrapper.unmount()
   })
 })
