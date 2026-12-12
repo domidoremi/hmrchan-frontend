@@ -284,6 +284,44 @@ describe('VideoPlayer', () => {
         }
       }
     })
+
+    it('revokes converted subtitle blobs after their track is removed', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve('subtitle text') })
+      )
+      const originalCreateObjectURL = URL.createObjectURL
+      const originalRevokeObjectURL = URL.revokeObjectURL
+      const createObjectURL = vi.fn().mockReturnValue('blob:active-subtitle')
+      const revokeObjectURL = vi.fn()
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
+
+      const wrapper = createWrapper({
+        src: 'https://example.com/video.mp4',
+        subtitles: [{ language: 'en', format: 'srt', url: '/captions.srt' }],
+      })
+
+      try {
+        await flushPromises()
+        expect(createObjectURL).toHaveBeenCalledOnce()
+
+        await wrapper.setProps({ subtitles: [] })
+
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:active-subtitle')
+      } finally {
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+        Object.defineProperty(URL, 'createObjectURL', {
+          configurable: true,
+          value: originalCreateObjectURL,
+        })
+        Object.defineProperty(URL, 'revokeObjectURL', {
+          configurable: true,
+          value: originalRevokeObjectURL,
+        })
+      }
+    })
   })
 
   describe('Events', () => {

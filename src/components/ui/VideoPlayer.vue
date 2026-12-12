@@ -657,18 +657,16 @@ import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
-import { apiClient } from '@/api/client'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
+import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import {
   buildSubtitleOverlayStyle,
   buildSubtitlePreviewStyle,
   CONTROLS_HIDE_DELAY,
   extractActiveCueHtml,
   formatTime,
-  normalizeSubtitleFallbackText,
   normalizeVolumeInput,
   normalizeSubtitleTracks,
-  needsFetchFallback,
   pickDefaultSubtitle,
   PLAYBACK_SPEEDS,
   resolveDisplayPercent,
@@ -770,7 +768,6 @@ let controlsTimeout: ReturnType<typeof setTimeout> | null = null
 let seekPendingTimeout: ReturnType<typeof setTimeout> | null = null
 let hintTimeout: ReturnType<typeof setTimeout> | null = null
 let activeCueTrack: TextTrack | null = null
-let subtitleFallbackController: AbortController | null = null
 
 const { locale } = useI18n()
 
@@ -855,35 +852,6 @@ const subtitleFallbackTracks = computed<NormalizedSubtitleTrack[]>(() =>
     videoSrc: props.src,
   })
 )
-
-function isLocalApiTrackSource(src: string): boolean {
-  try {
-    const resolved = new URL(src, window.location.origin)
-    return resolved.origin === window.location.origin && resolved.pathname.startsWith('/api/')
-  } catch {
-    return false
-  }
-}
-
-async function ensureVttFallback(track: NormalizedSubtitleTrack, signal: AbortSignal) {
-  if (signal.aborted || !needsFetchFallback(track)) return
-  if (subtitleOverrides.value[track.src]) return
-  try {
-    const rawText = isLocalApiTrackSource(track.src)
-      ? await apiClient.text(new URL(track.src, window.location.origin).toString(), { signal })
-      : await (async () => {
-          const response = await fetch(track.src, { signal })
-          if (!response.ok) return ''
-          return response.text()
-        })()
-    if (signal.aborted || !rawText || subtitleOverrides.value[track.src]) return
-    const vttText = normalizeSubtitleFallbackText(rawText)
-    const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }))
-    subtitleOverrides.value = { ...subtitleOverrides.value, [track.src]: blobUrl }
-  } catch {
-    // silently fail
-  }
-}
 
 function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
   if (!tracks.length) {
@@ -1333,32 +1301,7 @@ watch(brightness, (val) => {
 
 watch(normalizedSubtitles, syncSubtitleSelection)
 
-watch(
-  subtitleFallbackTracks,
-  (tracks, _, onCleanup) => {
-    const controller = new AbortController()
-    subtitleFallbackController = controller
-    onCleanup(() => {
-      controller.abort()
-      if (subtitleFallbackController === controller) subtitleFallbackController = null
-    })
-
-    const activeSources = new Set(tracks.map((track) => track.src))
-    const nextOverrides = { ...subtitleOverrides.value }
-    let removedOverride = false
-    for (const [source, blobUrl] of Object.entries(nextOverrides)) {
-      if (!activeSources.has(source)) {
-        URL.revokeObjectURL(blobUrl)
-        delete nextOverrides[source]
-        removedOverride = true
-      }
-    }
-    if (removedOverride) subtitleOverrides.value = nextOverrides
-
-    tracks.forEach((track) => void ensureVttFallback(track, controller.signal))
-  },
-  { immediate: true }
-)
+useSubtitleFallback(subtitleFallbackTracks, subtitleOverrides)
 
 watch([selectedSubtitleLanguage, () => videoSettings.value.subtitleLanguage], ([cur, stored]) => {
   if (cur !== stored) updateSubtitleLanguage(cur)
@@ -1371,8 +1314,6 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  subtitleFallbackController?.abort()
-  subtitleFallbackController = null
   Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
   if (activeCueTrack) {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
