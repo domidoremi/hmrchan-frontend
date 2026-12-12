@@ -145,6 +145,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
   let writeSession = new AbortController()
+  let sessionVersion = 0
   let summaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
@@ -413,6 +414,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       email_enabled?: boolean
     }
   ): Promise<boolean> {
+    const requestSession = writeSession
+    const requestSessionVersion = sessionVersion
     const current = preferencesByCategory.value[inboxCategory]
     const normalized = {
       inbox_enabled: patch.inbox_enabled ?? current.inbox_enabled,
@@ -438,19 +441,24 @@ export const useNotificationsStore = defineStore('notifications', () => {
           [inboxCategory]: normalized,
         },
         {
+          signal: requestSession.signal,
           skipErrorToast: true,
         }
       )
 
+      if (requestSession.signal.aborted || requestSessionVersion !== sessionVersion) return false
       await fetchPreferences(true)
-      return true
+      return !requestSession.signal.aborted && requestSessionVersion === sessionVersion
     } catch {
+      if (requestSession.signal.aborted || requestSessionVersion !== sessionVersion) return false
       preferencesError.value = 'notification.error.preferencesFailed'
       return false
     } finally {
-      savingPreferences.value = {
-        ...savingPreferences.value,
-        [inboxCategory]: false,
+      if (requestSessionVersion === sessionVersion) {
+        savingPreferences.value = {
+          ...savingPreferences.value,
+          [inboxCategory]: false,
+        }
       }
     }
   }
@@ -666,6 +674,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function $reset() {
+    sessionVersion += 1
     writeSession.abort()
     writeSession = new AbortController()
     confirmedMessages.clear()

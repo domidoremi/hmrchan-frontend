@@ -460,6 +460,28 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('does not refresh preferences after the session resets during a save', async () => {
+    const patch = Promise.withResolvers<{ items: [] }>()
+    vi.mocked(inboxService.patchInboxPreferences).mockReturnValueOnce(patch.promise)
+
+    const store = useNotificationsStore()
+    const pendingSave = store.savePreferences('interaction', { email_enabled: true })
+    await vi.waitFor(() => expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce())
+
+    const config = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]
+    expect(config?.signal).toBeInstanceOf(AbortSignal)
+
+    store.$reset()
+    expect(config?.signal?.aborted).toBe(true)
+
+    patch.resolve({ items: [] })
+    await expect(pendingSave).resolves.toBe(false)
+
+    expect(inboxService.getInboxPreferences).not.toHaveBeenCalled()
+    expect(store.preferencesLoaded).toBe(false)
+    expect(store.savingPreferences.interaction).toBe(false)
+  })
+
   it('applies stream message updates by id and refreshes summary from snapshot events', async () => {
     vi.useFakeTimers()
     vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
