@@ -78,6 +78,17 @@ async function saveDeviceName(sessionId: Device['id']) {
   }
 }
 
+function handleDeviceNameKeydown(event: KeyboardEvent, sessionId: Device['id']) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    void saveDeviceName(sessionId)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelEditing()
+  }
+}
+
 function formatDate(dateString?: string | null): string {
   return formatRelativeTime(dateString, t)
 }
@@ -152,8 +163,7 @@ function getLocationText(session: Device): string {
                 class="device-name-input"
                 :placeholder="t('devices.namePlaceholder')"
                 :aria-label="t('devices.namePlaceholder')"
-                @keyup.enter="saveDeviceName(session.id)"
-                @keyup.esc="cancelEditing"
+                @keydown="handleDeviceNameKeydown($event, session.id)"
               />
               <button
                 type="button"

@@ -183,11 +183,65 @@ describe('DeviceManagement', () => {
       },
     })
 
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
+  })
+
+  it.each([
+    { key: 'Enter', isComposing: true, keyCode: 13 },
+    { key: 'Enter', isComposing: false, keyCode: 229 },
+    { key: 'Escape', isComposing: true, keyCode: 27 },
+    { key: 'Escape', isComposing: false, keyCode: 229 },
+  ])('keeps $key within the input method ($isComposing, $keyCode)', async (event) => {
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Old name'
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          { id: currentDeviceId, is_current: true, is_trusted: false, device_type: 'desktop' },
+        ],
+      },
+    })
+
+    try {
+      const input = wrapper.get<HTMLInputElement>('.device-name-input')
+      await input.trigger('compositionstart')
+      input.element.value = '工作电脑'
+      await input.trigger('input')
+      await input.trigger('keydown', event)
+      await input.trigger('compositionend')
+      await input.trigger('keyup', { key: event.key, isComposing: false })
+      await flushPromises()
+
+      expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+      expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+      expect(editingState.editingDeviceName.value).toBe('工作电脑')
+      expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('工作电脑')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('cancels editing on Escape after composition ends', async () => {
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Unsaved name'
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          { id: currentDeviceId, is_current: true, is_trusted: false, device_type: 'desktop' },
+        ],
+      },
+    })
+
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Escape' })
+
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+    expect(deviceMocks.cancelEditing).toHaveBeenCalledOnce()
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it.each([
@@ -227,7 +281,7 @@ describe('DeviceManagement', () => {
 
     await wrapper.get('.device-card:first-child .btn-edit').trigger('click')
     await wrapper.get('.device-name-input').setValue('Submitted name')
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Submitted name')
 
     if (testCase.cancelFirst) {
@@ -270,14 +324,14 @@ describe('DeviceManagement', () => {
     try {
       await wrapper.get('.btn-edit').trigger('click')
       await wrapper.get('.device-name-input').setValue('Submitted name')
-      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
 
       if (testCase.reopenEditor) {
         await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
         await wrapper.get('.btn-edit').trigger('click')
       }
       await wrapper.get('.device-name-input').setValue('New draft')
-      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
       expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(1)
       await wrapper.get('button[aria-label="common.save"]').trigger('click')
 
@@ -320,7 +374,7 @@ describe('DeviceManagement', () => {
     try {
       await wrapper.get('.device-card:first-child .btn-edit').trigger('click')
       await wrapper.get('.device-name-input').setValue('Work Mac')
-      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
       await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
       await wrapper.get('.device-card:nth-child(2) .btn-edit').trigger('click')
       await wrapper.get('.device-name-input').setValue('Phone')
@@ -348,7 +402,7 @@ describe('DeviceManagement', () => {
       },
     })
 
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Unsaved name')
@@ -429,7 +483,7 @@ describe('DeviceManagement', () => {
       editingState.editingSessionId.value = null
     })
     await wrapper.vm.$nextTick()
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(sessionManagement.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed Mac')
     expect(wrapper.get('.device-name-display').text()).toContain('Renamed Mac')
@@ -463,7 +517,7 @@ describe('DeviceManagement', () => {
       },
     })
 
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     wrapper.unmount()
     rename.resolve(true)
