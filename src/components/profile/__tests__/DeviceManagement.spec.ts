@@ -45,6 +45,7 @@ const ownSessionState = {
   sessions: ref<DeviceSession[]>([]),
   isLoading: ref(false),
   revokingSessionIds: ref(new Set<string>()),
+  trustingSessionIds: ref(new Set<string>()),
   fetchSessions: deviceMocks.fetchSessions,
   revokeSession: deviceMocks.revokeSession,
   toggleTrust: deviceMocks.toggleTrust,
@@ -104,6 +105,7 @@ describe('DeviceManagement', () => {
     ownSessionState.sessions.value = []
     ownSessionState.isLoading.value = false
     ownSessionState.revokingSessionIds.value.clear()
+    ownSessionState.trustingSessionIds.value.clear()
     editingState.editingSessionId.value = null
     editingState.editingDeviceName.value = ''
     deviceMocks.startEditing.mockImplementation((session: DeviceSession) => {
@@ -162,6 +164,7 @@ describe('DeviceManagement', () => {
       isLoading: ref(false),
       isRevoking: ref(false),
       revokingSessionIds: ref(new Set<Device['id']>()),
+      trustingSessionIds: ref(new Set<Device['id']>()),
       otherSessionsCount: computed(() => sharedSessions.value.filter((s) => !s.is_current).length),
       fetchSessions: vi.fn(async () => {}),
       revokeAllOthers: vi.fn(async () => {}),
@@ -197,7 +200,17 @@ describe('DeviceManagement', () => {
     expect(wrapper.get('h3').text()).toContain('Renamed shared device')
     expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
 
-    await wrapper.get('.btn-trust').trigger('click')
+    const trust = wrapper.get<HTMLButtonElement>('.btn-trust')
+    management.trustingSessionIds.value.add(sharedSessions.value[0]!.id)
+    await flushPromises()
+    expect(trust.element.disabled).toBe(true)
+    expect(trust.attributes('aria-busy')).toBe('true')
+    trust.element.click()
+    expect(management.toggleTrust).not.toHaveBeenCalled()
+    management.trustingSessionIds.value.clear()
+    await flushPromises()
+    expect(trust.element.disabled).toBe(false)
+    await trust.trigger('click')
     await flushPromises()
     expect(wrapper.find('.badge-trusted').exists()).toBe(true)
     expect(deviceMocks.toggleTrust).not.toHaveBeenCalled()
@@ -269,7 +282,16 @@ describe('DeviceManagement', () => {
     expect(wrapper.text()).toContain('Safari on iOS')
     expect(wrapper.text()).toContain('192.168.0.2 · US')
 
-    await wrapper.get('.btn-trust').trigger('click')
+    const trust = wrapper.get<HTMLButtonElement>('.btn-trust')
+    ownSessionState.trustingSessionIds.value.add('current')
+    await flushPromises()
+    expect(trust.element.disabled).toBe(true)
+    expect(trust.attributes('aria-busy')).toBe('true')
+    trust.element.click()
+    expect(deviceMocks.toggleTrust).not.toHaveBeenCalled()
+    ownSessionState.trustingSessionIds.value.clear()
+    await flushPromises()
+    await trust.trigger('click')
     expect(deviceMocks.toggleTrust).toHaveBeenCalledWith(sessions[0])
 
     await wrapper.get('.btn-revoke').trigger('click')

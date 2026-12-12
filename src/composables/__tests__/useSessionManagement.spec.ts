@@ -301,6 +301,79 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])(
+    'sends one trust change through refresh (was trusted: %s)',
+    async (isTrusted) => {
+      const request = Promise.withResolvers<{ success: boolean }>()
+      const refresh = Promise.withResolvers<DeviceListResponse>()
+      const service = isTrusted ? mocks.untrustDevice : mocks.trustDevice
+      service.mockReturnValueOnce(request.promise)
+      mocks.getDevices.mockReturnValueOnce(refresh.promise)
+      const session = { ...currentDevice, is_trusted: isTrusted }
+
+      const response = state.toggleTrust(session)
+      await state.toggleTrust(session)
+      expect(service).toHaveBeenCalledExactlyOnceWith(session.id)
+      expect(state.trustingSessionIds.value.has(session.id)).toBe(true)
+
+      request.resolve({ success: true })
+      await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+      await state.toggleTrust(session)
+      expect(service).toHaveBeenCalledOnce()
+      expect(state.trustingSessionIds.value.has(session.id)).toBe(true)
+
+      refresh.resolve({ items: [{ ...session, is_trusted: !isTrusted }] })
+      await response
+      expect(state.trustingSessionIds.value.size).toBe(0)
+      expect(state.sessions.value[0]?.is_trusted).toBe(!isTrusted)
+    }
+  )
+
+  it('allows a trust change to be retried after failure', async () => {
+    mocks.trustDevice.mockRejectedValueOnce(new Error('Request failed'))
+    mocks.trustDevice.mockResolvedValueOnce({ success: true })
+    mocks.getDevices.mockResolvedValueOnce({ items: [{ ...currentDevice, is_trusted: true }] })
+
+    await state.toggleTrust(currentDevice)
+    expect(state.trustingSessionIds.value.size).toBe(0)
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.trustFailed')
+
+    await state.toggleTrust(currentDevice)
+    expect(mocks.trustDevice).toHaveBeenCalledTimes(2)
+    expect(state.trustingSessionIds.value.size).toBe(0)
+    expect(state.sessions.value[0]?.is_trusted).toBe(true)
+  })
+
+  it.each([false, true])(
+    'reports the requested trust change if session state changes while pending (%s)',
+    async (isTrusted) => {
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      const service = isTrusted ? mocks.untrustDevice : mocks.trustDevice
+      service.mockReturnValueOnce(pending.promise)
+      mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice] })
+      const session = { ...currentDevice, is_trusted: isTrusted }
+
+      const response = state.toggleTrust(session)
+      session.is_trusted = !isTrusted
+      pending.resolve({ success: true })
+      await response
+
+      expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(
+        isTrusted ? 'devices.success.untrusted' : 'devices.success.trusted'
+      )
+    }
+  )
+
+  it('does not allow trust changes to other devices', async () => {
+    await state.toggleTrust(otherDevice)
+
+    expect(mocks.trustDevice).not.toHaveBeenCalled()
+    expect(mocks.untrustDevice).not.toHaveBeenCalled()
+    expect(state.trustingSessionIds.value.size).toBe(0)
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.trustCurrentOnly')
+  })
+
   it.each(mutations)('ignores a successful $name after disposal', async ({ prepare, run }) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const pending = Promise.withResolvers<void>()

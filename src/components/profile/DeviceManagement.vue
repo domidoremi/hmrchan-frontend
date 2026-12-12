@@ -37,7 +37,8 @@ const sessionManagement = props.management ?? useSessionManagement()
 const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
 const isLoading = computed(() => props.isLoading ?? sessionManagement.isLoading.value)
 
-const { revokingSessionIds, revokeSession, toggleTrust, updateDeviceName } = sessionManagement
+const { revokingSessionIds, trustingSessionIds, revokeSession, toggleTrust, updateDeviceName } =
+  sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const savingSessionIds = ref(new Set<Device['id']>())
@@ -260,6 +261,8 @@ function getLocationText(session: Device): string {
             type="button"
             class="btn-trust"
             :class="{ trusted: session.is_trusted }"
+            :disabled="trustingSessionIds.has(session.id)"
+            :aria-busy="trustingSessionIds.has(session.id)"
             @click="toggleTrust(session)"
           >
             <AnimatedIcon

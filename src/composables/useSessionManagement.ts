@@ -48,6 +48,7 @@ export function useSessionManagement() {
   const isLoading = ref(true)
   const isRevoking = ref(false)
   const revokingSessionIds = ref(new Set<Device['id']>())
+  const trustingSessionIds = ref(new Set<Device['id']>())
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
   let isDisposed = false
@@ -152,27 +153,29 @@ export function useSessionManagement() {
   }
 
   async function toggleTrust(session: Device) {
-    if (isDisposed) return
+    if (isDisposed || trustingSessionIds.value.has(session.id)) return
 
+    if (!session.is_current) {
+      toastStore.error(t('devices.error.trustCurrentOnly'))
+      return
+    }
+
+    const wasTrusted = session.is_trusted
+    trustingSessionIds.value.add(session.id)
     try {
-      if (!session.is_current) {
-        toastStore.error(t('devices.error.trustCurrentOnly'))
-        return
-      }
-
-      if (session.is_trusted) {
+      if (wasTrusted) {
         await deviceService.untrustDevice(session.id)
       } else {
         await deviceService.trustDevice(session.id)
       }
       if (isDisposed) return
-      toastStore.success(
-        session.is_trusted ? t('devices.success.untrusted') : t('devices.success.trusted')
-      )
+      toastStore.success(wasTrusted ? t('devices.success.untrusted') : t('devices.success.trusted'))
       await fetchSessions()
     } catch (error) {
       if (isDisposed || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
+    } finally {
+      trustingSessionIds.value.delete(session.id)
     }
   }
 
@@ -209,6 +212,7 @@ export function useSessionManagement() {
     isLoading,
     isRevoking,
     revokingSessionIds,
+    trustingSessionIds,
     otherSessionsCount,
     fetchSessions,
     revokeSession,
