@@ -8,13 +8,13 @@
       type="text"
       inputmode="numeric"
       autocomplete="one-time-code"
-      maxlength="1"
+      :maxlength="length"
       class="code-digit"
       :class="{ 'code-digit--filled': digits[i] }"
       :disabled="disabled"
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
-      @input="handleInput(i)"
+      @input="handleInput(i, $event)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
       @focus="handleFocus(i)"
@@ -59,10 +59,14 @@ function getCode(): string {
   return digits.value.join('')
 }
 
-function handleInput(index: number) {
+function handleInput(index: number, event: Event) {
   clearResetTimer()
-  // Only keep last digit if multiple chars somehow entered
   const val = digits.value[index] ?? ''
+  const inserted = event instanceof InputEvent ? event.data : null
+  if (inserted?.length !== 1 && val.replace(/\D/g, '').length > 1) {
+    fillCode(val)
+    return
+  }
   if (val.length > 1) {
     digits.value[index] = val.slice(-1)
   }
@@ -109,11 +113,12 @@ function handlePaste(event: ClipboardEvent) {
   event.preventDefault()
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
-  clearResetTimer()
+  fillCode(pasted)
+}
 
-  for (let i = 0; i < props.length; i++) {
-    digits.value[i] = pasted[i] || ''
-  }
+function fillCode(value: string) {
+  clearResetTimer()
+  digits.value = createDigitsFromCode(value)
 
   modelValue.value = getCode()
 

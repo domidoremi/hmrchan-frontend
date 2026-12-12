@@ -57,6 +57,59 @@ describe('EmailCodeInput model synchronization', () => {
     expect(completedModels).toEqual(['123456'])
   })
 
+  it.each([0, 3])(
+    'distributes a full code autofilled into input %i before completion',
+    async (index) => {
+      const { input, code, complete } = mountInput()
+      const completedModels: string[] = []
+      complete.mockImplementation(() => completedModels.push(code.value))
+      await input.findAll('input')[index]!.setValue('123456')
+
+      expect(code.value).toBe('123456')
+      expect(input.findAll('input').map((node) => node.element.value)).toEqual([
+        '1',
+        '2',
+        '3',
+        '4',
+        '5',
+        '6',
+      ])
+      expect(input.findAll('input')[index]!.attributes('maxlength')).toBe('6')
+      expect(complete).toHaveBeenCalledExactlyOnceWith('123456')
+      expect(completedModels).toEqual(['123456'])
+    }
+  )
+
+  it('keeps a partial multi-digit input available without completing the code', async () => {
+    const { input, code, complete } = mountInput()
+    await input.get('input').setValue('12')
+
+    expect(code.value).toBe('12')
+    expect(input.findAll('input').map((node) => node.element.value)).toEqual([
+      '1',
+      '2',
+      '',
+      '',
+      '',
+      '',
+    ])
+    expect(complete).not.toHaveBeenCalled()
+  })
+
+  it('keeps the other digits when typing at the end of an existing digit', async () => {
+    const { input, code, complete } = mountInput('123456')
+    const field = input.findAll('input')[3]!.element
+    field.value = '49'
+    field.dispatchEvent(
+      new InputEvent('input', { data: '9', inputType: 'insertText', bubbles: true })
+    )
+    await nextTick()
+
+    expect(code.value).toBe('123956')
+    expect(field.value).toBe('9')
+    expect(complete).toHaveBeenCalledExactlyOnceWith('123956')
+  })
+
   it('clears the parent model when the error reset clears the displayed digits', async () => {
     vi.useFakeTimers()
     const { input, code, error } = mountInput('123456')
@@ -68,15 +121,21 @@ describe('EmailCodeInput model synchronization', () => {
     expect(input.findAll('input').every((node) => node.element.value === '')).toBe(true)
   })
 
-  it.each(['input', 'paste', 'backspace'] as const)(
+  it.each([
+    ['input', '923456'],
+    ['autofill', '987654'],
+    ['paste', '654321'],
+    ['backspace', '1234'],
+  ] as const)(
     'keeps a correction made by %s when the previous error reset expires',
-    async (method) => {
+    async (method, expected) => {
       vi.useFakeTimers()
       const { input, code, error } = mountInput(method === 'backspace' ? '12345' : '123456')
       error.value = true
       await nextTick()
       await vi.advanceTimersByTimeAsync(100)
       if (method === 'input') await input.get('input').setValue('9')
+      else if (method === 'autofill') await input.get('input').setValue('987654')
       else if (method === 'backspace') {
         await input.findAll('input')[5]!.trigger('keydown', { key: 'Backspace' })
       } else {
@@ -86,7 +145,6 @@ describe('EmailCodeInput model synchronization', () => {
       }
       await vi.advanceTimersByTimeAsync(600)
 
-      const expected = method === 'input' ? '923456' : method === 'paste' ? '654321' : '1234'
       expect(code.value).toBe(expected)
       expect(
         input

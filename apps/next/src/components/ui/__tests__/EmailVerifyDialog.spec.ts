@@ -65,25 +65,31 @@ describe('EmailVerifyDialog code edits', () => {
     expect(authService.verifyEmailCode).toHaveBeenCalledTimes(1)
   })
 
-  it('disables retry when the error reset clears the code and verifies a corrected code', async () => {
-    const wrapper = await openCodeEntry()
-    await vi.advanceTimersByTimeAsync(600)
-    expect(wrapper.findAll('input').every((node) => node.element.value === '')).toBe(true)
-    expect(verifyButton(wrapper).attributes('disabled')).toBeDefined()
+  it.each(['paste', 'autofill'] as const)(
+    'disables retry after the error reset and verifies a code corrected by %s',
+    async (method) => {
+      const wrapper = await openCodeEntry()
+      await vi.advanceTimersByTimeAsync(600)
+      expect(wrapper.findAll('input').every((node) => node.element.value === '')).toBe(true)
+      expect(verifyButton(wrapper).attributes('disabled')).toBeDefined()
 
-    vi.mocked(authService.verifyEmailCode).mockResolvedValueOnce({ success: true, message: 'ok' })
-    await wrapper.get('input').trigger('paste', {
-      clipboardData: { getData: () => '654321' },
-    })
-    await flushPromises()
+      vi.mocked(authService.verifyEmailCode).mockResolvedValueOnce({ success: true, message: 'ok' })
+      if (method === 'autofill') await wrapper.get('input').setValue('654321')
+      else {
+        await wrapper.get('input').trigger('paste', {
+          clipboardData: { getData: () => '654321' },
+        })
+      }
+      await flushPromises()
 
-    expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
-    expect(authService.verifyEmailCode).toHaveBeenLastCalledWith(
-      expect.objectContaining({ verification_code: '654321' }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-    expect(wrapper.emitted('verified')).toEqual([['ok']])
-  })
+      expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+      expect(authService.verifyEmailCode).toHaveBeenLastCalledWith(
+        expect.objectContaining({ verification_code: '654321' }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.emitted('verified')).toEqual([['ok']])
+    }
+  )
 
   it('keeps a corrected code visible while its verification outlives the previous error timer', async () => {
     const wrapper = await openCodeEntry()
