@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../client', () => ({
   apiClient: {
+    get: vi.fn(),
     post: vi.fn(),
   },
 }))
@@ -83,6 +84,16 @@ describe('normalizeAvatarUrl', () => {
     await userService.restoreAccount(data, options)
 
     expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/account/restore', data, options)
+  })
+
+  it('forwards cancellation options for account status and data summary reads', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await userService.getDeletionStatus(options)
+    await userService.getDataSummary(options)
+
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/account/deletion-status', options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(2, '/account/data-summary', options)
   })
 
   it('requests the account export as a file with a verification header', async () => {

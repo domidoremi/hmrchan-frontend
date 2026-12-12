@@ -456,6 +456,43 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
   })
 
+  it('aborts stale account status and summary reads when refreshing settings data', async () => {
+    const staleStatus = Promise.withResolvers<{
+      is_deleted: boolean
+      can_restore: boolean
+      days_remaining: number | null
+    }>()
+    const staleSummary = Promise.withResolvers<Record<string, unknown>>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(staleStatus.promise)
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true, days_remaining: 5 })
+    profileMocks.getDataSummary
+      .mockReturnValueOnce(staleSummary.promise)
+      .mockResolvedValueOnce({ data_counts: { favorites: 9, comments: 4 } })
+
+    const wrapper = createWrapper()
+    await flushPromises()
+    const staleStatusSignal = profileMocks.getDeletionStatus.mock.calls[0]![0].signal as AbortSignal
+    const staleSummarySignal = profileMocks.getDataSummary.mock.calls[0]![0].signal as AbortSignal
+
+    await wrapper.find('header button').trigger('click')
+    await flushPromises()
+
+    expect(staleStatusSignal.aborted).toBe(true)
+    expect(staleSummarySignal.aborted).toBe(true)
+    expect(wrapper.text()).toContain('profile.accountDeletionPending')
+    expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['9', '4'])
+
+    staleStatus.resolve({ is_deleted: false, can_restore: false, days_remaining: null })
+    staleSummary.resolve({ data_counts: { favorites: 1, comments: 2 } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('profile.accountDeletionPending')
+    expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['9', '4'])
+    expect(wrapper.text()).not.toContain('profile.dataSummaryUnavailable')
+    wrapper.unmount()
+  })
+
   it('saves profile updates without keeping security workflows on the settings page', async () => {
     const wrapper = createWrapper()
     await flushPromises()
