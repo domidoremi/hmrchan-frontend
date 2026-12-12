@@ -25,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onDeactivated, onUnmounted } from 'vue'
 
 defineOptions({ name: 'UiTooltip' })
 
@@ -102,9 +102,8 @@ function hideTooltip() {
   isVisible.value = false
 }
 
-onUnmounted(() => {
-  if (showTimeout) clearTimeout(showTimeout)
-})
+onDeactivated(hideTooltip)
+onUnmounted(hideTooltip)
 </script>
 
 <style scoped>
