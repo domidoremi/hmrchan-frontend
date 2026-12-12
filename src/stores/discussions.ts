@@ -123,6 +123,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
           next_cursor?: string | null
           has_more: boolean
         }>(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params)
+        if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
         const fallbackRes = cachedRes ?? getFallbackDiscussionsCursor(params)
 
         if (reset) {
@@ -192,6 +193,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
             id,
           }
         )
+        if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion
@@ -273,6 +275,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
           DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
           snapshotParams
         )
+        if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
         const fallbackRes: DiscussionCommentListResponse =
           cachedRes ??
           getFallbackDiscussionCommentsCursor(discussionId, {

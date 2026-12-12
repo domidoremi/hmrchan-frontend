@@ -7,6 +7,7 @@ import type { Discussion } from '@/api/discussionService'
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
+  getComments: vi.fn(),
   getSummary: vi.fn(),
   snapshot: vi.fn(),
 }))
@@ -35,6 +36,7 @@ describe('public discussion counts', () => {
     vi.clearAllMocks()
     mocks.list.mockReset()
     mocks.get.mockReset()
+    mocks.getComments.mockReset()
     mocks.snapshot.mockReset()
   })
 
@@ -111,5 +113,81 @@ describe('public discussion counts', () => {
     await store.fetchDiscussions(true)
     expect(store.total).toBe(0)
     expect(mocks.getSummary).not.toHaveBeenCalled()
+  })
+
+  it('does not apply a stale list snapshot after a newer request completes', async () => {
+    const staleSnapshot = Promise.withResolvers<{
+      items: Discussion[]
+      next_cursor?: string | null
+      has_more: boolean
+    }>()
+    mocks.list
+      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockResolvedValueOnce({ items: [discussion('fresh')], has_more: false })
+    mocks.snapshot.mockReturnValueOnce(staleSnapshot.promise)
+
+    const store = useDiscussionsStore()
+    const staleRequest = store.fetchDiscussions(true)
+    await vi.waitFor(() => expect(mocks.snapshot).toHaveBeenCalledOnce())
+
+    const freshRequest = store.fetchDiscussions(true)
+    await expect(freshRequest).resolves.toBe(true)
+    staleSnapshot.resolve({ items: [discussion('stale')], has_more: false })
+
+    await expect(staleRequest).resolves.toBe(false)
+    expect(store.items.map((item) => item.id)).toEqual(['fresh'])
+    expect(store.source).toBe('live')
+  })
+
+  it('does not apply a stale detail snapshot after a newer request completes', async () => {
+    const staleSnapshot = Promise.withResolvers<Discussion>()
+    mocks.get
+      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockResolvedValueOnce(discussion('fresh'))
+    mocks.snapshot.mockReturnValueOnce(staleSnapshot.promise)
+
+    const store = useDiscussionsStore()
+    const staleRequest = store.fetchDiscussion('stale')
+    await vi.waitFor(() => expect(mocks.snapshot).toHaveBeenCalledOnce())
+
+    await expect(store.fetchDiscussion('fresh')).resolves.toMatchObject({ id: 'fresh' })
+    staleSnapshot.resolve(discussion('stale'))
+
+    await expect(staleRequest).resolves.toBeNull()
+    expect(store.currentDiscussion?.id).toBe('fresh')
+    expect(store.source).toBe('live')
+  })
+
+  it('does not apply a stale comment snapshot after a newer request completes', async () => {
+    const staleSnapshot = Promise.withResolvers<{
+      items: DiscussionComment[]
+      next_cursor?: string | null
+      has_more: boolean
+    }>()
+    const comment = (id: string): DiscussionComment => ({
+      id,
+      discussion_id: 'post-1',
+      content: id,
+      user: { id: 'author', username: 'author' },
+      like_count: 0,
+      reply_count: 0,
+      created_at: '2026-11-08T00:00:00Z',
+    })
+    mocks.getComments
+      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockResolvedValueOnce({ items: [comment('fresh')], has_more: false })
+    mocks.snapshot.mockReturnValueOnce(staleSnapshot.promise)
+
+    const store = useDiscussionsStore()
+    const staleRequest = store.fetchComments('post-1', true)
+    await vi.waitFor(() => expect(mocks.snapshot).toHaveBeenCalledOnce())
+
+    const freshRequest = store.fetchComments('post-1', true)
+    await expect(freshRequest).resolves.toBe(true)
+    staleSnapshot.resolve({ items: [comment('stale')], has_more: false })
+
+    await expect(staleRequest).resolves.toBe(false)
+    expect(store.currentComments.map((item) => item.id)).toEqual(['fresh'])
+    expect(store.source).toBe('live')
   })
 })
