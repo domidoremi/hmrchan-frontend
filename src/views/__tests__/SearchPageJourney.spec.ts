@@ -64,7 +64,7 @@ it('recovers from a repeated search query and retries a failed search from the p
     expect(get.mock.calls.map(([endpoint]) => endpoint.split('?')[0])).toEqual(['/posts'])
 
     await input.setValue(term)
-    await input.trigger('keydown.enter')
+    await input.trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(router.currentRoute.value.query).toEqual({ q: term })

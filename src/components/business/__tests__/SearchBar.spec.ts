@@ -114,6 +114,99 @@ describe('SearchBar', () => {
     wrapper.unmount()
   })
 
+  function renderSearchBar(history: string[] = []) {
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify(history.map((term) => ({ term, timestamp: Date.now() })))
+    )
+    return mount(SearchBar, {
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+  }
+
+  it('cycles only the displayed history entries and submits the selected entry', async () => {
+    const wrapper = renderSearchBar(['one', 'two', 'three', 'four', 'five', 'hidden'])
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+
+      await input.trigger('keydown', { key: 'ArrowUp' })
+      expect(wrapper.get('.dropdown-item.selected').text()).toBe('five')
+      expect(input.element.value).toBe('')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('.dropdown-item.selected').text()).toBe('one')
+
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'one' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('selects visible suggestions without navigating through hidden history', async () => {
+    const wrapper = renderSearchBar(['old search'])
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(300)
+
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('editorial')
+      expect(input.element.value).toBe('edi')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'editorial' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clears the selected suggestion when the query is edited', async () => {
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(300)
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.setValue('another search')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'another search' },
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+    { key: 'Escape', isComposing: true },
+    { key: 'ArrowDown', isComposing: true },
+    { key: 'ArrowUp', isComposing: true },
+  ])('leaves $key to the input method during composition', async (event) => {
+    const wrapper = renderSearchBar(['previous search'])
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('ひめ')
+      const keydown = new KeyboardEvent('keydown', { ...event, bubbles: true, cancelable: true })
+      input.element.dispatchEvent(keydown)
+      await nextTick()
+      expect(keydown.defaultPrevented).toBe(false)
+      expect(push).not.toHaveBeenCalled()
+      expect(input.element.value).toBe('ひめ')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the search input at a mobile-friendly tap height', () => {
     expect(searchBarSource).toContain('.search-input')
     expect(searchBarSource).toContain('min-block-size: 2.75rem')

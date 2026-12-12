@@ -12,10 +12,7 @@
         @focus="handleFocus"
         @blur="handleBlur"
         @input="handleInput"
-        @keydown.enter="handleSearch"
-        @keydown.escape="handleClose"
-        @keydown.down.prevent="selectNext"
-        @keydown.up.prevent="selectPrev"
+        @keydown="handleKeydown"
       />
       <ControlButton
         v-if="query"
@@ -48,7 +45,7 @@
         </div>
 
         <template v-else>
-          <div v-if="searchHistory.length > 0 && !query" class="dropdown-section">
+          <div v-if="displayedHistory.length > 0" class="dropdown-section">
             <div class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
               <ControlButton class="clear-history-btn" size="compact" @click="clearHistory">
@@ -56,7 +53,7 @@
               </ControlButton>
             </div>
             <button
-              v-for="(item, index) in searchHistory.slice(0, 5)"
+              v-for="(item, index) in displayedHistory"
               :key="item"
               type="button"
               class="dropdown-item"
@@ -77,7 +74,7 @@
               :key="suggestion.text"
               type="button"
               class="dropdown-item"
-              :class="{ selected: selectedIndex === searchHistory.length + index }"
+              :class="{ selected: selectedIndex === displayedHistory.length + index }"
               @click="selectSuggestion(suggestion)"
             >
               <AnimatedIcon
@@ -162,6 +159,12 @@ const searchHistory = ref<string[]>([])
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
+)
+const displayedHistory = computed(() => (query.value ? [] : searchHistory.value.slice(0, 5)))
+const selectableCount = computed(() =>
+  showDropdown.value && !isLoading.value
+    ? displayedHistory.value.length + suggestions.value.length
+    : 0
 )
 
 function loadHistory() {
@@ -258,6 +261,7 @@ function clearQuery() {
   abortSuggestionRequest()
   query.value = ''
   suggestions.value = []
+  selectedIndex.value = -1
   isLoading.value = false
   inputRef.value?.focus()
 }
@@ -336,15 +340,46 @@ function selectSuggestion(suggestion: SearchSuggestion) {
 }
 
 function selectNext() {
-  const total = searchHistory.value.length + suggestions.value.length
+  const total = selectableCount.value
   if (total === 0) return
   selectedIndex.value = (selectedIndex.value + 1) % total
 }
 
 function selectPrev() {
-  const total = searchHistory.value.length + suggestions.value.length
+  const total = selectableCount.value
   if (total === 0) return
   selectedIndex.value = selectedIndex.value <= 0 ? total - 1 : selectedIndex.value - 1
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+
+  switch (event.key) {
+    case 'ArrowDown':
+      event.preventDefault()
+      selectNext()
+      break
+    case 'ArrowUp':
+      event.preventDefault()
+      selectPrev()
+      break
+    case 'Enter': {
+      event.preventDefault()
+      const index = selectedIndex.value
+      if (index >= 0 && index < selectableCount.value) {
+        const historyItem = displayedHistory.value[index]
+        const suggestion = suggestions.value[index - displayedHistory.value.length]
+        if (historyItem !== undefined) selectHistoryItem(historyItem)
+        else if (suggestion) selectSuggestion(suggestion)
+      } else {
+        void handleSearch()
+      }
+      break
+    }
+    case 'Escape':
+      handleClose()
+      break
+  }
 }
 
 function getSuggestionIcon(type: string) {
@@ -385,20 +420,6 @@ function getSuggestionLabel(type: string) {
       return ''
   }
 }
-
-watch(selectedIndex, (index) => {
-  if (index >= 0) {
-    const historyLen = searchHistory.value.length
-    if (index < historyLen) {
-      query.value = searchHistory.value[index] || ''
-    } else {
-      const suggestion = suggestions.value[index - historyLen]
-      if (suggestion) {
-        query.value = suggestion.text ?? suggestion.label ?? ''
-      }
-    }
-  }
-})
 
 watch(debouncedSuggestionKeyword, (keyword) => {
   if (!isFocused.value) return
