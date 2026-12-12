@@ -227,7 +227,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef, nextTick } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  onDeactivated,
+  useTemplateRef,
+  nextTick,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -238,6 +247,7 @@ import {
 } from '@/api'
 import { useToastStore, useAuthStore } from '@/stores'
 import { useDiscussionDraft } from '@/composables/useDiscussionDraft'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
@@ -282,8 +292,8 @@ const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
-const isSubmitting = ref(false)
-let disposed = false
+const submission = useAuthEntryAttempt()
+const isSubmitting = submission.busy
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -356,9 +366,14 @@ function cancelMentionSearch() {
 }
 
 watch(content, cancelMentionSearch, { flush: 'sync' })
+watch(() => authStore.user?.id, submission.cancel, { flush: 'sync' })
+
+onDeactivated(() => {
+  submission.cancel()
+  cancelMentionSearch()
+})
 
 onUnmounted(() => {
-  disposed = true
   cancelMentionSearch()
 })
 
@@ -475,10 +490,12 @@ function removeTag(tag: string) {
 }
 
 async function handleSubmit() {
-  if (disposed || !canSubmit.value || isSubmitting.value || !authStore.user?.id) return
+  if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
-  const submittingOwner = authStore.user.id
-  const isCurrentSubmission = () => !disposed && authStore.user?.id === submittingOwner
+  const attempt = submission.begin()
+  if (!attempt) return
+  const isCurrentSubmission = attempt.isCurrent
+  const config = { signal: attempt.signal, skipErrorToast: true }
   const readForm = () =>
     JSON.stringify([
       title.value,
@@ -489,8 +506,6 @@ async function handleSubmit() {
       category.value,
     ])
   const submittedForm = readForm()
-
-  isSubmitting.value = true
 
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
@@ -510,7 +525,7 @@ async function handleSubmit() {
   }
 
   try {
-    const discussion = await discussionService.create(payload)
+    const discussion = await discussionService.create(payload, config)
 
     if (!isCurrentSubmission()) return
     if (readForm() === submittedForm) draft.discard()
@@ -528,7 +543,7 @@ async function handleSubmit() {
           content: payload.content,
           category: payload.category,
         }
-        const discussion = await discussionService.create(fallbackPayload)
+        const discussion = await discussionService.create(fallbackPayload, config)
 
         if (!isCurrentSubmission()) return
         if (readForm() === submittedForm) draft.discard()
@@ -550,7 +565,7 @@ async function handleSubmit() {
       toastStore.error(t('community.publishFailed'))
     }
   } finally {
-    if (!disposed) isSubmitting.value = false
+    attempt.dispose()
   }
 }
 

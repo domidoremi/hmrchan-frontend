@@ -254,8 +254,8 @@ export const discussionService = {
     return normalizeDiscussion(data)
   },
 
-  async create(data: CreateDiscussionRequest): Promise<Discussion> {
-    const response = await apiClient.post<Discussion>('/discussions', data)
+  async create(data: CreateDiscussionRequest, config?: RequestConfig): Promise<Discussion> {
+    const response = await apiClient.post<Discussion>('/discussions', data, config)
     return normalizeDiscussion(response)
   },
 

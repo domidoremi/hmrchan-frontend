@@ -44,6 +44,38 @@ describe('discussionService', () => {
     )
   })
 
+  it.each([false, true])(
+    'normalizes a created discussion with optional request config (%s)',
+    async (withConfig) => {
+      const request = {
+        title: 'Discussion title',
+        content: 'Complete body',
+        category: 'general' as const,
+      }
+      const config = withConfig
+        ? { signal: new AbortController().signal, skipErrorToast: true }
+        : undefined
+      clientMocks.post.mockResolvedValueOnce({
+        uuid: 'discussion-1',
+        ...request,
+        user: { user_id: 'reader-1', name: 'Reader' },
+        like_count: '3',
+      })
+
+      const result = await (withConfig
+        ? discussionService.create(request, config)
+        : discussionService.create(request))
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', request, config)
+      expect(result).toMatchObject({
+        id: 'discussion-1',
+        ...request,
+        author: { id: 'reader-1', username: 'Reader' },
+        like_count: 3,
+      })
+    }
+  )
+
   it.each([
     ['missing items', { has_more: false }],
     ['missing has_more', { items: [] }],

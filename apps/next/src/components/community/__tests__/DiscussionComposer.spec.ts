@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeDiscussionDraft } from '@/composables/useDiscussionDraft'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -22,29 +23,29 @@ vi.mock('@/stores', () => ({
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 const wrappers: Array<ReturnType<typeof mount>> = []
-const makeWrapper = () => {
-  const wrapper = mount(DiscussionComposer, {
-    global: {
-      mocks: { $t: (key: string) => key },
-      stubs: {
-        Input: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
-        Button: { template: '<button class="submit-draft"><slot /></button>' },
-        PlainTextToolbar: true,
-        ThumbnailImage: true,
-      },
+const globalOptions = {
+  mocks: { $t: (key: string) => key },
+  stubs: {
+    Input: {
+      props: ['modelValue'],
+      emits: ['update:modelValue'],
+      template:
+        '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
     },
-  })
+    Button: { template: '<button class="submit-draft"><slot /></button>' },
+    PlainTextToolbar: true,
+    ThumbnailImage: true,
+  },
+}
+const makeWrapper = () => {
+  const wrapper = mount(DiscussionComposer, { global: globalOptions })
   wrappers.push(wrapper)
   return wrapper
 }
 beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
+  transitionAuthSessionScope('alice')
   vi.clearAllMocks()
   mocks.create.mockReset()
   mocks.searchPosts.mockReset().mockResolvedValue({ items: [] })
@@ -105,11 +106,15 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
 
     expect(mocks.create).toHaveBeenCalledTimes(2)
-    expect(mocks.create).toHaveBeenLastCalledWith({
-      title: 'Ready to publish',
-      content: 'A complete discussion body. #topic',
-      category: 'general',
-    })
+    expect(mocks.create).toHaveBeenLastCalledWith(
+      {
+        title: 'Ready to publish',
+        content: 'A complete discussion body. #topic',
+        category: 'general',
+      },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    expect(mocks.create.mock.calls[0]?.[1]?.signal).toBe(mocks.create.mock.calls[1]?.[1]?.signal)
     expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
     expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
     expect(mocks.success).toHaveBeenCalledExactlyOnceWith('community.publishSuccess')
@@ -132,7 +137,11 @@ describe('discussion publishing with a saved draft', () => {
       await previous.get('.submit-draft').trigger('click')
       await flushPromises()
       expect(mocks.create).toHaveBeenCalledTimes(requestType === 'fallback' ? 2 : 1)
+      const signals = mocks.create.mock.calls.map(
+        (call) => call[1]?.signal as AbortSignal | undefined
+      )
       previous.unmount()
+      expect(signals.every((signal) => signal?.aborted)).toBe(true)
 
       const current = makeWrapper()
       await current.get('input').setValue('A new saved draft')
@@ -180,6 +189,83 @@ describe('discussion publishing with a saved draft', () => {
     }
   )
 })
+
+describe.each(['original', 'fallback'] as const)(
+  'discussion %s submission lifecycle',
+  (requestType) => {
+    describe.each(['session', 'owner', 'deactivation'] as const)('after %s changes', (change) => {
+      it.each(['resolve', 'reject'] as const)(
+        'ignores an old %s and preserves a replacement submission and draft',
+        async (outcome) => {
+          const previous = Promise.withResolvers<{ id: string }>()
+          const current = Promise.withResolvers<{ id: string }>()
+          if (requestType === 'fallback') {
+            mocks.create.mockRejectedValueOnce(
+              Object.assign(new Error('unsupported tags'), { status: 422 })
+            )
+          }
+          mocks.create.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+          const active = ref(true)
+          const host = mount(
+            defineComponent({
+              setup: () => () =>
+                h(KeepAlive, null, {
+                  default: () => (active.value ? h(DiscussionComposer) : null),
+                }),
+            }),
+            { global: globalOptions }
+          )
+          wrappers.push(host)
+          const wrapper = host.getComponent(DiscussionComposer)
+          await wrapper.get('input').setValue('Previous submission')
+          await wrapper.get('textarea').setValue('A previous complete body. #topic')
+          await wrapper.get('.submit-draft').trigger('click')
+          await flushPromises()
+          const oldCallCount = requestType === 'fallback' ? 2 : 1
+          expect(mocks.create).toHaveBeenCalledTimes(oldCallCount)
+          const oldSignal = mocks.create.mock.calls[oldCallCount - 1]?.[1]?.signal as
+            AbortSignal | undefined
+
+          if (change === 'session') transitionAuthSessionScope('alice')
+          else if (change === 'owner') auth.user = { id: 'bob' }
+          else {
+            active.value = false
+            await nextTick()
+            active.value = true
+            await nextTick()
+          }
+          await wrapper.get('input').setValue('Replacement submission')
+          await wrapper.get('textarea').setValue('The replacement complete body.')
+          await wrapper.get('.submit-draft').trigger('click')
+          expect(mocks.create).toHaveBeenCalledTimes(oldCallCount + 1)
+          await wrapper.get('input').setValue('An even newer draft')
+          vi.advanceTimersByTime(350)
+          const saved = localStorage.getItem(`momichan:discussion-draft:v1:${auth.user.id}`)
+
+          if (outcome === 'resolve') previous.resolve({ id: 'old-discussion' })
+          else
+            previous.reject(Object.assign(new Error('Previous validation failed'), { status: 422 }))
+          await flushPromises()
+
+          expect(oldSignal?.aborted).toBe(true)
+          expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('An even newer draft')
+          expect(localStorage.getItem(`momichan:discussion-draft:v1:${auth.user.id}`)).toBe(saved)
+          expect(mocks.success).not.toHaveBeenCalled()
+          expect(mocks.error).not.toHaveBeenCalled()
+          expect(wrapper.emitted('created')).toBeUndefined()
+          await wrapper.get('.submit-draft').trigger('click')
+          expect(mocks.create).toHaveBeenCalledTimes(oldCallCount + 1)
+
+          current.resolve({ id: 'current-discussion' })
+          await flushPromises()
+          expect(mocks.success).toHaveBeenCalledExactlyOnceWith('community.publishSuccess')
+          expect(wrapper.emitted('created')).toEqual([[{ id: 'current-discussion' }]])
+          expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('An even newer draft')
+        }
+      )
+    })
+  }
+)
 
 describe('discussion post mentions', () => {
   describe.each([
