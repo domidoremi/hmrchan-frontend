@@ -15,7 +15,8 @@
               v-if="showArchiveReadAction"
               variant="ghost"
               size="sm"
-              :loading="isArchivingRead"
+              :disabled="activeBulkAction !== null"
+              :loading="activeBulkAction === 'archiveRead'"
               @click="handleArchiveRead"
             >
               <Archive :size="14" />
@@ -25,7 +26,8 @@
               v-if="showMarkAllReadAction"
               variant="ghost"
               size="sm"
-              :loading="isMarkingAllRead"
+              :disabled="activeBulkAction !== null"
+              :loading="activeBulkAction === 'markAllRead'"
               @click="handleMarkAllRead"
             >
               <CheckCheck :size="14" />
@@ -245,8 +247,7 @@ const notifStore = useNotificationsStore()
 const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
-const isMarkingAllRead = ref(false)
-const isArchivingRead = ref(false)
+const activeBulkAction = ref<'markAllRead' | 'archiveRead' | null>(null)
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -399,7 +400,8 @@ async function refreshPreferences() {
 }
 
 async function handleMarkAllRead() {
-  isMarkingAllRead.value = true
+  if (activeBulkAction.value !== null) return
+  activeBulkAction.value = 'markAllRead'
   try {
     const ok = await notifStore.markAllAsRead()
     if (ok) {
@@ -408,12 +410,13 @@ async function handleMarkAllRead() {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isMarkingAllRead.value = false
+    activeBulkAction.value = null
   }
 }
 
 async function handleArchiveRead() {
-  isArchivingRead.value = true
+  if (activeBulkAction.value !== null) return
+  activeBulkAction.value = 'archiveRead'
   try {
     const ok = await notifStore.archiveRead()
     if (ok) {
@@ -422,7 +425,7 @@ async function handleArchiveRead() {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isArchivingRead.value = false
+    activeBulkAction.value = null
   }
 }
 

@@ -94,8 +94,13 @@ vi.mock('@/components/profile/ProfileNotificationsTab.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
+    props: ['disabled', 'loading'],
     emits: ['click'],
-    template: `<button type="button" @click="$emit('click')"><slot /></button>`,
+    template: `<button
+      type="button"
+      :disabled="disabled || loading"
+      @click="!disabled && !loading && $emit('click')"
+    ><slot /></button>`,
   },
 }))
 
@@ -233,5 +238,39 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.retryStream).toHaveBeenCalledTimes(1)
     expect(testState.toastStore.success).toHaveBeenCalledWith('profile.allMarkedRead')
     expect(testState.toastStore.success).toHaveBeenCalledWith('profile.archiveReadSuccess')
+  })
+
+  it('prevents archive-read from racing with mark-all-read', async () => {
+    const markAllRead = Promise.withResolvers<boolean>()
+    testState.store.markAllAsRead.mockReturnValueOnce(markAllRead.promise)
+
+    const wrapper = mount(ProfileNotificationsPage, {
+      global: globalConfig,
+    })
+    const markAllReadButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.markAllRead'))
+    const archiveReadButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.archiveRead'))
+
+    expect(markAllReadButton).toBeDefined()
+    expect(archiveReadButton).toBeDefined()
+
+    await markAllReadButton!.trigger('click')
+
+    expect(markAllReadButton!.attributes('disabled')).toBeDefined()
+    expect(archiveReadButton!.attributes('disabled')).toBeDefined()
+    await archiveReadButton!.trigger('click')
+    expect(testState.store.archiveRead).not.toHaveBeenCalled()
+
+    markAllRead.resolve(true)
+    await flushPromises()
+
+    expect(markAllReadButton!.attributes('disabled')).toBeUndefined()
+    expect(archiveReadButton!.attributes('disabled')).toBeUndefined()
+    await archiveReadButton!.trigger('click')
+    await flushPromises()
+    expect(testState.store.archiveRead).toHaveBeenCalledTimes(1)
   })
 })
