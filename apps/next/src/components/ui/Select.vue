@@ -1,12 +1,11 @@
 <template>
   <select
+    v-model="model"
     :id="selectId"
     :class="selectClass"
-    :value="model"
     :disabled="disabled"
     :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @change="handleChange"
   >
     <slot />
   </select>
@@ -48,10 +47,6 @@ const selectClass = computed(() => [
     'ui-select--disabled': props.disabled,
   },
 ])
-
-function handleChange(event: Event) {
-  model.value = (event.target as HTMLSelectElement).value
-}
 </script>
 
 <style scoped>
