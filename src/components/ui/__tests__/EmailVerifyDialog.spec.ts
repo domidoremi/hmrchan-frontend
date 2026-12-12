@@ -3,6 +3,8 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authService } from '@/api'
+import { useToastStore } from '@/stores'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import EmailVerifyDialog from '../EmailVerifyDialog.vue'
 
 enableAutoUnmount(afterEach)
@@ -14,9 +16,9 @@ function verifyButton(wrapper: VueWrapper) {
   return button
 }
 
-async function openCodeEntry() {
-  const wrapper = mount(EmailVerifyDialog, {
-    props: { isOpen: false, action: 'change_email', email: 'fixture@example.com' },
+function mountDialog(props: Record<string, unknown> = {}) {
+  return mount(EmailVerifyDialog, {
+    props: { isOpen: false, action: 'change_email', email: 'fixture@example.com', ...props },
     global: {
       plugins: [
         createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
@@ -24,6 +26,10 @@ async function openCodeEntry() {
       stubs: { Dialog: { template: '<div><slot /></div>' } },
     },
   })
+}
+
+async function openCodeEntry() {
+  const wrapper = mountDialog()
   await wrapper.setProps({ isOpen: true })
   await wrapper.get('button').trigger('click')
   await flushPromises()
@@ -34,7 +40,7 @@ async function openCodeEntry() {
   return wrapper
 }
 
-describe('EmailVerifyDialog code edits', () => {
+describe('EmailVerifyDialog', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     pinia = createPinia()
@@ -112,5 +118,200 @@ describe('EmailVerifyDialog code edits', () => {
     pending.resolve({ success: true, message: 'ok' })
     await flushPromises()
     expect(wrapper.emitted('verified')).toEqual([['ok']])
+  })
+
+  it('automatically sends a code when first mounted open', async () => {
+    const wrapper = mountDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+
+    expect(authService.sendEmailCode).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('input')).toHaveLength(6)
+    expect(wrapper.get<HTMLButtonElement>('.resend-btn').element.disabled).toBe(true)
+  })
+
+  it('sends once with the final payload when multiple verification props change together', async () => {
+    const wrapper = mountDialog({ autoSend: true })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    vi.mocked(authService.sendEmailCode).mockClear()
+
+    await wrapper.setProps({
+      email: 'account@example.com',
+      targetEmail: 'replacement@example.com',
+      verificationToken: 'replacement-fixture',
+    })
+    await flushPromises()
+
+    expect(authService.sendEmailCode).toHaveBeenCalledExactlyOnceWith(
+      { action: 'change_email', verification_token: 'replacement-fixture' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(wrapper.findAll('input')).toHaveLength(6)
+  })
+
+  it('cancels scheduled automatic sending when the session changes before it starts', async () => {
+    const wrapper = mountDialog({ isOpen: true, autoSend: true })
+    transitionAuthSessionScope('replacement-before-send')
+    await flushPromises()
+
+    expect(authService.sendEmailCode).not.toHaveBeenCalled()
+    expect(wrapper.findAll('input')).toHaveLength(0)
+  })
+
+  it('ignores the previous send after closing and reopening while a replacement send is pending', async () => {
+    const old = Promise.withResolvers<{ message: string }>()
+    const current = Promise.withResolvers<{ message: string }>()
+    vi.mocked(authService.sendEmailCode)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise)
+    const wrapper = mountDialog({ autoSend: true })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    const oldSignal = vi.mocked(authService.sendEmailCode).mock.calls[0]?.[1]?.signal
+
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    old.resolve({ message: 'old' })
+    await flushPromises()
+
+    expect(oldSignal?.aborted).toBe(true)
+    expect(authService.sendEmailCode).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('input')).toHaveLength(0)
+    expect(wrapper.get('button').element.disabled).toBe(true)
+
+    current.resolve({ message: 'current' })
+    await flushPromises()
+    expect(wrapper.findAll('input')).toHaveLength(6)
+  })
+
+  it('clears the displayed code and cooldown when the completed request context changes', async () => {
+    const wrapper = await openCodeEntry()
+    expect(wrapper.findAll('input')).toHaveLength(6)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    await wrapper.setProps({ verificationToken: 'replacement-fixture' })
+
+    expect(wrapper.findAll('input')).toHaveLength(0)
+    expect(wrapper.find('.verify-error').exists()).toBe(false)
+    expect(wrapper.get('button').element.disabled).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  describe.each([
+    { label: 'target email', update: { targetEmail: 'replacement@example.com' } },
+    { label: 'account email', update: { email: 'replacement@example.com' } },
+    { label: 'verification token', update: { verificationToken: 'replacement-fixture' } },
+  ])('when the $label changes', ({ update }) => {
+    it.each(['resolve', 'reject'] as const)(
+      'ignores an old send %s while the replacement is pending',
+      async (outcome) => {
+        const old = Promise.withResolvers<{ message: string }>()
+        const current = Promise.withResolvers<{ message: string }>()
+        vi.mocked(authService.sendEmailCode)
+          .mockReturnValueOnce(old.promise)
+          .mockReturnValueOnce(current.promise)
+        const success = vi.spyOn(useToastStore(), 'success')
+        const error = vi.spyOn(useToastStore(), 'error')
+        const wrapper = mountDialog({ autoSend: true })
+        await wrapper.setProps({ isOpen: true })
+        await flushPromises()
+        const oldSignal = vi.mocked(authService.sendEmailCode).mock.calls[0]?.[1]?.signal
+
+        await wrapper.setProps(update)
+        await flushPromises()
+        expect(authService.sendEmailCode).toHaveBeenCalledTimes(2)
+        expect(oldSignal?.aborted).toBe(true)
+
+        if (outcome === 'resolve') old.resolve({ message: 'old' })
+        else old.reject(new Error('Old request failed'))
+        await flushPromises()
+
+        expect(success).not.toHaveBeenCalled()
+        expect(error).not.toHaveBeenCalled()
+        expect(wrapper.findAll('input')).toHaveLength(0)
+        expect(wrapper.get('button').element.disabled).toBe(true)
+
+        current.resolve({ message: 'current' })
+        await flushPromises()
+        expect(wrapper.findAll('input')).toHaveLength(6)
+        expect(success).toHaveBeenCalledExactlyOnceWith('emailCode.codeSent')
+      }
+    )
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores an old verification %s without ending the replacement verification',
+    async (outcome) => {
+      const old = Promise.withResolvers<{ success: boolean; message: string }>()
+      const current = Promise.withResolvers<{ success: boolean; message: string }>()
+      vi.mocked(authService.verifyEmailCode)
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise)
+      const wrapper = await openCodeEntry()
+      const oldSignal = vi.mocked(authService.verifyEmailCode).mock.calls[0]?.[1]?.signal
+
+      await wrapper.setProps({ targetEmail: 'replacement@example.com' })
+      expect(oldSignal?.aborted).toBe(true)
+      expect(wrapper.findAll('input')).toHaveLength(0)
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      await wrapper.get('input').setValue('654321')
+
+      if (outcome === 'resolve') old.resolve({ success: true, message: 'old' })
+      else old.reject(new Error('Old request failed'))
+      await flushPromises()
+
+      expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+      expect(wrapper.emitted('verified')).toBeUndefined()
+      expect(wrapper.find('.verify-error').exists()).toBe(false)
+      expect(verifyButton(wrapper).element.disabled).toBe(true)
+      await verifyButton(wrapper).trigger('click')
+      expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+
+      current.resolve({ success: true, message: 'current' })
+      await flushPromises()
+      expect(wrapper.emitted('verified')).toEqual([['current']])
+      expect(verifyButton(wrapper).element.disabled).toBe(false)
+    }
+  )
+
+  describe.each(['unmount', 'session change'] as const)('after %s', (end) => {
+    it.each(['resolve', 'reject'] as const)('ignores a late send %s', async (outcome) => {
+      const pending = Promise.withResolvers<{ message: string }>()
+      vi.mocked(authService.sendEmailCode).mockReturnValueOnce(pending.promise)
+      const success = vi.spyOn(useToastStore(), 'success')
+      const error = vi.spyOn(useToastStore(), 'error')
+      const wrapper = mountDialog({ autoSend: true })
+      await wrapper.setProps({ isOpen: true })
+      await flushPromises()
+      const signal = vi.mocked(authService.sendEmailCode).mock.calls[0]?.[1]?.signal
+
+      if (end === 'unmount') wrapper.unmount()
+      else transitionAuthSessionScope('replacement-fixture')
+      if (outcome === 'resolve') pending.resolve({ message: 'old' })
+      else pending.reject(new Error('Old request failed'))
+      await flushPromises()
+
+      expect(signal?.aborted).toBe(true)
+      expect(success).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    })
+
+    it.each(['resolve', 'reject'] as const)('ignores a late verification %s', async (outcome) => {
+      const pending = Promise.withResolvers<{ success: boolean; message: string }>()
+      vi.mocked(authService.verifyEmailCode).mockReturnValueOnce(pending.promise)
+      const wrapper = await openCodeEntry()
+      const signal = vi.mocked(authService.verifyEmailCode).mock.calls[0]?.[1]?.signal
+
+      if (end === 'unmount') wrapper.unmount()
+      else transitionAuthSessionScope('replacement-fixture')
+      if (outcome === 'resolve') pending.resolve({ success: true, message: 'old' })
+      else pending.reject(new Error('Old request failed'))
+      await flushPromises()
+
+      expect(signal?.aborted).toBe(true)
+      expect(wrapper.emitted('verified')).toBeUndefined()
+    })
   })
 })

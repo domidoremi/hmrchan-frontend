@@ -69,6 +69,7 @@ import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
 import { authService, ApiError, type SendEmailCodeRequest } from '@/api'
 import { useToastStore } from '@/stores'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
 import EmailCodeInput from '@/components/ui/EmailCodeInput.vue'
@@ -118,8 +119,7 @@ const resendCooldown = ref(0)
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
 let sendCodeController: AbortController | null = null
 let verifyCodeController: AbortController | null = null
-let sendCodeRequestToken = 0
-let verifyCodeRequestToken = 0
+let contextVersion = 0
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
 
@@ -164,6 +164,7 @@ function abortAllRequests() {
 }
 
 function resetState() {
+  contextVersion++
   abortAllRequests()
   step.value = 'send'
   isSending.value = false
@@ -179,10 +180,11 @@ function resetState() {
 }
 
 async function sendCode() {
+  if (!props.isOpen) return
   abortSendCodeRequest()
   const controller = new AbortController()
   sendCodeController = controller
-  const requestToken = ++sendCodeRequestToken
+  const isCurrent = () => sendCodeController === controller && !controller.signal.aborted
 
   isSending.value = true
   errorMessage.value = ''
@@ -199,13 +201,13 @@ async function sendCode() {
       payload.new_email = props.targetEmail
     }
     await authService.sendEmailCode(payload, { signal: controller.signal })
-    if (controller.signal.aborted || requestToken !== sendCodeRequestToken) return
+    if (!isCurrent()) return
     step.value = 'code'
     startCooldown()
     toastStore.success(t('emailCode.codeSent'))
     nextTick(() => codeInputRef.value?.focus())
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== sendCodeRequestToken) return
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       if (err.status === 429) {
         toastStore.error(t('emailCode.tooManyRequests'))
@@ -216,11 +218,9 @@ async function sendCode() {
       toastStore.error(t('emailCode.sendFailed'))
     }
   } finally {
-    if (requestToken === sendCodeRequestToken) {
+    if (sendCodeController === controller) {
       isSending.value = false
-      if (sendCodeController === controller) {
-        sendCodeController = null
-      }
+      sendCodeController = null
     }
   }
 }
@@ -230,12 +230,12 @@ function handleCodeComplete() {
 }
 
 async function verifyCode() {
-  if (!codeReady.value || isVerifying.value) return
+  if (!props.isOpen || !codeReady.value || isVerifying.value) return
 
   abortVerifyCodeRequest()
   const controller = new AbortController()
   verifyCodeController = controller
-  const requestToken = ++verifyCodeRequestToken
+  const isCurrent = () => verifyCodeController === controller && !controller.signal.aborted
 
   isVerifying.value = true
   errorMessage.value = ''
@@ -253,10 +253,10 @@ async function verifyCode() {
       },
       { signal: controller.signal }
     )
-    if (controller.signal.aborted || requestToken !== verifyCodeRequestToken) return
+    if (!isCurrent()) return
     emit('verified', result.message || '')
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== verifyCodeRequestToken) return
+    if (!isCurrent()) return
     codeError.value = true
     if (err instanceof ApiError) {
       if (err.status === 400 || err.code === 'INVALID_CODE') {
@@ -272,11 +272,9 @@ async function verifyCode() {
       errorMessage.value = t('emailCode.verifyFailed')
     }
   } finally {
-    if (requestToken === verifyCodeRequestToken) {
+    if (verifyCodeController === controller) {
       isVerifying.value = false
-      if (verifyCodeController === controller) {
-        verifyCodeController = null
-      }
+      verifyCodeController = null
     }
   }
 }
@@ -288,34 +286,32 @@ function handleClose() {
   }
 }
 
-// Reset state when dialog opens/closes
 watch(
-  () => props.isOpen,
-  (open) => {
-    if (open) {
-      resetState()
-      if (props.autoSend) {
-        void sendCode()
-      }
-      return
-    }
-    abortAllRequests()
-    isSending.value = false
-    isVerifying.value = false
-
-    if (cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }
+  [
+    () => props.isOpen,
+    () => props.action,
+    () => props.email,
+    () => props.targetEmail,
+    () => props.password,
+    () => props.verificationToken,
+    () => props.newPassword,
+  ],
+  () => {
+    resetState()
+    if (!props.isOpen || !props.autoSend) return
+    const version = contextVersion
+    nextTick(() => {
+      if (contextVersion === version) void sendCode()
+    })
+  },
+  { immediate: true, flush: 'sync' }
 )
 
+const stopSessionSubscription = subscribeAuthSessionScope(resetState)
+
 onUnmounted(() => {
-  abortAllRequests()
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
+  stopSessionSubscription()
+  resetState()
 })
 </script>
 
