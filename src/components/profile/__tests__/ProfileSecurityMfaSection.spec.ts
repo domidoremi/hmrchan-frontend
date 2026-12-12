@@ -276,6 +276,58 @@ describe('ProfileSecurityMfaSection', () => {
     }
   )
 
+  it.each(['regenerate', 'disable'] as const)(
+    'ignores a late %s completion after an account switch',
+    async (action) => {
+      const pendingMutation = Promise.withResolvers<unknown>()
+      const mutations = {
+        regenerate: testState.twoFactorService.regenerateBackupCodes,
+        disable: testState.twoFactorService.disable,
+      }
+      mutations[action].mockReturnValueOnce(pendingMutation.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      const forms = await prepareRecoveryForms(wrapper)
+
+      await forms[action].trigger('submit')
+      authSessionState.user.id = 'user-b'
+      await flushPromises()
+      expect(forms[action].get('button').attributes('disabled')).toBeUndefined()
+
+      pendingMutation.resolve(
+        action === 'regenerate'
+          ? { backup_codes: ['late-backup-code'] }
+          : { enabled: false, methods: [] }
+      )
+      await flushPromises()
+
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.two-factor-backup-box').exists()).toBe(false)
+    }
+  )
+
+  it('ignores a late passkey rename completion after an account switch', async () => {
+    const pendingRename = Promise.withResolvers<typeof passkeyCredential>()
+    testState.twoFactorService.updateWebAuthnCredential.mockReturnValueOnce(pendingRename.promise)
+    const wrapper = mountSection()
+    await flushPromises()
+
+    await wrapper.get('.passkey-rename-input').setValue('Work laptop')
+    await actionButton(wrapper, 'common.save').trigger('click')
+    authSessionState.user.id = 'user-b'
+    await flushPromises()
+    expect(actionButton(wrapper, 'common.save').attributes('disabled')).toBeUndefined()
+
+    pendingRename.resolve(passkeyCredential)
+    await flushPromises()
+
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+  })
+
   it('does not restore a deleted passkey when an older status refresh completes', async () => {
     const oldRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
     const newRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
