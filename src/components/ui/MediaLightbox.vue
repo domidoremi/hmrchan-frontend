@@ -912,7 +912,7 @@ onUnmounted(() => {
     transform var(--transition-fast);
 }
 
-.lightbox-toolbar.hidden {
+.lightbox-toolbar.hidden:not(:focus-within) {
   opacity: 0;
   transform: translateX(-50%) translateY(0.625rem);
   pointer-events: none;
