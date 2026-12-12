@@ -282,6 +282,27 @@ describe('ProfileRelationsTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
+  it('does not restore the following count from a summary request after unfollow succeeds', async () => {
+    const pendingSummary = Promise.withResolvers<Record<string, unknown>>()
+    state.getFollowing.mockResolvedValue(list('target-user'))
+    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.unfollowUser.mockResolvedValue(undefined)
+
+    const wrapper = mountRelations()
+    await flushPromises()
+    const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal
+
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await flushPromises()
+    pendingSummary.resolve({ following: 1 })
+    await flushPromises()
+
+    expect(wrapper.findAll('.relation-card')).toHaveLength(0)
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBeUndefined()
+    expect(summarySignal?.aborted).toBe(true)
+    wrapper.unmount()
+  })
+
   function list(username: string): CursorCollectionResponse<UserListItem> {
     return {
       items: [{ id: username, username, created_at: '2026-04-14T10:00:00.000Z' }],
