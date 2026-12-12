@@ -202,7 +202,7 @@ describe('DeviceManagement', () => {
       },
     })
 
-    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith('current', 'Renamed device')
@@ -220,6 +220,57 @@ describe('DeviceManagement', () => {
     })
   }
 
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: 'Escape', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+    { key: 'Escape', keyCode: 229 },
+  ])('preserves the name draft while the input method handles $key (%j)', async (keyboard) => {
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    await input.setValue('Draft')
+    await input.trigger('keydown', keyboard)
+    await input.trigger('keyup', keyboard)
+    await flushPromises()
+
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Draft')
+  })
+
+  it('keeps the confirmed text after composition until Enter is pressed again', async () => {
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    await input.trigger('compositionstart')
+    input.element.value = 'ming'
+    await input.trigger('input', { isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    input.element.value = '名称'
+    await input.trigger('compositionend')
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('名称')
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith('first', '名称')
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+  })
+
+  it('cancels name editing when Escape is pressed outside composition', async () => {
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Escape' })
+
+    expect(deviceMocks.cancelEditing).toHaveBeenCalledOnce()
+    expect(deviceMocks.updateDeviceName).not.toHaveBeenCalled()
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+  })
+
   it('sends one name update at a time and allows retry after a failure', async () => {
     const pending = Promise.withResolvers<boolean>()
     deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
@@ -230,7 +281,7 @@ describe('DeviceManagement', () => {
     const save = wrapper.get<HTMLButtonElement>('[aria-label="common.save"]')
     save.element.click()
     save.element.click()
-    await input.trigger('keyup.enter')
+    await input.trigger('keydown', { key: 'Enter' })
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith('first', 'New name')
     expect(input.element.disabled).toBe(true)
