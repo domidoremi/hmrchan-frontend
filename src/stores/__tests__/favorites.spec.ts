@@ -191,4 +191,70 @@ describe('favorites store', () => {
     expect(store.items).toEqual([])
     expect(store.total).toBe(1)
   })
+
+  it('does not restore a removed favorite from a pending page load', async () => {
+    const store = useFavoritesStore()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const pendingPage = Promise.withResolvers<{
+      items: FavoriteResponse[]
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [favorite], has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(pendingPage.promise)
+    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 1 })
+    favoriteServiceMocks.remove.mockResolvedValue(undefined)
+
+    await store.fetchFavorites(true)
+    const pendingLoad = store.loadMore()
+    expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+
+    const pendingPageSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
+      AbortSignal | undefined
+    expect(await store.removeFavorite(favorite.id)).toEqual({ success: true })
+
+    pendingPage.resolve({ items: [favorite], has_more: false, next_cursor: null })
+    await pendingLoad
+
+    expect(store.items).toEqual([])
+    expect(pendingPageSignal?.aborted).toBe(true)
+  })
+
+  it('does not restore a removed post favorite from a pending page load', async () => {
+    const store = useFavoritesStore()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const pendingPage = Promise.withResolvers<{
+      items: FavoriteResponse[]
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [favorite], has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(pendingPage.promise)
+    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 1 })
+    favoriteServiceMocks.removeByPostId.mockResolvedValue(undefined)
+
+    await store.fetchFavorites(true)
+    const pendingLoad = store.loadMore()
+    expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+
+    const pendingPageSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
+      AbortSignal | undefined
+    expect(await store.removeFavoriteByPostId(favorite.post_id)).toEqual({ success: true })
+
+    pendingPage.resolve({ items: [favorite], has_more: false, next_cursor: null })
+    await pendingLoad
+
+    expect(store.items).toEqual([])
+    expect(pendingPageSignal?.aborted).toBe(true)
+  })
 })

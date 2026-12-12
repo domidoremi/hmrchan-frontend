@@ -309,6 +309,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const item = items.value.find((f) => f.id === favoriteId)
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      abortFetchFavorites()
       items.value = items.value.filter((f) => f.id !== favoriteId)
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
@@ -330,6 +331,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
       else await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      abortFetchFavorites()
       items.value = items.value.filter((f) => f.post_id !== postId)
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
