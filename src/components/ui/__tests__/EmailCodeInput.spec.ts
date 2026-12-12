@@ -17,7 +17,7 @@ function mountInput(initialCode = '', attachTo?: HTMLElement) {
       template:
         '<EmailCodeInput v-model="code" :error="error" @complete="complete" /><button type="button">Resend code</button>',
     }),
-    { attachTo, global: { mocks: { $t: (key: string) => key } } }
+    { ...(attachTo ? { attachTo } : {}), global: { mocks: { $t: (key: string) => key } } }
   )
   return { host, code, error, complete, input: host.getComponent(EmailCodeInput) }
 }
