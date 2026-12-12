@@ -328,7 +328,10 @@ describe('CommentForm', () => {
       file: File,
       queued: Array<{ file: File }>
     ) => string | null
-    const uploadFn = uploader.props('uploadFn') as (file: File) => Promise<unknown>
+    const uploadFn = uploader.props('uploadFn') as (
+      file: File,
+      signal: AbortSignal
+    ) => Promise<unknown>
     const deleteFn = uploader.props('deleteFn') as (item: { remoteId?: string }) => Promise<void>
 
     const file = new File(['x'], 'sample.png', { type: 'image/png' })
@@ -347,8 +350,9 @@ describe('CommentForm', () => {
     })
     expect(validateFn(file, [])).toBe('uploader.errors.uploadFailed')
 
-    await uploadFn(file)
-    expect(state.commentService.uploadImage).toHaveBeenCalledWith(file)
+    const { signal } = new AbortController()
+    await uploadFn(file, signal)
+    expect(state.commentService.uploadImage).toHaveBeenCalledWith(file, { signal })
 
     await deleteFn({ remoteId: 'image-1' })
     expect(state.commentService.deleteImage).toHaveBeenCalledWith('image-1')
