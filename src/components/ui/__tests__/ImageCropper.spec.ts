@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import ImageCropper from '../ImageCropper.vue'
+
+enableAutoUnmount(afterEach)
 
 const i18n = createI18n({
   legacy: false,
@@ -26,6 +28,55 @@ const i18n = createI18n({
   },
 })
 
+function createWrapper() {
+  return mount(ImageCropper, {
+    attachTo: document.body,
+    props: { imageSrc: 'data:image/png;base64,AA==' },
+    global: {
+      plugins: [i18n],
+      stubs: {
+        AnimatedIcon: { template: '<span aria-hidden="true" />' },
+        ControlButton: { template: '<button><slot name="start" /><slot /></button>' },
+      },
+    },
+  })
+}
+
+async function loadImage(wrapper: ReturnType<typeof createWrapper>) {
+  const image = wrapper.get<HTMLImageElement>('img')
+  Object.defineProperties(image.element, {
+    naturalWidth: { value: 640, configurable: true },
+    naturalHeight: { value: 480, configurable: true },
+  })
+  vi.spyOn(wrapper.get('.crop-container').element, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, 0, 320, 320)
+  )
+  await image.trigger('load')
+}
+
+function stubCanvas() {
+  const context = {
+    beginPath: vi.fn(),
+    arc: vi.fn(),
+    closePath: vi.fn(),
+    clip: vi.fn(),
+    save: vi.fn(),
+    scale: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    drawImage: vi.fn(),
+    restore: vi.fn(),
+  }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    context as unknown as CanvasRenderingContext2D
+  )
+  const callbacks: BlobCallback[] = []
+  const toBlob = vi
+    .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+    .mockImplementation((callback) => callbacks.push(callback))
+  return { callbacks, toBlob }
+}
+
 describe('ImageCropper', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -37,6 +88,7 @@ describe('ImageCropper', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
@@ -47,18 +99,7 @@ describe('ImageCropper', () => {
     document.body.appendChild(trigger)
     trigger.focus()
 
-    const wrapper = mount(ImageCropper, {
-      attachTo: document.body,
-      props: { imageSrc: 'data:image/png;base64,AA==' },
-      global: {
-        plugins: [i18n],
-        stubs: {
-          AnimatedIcon: { template: '<span aria-hidden="true" />' },
-          Button: { template: '<button><slot /></button>' },
-          ControlButton: { template: '<button><slot name="start" /><slot /></button>' },
-        },
-      },
-    })
+    const wrapper = createWrapper()
 
     await vi.runAllTimersAsync()
 
@@ -74,5 +115,74 @@ describe('ImageCropper', () => {
     await vi.runAllTimersAsync()
     expect(document.body.style.position).toBe('')
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('enables confirmation only after the current image has usable crop bounds', async () => {
+    const { toBlob } = stubCanvas()
+    const wrapper = createWrapper()
+    const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
+
+    expect(confirm.element.disabled).toBe(true)
+    await confirm.trigger('click')
+    expect(toBlob).not.toHaveBeenCalled()
+
+    await wrapper.get('img').trigger('load')
+    expect(confirm.element.disabled).toBe(true)
+
+    await loadImage(wrapper)
+    expect(confirm.element.disabled).toBe(false)
+
+    await wrapper.setProps({ imageSrc: 'replacement.png' })
+    expect(confirm.element.disabled).toBe(true)
+    await loadImage(wrapper)
+    expect(confirm.element.disabled).toBe(false)
+
+    await wrapper.get('img').trigger('error')
+    expect(confirm.element.disabled).toBe(true)
+  })
+
+  it('allows only one export at a time and makes a null Blob retryable', async () => {
+    const { callbacks, toBlob } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
+
+    confirm.element.click()
+    confirm.element.click()
+    await wrapper.vm.$nextTick()
+    expect(toBlob).toHaveBeenCalledTimes(1)
+    expect(confirm.element.disabled).toBe(true)
+    expect(confirm.attributes('aria-busy')).toBe('true')
+
+    callbacks[0]!(null)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('crop')).toBeUndefined()
+    expect(confirm.element.disabled).toBe(false)
+    expect(confirm.attributes('aria-busy')).toBeUndefined()
+
+    await confirm.trigger('click')
+    const blob = new Blob(['avatar'], { type: 'image/png' })
+    callbacks[1]!(blob)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('crop')).toEqual([[blob]])
+    expect(confirm.element.disabled).toBe(false)
+  })
+
+  it.each(['cancel', 'replacement'])('ignores the pending export after %s', async (action) => {
+    const { callbacks } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+
+    if (action === 'cancel') {
+      await wrapper.get('.cropper-footer button:first-child').trigger('click')
+    } else {
+      await wrapper.setProps({ imageSrc: 'replacement.png' })
+    }
+    expect(wrapper.emitted('cancel')?.length ?? 0).toBe(action === 'cancel' ? 1 : 0)
+    callbacks[0]!(new Blob(['old avatar'], { type: 'image/png' }))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('crop')).toBeUndefined()
   })
 })

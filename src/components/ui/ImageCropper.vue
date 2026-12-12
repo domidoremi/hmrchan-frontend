@@ -32,6 +32,7 @@
             class="crop-image"
             :style="{ '--image-transform': imageTransform }"
             @load="onImageLoad"
+            @error="resetCropState"
           />
           <div
             class="crop-overlay"
@@ -117,7 +118,7 @@
         <Button variant="secondary" @click="cancel">
           {{ $t('common.cancel') }}
         </Button>
-        <Button @click="crop">
+        <Button :disabled="!isImageReady" :loading="isCropping" @click="crop">
           {{ $t('common.confirm') }}
         </Button>
       </footer>
@@ -126,7 +127,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
 import { X, Circle, Square } from '@lucide/vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import Button from './Button.vue'
@@ -159,6 +160,9 @@ const imageOffset = ref({ x: 0, y: 0 })
 const cropBox = ref({ x: 0, y: 0, size: 150 })
 const zoom = ref(1)
 const rotation = ref(0)
+const isImageReady = ref(false)
+const isCropping = ref(false)
+let cropAttempt = 0
 
 const isDragging = ref(false)
 const isResizing = ref(false)
@@ -178,6 +182,14 @@ const imageTransform = computed(
   () => `translate(-50%, -50%) scale(${zoom.value}) rotate(${rotation.value}deg)`
 )
 
+function resetCropState() {
+  cropAttempt += 1
+  isImageReady.value = false
+  isCropping.value = false
+}
+
+watch(() => props.imageSrc, resetCropState)
+
 function onImageLoad() {
   if (!imageRef.value || !containerRef.value) return
 
@@ -185,6 +197,8 @@ function onImageLoad() {
   const container = containerRef.value
 
   const containerRect = container.getBoundingClientRect()
+  if (!img.naturalWidth || !img.naturalHeight || !containerRect.width || !containerRect.height)
+    return
   const scale = Math.min(
     containerRect.width / img.naturalWidth,
     containerRect.height / img.naturalHeight,
@@ -212,6 +226,7 @@ function onImageLoad() {
     y: (displayHeight - initialSize) / 2,
     size: initialSize,
   }
+  isImageReady.value = true
 }
 
 function getEventPosition(e: MouseEvent | TouchEvent) {
@@ -302,7 +317,7 @@ function onMouseUp() {
 }
 
 function crop() {
-  if (!imageRef.value) return
+  if (!imageRef.value || !isImageReady.value || isCropping.value) return
 
   const canvas = document.createElement('canvas')
   canvas.width = props.outputSize
@@ -339,8 +354,12 @@ function crop() {
   )
   ctx.restore()
 
+  const attempt = ++cropAttempt
+  isCropping.value = true
   canvas.toBlob(
     (blob) => {
+      if (attempt !== cropAttempt) return
+      isCropping.value = false
       if (blob) {
         emit('crop', blob)
       }
@@ -351,6 +370,7 @@ function crop() {
 }
 
 function cancel() {
+  resetCropState()
   emit('cancel')
 }
 
@@ -390,6 +410,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  resetCropState()
   unlockBodyScroll()
   document.removeEventListener('mousemove', onMouseMove)
   document.removeEventListener('mouseup', onMouseUp)
