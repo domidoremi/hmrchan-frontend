@@ -211,7 +211,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRoute, useRouter } from 'vue-router'
@@ -259,6 +259,10 @@ const profileError = ref<string | null>(null)
 const isProfileLoading = ref(false)
 const securitySummary = ref<SecuritySummary | null>(null)
 const securitySummaryError = ref<string | null>(null)
+let profileController: AbortController | null = null
+let profileRequestToken = 0
+let securitySummaryController: AbortController | null = null
+let securitySummaryRequestToken = 0
 const activePanel = ref<SecurityPanelId>('credentials')
 
 const credentialsPanelRef = ref<HTMLElement | null>(null)
@@ -387,12 +391,22 @@ async function selectPanel(panelId: SecurityPanelId) {
 }
 
 async function fetchProfile() {
+  profileController?.abort()
+  const controller = new AbortController()
+  profileController = controller
+  const requestToken = ++profileRequestToken
   isProfileLoading.value = true
   profileError.value = null
 
   try {
-    profile.value = await userService.getProfile({ skipErrorToast: true })
+    const result = await userService.getProfile({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || requestToken !== profileRequestToken) return
+    profile.value = result
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== profileRequestToken) return
     profile.value = null
     profileError.value = resolveSecurityLoadErrorMessage({
       error: err,
@@ -400,22 +414,38 @@ async function fetchProfile() {
       fallbackMessage: 'common.error',
     })
   } finally {
-    isProfileLoading.value = false
+    if (requestToken === profileRequestToken) {
+      isProfileLoading.value = false
+      if (profileController === controller) profileController = null
+    }
   }
 }
 
 async function fetchSecuritySummary() {
+  securitySummaryController?.abort()
+  const controller = new AbortController()
+  securitySummaryController = controller
+  const requestToken = ++securitySummaryRequestToken
   securitySummaryError.value = null
 
   try {
-    securitySummary.value = await auditService.getMySecuritySummary(30)
+    const result = await auditService.getMySecuritySummary(30, {
+      signal: controller.signal,
+    })
+    if (controller.signal.aborted || requestToken !== securitySummaryRequestToken) return
+    securitySummary.value = result
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== securitySummaryRequestToken) return
     securitySummary.value = null
     securitySummaryError.value = resolveSecurityLoadErrorMessage({
       error: err,
       isApiError: (error): error is ApiError => error instanceof ApiError,
       fallbackMessage: t('common.error'),
     })
+  } finally {
+    if (requestToken === securitySummaryRequestToken) {
+      if (securitySummaryController === controller) securitySummaryController = null
+    }
   }
 }
 
@@ -439,6 +469,13 @@ watch(
 
 onMounted(() => {
   void refreshSecurityCenter()
+})
+
+onBeforeUnmount(() => {
+  profileController?.abort()
+  profileController = null
+  securitySummaryController?.abort()
+  securitySummaryController = null
 })
 </script>
 

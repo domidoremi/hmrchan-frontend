@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { apiClient, type RequestConfig } from './client'
 
 export interface AuditActivityItem {
   id: number
@@ -62,8 +62,9 @@ export const auditService = {
     }
   },
 
-  async getMySecuritySummary(days = 30): Promise<SecuritySummary> {
+  async getMySecuritySummary(days = 30, config?: RequestConfig): Promise<SecuritySummary> {
     return apiClient.get<SecuritySummary>(`/audit/my-security-summary?days=${days}`, {
+      ...config,
       skipErrorToast: true,
     })
   },

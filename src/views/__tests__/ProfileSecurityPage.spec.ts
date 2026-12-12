@@ -230,6 +230,73 @@ describe('ProfileSecurityPage', () => {
     expect(revokeButton.attributes('aria-busy')).toBeUndefined()
   })
 
+  it('aborts stale profile and security summary reads when refreshing', async () => {
+    const staleProfile = Promise.withResolvers<{
+      username: string
+      full_name: string
+      email: string
+    }>()
+    const staleSummary = Promise.withResolvers<{
+      total_logins: number
+      failed_logins: number
+      password_changes: number
+      new_devices: number
+      security_events: number
+    }>()
+    securityPageState.getProfile.mockReturnValueOnce(staleProfile.promise).mockResolvedValueOnce({
+      username: 'new-reader',
+      full_name: 'Updated account',
+      email: 'new@example.com',
+    })
+    securityPageState.getMySecuritySummary
+      .mockReturnValueOnce(staleSummary.promise)
+      .mockResolvedValueOnce({
+        total_logins: 20,
+        failed_logins: 8,
+        password_changes: 2,
+        new_devices: 1,
+        security_events: 4,
+      })
+
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+    const profileSignal = securityPageState.getProfile.mock.calls[0]![0].signal as AbortSignal
+    const summarySignal = securityPageState.getMySecuritySummary.mock.calls[0]![1]
+      .signal as AbortSignal
+
+    await wrapper.find('header button').trigger('click')
+    await flushPromises()
+
+    expect(profileSignal.aborted).toBe(true)
+    expect(summarySignal.aborted).toBe(true)
+    expect(wrapper.get('.security-command__headline h2').text()).toBe('Updated account')
+    expect(wrapper.findAll('.security-stat__value').at(2)?.text()).toBe('8')
+
+    staleProfile.resolve({
+      username: 'old-reader',
+      full_name: 'Stale account',
+      email: 'old@example.com',
+    })
+    staleSummary.resolve({
+      total_logins: 1,
+      failed_logins: 1,
+      password_changes: 0,
+      new_devices: 0,
+      security_events: 0,
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.security-command__headline h2').text()).toBe('Updated account')
+    expect(wrapper.findAll('.security-stat__value').at(2)?.text()).toBe('8')
+  })
+
   it('switches workspace when activity hash is requested', async () => {
     const router = await createTestRouter('/profile/security#activity')
     const wrapper = mount(ProfileSecurityPage, {
