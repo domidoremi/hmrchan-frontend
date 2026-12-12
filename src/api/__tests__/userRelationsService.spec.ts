@@ -29,15 +29,38 @@ describe('userRelationsService', () => {
 
     expect(clientMocks.get).toHaveBeenNthCalledWith(
       1,
-      '/relations/followers?limit=9&cursor=followers-cursor-1'
+      '/relations/followers?limit=9&cursor=followers-cursor-1',
+      undefined
     )
     expect(clientMocks.get).toHaveBeenNthCalledWith(
       2,
-      '/relations/following?limit=10&cursor=following-cursor-1'
+      '/relations/following?limit=10&cursor=following-cursor-1',
+      undefined
     )
     expect(clientMocks.get).toHaveBeenNthCalledWith(
       3,
-      '/relations/blocked?limit=11&cursor=blocked-cursor-1'
+      '/relations/blocked?limit=11&cursor=blocked-cursor-1',
+      undefined
     )
+  })
+
+  it.each([
+    { method: 'getFollowers', path: '/relations/followers?limit=20' },
+    { method: 'getFollowing', path: '/relations/following?limit=20' },
+    { method: 'getBlockedUsers', path: '/relations/blocked?limit=20' },
+  ] as const)('forwards cancellation and error ownership for $method', async ({ method, path }) => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await userRelationsService[method]({}, config)
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(path, config)
+  })
+
+  it('forwards summary cancellation and error ownership', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await userRelationsService.getSummary(config)
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/relations/summary', config)
   })
 })

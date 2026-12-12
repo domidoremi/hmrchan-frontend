@@ -1,4 +1,4 @@
-import { apiClient, type CursorCollectionResponse } from './client'
+import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 
 export interface UserRelation {
   is_following: boolean
@@ -63,18 +63,22 @@ export const userRelationsService = {
   },
 
   async getFollowers(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/followers?${buildCursorQuery(options).toString()}`
+      `/relations/followers?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
   async getFollowing(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/following?${buildCursorQuery(options).toString()}`
+      `/relations/following?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
@@ -87,15 +91,17 @@ export const userRelationsService = {
   },
 
   async getBlockedUsers(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/blocked?${buildCursorQuery(options).toString()}`
+      `/relations/blocked?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
-  async getSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get<Record<string, unknown>>('/relations/summary')
+  async getSummary(config?: RequestConfig): Promise<Record<string, unknown>> {
+    return apiClient.get<Record<string, unknown>>('/relations/summary', config)
   },
 
   async getRelation(userId: string): Promise<UserRelation> {

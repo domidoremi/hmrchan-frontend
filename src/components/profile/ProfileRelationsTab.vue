@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -130,6 +130,9 @@ const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const actionUserId = ref<string | null>(null)
+let relationsController: AbortController | null = null
+let summaryController: AbortController | null = null
+let relationsRequestToken = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
@@ -174,8 +177,20 @@ const actionLabel = computed(() => {
   }
 })
 
+function abortRelationsRequest() {
+  relationsController?.abort()
+  relationsController = null
+}
+
+function abortRelationsSummary() {
+  summaryController?.abort()
+  summaryController = null
+}
+
 async function fetchRelations(reset = true): Promise<boolean> {
   if (reset) {
+    abortRelationsRequest()
+    abortRelationsSummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -184,23 +199,21 @@ async function fetchRelations(reset = true): Promise<boolean> {
   }
 
   error.value = null
+  const controller = new AbortController()
+  relationsController = controller
+  const requestToken = ++relationsRequestToken
+  const mode = props.mode
+  const options = { limit: pageSize.value, cursor: reset ? null : nextCursor.value }
+  const config = { signal: controller.signal, skipErrorToast: true }
 
   try {
     const response =
-      props.mode === 'followers'
-        ? await userRelationsService.getFollowers({
-            limit: pageSize.value,
-            cursor: reset ? null : nextCursor.value,
-          })
-        : props.mode === 'following'
-          ? await userRelationsService.getFollowing({
-              limit: pageSize.value,
-              cursor: reset ? null : nextCursor.value,
-            })
-          : await userRelationsService.getBlockedUsers({
-              limit: pageSize.value,
-              cursor: reset ? null : nextCursor.value,
-            })
+      mode === 'followers'
+        ? await userRelationsService.getFollowers(options, config)
+        : mode === 'following'
+          ? await userRelationsService.getFollowing(options, config)
+          : await userRelationsService.getBlockedUsers(options, config)
+    if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
     const nextItems = Array.isArray(response.items) ? response.items : []
 
     if (reset) {
@@ -216,13 +229,19 @@ async function fetchRelations(reset = true): Promise<boolean> {
     }
     return true
   } catch (err) {
+    if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
     if (users.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
   } finally {
-    isLoading.value = false
-    isLoadingMore.value = false
+    if (requestToken === relationsRequestToken) {
+      isLoading.value = false
+      isLoadingMore.value = false
+      if (relationsController === controller) {
+        relationsController = null
+      }
+    }
   }
 }
 
@@ -232,17 +251,29 @@ async function loadMore() {
 }
 
 async function refreshRelationsSummary() {
+  const controller = new AbortController()
+  summaryController = controller
+  const mode = props.mode
   try {
-    const summary = await userRelationsService.getSummary()
+    const summary = await userRelationsService.getSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted) return
     const counts = normalizeRelationsSummaryCounts(summary)
     total.value =
-      props.mode === 'followers'
+      mode === 'followers'
         ? counts.followers
-        : props.mode === 'following'
+        : mode === 'following'
           ? counts.following
           : counts.blocked
   } catch {
+    if (controller.signal.aborted) return
     total.value = users.value.length > 0 ? users.value.length : null
+  } finally {
+    if (summaryController === controller) {
+      summaryController = null
+    }
   }
 }
 
@@ -285,9 +316,24 @@ onMounted(() => {
   void fetchRelations(true)
 })
 
+watch(
+  () => props.mode,
+  () => {
+    users.value = []
+    total.value = null
+    hasMoreState.value = false
+    void fetchRelations(true)
+  }
+)
+
 watch(pageSize, () => {
   if (users.value.length === 0 && !isLoading.value) return
   void fetchRelations(true)
+})
+
+onUnmounted(() => {
+  abortRelationsRequest()
+  abortRelationsSummary()
 })
 </script>
 

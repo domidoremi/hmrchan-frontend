@@ -1,13 +1,22 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+import type { UserListItem } from '@/api/userRelationsService'
+
+enableAutoUnmount(afterEach)
+
+type ListRequest = (
+  options?: { limit?: number; cursor?: string | null },
+  config?: RequestConfig
+) => Promise<CursorCollectionResponse<UserListItem>>
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
-  getFollowers: vi.fn(),
-  getFollowing: vi.fn(),
-  getBlockedUsers: vi.fn(),
-  getSummary: vi.fn(),
+  getFollowers: vi.fn<ListRequest>(),
+  getFollowing: vi.fn<ListRequest>(),
+  getBlockedUsers: vi.fn<ListRequest>(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<Record<string, unknown>>>(),
   unfollowUser: vi.fn(),
   unblockUser: vi.fn(),
   authStore: {
@@ -20,6 +29,8 @@ const state = vi.hoisted(() => ({
     error: vi.fn(),
   },
 }))
+
+const pageSize = ref(20)
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -76,7 +87,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
@@ -86,7 +97,8 @@ vi.mock('@/utils/avatarPresentation', () => ({
 
 vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: {
-    template: '<div class="profile-tab-header-stub" />',
+    props: ['count'],
+    template: '<div class="profile-tab-header-stub" :data-count="count" />',
   },
 }))
 
@@ -131,6 +143,7 @@ import ProfileRelationsTab from '../ProfileRelationsTab.vue'
 
 describe('ProfileRelationsTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.getFollowers.mockReset()
     state.getFollowing.mockReset()
@@ -267,6 +280,119 @@ describe('ProfileRelationsTab', () => {
     expect(state.unblockUser).toHaveBeenCalledWith('blocked-user')
     expect(wrapper.findAll('.relation-card')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unblockSuccess')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  function list(username: string): CursorCollectionResponse<UserListItem> {
+    return {
+      items: [{ id: username, username, created_at: '2026-04-14T10:00:00.000Z' }],
+      has_more: false,
+      next_cursor: null,
+    }
+  }
+
+  function mountRelations(mode: 'followers' | 'following' | 'blocked' = 'following') {
+    return mount(ProfileRelationsTab, {
+      props: { mode },
+      global: { mocks: { $t: (key: string) => key } },
+    })
+  }
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores an old list that %ss after switching modes',
+    async (completion) => {
+      const older = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+      state.getFollowing.mockReturnValueOnce(older.promise)
+      state.getBlockedUsers.mockResolvedValueOnce(list('blocked-user'))
+      state.getSummary.mockResolvedValueOnce({ blocked: 4 })
+      const wrapper = mountRelations()
+      const signal = state.getFollowing.mock.calls[0]?.[1]?.signal
+
+      await wrapper.setProps({ mode: 'blocked' })
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(wrapper.text()).toContain('blocked-user')
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('4')
+
+      if (completion === 'resolve') older.resolve(list('old-user'))
+      else older.reject(new Error('Old list failed'))
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('old-user')
+      expect(wrapper.text()).toContain('blocked-user')
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(state.getSummary).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('clears the previous mode immediately and ignores its late summary', async () => {
+    const olderSummary = Promise.withResolvers<Record<string, unknown>>()
+    const blocked = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getFollowing.mockResolvedValueOnce(list('followed-user'))
+    state.getBlockedUsers.mockReturnValueOnce(blocked.promise)
+    state.getSummary.mockReturnValueOnce(olderSummary.promise).mockResolvedValueOnce({ blocked: 3 })
+    const wrapper = mountRelations()
+    await flushPromises()
+    const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal
+
+    await wrapper.setProps({ mode: 'blocked' })
+    expect(summarySignal?.aborted).toBe(true)
+    expect(wrapper.text()).not.toContain('followed-user')
+    expect(wrapper.find('.relations-skeleton').exists()).toBe(true)
+    blocked.resolve(list('blocked-user'))
+    await flushPromises()
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('3')
+    olderSummary.resolve({ blocked: 99, following: 99 })
+    await flushPromises()
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('3')
+  })
+
+  it('keeps a replacement list loading when an earlier page-size request finishes', async () => {
+    const older = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    const newer = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getFollowing.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    state.getSummary.mockResolvedValue({ following: 1 })
+    const wrapper = mountRelations()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getFollowing.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(state.getFollowing.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
+    older.resolve(list('old-user'))
+    await flushPromises()
+    expect(wrapper.find('.relations-skeleton').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('old-user')
+
+    newer.resolve(list('new-user'))
+    await flushPromises()
+    expect(wrapper.find('.relations-skeleton').exists()).toBe(false)
+    expect(wrapper.text()).toContain('new-user')
+  })
+
+  it('aborts a pending list on unmount without starting a summary', async () => {
+    const pending = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getFollowing.mockReturnValueOnce(pending.promise)
+    const wrapper = mountRelations()
+    const signal = state.getFollowing.mock.calls[0]?.[1]?.signal
+
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
+    pending.resolve(list('late-user'))
+    await flushPromises()
+    expect(state.getSummary).not.toHaveBeenCalled()
+  })
+
+  it('aborts a pending summary on unmount', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>()
+    state.getFollowing.mockResolvedValueOnce(list('followed-user'))
+    state.getSummary.mockReturnValueOnce(pending.promise)
+    const wrapper = mountRelations()
+    await flushPromises()
+    const signal = state.getSummary.mock.calls[0]?.[0]?.signal
+
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
+    pending.reject(new DOMException('Aborted', 'AbortError'))
+    await flushPromises()
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 })
