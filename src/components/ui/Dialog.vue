@@ -19,6 +19,7 @@
           @touchstart.passive="onTouchStart"
           @touchmove.passive="onTouchMove"
           @touchend="onTouchEnd"
+          @touchcancel="onTouchCancel"
         >
           <div v-if="showHeader" class="ui-dialog__header">
             <div class="ui-dialog__header-content">
@@ -177,12 +178,22 @@ function onTouchMove(e: TouchEvent) {
 }
 
 function onTouchEnd() {
-  if (!isDragging.value) return
-  if (dragY.value > DISMISS_THRESHOLD) {
+  if (isDragging.value && dragY.value > DISMISS_THRESHOLD) {
     close()
   }
+
+  resetTouchDrag()
+}
+
+function onTouchCancel() {
+  resetTouchDrag()
+}
+
+function resetTouchDrag() {
   dragY.value = 0
   isDragging.value = false
+  directionLocked = false
+  isVertical = false
 }
 
 const dialogDragStyle = computed(() => {

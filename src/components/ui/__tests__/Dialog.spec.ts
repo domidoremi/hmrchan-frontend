@@ -35,6 +35,16 @@ function createWrapper(props: Record<string, unknown>, content = '') {
   })
 }
 
+function dispatchTouchEvent(
+  target: Element,
+  type: string,
+  touches: Array<{ clientX: number; clientY: number }>
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'touches', { value: touches })
+  target.dispatchEvent(event)
+}
+
 async function flushAnimationFrame() {
   await vi.runAllTimersAsync()
 }
@@ -89,6 +99,26 @@ describe('Dialog', () => {
 
     expect(wrapper.emitted('close')).toBeTruthy()
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
+  })
+
+  it('clears the drag state when a touch gesture is cancelled', async () => {
+    const wrapper = createWrapper({ isOpen: true })
+    const dialog = wrapper.get('.ui-dialog')
+    const point = (clientY: number) => [{ clientX: 20, clientY }]
+
+    dispatchTouchEvent(dialog.element, 'touchstart', point(100))
+    dispatchTouchEvent(dialog.element, 'touchmove', point(110))
+    dispatchTouchEvent(dialog.element, 'touchmove', point(140))
+    await wrapper.vm.$nextTick()
+
+    expect(dialog.attributes('style')).toContain('translateY(40px)')
+
+    dispatchTouchEvent(dialog.element, 'touchcancel', [])
+    await wrapper.vm.$nextTick()
+
+    expect(dialog.attributes('style')).toBeUndefined()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
   })
 
   it.each([false, true])(
