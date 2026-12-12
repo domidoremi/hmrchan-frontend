@@ -140,7 +140,8 @@ export const historyService = {
   },
 
   async getSearchHistory(
-    options: { limit?: number; cursor?: string | null; searchType?: string } = {}
+    options: { limit?: number; cursor?: string | null; searchType?: string } = {},
+    config?: RequestConfig
   ): Promise<SearchHistoryListResponse> {
     const params = new URLSearchParams({
       limit: String(options.limit ?? 20),
@@ -148,9 +149,10 @@ export const historyService = {
     if (options.cursor) params.set('cursor', options.cursor)
     if (options.searchType) params.set('search_type', options.searchType)
 
-    const response = await apiClient.get<SearchHistoryListResponse>(
-      `/history/search?${params.toString()}`
-    )
+    const path = `/history/search?${params.toString()}`
+    const response = config
+      ? await apiClient.get<SearchHistoryListResponse>(path, config)
+      : await apiClient.get<SearchHistoryListResponse>(path)
     return {
       ...response,
       items: response.items ?? [],
@@ -220,8 +222,10 @@ export const historyService = {
     return apiClient.delete('/history/all')
   },
 
-  async getStats(): Promise<HistoryStats> {
-    return apiClient.get<HistoryStats>('/history/stats')
+  async getStats(config?: RequestConfig): Promise<HistoryStats> {
+    return config
+      ? apiClient.get<HistoryStats>('/history/stats', config)
+      : apiClient.get<HistoryStats>('/history/stats')
   },
 
   async getSummary(config?: RequestConfig): Promise<Record<string, unknown>> {

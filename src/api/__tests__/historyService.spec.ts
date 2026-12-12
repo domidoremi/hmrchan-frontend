@@ -84,4 +84,17 @@ describe('historyService', () => {
       { skipErrorToast: true }
     )
   })
+
+  it('forwards cancellation config for search history and stats', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    vi.mocked(clientMocks.get)
+      .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false, suggestions: [] })
+      .mockResolvedValueOnce({ top_searches: [] })
+
+    await historyService.getSearchHistory({ limit: 12 }, config)
+    await historyService.getStats(config)
+
+    expect(clientMocks.get).toHaveBeenNthCalledWith(1, '/history/search?limit=12', config)
+    expect(clientMocks.get).toHaveBeenNthCalledWith(2, '/history/stats', config)
+  })
 })

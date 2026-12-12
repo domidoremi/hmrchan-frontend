@@ -71,6 +71,7 @@ export function useSearchPageState() {
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
+  let historyController: AbortController | null = null
   let lastRecordedSearchKey = ''
 
   const hasMore = computed(() => hasMoreState.value)
@@ -112,6 +113,11 @@ export function useSearchPageState() {
   function abortAuthorsSearchRequest() {
     authorsSearchController?.abort()
     authorsSearchController = null
+  }
+
+  function abortHistoryRequest() {
+    historyController?.abort()
+    historyController = null
   }
 
   async function fetchDiscoverPosts(signal?: AbortSignal) {
@@ -345,27 +351,31 @@ export function useSearchPageState() {
   async function fetchSearchInsights() {
     if (!isAuthenticated.value || query.value) return
 
+    abortHistoryRequest()
+    const controller = new AbortController()
+    historyController = controller
     const requestToken = ++historyRequestToken
     isHistoryLoading.value = true
     historyError.value = null
 
     try {
       const [historyResponse, statsResponse] = await Promise.all([
-        historyService.getSearchHistory({ limit: pageSize.value }),
-        historyService.getStats(),
+        historyService.getSearchHistory({ limit: pageSize.value }, { signal: controller.signal }),
+        historyService.getStats({ signal: controller.signal }),
       ])
 
-      if (requestToken !== historyRequestToken) return
+      if (controller.signal.aborted || requestToken !== historyRequestToken) return
       searchHistory.value = historyResponse.items
       searchStats.value = statsResponse
     } catch {
-      if (requestToken !== historyRequestToken) return
+      if (controller.signal.aborted || requestToken !== historyRequestToken) return
       searchHistory.value = []
       searchStats.value = null
       historyError.value = t('search.historyLoadFailed')
     } finally {
       if (requestToken === historyRequestToken) {
         isHistoryLoading.value = false
+        if (historyController === controller) historyController = null
       }
     }
   }
@@ -410,7 +420,10 @@ export function useSearchPageState() {
     if (nextQuery) {
       discoverRequestToken += 1
       abortDiscoverRequest()
+      historyRequestToken += 1
+      abortHistoryRequest()
       isDiscoverLoading.value = false
+      isHistoryLoading.value = false
       discoverError.value = null
       void search(controller.signal)
       void searchAuthors(controller.signal)
@@ -460,6 +473,9 @@ export function useSearchPageState() {
 
   watch(isAuthenticated, (authenticated) => {
     if (!authenticated) {
+      historyRequestToken += 1
+      abortHistoryRequest()
+      isHistoryLoading.value = false
       searchHistory.value = []
       searchStats.value = null
       historyError.value = null
@@ -487,10 +503,12 @@ export function useSearchPageState() {
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1
+    historyRequestToken += 1
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     abortAuthorsSearchRequest()
     abortDiscoverRequest()
+    abortHistoryRequest()
     isLoading.value = false
     isLoadingMore.value = false
     isLoadingAuthors.value = false

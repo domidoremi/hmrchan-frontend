@@ -381,7 +381,10 @@ describe('useSearchPageState', () => {
     await flushAsync()
 
     expect(mocks.listPosts).toHaveBeenCalledTimes(1)
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 20 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 20 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
     expect(state.discoverPosts.value).toHaveLength(1)
     expect(state.searchHistory.value).toHaveLength(1)
@@ -396,6 +399,51 @@ describe('useSearchPageState', () => {
     expect(mocks.clearSearchHistory).toHaveBeenCalledTimes(1)
     expect(mocks.toastSuccess).toHaveBeenCalledWith('search.historyCleared')
 
+    wrapper.unmount()
+  })
+
+  it('cancels history requests when the route switches to a query', async () => {
+    routeState.query = {}
+    routeState.fullPath = '/search'
+    mocks.isAuthenticated.value = true
+    const pendingHistory = Promise.withResolvers<{
+      items: never[]
+      next_cursor: null
+      has_more: false
+      suggestions: never[]
+    }>()
+    const pendingStats = Promise.withResolvers<{ top_searches: never[] }>()
+    mocks.getSearchHistory.mockReturnValueOnce(pendingHistory.promise)
+    mocks.getStats.mockReturnValueOnce(pendingStats.promise)
+
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    await flushAsync()
+    const historyConfig = mocks.getSearchHistory.mock.calls[0]?.[1]
+    const statsConfig = mocks.getStats.mock.calls[0]?.[0]
+    expect(historyConfig?.signal).toBeInstanceOf(AbortSignal)
+    expect(statsConfig?.signal).toBeInstanceOf(AbortSignal)
+
+    routeState.query = { q: 'editorial' }
+    routeState.fullPath = '/search?q=editorial'
+    await flushAsync()
+
+    expect(historyConfig?.signal?.aborted).toBe(true)
+    expect(statsConfig?.signal?.aborted).toBe(true)
+    pendingHistory.resolve({ items: [], next_cursor: null, has_more: false, suggestions: [] })
+    pendingStats.resolve({ top_searches: [] })
+    await flushAsync()
+
+    expect(state.searchHistory.value).toEqual([])
+    expect(state.searchStats.value).toBeNull()
     wrapper.unmount()
   })
 
@@ -519,7 +567,10 @@ describe('useSearchPageState', () => {
     await nextTick()
 
     expect(mocks.listPosts).toHaveBeenCalledTimes(1)
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 28 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 28 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
 
     emptyWrapper.unmount()
@@ -600,7 +651,10 @@ describe('useSearchPageState', () => {
     authState.value = true
     await flushAsync()
 
-    expect(mocks.getSearchHistory).toHaveBeenCalledWith({ limit: 20 })
+    expect(mocks.getSearchHistory).toHaveBeenCalledWith(
+      { limit: 20 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(mocks.getStats).toHaveBeenCalledTimes(1)
 
     state.searchHistory.value = [
