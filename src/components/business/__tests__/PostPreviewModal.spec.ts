@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
 import type { PostListItem } from '@/api'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 const previewModalMocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -79,11 +80,11 @@ function createInitialPost(overrides: Partial<PostListItem> = {}): PostListItem 
   }
 }
 
-function createWrapper(initialPost: PostListItem, postId: string | null = null) {
+function createWrapper(initialPost: PostListItem, postId: string | null = null, isOpen = true) {
   return mount(PostPreviewModal, {
     attachTo: document.body,
     props: {
-      isOpen: true,
+      isOpen,
       postId,
       initialPost,
       initialThumbnailSrc: initialPost.thumbnail_url,
@@ -107,6 +108,41 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null) 
 }
 
 describe('PostPreviewModal', () => {
+  it('does not release another dialog scroll lock when mounted and unmounted closed', () => {
+    lockBodyScroll()
+    const wrapper = createWrapper(createInitialPost(), null, false)
+
+    try {
+      expect(document.body.style.position).toBe('fixed')
+      wrapper.unmount()
+      expect(document.body.style.position).toBe('fixed')
+    } finally {
+      wrapper.unmount()
+      unlockBodyScroll()
+    }
+    expect(document.body.style.position).toBe('')
+  })
+
+  it.each([false, true])(
+    'releases only its own scroll lock on unmount (closed first: %s)',
+    async (closeFirst) => {
+      lockBodyScroll()
+      const wrapper = createWrapper(createInitialPost())
+
+      try {
+        if (closeFirst) await wrapper.setProps({ isOpen: false })
+        expect(document.body.style.position).toBe('fixed')
+
+        wrapper.unmount()
+        expect(document.body.style.position).toBe('fixed')
+      } finally {
+        wrapper.unmount()
+        unlockBodyScroll()
+      }
+      expect(document.body.style.position).toBe('')
+    }
+  )
+
   it('restores focus without requesting scroll when the preview closes', async () => {
     previewModalMocks.loadMock.mockReset()
     const trigger = document.createElement('button')
@@ -163,6 +199,34 @@ describe('PostPreviewModal', () => {
     expect(document.body.style.position).toBe('')
     expect(document.documentElement.style.overflow).toBe('')
     wrapper.unmount()
+  })
+
+  it('preserves another dialog lock after linked navigation, closure, and unmount', async () => {
+    previewModalMocks.loadMock.mockResolvedValueOnce({
+      data: { ...createInitialPost(), description: 'Detail', created_at: '' },
+      fromCache: false,
+    })
+    lockBodyScroll()
+    const wrapper = createWrapper(
+      createInitialPost({
+        external_links: [{ platform: 'youtube', url: 'https://youtu.be/linked' }],
+      }),
+      'post-1'
+    )
+
+    try {
+      await vi.waitFor(() => expect(wrapper.find('.post-action-strip-stub').exists()).toBe(true))
+      await wrapper.find('.post-action-strip-stub').trigger('click')
+      await wrapper.setProps({ isOpen: false })
+      expect(document.body.style.position).toBe('fixed')
+
+      wrapper.unmount()
+      expect(document.body.style.position).toBe('fixed')
+    } finally {
+      wrapper.unmount()
+      unlockBodyScroll()
+    }
+    expect(document.body.style.position).toBe('')
   })
 
   it('keeps rendering the initial summary when detail fetch returns 404', async () => {

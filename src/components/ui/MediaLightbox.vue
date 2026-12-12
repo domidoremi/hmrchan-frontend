@@ -274,6 +274,13 @@ const MAX_SCALE = 4
 const ZOOM_STEP = 0.25
 const CONTROLS_HIDE_DELAY = 2500
 let controlsTimer: ReturnType<typeof setTimeout> | null = null
+let hasScrollLock = false
+
+function releaseScrollLock() {
+  if (!hasScrollLock) return
+  hasScrollLock = false
+  unlockBodyScroll()
+}
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
 const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
@@ -320,12 +327,13 @@ watch(
       hasError.value = false
       imageReloadToken.value += 1
       lockBodyScroll()
+      hasScrollLock = true
       shouldFocusShell.value = true
       warmCurrentImage()
       prefetchAround(currentIndex.value)
     } else {
       unbindGlobalEvents()
-      unlockBodyScroll()
+      releaseScrollLock()
       clearControlsTimer()
     }
   },
@@ -666,7 +674,7 @@ function prefetchAround(index: number) {
 
 onUnmounted(() => {
   unbindGlobalEvents()
-  unlockBodyScroll()
+  releaseScrollLock()
   clearControlsTimer()
 })
 </script>

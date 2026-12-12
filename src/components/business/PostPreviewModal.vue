@@ -302,6 +302,13 @@ const sheetDragStyle = computed<Record<string, string>>(() => {
 let activePointerId: number | null = null
 let dragStartY = 0
 let didHandleDrag = false
+let hasScrollLock = false
+
+function releaseScrollLock() {
+  if (!hasScrollLock) return
+  hasScrollLock = false
+  unlockBodyScroll()
+}
 
 function onHandlePointerDown(e: PointerEvent) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -569,6 +576,7 @@ watch(
       }
 
       lockBodyScroll({ preserveScrollY: true })
+      hasScrollLock = true
       window.addEventListener('keydown', onKeydown)
       window.addEventListener('popstate', onPopState)
     } else {
@@ -579,7 +587,7 @@ watch(
 
       // NOTE: drag state is cleaned up in <Transition @after-leave> to preserve the dismiss animation.
 
-      unlockBodyScroll()
+      releaseScrollLock()
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('popstate', onPopState)
       void nextTick(() => {
@@ -598,7 +606,7 @@ watch(
 
 onBeforeUnmount(() => {
   abortReloadRequest()
-  unlockBodyScroll()
+  releaseScrollLock()
   clearLoadingTimer()
   returnFocusTarget.value = null
   if (typeof window !== 'undefined') {
@@ -738,7 +746,7 @@ function onAfterLeave() {
 function closeBeforeInternalNavigation() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
-  unlockBodyScroll()
+  releaseScrollLock()
 }
 
 function openDetail() {

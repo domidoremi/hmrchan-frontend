@@ -1,12 +1,13 @@
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+
+enableAutoUnmount(afterEach)
 
 const mediaMocks = vi.hoisted(() => ({
   getMediaStreamUrl: vi.fn((id: string) => `https://cdn.example.com/media/${id}`),
   warmDecodedImage: vi.fn(),
   useFocusTrap: vi.fn(),
-  lockBodyScroll: vi.fn(),
-  unlockBodyScroll: vi.fn(),
 }))
 
 vi.mock('@/utils/mediaOptimizer', () => ({
@@ -19,11 +20,6 @@ vi.mock('@/utils/performance', () => ({
 
 vi.mock('@/composables/useFocusTrap', () => ({
   useFocusTrap: mediaMocks.useFocusTrap,
-}))
-
-vi.mock('@/utils/bodyScrollLock', () => ({
-  lockBodyScroll: mediaMocks.lockBodyScroll,
-  unlockBodyScroll: mediaMocks.unlockBodyScroll,
 }))
 
 import MediaLightbox from '../MediaLightbox.vue'
@@ -70,8 +66,6 @@ describe('MediaLightbox', () => {
     mediaMocks.getMediaStreamUrl.mockClear()
     mediaMocks.warmDecodedImage.mockClear()
     mediaMocks.useFocusTrap.mockClear()
-    mediaMocks.lockBodyScroll.mockClear()
-    mediaMocks.unlockBodyScroll.mockClear()
   })
 
   afterEach(() => {
@@ -82,7 +76,7 @@ describe('MediaLightbox', () => {
   it('locks body scroll on open, supports navigation, and closes from UI / keyboard', async () => {
     const wrapper = createWrapper()
 
-    expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
+    expect(document.body.style.position).toBe('fixed')
     expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith('https://cdn.example.com/media/img-1')
     expect(wrapper.text()).toContain('1 / 2')
 
@@ -181,11 +175,46 @@ describe('MediaLightbox', () => {
     expect(clickMock).toHaveBeenCalledTimes(1)
 
     await wrapper.setProps({ isOpen: false })
-    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalled()
+    expect(document.body.style.position).toBe('')
 
     wrapper.unmount()
-    expect(mediaMocks.unlockBodyScroll).toHaveBeenCalled()
+    expect(document.body.style.position).toBe('')
 
     createElementSpy.mockRestore()
   })
+
+  it('does not release another dialog scroll lock when mounted and unmounted closed', () => {
+    lockBodyScroll()
+    const wrapper = createWrapper({ isOpen: false })
+
+    try {
+      expect(document.body.style.position).toBe('fixed')
+      wrapper.unmount()
+      expect(document.body.style.position).toBe('fixed')
+    } finally {
+      wrapper.unmount()
+      unlockBodyScroll()
+    }
+    expect(document.body.style.position).toBe('')
+  })
+
+  it.each([false, true])(
+    'releases only its own scroll lock on unmount (closed first: %s)',
+    async (closeFirst) => {
+      lockBodyScroll()
+      const wrapper = createWrapper()
+
+      try {
+        if (closeFirst) await wrapper.setProps({ isOpen: false })
+        expect(document.body.style.position).toBe('fixed')
+
+        wrapper.unmount()
+        expect(document.body.style.position).toBe('fixed')
+      } finally {
+        wrapper.unmount()
+        unlockBodyScroll()
+      }
+      expect(document.body.style.position).toBe('')
+    }
+  )
 })
