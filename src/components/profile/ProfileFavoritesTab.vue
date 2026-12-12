@@ -113,6 +113,11 @@ import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -136,6 +141,11 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const favStore = useFavoritesStore()
 const { isAuthenticated } = storeToRefs(authStore)
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 
 const favoriteSearch = ref('')
 const favoriteLayout = ref<'grid' | 'list'>('grid')
@@ -161,10 +171,29 @@ const preferredPageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
 let bootstrapPromise: Promise<boolean> | null = null
+let bootstrapScope: (() => boolean) | null = null
 let disposed = false
+let scopeVersion = 0
+let activeFavoritesScope: (() => boolean) | null = null
+let hasObservedScope = false
 onScopeDispose(() => {
   disposed = true
+  activeFavoritesScope = null
+  bootstrapPromise = null
+  bootstrapScope = null
+  unsubscribeSession()
 })
+
+function captureFavoritesScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
 
 const {
   visibleItems: visibleFavorites,
@@ -187,35 +216,51 @@ const thumbnailSizes =
   '(max-width: 500px) 100vw, (max-width: 900px) 50vw, (max-width: 1200px) 33vw, 25vw'
 
 async function fetchFavorites(reset = true): Promise<boolean> {
-  if (!isAuthenticated.value) return false
-  if (bootstrapPromise) {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.() || !isAuthenticated.value) return false
+  if (bootstrapPromise && bootstrapScope === isCurrent) {
     return bootstrapPromise
   }
   return favStore.fetchFavorites(reset)
 }
 
-async function bootstrapFavorites(reset = true): Promise<boolean> {
-  if (bootstrapPromise) {
+async function bootstrapFavorites(
+  reset = true,
+  requestedScope: (() => boolean) | null = activeFavoritesScope
+): Promise<boolean> {
+  const isCurrent = requestedScope
+  if (!isCurrent?.()) return false
+  if (bootstrapPromise && bootstrapScope === isCurrent) {
     return bootstrapPromise
   }
 
-  bootstrapPromise = (async () => {
+  const pending = (async () => {
     const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-    if (!ready) {
-      favoriteSearch.value = ''
-      favStore.$reset()
+    if (!isCurrent() || !ready) {
+      if (isCurrent() && !ready) {
+        favoriteSearch.value = ''
+        favStore.$reset()
+      }
       return false
     }
 
     return favStore.fetchFavorites(reset)
-  })().finally(() => {
-    bootstrapPromise = null
+  })()
+  const tracked = pending.finally(() => {
+    if (bootstrapPromise === tracked) {
+      bootstrapPromise = null
+      bootstrapScope = null
+    }
   })
+  bootstrapPromise = tracked
+  bootstrapScope = isCurrent
 
-  return bootstrapPromise
+  return tracked
 }
 
 async function loadMore(): Promise<boolean> {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return false
   if (hasMoreToRender.value) {
     revealNextBatch()
     return true
@@ -228,6 +273,7 @@ async function loadMore(): Promise<boolean> {
   const ok = await favStore.loadMore()
   if (
     ok &&
+    isCurrent() &&
     !disposed &&
     isAuthenticated.value &&
     owner === authStore.user?.id &&
@@ -246,11 +292,13 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 async function removeFavorite(favoriteId: string) {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return
   const original = favorites.value.find((item) => item.id === favoriteId)
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
   const result = await favStore.removeFavorite(favoriteId)
-  if (owner !== authStore.user?.id) return
+  if (!isCurrent() || owner !== authStore.user?.id) return
   if (result.success && original && owner === authStore.user?.id) {
     let restoring = false
     let restored = false
@@ -258,12 +306,18 @@ async function removeFavorite(favoriteId: string) {
       action: {
         label: t('spatial.undo'),
         onClick: async () => {
-          if (restoring || restored || !isAuthenticated.value || owner !== authStore.user?.id)
+          if (
+            restoring ||
+            restored ||
+            !isCurrent() ||
+            !isAuthenticated.value ||
+            owner !== authStore.user?.id
+          )
             return
           restoring = true
           const result = await favStore.restoreFavorite(original, position)
           restoring = false
-          if (owner !== authStore.user?.id) return
+          if (!isCurrent() || owner !== authStore.user?.id) return
           restored = result.success
           if (result.success) toastStore.success(t('spatial.favoriteRestored'))
           else toastStore.error(t('common.error'))
@@ -281,13 +335,23 @@ function goToPreview(preview: PostPreviewModel) {
 }
 
 watch(
-  isAuthenticated,
-  (authenticated) => {
+  [isAuthenticated, currentUserId, sessionEpoch],
+  ([authenticated]) => {
+    const wasObserved = hasObservedScope
+    hasObservedScope = true
+    scopeVersion += 1
+    activeFavoritesScope = null
+    bootstrapPromise = null
+    bootstrapScope = null
     if (!authenticated) {
       favStore.$reset()
       return
     }
-    void bootstrapFavorites(favStore.items.length === 0)
+    if (wasObserved) {
+      favStore.$reset()
+    }
+    activeFavoritesScope = captureFavoritesScope()
+    void bootstrapFavorites(favStore.items.length === 0, activeFavoritesScope)
   },
   { immediate: true }
 )

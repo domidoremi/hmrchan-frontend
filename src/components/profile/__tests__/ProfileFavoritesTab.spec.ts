@@ -2,6 +2,7 @@ import { computed, reactive, ref, toRefs } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -140,6 +141,7 @@ function createFavorites(count: number, start = 1) {
 
 describe('ProfileFavoritesTab', () => {
   beforeEach(() => {
+    transitionAuthSessionScope('alice')
     const router = useRouter()
     router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/profile' }
     state.routerPush.mockReset()
@@ -266,6 +268,69 @@ describe('ProfileFavoritesTab', () => {
     state.authStore.user.id = 'bob'
     await state.toastStore.info.mock.calls[0]![2].action.onClick()
     expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not run an undo action after the same account starts a new session', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.find('.remove-btn').trigger('click')
+    await flushPromises()
+
+    const action = state.toastStore.info.mock.calls[0]![2].action
+    transitionAuthSessionScope('alice')
+    await action.onClick()
+
+    expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reloads the new account when an earlier bootstrap is still pending', async () => {
+    let resolveAliceReady: ((ready: boolean) => void) | undefined
+    state.ensureProtectedPageReady
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveAliceReady = resolve
+          })
+      )
+      .mockResolvedValue(true)
+
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await Promise.resolve()
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    state.favoritesStore.items = []
+    state.authStore.user.id = 'bob'
+    transitionAuthSessionScope('bob')
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    resolveAliceReady?.(true)
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('ignores a completed removal from an earlier session with the same account', async () => {
+    let resolveRemoval: ((result: { success: boolean }) => void) | undefined
+    state.favoritesStore.removeFavorite.mockImplementationOnce(
+      () =>
+        new Promise<{ success: boolean }>((resolve) => {
+          resolveRemoval = resolve
+        })
+    )
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    await wrapper.find('.remove-btn').trigger('click')
+    transitionAuthSessionScope('alice')
+    resolveRemoval?.({ success: true })
+    await flushPromises()
+
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
