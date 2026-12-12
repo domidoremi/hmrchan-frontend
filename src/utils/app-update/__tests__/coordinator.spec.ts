@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AppUpdateCoordinator } from '../coordinator'
+import { AppUpdateCoordinator, type AppUpdateCoordinatorMessage } from '../coordinator'
 
 function configureVisibility(state: 'visible' | 'hidden') {
   Object.defineProperty(document, 'visibilityState', {
@@ -206,6 +206,70 @@ describe('app update coordinator', () => {
 
     expect(onMessage).not.toHaveBeenCalled()
     coordinator.stop()
+  })
+
+  it('processes a message only once when broadcast and storage both deliver it', () => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    const onMessage = vi.fn()
+    const sender = new AppUpdateCoordinator({ channelName: 'deduplicated-update' })
+    const receiver = new AppUpdateCoordinator({
+      channelName: 'deduplicated-update',
+      onMessage,
+    })
+    sender.start()
+    receiver.start()
+
+    const message: AppUpdateCoordinatorMessage = {
+      type: 'activation-start',
+      senderTabId: sender.tabId,
+      timestamp: 1,
+      scriptUrl: 'https://momichan.com/sw-v2.js',
+      mode: 'manual',
+    }
+    sender.publish(message)
+
+    const stored = localStorage.getItem('__hmrchan_app_update_message__')
+    expect(stored).not.toBeNull()
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: '__hmrchan_app_update_message__',
+        newValue: stored,
+      })
+    )
+
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(message)
+
+    sender.stop()
+    receiver.stop()
+  })
+
+  it('does not deduplicate distinct messages with identical payloads', () => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    const onMessage = vi.fn()
+    const sender = new AppUpdateCoordinator({ channelName: 'distinct-update-messages' })
+    const receiver = new AppUpdateCoordinator({
+      channelName: 'distinct-update-messages',
+      onMessage,
+    })
+    sender.start()
+    receiver.start()
+
+    const message: AppUpdateCoordinatorMessage = {
+      type: 'activation-start',
+      senderTabId: sender.tabId,
+      timestamp: 1,
+      scriptUrl: 'https://momichan.com/sw-v2.js',
+      mode: 'manual',
+    }
+    sender.publish(message)
+    sender.publish(message)
+
+    expect(onMessage).toHaveBeenCalledTimes(2)
+    expect(onMessage).toHaveBeenNthCalledWith(1, message)
+    expect(onMessage).toHaveBeenNthCalledWith(2, message)
+
+    sender.stop()
+    receiver.stop()
   })
 
   it('drops leadership when another visible tab owns the lease', () => {

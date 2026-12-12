@@ -54,6 +54,7 @@ const DEFAULT_CHANNEL_NAME = 'hmrchan-app-update'
 const DEFAULT_LEADER_STORAGE_KEY = '__hmrchan_app_update_leader__'
 const DEFAULT_MESSAGE_STORAGE_KEY = '__hmrchan_app_update_message__'
 const FALLBACK_LEADER_ELECTION_DELAY_MS = 250
+const RECENT_MESSAGE_LIMIT = 256
 
 function createTabId(now: () => number): string {
   return `tab-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -113,6 +114,7 @@ export class AppUpdateCoordinator {
   private started = false
   private leadership = false
   private lastMessageCounter = 0
+  private readonly recentMessages = new Set<string>()
   private readonly leaderStorageKey = DEFAULT_LEADER_STORAGE_KEY
   private readonly messageStorageKey = DEFAULT_MESSAGE_STORAGE_KEY
   private readonly boundHandleStorage = (event: StorageEvent) => this.handleStorage(event)
@@ -241,8 +243,10 @@ export class AppUpdateCoordinator {
   publish(message: AppUpdateCoordinatorMessage): void {
     if (typeof window === 'undefined') return
 
+    this.lastMessageCounter += 1
+    const id = `${this.tabId}:${this.lastMessageCounter}`
     try {
-      this.channel?.postMessage(message)
+      this.channel?.postMessage({ ...message, messageId: id })
     } catch {
       try {
         this.channel?.close()
@@ -255,12 +259,11 @@ export class AppUpdateCoordinator {
       }
     }
 
-    this.lastMessageCounter += 1
     try {
       localStorage.setItem(
         this.messageStorageKey,
         JSON.stringify({
-          id: `${this.tabId}:${this.lastMessageCounter}`,
+          id,
           payload: message,
         })
       )
@@ -316,24 +319,43 @@ export class AppUpdateCoordinator {
 
     if (event.key === this.messageStorageKey && event.newValue) {
       try {
-        const parsed = JSON.parse(event.newValue) as { payload?: unknown }
-        this.handleIncomingMessage(parsed.payload)
+        const parsed = JSON.parse(event.newValue) as { id?: unknown; payload?: unknown }
+        this.handleIncomingMessage(
+          parsed.payload,
+          typeof parsed.id === 'string' && parsed.id ? parsed.id : undefined
+        )
       } catch {
         // Ignore malformed storage bus payloads.
       }
     }
   }
 
-  private handleIncomingMessage(rawMessage: unknown): void {
+  private handleIncomingMessage(rawMessage: unknown, envelopeId?: string): void {
     if (!isCoordinatorMessage(rawMessage)) return
     if (rawMessage.senderTabId === this.tabId) return
 
-    if (rawMessage.type === 'leader-candidate' && this.leadership) {
+    const { messageId: rawMessageId, ...messagePayload } =
+      rawMessage as AppUpdateCoordinatorMessage & {
+        messageId?: unknown
+      }
+    const messageId =
+      envelopeId ?? (typeof rawMessageId === 'string' && rawMessageId ? rawMessageId : undefined)
+    const message = messagePayload as AppUpdateCoordinatorMessage
+    const fingerprint = JSON.stringify(message)
+    const keys = [
+      messageId
+        ? `id:${message.senderTabId}:${messageId}`
+        : `payload:${message.senderTabId}:${fingerprint}`,
+    ]
+    if (keys.some((key) => this.recentMessages.has(key))) return
+    for (const key of keys) this.rememberMessage(key)
+
+    if (message.type === 'leader-candidate' && this.leadership) {
       this.fallbackCandidates.clear()
       this.publishHeartbeat()
-    } else if (rawMessage.type === 'leader-candidate' && this.leaseStorageUnavailable) {
-      this.fallbackCandidates.set(rawMessage.senderTabId, this.now())
-      if (rawMessage.senderTabId < this.tabId) {
+    } else if (message.type === 'leader-candidate' && this.leaseStorageUnavailable) {
+      this.fallbackCandidates.set(message.senderTabId, this.now())
+      if (message.senderTabId < this.tabId) {
         this.clearFallbackElection()
       }
       if (!this.fallbackCandidateEchoed) {
@@ -345,9 +367,9 @@ export class AppUpdateCoordinator {
       }
     }
 
-    if (rawMessage.type === 'leader-heartbeat') {
+    if (message.type === 'leader-heartbeat') {
       if (this.leaseStorageUnavailable) {
-        this.fallbackLeaders.set(rawMessage.senderTabId, this.now())
+        this.fallbackLeaders.set(message.senderTabId, this.now())
         this.fallbackCandidates.clear()
         this.fallbackCandidateAnnounced = false
         this.fallbackCandidateEchoed = false
@@ -365,12 +387,12 @@ export class AppUpdateCoordinator {
       } else if (this.leadership) {
         const currentLease = this.readLeaderLease()
         if (this.leaseStorageUnavailable) {
-          this.fallbackLeaders.set(rawMessage.senderTabId, this.now())
+          this.fallbackLeaders.set(message.senderTabId, this.now())
           this.fallbackCandidates.clear()
           this.fallbackCandidateAnnounced = false
           this.fallbackCandidateEchoed = false
           this.clearFallbackElection()
-          if (rawMessage.senderTabId < this.tabId) {
+          if (message.senderTabId < this.tabId) {
             this.syncLeadership(false)
           } else {
             this.publishHeartbeat()
@@ -381,14 +403,23 @@ export class AppUpdateCoordinator {
       }
     }
 
-    if (rawMessage.type === 'toast-release' && this.leaseStorageUnavailable) {
-      this.fallbackLeaders.delete(rawMessage.senderTabId)
+    if (message.type === 'toast-release' && this.leaseStorageUnavailable) {
+      this.fallbackLeaders.delete(message.senderTabId)
       if (this.started && !this.leadership && this.isDocumentVisible()) {
         this.ensureLeadership()
       }
     }
 
-    this.onMessage?.(rawMessage)
+    this.onMessage?.(message)
+  }
+
+  private rememberMessage(key: string): void {
+    this.recentMessages.add(key)
+    while (this.recentMessages.size > RECENT_MESSAGE_LIMIT) {
+      const oldest = this.recentMessages.values().next().value
+      if (oldest === undefined) return
+      this.recentMessages.delete(oldest)
+    }
   }
 
   private syncLeadership(nextLeadership: boolean): void {
