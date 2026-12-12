@@ -36,6 +36,7 @@ vi.mock('../authService', () => {
 })
 
 import { ApiError, authService } from '../authService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import {
   clearVerificationToken,
   dismissVerification,
@@ -111,5 +112,38 @@ describe('verificationBridge', () => {
     const error = new ApiError('Invalid password', 401, 'VERIFICATION_FAILED')
 
     expect(isUnauthenticatedVerificationError(error)).toBe(false)
+  })
+
+  it('clears cached tokens and dismisses an interactive request when the session changes', async () => {
+    const pending = requestVerification({ action: 'revoke_sessions' })
+    resolveVerification({
+      verificationToken: 'session-token',
+      action: 'revoke_sessions',
+      expiresIn: 300,
+    })
+    await pending
+
+    const replacement = requestVerification({ action: 'revoke_sessions' })
+    transitionAuthSessionScope('replacement-user')
+
+    await expect(replacement).resolves.toBeNull()
+    expect(getCachedVerificationToken('revoke_sessions')).toBeNull()
+  })
+
+  it('does not cache a password verification that resolves after a session change', async () => {
+    const verification = Promise.withResolvers<{
+      verification_token: string
+      expires_in: number
+    }>()
+    vi.mocked(authService.verifyIdentity).mockReturnValueOnce(verification.promise)
+
+    const pending = ensureVerificationToken('update_security_settings', {
+      password: 'secret-password',
+    })
+    transitionAuthSessionScope('replacement-user')
+    verification.resolve({ verification_token: 'late-token', expires_in: 300 })
+
+    await expect(pending).rejects.toMatchObject({ code: 'VERIFICATION_CANCELLED' })
+    expect(getCachedVerificationToken('update_security_settings')).toBeNull()
   })
 })

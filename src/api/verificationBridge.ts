@@ -2,6 +2,12 @@ import i18nInstance from '@/i18n'
 import { authService, ApiError, type VerificationTokenResponse } from './authService'
 import { closeVerificationDialog, openVerificationDialog } from './verificationState'
 import { reportClientError, reportClientEvent } from '@/utils/clientReporter'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+  type AuthSessionSnapshot,
+} from '@/services/authSessionScope'
 
 export { verificationDialogState } from './verificationState'
 
@@ -43,6 +49,7 @@ const DEFAULT_TOKEN_TTL_SECONDS = 300
 
 let currentPromise: Promise<VerificationResolution | null> | null = null
 let settleCurrent: ((value: VerificationResolution | null) => void) | null = null
+let currentVerificationSnapshot: AuthSessionSnapshot | null = null
 
 const verificationTokenCache = new Map<string, { token: string; expiresAt: number }>()
 
@@ -94,7 +101,14 @@ function cleanupVerificationState() {
   closeVerificationDialog()
   currentPromise = null
   settleCurrent = null
+  currentVerificationSnapshot = null
 }
+
+subscribeAuthSessionScope(() => {
+  verificationTokenCache.clear()
+  settleCurrent?.(null)
+  cleanupVerificationState()
+})
 
 function createVerificationFailedError(action: VerificationAction, resourceId?: string) {
   const { t } = i18nInstance.global
@@ -125,6 +139,8 @@ async function verifyWithPassword(
   password: string,
   resourceId?: string
 ): Promise<VerificationResolution> {
+  const sessionSnapshot = captureAuthSessionSnapshot()
+
   try {
     const response = await authService.verifyIdentity(password, action, resourceId, {
       skipErrorToast: true,
@@ -133,6 +149,9 @@ async function verifyWithPassword(
       action,
       ...(resourceId === undefined ? {} : { resourceId }),
     })
+    if (!isAuthSessionSnapshotCurrent(sessionSnapshot)) {
+      throw new ApiError('Verification cancelled', 400, 'VERIFICATION_CANCELLED')
+    }
     cacheVerificationToken(result)
     reportClientEvent('verification.password_verified', {
       action,
@@ -220,6 +239,7 @@ export function requestVerification(
   )
   if (!currentPromise) {
     openVerificationDialog(request)
+    currentVerificationSnapshot = captureAuthSessionSnapshot()
     currentPromise = new Promise<VerificationResolution | null>((resolve) => {
       settleCurrent = resolve
     })
@@ -229,7 +249,21 @@ export function requestVerification(
   return currentPromise
 }
 
-export function resolveVerification(result: VerificationResolution) {
+export function resolveVerification(
+  result: VerificationResolution,
+  expectedSnapshot?: AuthSessionSnapshot
+) {
+  if (
+    !currentPromise ||
+    !currentVerificationSnapshot ||
+    (expectedSnapshot &&
+      (expectedSnapshot.epoch !== currentVerificationSnapshot.epoch ||
+        expectedSnapshot.principalId !== currentVerificationSnapshot.principalId)) ||
+    !isAuthSessionSnapshotCurrent(currentVerificationSnapshot)
+  ) {
+    return
+  }
+
   reportClientEvent('verification.resolved', {
     action: result.action,
     hasResourceId: Boolean(result.resourceId),

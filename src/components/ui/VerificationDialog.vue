@@ -71,6 +71,7 @@ import {
   type VerificationAction,
 } from '@/api/verificationBridge'
 import { verificationDialogState } from '@/api/verificationState'
+import { captureAuthSessionSnapshot, type AuthSessionSnapshot } from '@/services/authSessionScope'
 
 const { t, te } = useI18n()
 
@@ -140,6 +141,7 @@ watch(
 async function submitVerification() {
   const request = currentRequest.value
   if (!request || isSubmitting.value || !password.value.trim()) return
+  const sessionSnapshot: AuthSessionSnapshot = captureAuthSessionSnapshot()
 
   isSubmitting.value = true
   errorMessage.value = ''
@@ -158,18 +160,21 @@ async function submitVerification() {
       return
     }
 
-    resolveVerification({
-      verificationToken,
-      ...(response.expires_in === undefined ? {} : { expiresIn: response.expires_in }),
-      action: request.action,
-      ...(request.resourceId === undefined ? {} : { resourceId: request.resourceId }),
-      ...(response.step_up_required === undefined
-        ? {}
-        : { stepUpRequired: response.step_up_required }),
-      ...(response.current_device_trusted === undefined
-        ? {}
-        : { currentDeviceTrusted: response.current_device_trusted }),
-    })
+    resolveVerification(
+      {
+        verificationToken,
+        ...(response.expires_in === undefined ? {} : { expiresIn: response.expires_in }),
+        action: request.action,
+        ...(request.resourceId === undefined ? {} : { resourceId: request.resourceId }),
+        ...(response.step_up_required === undefined
+          ? {}
+          : { stepUpRequired: response.step_up_required }),
+        ...(response.current_device_trusted === undefined
+          ? {}
+          : { currentDeviceTrusted: response.current_device_trusted }),
+      },
+      sessionSnapshot
+    )
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
