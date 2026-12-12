@@ -79,7 +79,7 @@
 
                 <img
                   v-if="isImageMedia"
-                  :key="imageKey"
+                  :key="currentMediaKey"
                   class="lightbox-media"
                   :class="{ 'is-loaded': isLoaded, 'is-dragging': isDragging }"
                   :src="fullSizeUrl"
@@ -308,8 +308,6 @@ const fullSizeUrl = computed(() => currentMediaSources.value.streamUrl || '')
 const currentMediaKey = computed(
   () => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`
 )
-const imageKey = computed(() => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`)
-
 function warmCurrentImage() {
   if (!isImageMedia.value || !fullSizeUrl.value) return
   void warmDecodedImage(fullSizeUrl.value)
