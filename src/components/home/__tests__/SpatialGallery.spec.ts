@@ -56,6 +56,36 @@ describe('spatial gallery', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
+  it('does not suppress the next click after a pointer drag is cancelled', async () => {
+    const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
+    const stage = wrapper.find('.spatial-gallery__stage')
+    const element = stage.element as HTMLElement
+    element.setPointerCapture = vi.fn()
+    element.hasPointerCapture = vi.fn(() => false)
+    const dispatch = (target: Element, type: string, properties: Record<string, unknown>) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      for (const [key, value] of Object.entries(properties))
+        Object.defineProperty(event, key, { value })
+      target.dispatchEvent(event)
+    }
+    const currentCard = wrapper.find('.is-current').element
+
+    dispatch(currentCard, 'pointerdown', {
+      isPrimary: true,
+      button: 0,
+      pointerId: 12,
+      pointerType: 'touch',
+      clientX: 200,
+      clientY: 100,
+    })
+    dispatch(element, 'pointermove', { pointerId: 12, clientX: 160, clientY: 100 })
+    dispatch(element, 'pointercancel', { pointerId: 12 })
+    await nextTick()
+    dispatch(currentCard, 'click', { detail: 0 })
+
+    expect(wrapper.emitted('select')).toEqual([[0]])
+    wrapper.unmount()
+  })
   it('provides a static arrangement and recovers when data changes', async () => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: false } })
     expect(wrapper.classes()).toContain('spatial-gallery--still')
