@@ -1,14 +1,25 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorListItem, CursorCollectionResponse } from '@/api'
+import { getPublicSnapshot } from '@/utils/cache'
+import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import AuthorsPage from '@/views/AuthorsPage.vue'
 
-const { listAuthors } = vi.hoisted(() => ({ listAuthors: vi.fn() }))
+const { listAuthors, getSnapshot, isUnavailable } = vi.hoisted(() => ({
+  listAuthors: vi.fn(),
+  getSnapshot: vi.fn(),
+  isUnavailable: vi.fn(),
+}))
 vi.mock('@/api', () => ({ authorService: { listAuthors }, ApiError: Error }))
 vi.mock('@/utils/cache', () => ({
   authorCache: { getList: async () => null, setList: async () => undefined },
-  getPublicSnapshot: async () => null,
+  getPublicSnapshot: getSnapshot,
   setPublicSnapshot: async () => undefined,
+}))
+vi.mock('@/fallbacks/publicPageFallback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/fallbacks/publicPageFallback')>()),
+  isServiceUnavailableError: isUnavailable,
 }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
@@ -38,15 +49,21 @@ const page = (items: AuthorListItem[], cursor?: string): Page => ({
 })
 
 let intersections: Map<Element, IntersectionObserverCallback>
+let intersectionObserver: IntersectionObserver | null
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   listAuthors.mockReset().mockRejectedValue(new Error('Unexpected author page request'))
+  getSnapshot.mockReset().mockResolvedValue(null)
+  vi.mocked(isServiceUnavailableError).mockReset().mockReturnValue(false)
   intersections = new Map()
+  intersectionObserver = null
   vi.stubGlobal(
     'IntersectionObserver',
     class {
-      constructor(private callback: IntersectionObserverCallback) {}
+      constructor(private callback: IntersectionObserverCallback) {
+        intersectionObserver = this as unknown as IntersectionObserver
+      }
       observe(element: Element) {
         intersections.set(element, this.callback)
       }
@@ -69,11 +86,49 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
 function intersect(target: Element) {
   intersections.get(target)?.(
     [{ target, isIntersecting: true } as IntersectionObserverEntry],
-    {} as IntersectionObserver
+    intersectionObserver as IntersectionObserver
   )
 }
 
 describe('Author directory pagination', () => {
+  it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
+    const staleSnapshot = Promise.withResolvers<Page>()
+    const freshAuthors = page([author('fresh')])
+    listAuthors
+      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockResolvedValueOnce(freshAuthors)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    getSnapshot.mockReturnValueOnce(staleSnapshot.promise)
+
+    const isActive = ref(true)
+    const host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, {
+          default: () => (isActive.value ? h(AuthorsPage) : null),
+        }),
+    })
+    const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
+    const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+
+    try {
+      await flushPromises()
+      expect(getPublicSnapshot).toHaveBeenCalledOnce()
+
+      isActive.value = false
+      await flushPromises()
+      isActive.value = true
+      await flushPromises()
+      expect(authorNames()).toEqual(['fresh'])
+
+      staleSnapshot.resolve(page([author('stale')]))
+      await flushPromises()
+
+      expect(authorNames()).toEqual(['fresh'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()

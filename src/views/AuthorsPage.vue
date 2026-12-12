@@ -226,6 +226,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor?: string | null
         has_more?: boolean
       }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
+      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
       const cursorState = extractAuthorsCursorState({
         next_cursor: fallbackResult.next_cursor ?? null,
