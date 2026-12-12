@@ -158,6 +158,11 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function handleEnd(event: Event) {
+    const container = getContainerElement()
+    const endedOutsideContainer =
+      event.type === 'pointerup' &&
+      !(container && event.target instanceof Node && container.contains(event.target))
+
     if ('pointerId' in event) {
       if (event.pointerId !== activePointerId) return
       activePointerId = null
@@ -168,7 +173,12 @@ export function useVideoGestures(options: GestureOptions) {
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null
 
-    if (wasDragging || event.type === 'pointercancel' || event.type === 'touchcancel') {
+    if (
+      wasDragging ||
+      endedOutsideContainer ||
+      event.type === 'pointercancel' ||
+      event.type === 'touchcancel'
+    ) {
       return
     }
 
@@ -262,9 +272,9 @@ export function useVideoGestures(options: GestureOptions) {
 
     if ('PointerEvent' in window) {
       container.addEventListener('pointerdown', handleStart as EventListener)
-      container.addEventListener('pointermove', handleMove as EventListener, { passive: false })
-      container.addEventListener('pointerup', handleEnd)
-      container.addEventListener('pointercancel', handleEnd)
+      document.addEventListener('pointermove', handleMove as EventListener, { passive: false })
+      document.addEventListener('pointerup', handleEnd)
+      document.addEventListener('pointercancel', handleEnd)
       return
     }
 
@@ -317,9 +327,9 @@ export function useVideoGestures(options: GestureOptions) {
 
     if ('PointerEvent' in window) {
       container.removeEventListener('pointerdown', handleStart as EventListener)
-      container.removeEventListener('pointermove', handleMove as EventListener)
-      container.removeEventListener('pointerup', handleEnd)
-      container.removeEventListener('pointercancel', handleEnd)
+      document.removeEventListener('pointermove', handleMove as EventListener)
+      document.removeEventListener('pointerup', handleEnd)
+      document.removeEventListener('pointercancel', handleEnd)
     }
 
     boundContainer = null

@@ -29,14 +29,16 @@ function setup(mode: InputMode) {
       template: '<div :key="containerVersion" ref="container" />',
     })
   )
+  if (mode === 'pointer') document.body.appendChild(wrapper.element)
 
   function send(
     phase: 'start' | 'move' | 'end' | 'cancel',
     clientX = 20,
     clientY = 20,
-    pointerId = 1
+    pointerId = 1,
+    target: Element = wrapper!.element
   ) {
-    const element = wrapper!.element
+    const element = target
     if (mode === 'pointer') {
       const eventType = `pointer${phase === 'start' ? 'down' : phase === 'end' ? 'up' : phase}`
       const event = new MouseEvent(eventType, {
@@ -71,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  wrapper?.element.remove()
   wrapper = undefined
   if (pointerEventDescriptor) Object.defineProperty(window, 'PointerEvent', pointerEventDescriptor)
   vi.clearAllTimers()
@@ -99,6 +102,24 @@ describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
       send('start', 20, 20, 2)
       send('cancel', 20, 20, 2)
       send('end', 20, 20, 1)
+      vi.advanceTimersByTime(350)
+
+      expect(onTogglePlay).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.skipIf(mode !== 'pointer')(
+    'clears an active gesture when the pointer is released outside the container',
+    () => {
+      const { send, onTogglePlay } = setup(mode)
+      send('start', 20, 20, 1)
+      send('end', 20, 20, 1, document.body)
+      vi.advanceTimersByTime(350)
+
+      expect(onTogglePlay).not.toHaveBeenCalled()
+
+      send('start', 20, 20, 2)
+      send('end', 20, 20, 2)
       vi.advanceTimersByTime(350)
 
       expect(onTogglePlay).toHaveBeenCalledOnce()
