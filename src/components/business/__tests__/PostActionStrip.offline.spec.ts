@@ -11,6 +11,7 @@ const enqueue = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/cache/offlineQueue', () => ({ addOfflineAction: enqueue }))
 enableAutoUnmount(afterEach)
 const POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+const NEXT_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
 
 async function setup() {
   const pinia = createPinia()
@@ -38,8 +39,9 @@ async function setup() {
   const toast = useToastStore(pinia)
   const info = vi.spyOn(toast, 'info')
   const error = vi.spyOn(toast, 'error')
+  const success = vi.spyOn(toast, 'success')
   await flushPromises()
-  return { wrapper, auth, info, error }
+  return { wrapper, auth, info, error, success }
 }
 
 describe('PostActionStrip durable queue confirmation', () => {
@@ -96,5 +98,25 @@ describe('PostActionStrip durable queue confirmation', () => {
     await flushPromises()
     expect(enqueue).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
+  })
+
+  it('ignores a favorite request that completes after its post changes', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.create>>>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(pending.promise)
+
+    const { wrapper, info, error, success } = await setup()
+    await wrapper.get('button').trigger('click')
+    expect(favoriteService.create).toHaveBeenCalledWith(POST_ID)
+
+    await wrapper.setProps({ postId: NEXT_POST_ID })
+    await flushPromises()
+    pending.resolve({} as Awaited<ReturnType<typeof favoriteService.create>>)
+    await flushPromises()
+
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(success).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
   })
 })

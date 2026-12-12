@@ -143,6 +143,7 @@ function navigateToLinkedPost(
 
 const isFavorited = ref(false)
 const isFavoriteLoading = ref(false)
+let favoriteActionToken = 0
 let favoriteStatusController: AbortController | null = null
 let favoriteStatusToken = 0
 
@@ -201,8 +202,10 @@ async function fetchFavoriteStatus(signal?: AbortSignal) {
 }
 
 watch(
-  [() => props.postId, isAuthenticated],
+  [() => props.postId, isAuthenticated, () => authStore.user?.id],
   () => {
+    favoriteActionToken += 1
+    isFavoriteLoading.value = false
     const controller = new AbortController()
     void fetchFavoriteStatus(controller.signal)
     onWatcherCleanup(() => controller.abort())
@@ -216,6 +219,9 @@ async function toggleFavorite() {
   if (!isUuidV7String(props.postId)) return
   const postId = props.postId
   const ownerId = authStore.user?.id
+  const actionToken = ++favoriteActionToken
+  const isCurrentAction = () =>
+    actionToken === favoriteActionToken && props.postId === postId && authStore.user?.id === ownerId
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
   abortFavoriteStatusRequest()
 
@@ -223,26 +229,29 @@ async function toggleFavorite() {
 
   try {
     if (isFavorited.value) {
-      await favoriteService.removeByPostId(props.postId)
+      await favoriteService.removeByPostId(postId)
+      if (!isCurrentAction()) return
       isFavorited.value = false
       toastStore.success(t('post.unfavorite'))
       return
     }
 
-    await favoriteService.create(props.postId)
+    await favoriteService.create(postId)
+    if (!isCurrentAction()) return
     isFavorited.value = true
     toastStore.success(t('post.favorite'))
   } catch (err) {
+    if (!isCurrentAction()) return
     if (!navigator.onLine && ownerId && authStore.user?.id === ownerId && props.postId === postId) {
       try {
         const { addOfflineAction } = await import('@/utils/cache/offlineQueue')
-        if (authStore.user?.id !== ownerId || props.postId !== postId) return
+        if (!isCurrentAction()) return
         await addOfflineAction(actionType, postId, ownerId)
-        if (authStore.user?.id === ownerId && props.postId === postId) {
+        if (isCurrentAction()) {
           toastStore.info(t('post.offlineQueued'))
         }
       } catch {
-        toastStore.error(t('common.error'))
+        if (isCurrentAction()) toastStore.error(t('common.error'))
       }
       return
     }
@@ -257,7 +266,7 @@ async function toggleFavorite() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isFavoriteLoading.value = false
+    if (isCurrentAction()) isFavoriteLoading.value = false
   }
 }
 
