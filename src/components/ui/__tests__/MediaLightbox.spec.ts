@@ -9,7 +9,6 @@ enableAutoUnmount(afterEach)
 const mediaMocks = vi.hoisted(() => ({
   getMediaStreamUrl: vi.fn((id: string) => `https://cdn.example.com/media/${id}`),
   warmDecodedImage: vi.fn(),
-  useFocusTrap: vi.fn(),
 }))
 
 vi.mock('@/utils/mediaOptimizer', () => ({
@@ -18,10 +17,6 @@ vi.mock('@/utils/mediaOptimizer', () => ({
 
 vi.mock('@/utils/performance', () => ({
   warmDecodedImage: mediaMocks.warmDecodedImage,
-}))
-
-vi.mock('@/composables/useFocusTrap', () => ({
-  useFocusTrap: mediaMocks.useFocusTrap,
 }))
 
 import MediaLightbox from '../MediaLightbox.vue'
@@ -73,12 +68,18 @@ function createWrapper(props: Record<string, unknown> = {}, renderVideo = false)
 describe('MediaLightbox', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(performance.now()), 16)
+    )
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
     mediaMocks.getMediaStreamUrl.mockClear()
     mediaMocks.warmDecodedImage.mockClear()
-    mediaMocks.useFocusTrap.mockClear()
   })
 
   afterEach(() => {
+    vi.clearAllTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
   })
@@ -168,6 +169,64 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
     expect(document.activeElement).toBe(slider.element)
     expect(event.defaultPrevented).toBe(false)
+  })
+
+  it.each(['settings', 'subtitles'])(
+    'closes the video %s panel before closing the lightbox with Escape',
+    async (panel) => {
+      const wrapper = createWrapper(
+        {
+          mediaList: [
+            {
+              id: 'video-1',
+              file_type: 'video',
+              subtitles: [{ language: 'en', url: 'https://cdn.example.com/captions.vtt' }],
+            },
+          ],
+        },
+        true
+      )
+      await vi.advanceTimersByTimeAsync(40)
+      const trigger = wrapper.get<HTMLButtonElement>(`[aria-label="video.${panel}"]`)
+      trigger.element.focus()
+      await trigger.trigger('click')
+      expect(trigger.attributes('aria-expanded')).toBe('true')
+
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      trigger.element.dispatchEvent(event)
+      await wrapper.vm.$nextTick()
+
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(event.defaultPrevented).toBe(true)
+
+      await trigger.trigger('keydown', { key: 'Escape' })
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
+  it('keeps Tab and Shift-Tab within the lightbox controls', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return this.parentElement
+    })
+    const wrapper = createWrapper()
+    await vi.advanceTimersByTimeAsync(40)
+    const first = wrapper.get<HTMLButtonElement>('[aria-label="common.download"]')
+    const last = wrapper.get<HTMLButtonElement>('[aria-label="common.resetZoom"]')
+    last.element.focus()
+
+    await last.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first.element)
+
+    await first.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last.element)
   })
 
   it.each([

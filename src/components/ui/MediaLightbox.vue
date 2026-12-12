@@ -245,8 +245,7 @@ const isLightboxOpen = computed(() => props.isOpen)
 useFocusTrap(containerRef, isLightboxOpen, {
   autoFocus: true,
   restoreFocus: true,
-  escapeDeactivates: true,
-  onEscape: close,
+  escapeDeactivates: false,
   initialFocus: '.lightbox-shell',
 })
 
