@@ -811,6 +811,7 @@ const {
   currentBrightness,
   triggerVolumeIndicator,
   triggerSeekIndicator,
+  reset: resetGestures,
 } = useVideoGestures({
   videoRef,
   containerRef: playerElement,
@@ -949,6 +950,7 @@ function resetPlaybackView() {
   stopControlsTimer()
   stopSeekDrag()
   clearSeekPending()
+  resetGestures()
 }
 
 function onVolumeChange() {

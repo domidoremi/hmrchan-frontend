@@ -359,6 +359,7 @@ export function useVideoGestures(options: GestureOptions) {
       seekDirection.value = direction
       showIndicator('seek', value)
     },
+    reset: clearTransientState,
     dispose,
   }
 }

@@ -67,6 +67,11 @@ function pendingPlayback() {
   return { promise, reject }
 }
 
+function tapSurface(target: Element) {
+  target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }))
+  target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+}
+
 describe('VideoPlayer', () => {
   let mockPlay: ReturnType<typeof vi.fn>
   let mockPause: ReturnType<typeof vi.fn>
@@ -507,6 +512,57 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
+    it.each(['completed tap', 'active pointer'] as const)(
+      'discards the old source gesture when switching during %s',
+      async (phase) => {
+        vi.useFakeTimers({ now: 1_000 })
+        const wrapper = createWrapper({ src: '/api/v1/media/first-video/stream' })
+        const surface = wrapper.get('.vp').element
+
+        try {
+          surface.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }))
+          if (phase === 'completed tap')
+            surface.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+          await wrapper.setProps({ src: '/api/v1/media/second-video/stream' })
+          if (phase === 'active pointer')
+            surface.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+          await vi.advanceTimersByTimeAsync(350)
+
+          expect(mockPlay).not.toHaveBeenCalled()
+          expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+
+          tapSurface(surface)
+          await vi.advanceTimersByTimeAsync(350)
+          expect(mockPlay).toHaveBeenCalledOnce()
+          expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+        } finally {
+          wrapper.unmount()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('does not apply a pending surface tap after playback recovers', async () => {
+      vi.useFakeTimers({ now: 1_000 })
+      const wrapper = createWrapper({ src: '/api/v1/media/fixture-video/stream' })
+      const video = wrapper.get('video')
+
+      try {
+        tapSurface(wrapper.get('.vp').element)
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await video.trigger('play')
+        await video.trigger('playing')
+        await vi.advanceTimersByTimeAsync(350)
+
+        expect(mockPlay).toHaveBeenCalledOnce()
+        expect(mockPause).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
     it('toggles play/pause via gesture system (single tap)', async () => {
       vi.useFakeTimers()
       const wrapper = createWrapper({
