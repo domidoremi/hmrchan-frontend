@@ -1,23 +1,24 @@
 <template>
   <input
+    ref="inputRef"
+    v-model="inputModel"
     :id="inputId"
     :class="inputClass"
     :type="type"
-    :value="model"
     :disabled="disabled"
     :readonly="readonly"
     :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @input="handleInput"
   />
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId } from 'vue'
+import { computed, useAttrs, useId, useTemplateRef } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiInput' })
 
 interface Props {
+  value?: string | number
   type?: string
   size?: 'sm' | 'default' | 'lg'
   disabled?: boolean
@@ -34,6 +35,13 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const model = defineModel<string | number>()
+const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const inputModel = computed({
+  get: () => props.value ?? model.value,
+  set: (value) => {
+    model.value = typeof value === 'number' ? (inputRef.value?.value ?? String(value)) : value
+  },
+})
 
 const attrs = useAttrs()
 const generatedId = useId()
@@ -50,10 +58,6 @@ const inputClass = computed(() => [
     'ui-input--readonly': props.readonly,
   },
 ])
-
-function handleInput(event: Event) {
-  model.value = (event.target as HTMLInputElement).value
-}
 </script>
 
 <style scoped>
