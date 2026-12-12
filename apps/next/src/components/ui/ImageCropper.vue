@@ -442,6 +442,8 @@ onMounted(() => {
   document.addEventListener('mouseup', onMouseUp)
   document.addEventListener('touchmove', onMouseMove)
   document.addEventListener('touchend', onMouseUp)
+  document.addEventListener('touchcancel', onMouseUp)
+  window.addEventListener('blur', onMouseUp)
 })
 
 onUnmounted(() => {
@@ -451,6 +453,8 @@ onUnmounted(() => {
   document.removeEventListener('mouseup', onMouseUp)
   document.removeEventListener('touchmove', onMouseMove)
   document.removeEventListener('touchend', onMouseUp)
+  document.removeEventListener('touchcancel', onMouseUp)
+  window.removeEventListener('blur', onMouseUp)
 })
 </script>
 

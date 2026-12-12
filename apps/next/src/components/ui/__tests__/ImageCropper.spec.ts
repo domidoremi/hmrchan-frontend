@@ -269,6 +269,59 @@ describe('ImageCropper', () => {
     expect(overlay.style.height).toBe('50px')
   })
 
+  describe.each([
+    { gesture: 'dragging', selector: '.crop-overlay' },
+    { gesture: 'resizing', selector: '.resize-handle.se' },
+  ])('interrupted $gesture', ({ selector }) => {
+    it('stops after touch cancellation and accepts a new touch gesture', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const container = wrapper.get('.crop-container')
+      const overlay = wrapper.get('.crop-overlay')
+
+      await wrapper.get(selector).trigger('touchstart', {
+        touches: [{ clientX: 100, clientY: 100 }],
+      })
+      const initialStyle = overlay.attributes('style')
+      await container.trigger('touchmove', { touches: [{ clientX: 120, clientY: 120 }] })
+      const interruptedStyle = overlay.attributes('style')
+      expect(interruptedStyle).not.toBe(initialStyle)
+
+      await container.trigger('touchcancel', { touches: [] })
+      await container.trigger('touchmove', { touches: [{ clientX: 160, clientY: 160 }] })
+      expect(overlay.attributes('style')).toBe(interruptedStyle)
+
+      await wrapper.get(selector).trigger('touchstart', {
+        touches: [{ clientX: 100, clientY: 100 }],
+      })
+      await container.trigger('touchmove', { touches: [{ clientX: 110, clientY: 110 }] })
+      await container.trigger('touchend', { touches: [] })
+      expect(overlay.attributes('style')).not.toBe(interruptedStyle)
+    })
+
+    it('stops after the window loses focus and accepts a new mouse gesture', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const container = wrapper.get('.crop-container')
+      const overlay = wrapper.get('.crop-overlay')
+
+      await wrapper.get(selector).trigger('mousedown', { clientX: 100, clientY: 100 })
+      const initialStyle = overlay.attributes('style')
+      await container.trigger('mousemove', { clientX: 120, clientY: 120 })
+      const interruptedStyle = overlay.attributes('style')
+      expect(interruptedStyle).not.toBe(initialStyle)
+
+      window.dispatchEvent(new Event('blur'))
+      await container.trigger('mousemove', { clientX: 160, clientY: 160 })
+      expect(overlay.attributes('style')).toBe(interruptedStyle)
+
+      await wrapper.get(selector).trigger('mousedown', { clientX: 100, clientY: 100 })
+      await container.trigger('mousemove', { clientX: 110, clientY: 110 })
+      await container.trigger('mouseup')
+      expect(overlay.attributes('style')).not.toBe(interruptedStyle)
+    })
+  })
+
   it('shows a visible load error and prevents exporting the failed image', async () => {
     const wrapper = createWrapper()
     await loadImage(wrapper)
