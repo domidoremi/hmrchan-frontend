@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api'
-import type { ScheduleResponse } from '@/api/scheduleService'
+import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
@@ -72,7 +72,7 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
-async function mountSchedule(path = '/schedule/event-1') {
+async function mountSchedule(path = '/schedule/event-1', stubs: Record<string, unknown> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -95,7 +95,7 @@ async function mountSchedule(path = '/schedule/event-1') {
   const wrapper = shallowMount(SchedulePage, {
     global: {
       plugins: [router],
-      stubs: { ControlButton: false },
+      stubs: { ControlButton: false, ...stubs },
       mocks: {
         $t: (key: string) => key,
       },
@@ -510,6 +510,55 @@ describe('SchedulePage', () => {
       }
     }
   )
+
+  it('does not apply an older calendar snapshot after a newer month loads', async () => {
+    const pendingSnapshot = Promise.withResolvers<ScheduleCalendarItem[]>()
+    const staleEvent = {
+      id: 'stale-event',
+      title: 'Stale month event',
+      start: new Date(2099, 0, 15, 12).toISOString(),
+      end: new Date(2099, 0, 15, 13).toISOString(),
+      allDay: false,
+      category: 'live',
+    }
+    const freshEvent = {
+      id: 'fresh-event',
+      title: 'Fresh month event',
+      start: new Date(2099, 1, 15, 12).toISOString(),
+      end: new Date(2099, 1, 15, 13).toISOString(),
+      allDay: false,
+      category: 'live',
+    }
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockResolvedValueOnce([freshEvent])
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true).mockReturnValue(false)
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(pendingSnapshot.promise)
+
+    const { wrapper } = await mountSchedule('/schedule?view=month&month=2099-01', {
+      PageToolbar: { template: '<div><slot /></div>' },
+    })
+    try {
+      await wrapper.get('.month-nav-btn[aria-label="schedule.nextMonth"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.event-title').map((title) => title.text())).toContain(
+        'Fresh month event'
+      )
+
+      pendingSnapshot.resolve([staleEvent])
+      await flushPromises()
+
+      expect(wrapper.findAll('.event-title').map((title) => title.text())).toContain(
+        'Fresh month event'
+      )
+      expect(wrapper.findAll('.event-title').map((title) => title.text())).not.toContain(
+        'Stale month event'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
 
   it('does not apply the original response after leaving and reopening the same event', async () => {
     const original = Promise.withResolvers<ScheduleResponse>()

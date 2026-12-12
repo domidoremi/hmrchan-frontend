@@ -1439,6 +1439,7 @@ async function fetchEvents(signal?: AbortSignal) {
         SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
         { start, end }
       )
+      if (signal?.aborted || fetchId !== latestFetchId) return
       if (cachedEvents) {
         events.value = cachedEvents
         eventsSource.value = 'cached'
