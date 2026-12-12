@@ -130,10 +130,24 @@ const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
 let historyController: AbortController | null = null
 let historyRequestToken = 0
+let historySummaryController: AbortController | null = null
+let historySummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
+
+function abortHistoryRequest() {
+  historyRequestToken += 1
+  historyController?.abort()
+  historyController = null
+}
+
+function abortHistorySummary() {
+  historySummaryRequestToken += 1
+  historySummaryController?.abort()
+  historySummaryController = null
+}
 
 const groupedHistory = computed<HistoryGroup[]>(() => {
   const now = new Date()
@@ -168,8 +182,8 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
 
 async function fetchHistory(reset = true): Promise<boolean> {
   if (reset) {
-    historyController?.abort()
-    historyController = null
+    abortHistoryRequest()
+    abortHistorySummary()
     isLoading.value = true
     nextCursor.value = null
   } else {
@@ -233,15 +247,37 @@ async function loadMore() {
 }
 
 async function refreshHistorySummary() {
+  abortHistorySummary()
+  const requestToken = ++historySummaryRequestToken
+  const controller = new AbortController()
+  historySummaryController = controller
+  const isCurrent = () =>
+    historySummaryController === controller &&
+    requestToken === historySummaryRequestToken &&
+    !controller.signal.aborted
+
   try {
-    const stats = await historyService.getStats()
+    const stats = await historyService.getStats({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
     total.value = normalizeHistorySummaryCounts(stats).history
     if (total.value === null) {
-      const summary = await historyService.getSummary()
+      const summary = await historyService.getSummary({
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+      if (!isCurrent()) return
       total.value = normalizeHistorySummaryCounts(summary).history
     }
   } catch {
+    if (!isCurrent()) return
     total.value = history.value.length > 0 ? history.value.length : null
+  } finally {
+    if (historySummaryController === controller) {
+      historySummaryController = null
+    }
   }
 }
 
@@ -252,6 +288,11 @@ function clearHistory() {
 async function confirmClearHistory() {
   try {
     await historyService.clearBrowsingHistory()
+    abortHistoryRequest()
+    abortHistorySummary()
+    isLoading.value = false
+    isLoadingMore.value = false
+    error.value = null
     history.value = []
     total.value = 0
     nextCursor.value = null
@@ -282,8 +323,8 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
-  historyController?.abort()
-  historyController = null
+  abortHistoryRequest()
+  abortHistorySummary()
 })
 </script>
 
