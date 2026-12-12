@@ -17,10 +17,7 @@
       class="spatial-gallery__stage"
       tabindex="0"
       :aria-label="t('spatial.gallery')"
-      @keydown.left.prevent="step(-1)"
-      @keydown.right.prevent="step(1)"
-      @keydown.home.prevent="active = 0"
-      @keydown.end.prevent="active = items.length - 1"
+      @keydown="handleKeydown"
       @pointerdown="startDrag"
       @pointermove="moveDrag"
       @pointerup="finishDrag"
@@ -88,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { CSSProperties } from 'vue'
@@ -145,6 +142,33 @@ function step(direction: number) {
   if (!props.items.length) return
   active.value = (active.value + direction + props.items.length) % props.items.length
 }
+
+async function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || !props.items.length) return
+  switch (event.key) {
+    case 'ArrowLeft':
+      step(-1)
+      break
+    case 'ArrowRight':
+      step(1)
+      break
+    case 'Home':
+      active.value = 0
+      break
+    case 'End':
+      active.value = props.items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || !focused.matches('.spatial-gallery__card')) return
+  await nextTick()
+  if (document.activeElement !== focused || !stage.value?.contains(focused)) return
+  stage.value.querySelector<HTMLButtonElement>('.is-current')?.focus({ preventScroll: true })
+}
+
 function choose(index: number) {
   if (index !== active.value) active.value = index
   else emit('select', index)
