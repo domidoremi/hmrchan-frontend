@@ -67,8 +67,8 @@ describe('Textarea', () => {
       setup: () => () =>
         h(Textarea, {
           modelValue: message.value,
-          'onUpdate:modelValue': (value: string) => {
-            message.value = value
+          'onUpdate:modelValue': (value: string | undefined) => {
+            message.value = value ?? ''
           },
         }),
     })
