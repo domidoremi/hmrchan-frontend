@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import ThumbnailImage from '../ThumbnailImage.vue'
 
 describe('ThumbnailImage', () => {
@@ -58,5 +59,26 @@ describe('ThumbnailImage', () => {
 
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+  })
+
+  it('ignores a late error event from the previous source after replacement', async () => {
+    const wrapper = mount(ThumbnailImage, {
+      props: {
+        src: '/api/v1/media/first/thumbnail?size=medium',
+      },
+      slots: {
+        fallback: '<div class="thumb-fallback">fallback</div>',
+      },
+    })
+    const previousImage = wrapper.get('img').element
+
+    await wrapper.setProps({ src: '/api/v1/media/second/thumbnail?size=medium' })
+    expect(previousImage).not.toBe(wrapper.get('img').element)
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(wrapper.get('img').attributes('src')).toContain('/second/thumbnail?size=medium')
+    expect(wrapper.find('.thumb-fallback').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

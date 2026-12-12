@@ -1,6 +1,8 @@
 <template>
   <img
     v-if="shouldRenderImage"
+    :key="resolvedSrc"
+    ref="imageElement"
     v-bind="attrs"
     :src="resolvedSrc"
     :srcset="resolvedSrcset"
@@ -47,6 +49,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const attrs = useAttrs()
 const failedSrc = ref<string | null>(null)
+const imageElement = ref<HTMLImageElement | null>(null)
 
 const resolvedSrc = computed(() => resolveThumbnailSrc(props.src, props.size))
 const resolvedSrcset = computed(() =>
@@ -63,7 +66,11 @@ watch(resolvedSrc, (nextSrc) => {
   }
 })
 
-function handleImageError() {
+function handleImageError(event: Event) {
+  if (event.currentTarget !== imageElement.value) {
+    return
+  }
+
   failedSrc.value = resolvedSrc.value ?? null
 }
 </script>
