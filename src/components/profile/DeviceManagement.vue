@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, toRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -37,6 +37,22 @@ const isLoading = props.isLoading !== undefined ? toRef(props, 'isLoading') : ow
 const { revokeSession, toggleTrust, updateDeviceName } = ownSession
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+const savingSessionIds = ref(new Set<Device['id']>())
+let editVersion = 0
+
+function startNameEditing(session: Device) {
+  editVersion += 1
+  startEditing(session)
+}
+
+function cancelNameEditing() {
+  editVersion += 1
+  cancelEditing()
+}
+
+onBeforeUnmount(() => {
+  editVersion += 1
+})
 
 onMounted(() => {
   // Only fetch if no external sessions provided
@@ -46,9 +62,17 @@ onMounted(() => {
 })
 
 async function saveDeviceName(sessionId: Device['id']) {
-  const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success) {
-    cancelEditing()
+  if (savingSessionIds.value.has(sessionId) || editingSessionId.value !== sessionId) return
+
+  const requestVersion = editVersion
+  savingSessionIds.value.add(sessionId)
+  try {
+    const success = await updateDeviceName(sessionId, editingDeviceName.value)
+    if (success && requestVersion === editVersion) {
+      cancelNameEditing()
+    }
+  } finally {
+    savingSessionIds.value.delete(sessionId)
   }
 }
 
@@ -126,13 +150,16 @@ function getLocationText(session: Device): string {
                 class="device-name-input"
                 :placeholder="t('devices.namePlaceholder')"
                 :aria-label="t('devices.namePlaceholder')"
+                :disabled="savingSessionIds.has(session.id)"
                 @keyup.enter="saveDeviceName(session.id)"
-                @keyup.esc="cancelEditing"
+                @keyup.esc="cancelNameEditing"
               />
               <button
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.save')"
+                :disabled="savingSessionIds.has(session.id)"
+                :aria-busy="savingSessionIds.has(session.id)"
                 @click="saveDeviceName(session.id)"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="Check" size="sm" />
@@ -141,7 +168,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.cancel')"
-                @click="cancelEditing"
+                @click="cancelNameEditing"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="X" size="sm" />
               </button>
@@ -161,7 +188,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-edit"
                 :aria-label="t('common.edit')"
-                @click="startEditing(session)"
+                @click="startNameEditing(session)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="Edit2" size="sm" />
               </button>

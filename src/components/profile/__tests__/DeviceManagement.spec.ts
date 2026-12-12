@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 const deviceMocks = vi.hoisted(() => ({
   fetchSessions: vi.fn(),
@@ -99,6 +101,14 @@ describe('DeviceManagement', () => {
     ownSessionState.isLoading.value = false
     editingState.editingSessionId.value = null
     editingState.editingDeviceName.value = ''
+    deviceMocks.startEditing.mockImplementation((session: DeviceSession) => {
+      editingState.editingSessionId.value = session.id
+      editingState.editingDeviceName.value = session.device_name ?? ''
+    })
+    deviceMocks.cancelEditing.mockImplementation(() => {
+      editingState.editingSessionId.value = null
+      editingState.editingDeviceName.value = ''
+    })
     deviceMocks.updateDeviceName.mockResolvedValue(true)
   })
 
@@ -197,5 +207,90 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith('current', 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
+  })
+
+  function renderNameEditor() {
+    return mount(DeviceManagement, {
+      props: {
+        sessions: [
+          { id: 'first', is_current: true, is_trusted: false, device_name: 'First' },
+          { id: 'second', is_current: false, is_trusted: false, device_name: 'Second' },
+        ],
+      },
+    })
+  }
+
+  it('sends one name update at a time and allows retry after a failure', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    await input.setValue('New name')
+    const save = wrapper.get<HTMLButtonElement>('[aria-label="common.save"]')
+    save.element.click()
+    save.element.click()
+    await input.trigger('keyup.enter')
+
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith('first', 'New name')
+    expect(input.element.disabled).toBe(true)
+    expect(save.element.disabled).toBe(true)
+    expect(save.attributes('aria-busy')).toBe('true')
+    pending.resolve(false)
+    await flushPromises()
+    expect(input.element.disabled).toBe(false)
+    expect(save.element.disabled).toBe(false)
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+
+    await save.trigger('click')
+    await flushPromises()
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+  })
+
+  it('preserves another device draft when an earlier save completes', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').setValue('First draft')
+    await wrapper.get('[aria-label="common.save"]').trigger('click')
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').setValue('Second draft')
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith('first', 'First draft')
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Second draft')
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+  })
+
+  it('preserves a reopened editor for the same device after the earlier save completes', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('[aria-label="common.save"]').trigger('click')
+    await wrapper.get('[aria-label="common.cancel"]').trigger('click')
+    await wrapper.get('.btn-edit').trigger('click')
+    deviceMocks.cancelEditing.mockClear()
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('First')
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+  })
+
+  it('does not close an editor after the component is unmounted during saving', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor()
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('[aria-label="common.save"]').trigger('click')
+    wrapper.unmount()
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
   })
 })
