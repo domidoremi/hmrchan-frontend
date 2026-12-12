@@ -59,4 +59,16 @@ describe('favoriteService', () => {
       { idempotencyKey: 'offline-favorite-1' }
     )
   })
+
+  it('forwards cancellation to favorite detail reads', async () => {
+    const signal = new AbortController().signal
+    vi.mocked(clientMocks.get).mockResolvedValueOnce({})
+
+    await favoriteService.get('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10', { signal })
+
+    expect(clientMocks.get).toHaveBeenCalledWith(
+      '/favorites/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
+      { signal }
+    )
+  })
 })

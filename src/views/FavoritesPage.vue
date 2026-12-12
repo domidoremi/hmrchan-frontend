@@ -266,6 +266,7 @@ const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
 let favoriteDetailRequestId = 0
+let favoriteDetailController: AbortController | null = null
 
 const selectedFolder = ref('')
 const selectedTag = ref('')
@@ -411,7 +412,10 @@ async function removeFavorite(favoriteId: string) {
 }
 
 async function openFavoriteEditor(favorite: FavoriteResponse) {
+  cancelFavoriteDetailRequest()
   const requestId = ++favoriteDetailRequestId
+  const controller = new AbortController()
+  favoriteDetailController = controller
   showEditDialog.value = true
   editingFavorite.value = favorite
   favoriteForm.value = {
@@ -421,8 +425,14 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
   isLoadingFavoriteDetail.value = true
 
   try {
-    const detail = await favoriteService.get(favorite.id)
-    if (requestId !== favoriteDetailRequestId || !showEditDialog.value) return
+    const detail = await favoriteService.get(favorite.id, { signal: controller.signal })
+    if (
+      controller.signal.aborted ||
+      requestId !== favoriteDetailRequestId ||
+      !showEditDialog.value
+    ) {
+      return
+    }
     editingFavorite.value = {
       ...favorite,
       ...detail,
@@ -432,21 +442,42 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       notes: detail.notes ?? favorite.notes ?? '',
     }
   } catch {
-    if (requestId === favoriteDetailRequestId && showEditDialog.value) {
+    if (
+      !controller.signal.aborted &&
+      requestId === favoriteDetailRequestId &&
+      showEditDialog.value
+    ) {
       toastStore.error(t('favorites.loadDetailFailed'))
     }
   } finally {
-    if (requestId === favoriteDetailRequestId) {
+    if (favoriteDetailController === controller) {
+      favoriteDetailController = null
       isLoadingFavoriteDetail.value = false
     }
   }
 }
 
+function clearFavoriteEditor() {
+  showEditDialog.value = false
+  cancelFavoriteDetailRequest()
+  editingFavorite.value = null
+  favoriteForm.value = {
+    folderName: '',
+    notes: '',
+  }
+}
+
+function cancelFavoriteDetailRequest() {
+  favoriteDetailRequestId += 1
+  favoriteDetailController?.abort()
+  favoriteDetailController = null
+  isLoadingFavoriteDetail.value = false
+}
+
 function handleFavoriteDialogOpenChange(isOpen: boolean) {
   showEditDialog.value = isOpen
   if (!isOpen) {
-    favoriteDetailRequestId += 1
-    isLoadingFavoriteDetail.value = false
+    cancelFavoriteDetailRequest()
   }
 }
 
@@ -507,6 +538,7 @@ watch(
     if (!authenticated) {
       isLogoutInvalidated.value = true
       invalidateFavoritesBootstrap()
+      clearFavoriteEditor()
       return
     }
 
@@ -519,6 +551,7 @@ watch(
 function handleAuthLogout() {
   isLogoutInvalidated.value = true
   invalidateFavoritesBootstrap()
+  clearFavoriteEditor()
 }
 
 onActivated(() => {
@@ -532,10 +565,12 @@ onActivated(() => {
 onDeactivated(() => {
   isPageActive.value = false
   window.removeEventListener('auth:logout', handleAuthLogout)
+  cancelFavoriteDetailRequest()
 })
 
 onUnmounted(() => {
   window.removeEventListener('auth:logout', handleAuthLogout)
+  cancelFavoriteDetailRequest()
 })
 </script>
 

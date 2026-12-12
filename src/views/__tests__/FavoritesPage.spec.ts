@@ -137,9 +137,9 @@ const stubFactories = vi.hoisted(() => ({
   },
   dialog: {
     name: 'Dialog',
-    props: ['description'],
+    props: ['description', 'isOpen'],
     template:
-      '<div data-testid="favorite-dialog"><p>{{ description }}</p><slot /><slot name="footer" /></div>',
+      '<div v-if="isOpen" data-testid="favorite-dialog"><p>{{ description }}</p><slot /><slot name="footer" /><button data-testid="close-editor" @click="$emit(\'update:isOpen\', false)">close</button></div>',
   },
   input: { name: 'Input', template: '<input />' },
   loadMoreSection: { name: 'LoadMoreSection', template: '<div />' },
@@ -299,6 +299,9 @@ describe('FavoritesPage', () => {
     await editButtons[0]!.trigger('click')
     await editButtons[1]!.trigger('click')
 
+    expect(testState.favoriteServiceGet.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(testState.favoriteServiceGet.mock.calls[1]![1].signal.aborted).toBe(false)
+
     resolveFirst({ ...firstFavorite, post: { ...firstFavorite.post, title: 'First detail' } })
     await flushPromises()
     const saveButton = wrapper
@@ -311,5 +314,46 @@ describe('FavoritesPage', () => {
 
     expect(saveButton?.attributes('disabled')).toBeUndefined()
     expect(wrapper.get('[data-testid="favorite-dialog"]').text()).toContain('Second detail')
+  })
+
+  it('aborts favorite detail loading when the editor closes', async () => {
+    const favoriteId = '01900000-0000-7000-8000-000000000010'
+    const favorite = {
+      id: favoriteId,
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-12',
+      post: { id: '01900000-0000-7000-8000-000000000001', title: 'Favorite' },
+    }
+    testState.favoriteServiceGet.mockReturnValueOnce(new Promise(() => {}))
+    testState.favoritesStore.items = [favorite]
+
+    const wrapper = mount(FavoritesPage, { global: globalConfig })
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    const signal = testState.favoriteServiceGet.mock.calls[0]![1].signal as AbortSignal
+    await wrapper.get('[data-testid="close-editor"]').trigger('click')
+
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('closes and clears a pending favorite editor when authentication ends', async () => {
+    const favoriteId = '01900000-0000-7000-8000-000000000010'
+    const favorite = {
+      id: favoriteId,
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-12',
+      post: { id: '01900000-0000-7000-8000-000000000001', title: 'Private favorite' },
+    }
+    testState.favoriteServiceGet.mockReturnValueOnce(new Promise(() => {}))
+    testState.favoritesStore.items = [favorite]
+
+    const wrapper = mount(FavoritesPage, { global: globalConfig })
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    const signal = testState.favoriteServiceGet.mock.calls[0]![1].signal as AbortSignal
+
+    testState.authStore.isAuthenticated = false
+    await flushPromises()
+
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
   })
 })
