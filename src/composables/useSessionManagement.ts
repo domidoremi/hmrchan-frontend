@@ -47,6 +47,7 @@ export function useSessionManagement() {
   const sessions = ref<Device[]>([])
   const isLoading = ref(true)
   const isRevoking = ref(false)
+  const revokingSessionIds = ref(new Set<Device['id']>())
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
   let isDisposed = false
@@ -111,8 +112,15 @@ export function useSessionManagement() {
   }
 
   async function revokeSession(sessionId: Device['id']) {
-    if (isDisposed || !confirm(t('devices.confirm.revoke'))) return
+    if (
+      isDisposed ||
+      revokingSessionIds.value.has(sessionId) ||
+      !confirm(t('devices.confirm.revoke'))
+    ) {
+      return
+    }
 
+    revokingSessionIds.value.add(sessionId)
     try {
       await deviceService.revokeDevice(sessionId)
       if (isDisposed) return
@@ -121,6 +129,8 @@ export function useSessionManagement() {
     } catch (error) {
       if (isDisposed || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeFailed'))
+    } finally {
+      revokingSessionIds.value.delete(sessionId)
     }
   }
 
@@ -198,6 +208,7 @@ export function useSessionManagement() {
     sessions,
     isLoading,
     isRevoking,
+    revokingSessionIds,
     otherSessionsCount,
     fetchSessions,
     revokeSession,

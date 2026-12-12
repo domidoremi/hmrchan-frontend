@@ -224,6 +224,83 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
 
+  it('sends one revocation per device until its list refresh completes', async () => {
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const revocation = Promise.withResolvers<void>()
+    const refresh = Promise.withResolvers<DeviceListResponse>()
+    mocks.revokeDevice.mockReturnValueOnce(revocation.promise)
+    mocks.getDevices.mockReturnValueOnce(refresh.promise)
+
+    const response = state.revokeSession(otherDevice.id)
+    await state.revokeSession(otherDevice.id)
+    expect(mocks.revokeDevice).toHaveBeenCalledExactlyOnceWith(otherDevice.id)
+    expect(confirmation).toHaveBeenCalledOnce()
+    expect(state.revokingSessionIds.value.has(otherDevice.id)).toBe(true)
+
+    revocation.resolve()
+    await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+    await state.revokeSession(otherDevice.id)
+    expect(mocks.revokeDevice).toHaveBeenCalledOnce()
+    expect(confirmation).toHaveBeenCalledOnce()
+    expect(state.revokingSessionIds.value.has(otherDevice.id)).toBe(true)
+
+    refresh.resolve({ items: [currentDevice] })
+    await response
+    expect(state.revokingSessionIds.value.size).toBe(0)
+    expect(state.sessions.value).toEqual([currentDevice])
+  })
+
+  it('allows a single-device revocation to be retried after failure', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mocks.revokeDevice.mockRejectedValueOnce(new Error('Request failed'))
+    mocks.revokeDevice.mockResolvedValueOnce(undefined)
+    mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice] })
+
+    await state.revokeSession(otherDevice.id)
+    expect(state.revokingSessionIds.value.size).toBe(0)
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.revokeFailed')
+
+    await state.revokeSession(otherDevice.id)
+    expect(mocks.revokeDevice).toHaveBeenCalledTimes(2)
+    expect(state.revokingSessionIds.value.size).toBe(0)
+    expect(state.sessions.value).toEqual([currentDevice])
+  })
+
+  it('does not block another device while a revocation is pending', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const anotherDevice = device('0195fe30-6f9d-7f31-9e6f-c9a5c478a003')
+    mocks.revokeDevice.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    mocks.getDevices.mockResolvedValue({ items: [currentDevice] })
+
+    const firstResponse = state.revokeSession(otherDevice.id)
+    const secondResponse = state.revokeSession(anotherDevice.id)
+    expect(mocks.revokeDevice).toHaveBeenCalledTimes(2)
+    expect(state.revokingSessionIds.value.size).toBe(2)
+
+    first.resolve()
+    await firstResponse
+    expect(state.revokingSessionIds.value.has(otherDevice.id)).toBe(false)
+    expect(state.revokingSessionIds.value.has(anotherDevice.id)).toBe(true)
+
+    second.resolve()
+    await secondResponse
+    expect(state.revokingSessionIds.value.size).toBe(0)
+  })
+
+  it('does not mark a device pending after revocation confirmation is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    await state.revokeSession(otherDevice.id)
+
+    expect(state.revokingSessionIds.value.size).toBe(0)
+    expect(mocks.revokeDevice).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
   it.each(mutations)('ignores a successful $name after disposal', async ({ prepare, run }) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const pending = Promise.withResolvers<void>()

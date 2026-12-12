@@ -44,6 +44,7 @@ type DeviceSession = {
 const ownSessionState = {
   sessions: ref<DeviceSession[]>([]),
   isLoading: ref(false),
+  revokingSessionIds: ref(new Set<string>()),
   fetchSessions: deviceMocks.fetchSessions,
   revokeSession: deviceMocks.revokeSession,
   toggleTrust: deviceMocks.toggleTrust,
@@ -102,6 +103,7 @@ describe('DeviceManagement', () => {
     deviceMocks.formatRelativeTime.mockClear()
     ownSessionState.sessions.value = []
     ownSessionState.isLoading.value = false
+    ownSessionState.revokingSessionIds.value.clear()
     editingState.editingSessionId.value = null
     editingState.editingDeviceName.value = ''
     deviceMocks.startEditing.mockImplementation((session: DeviceSession) => {
@@ -159,6 +161,7 @@ describe('DeviceManagement', () => {
       sessions: sharedSessions,
       isLoading: ref(false),
       isRevoking: ref(false),
+      revokingSessionIds: ref(new Set<Device['id']>()),
       otherSessionsCount: computed(() => sharedSessions.value.filter((s) => !s.is_current).length),
       fetchSessions: vi.fn(async () => {}),
       revokeAllOthers: vi.fn(async () => {}),
@@ -199,7 +202,17 @@ describe('DeviceManagement', () => {
     expect(wrapper.find('.badge-trusted').exists()).toBe(true)
     expect(deviceMocks.toggleTrust).not.toHaveBeenCalled()
 
-    await wrapper.get('.btn-revoke').trigger('click')
+    const revoke = wrapper.get<HTMLButtonElement>('.btn-revoke')
+    management.revokingSessionIds.value.add(sharedSessions.value[1]!.id)
+    await flushPromises()
+    expect(revoke.element.disabled).toBe(true)
+    expect(revoke.attributes('aria-busy')).toBe('true')
+    revoke.element.click()
+    expect(management.revokeSession).not.toHaveBeenCalled()
+    management.revokingSessionIds.value.clear()
+    await flushPromises()
+    expect(revoke.element.disabled).toBe(false)
+    await revoke.trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.device-card')).toHaveLength(1)
     expect(management.otherSessionsCount.value).toBe(0)
@@ -264,6 +277,30 @@ describe('DeviceManagement', () => {
 
     await wrapper.get('.btn-edit').trigger('click')
     expect(deviceMocks.startEditing).toHaveBeenCalledWith(sessions[0])
+  })
+
+  it('keeps only the device being revoked disabled and busy', async () => {
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          { id: 'first', is_current: false, is_trusted: false, device_name: 'First' },
+          { id: 'second', is_current: false, is_trusted: false, device_name: 'Second' },
+        ],
+      },
+    })
+    ownSessionState.revokingSessionIds.value.add('first')
+    await flushPromises()
+    const [first, second] = wrapper.findAll<HTMLButtonElement>('.btn-revoke')
+    expect(first!.element.disabled).toBe(true)
+    expect(first!.attributes('aria-busy')).toBe('true')
+    expect(second!.element.disabled).toBe(false)
+
+    first!.element.click()
+    second!.element.click()
+    expect(deviceMocks.revokeSession).toHaveBeenCalledExactlyOnceWith('second')
+    ownSessionState.revokingSessionIds.value.clear()
+    await flushPromises()
+    expect(first!.element.disabled).toBe(false)
   })
 
   it('saves edited device names and clears editor state on success', async () => {

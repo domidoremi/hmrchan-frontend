@@ -37,7 +37,7 @@ const sessionManagement = props.management ?? useSessionManagement()
 const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
 const isLoading = computed(() => props.isLoading ?? sessionManagement.isLoading.value)
 
-const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
+const { revokingSessionIds, revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const savingSessionIds = ref(new Set<Device['id']>())
@@ -273,6 +273,8 @@ function getLocationText(session: Device): string {
             v-if="!session.is_current"
             type="button"
             class="btn-revoke"
+            :disabled="revokingSessionIds.has(session.id)"
+            :aria-busy="revokingSessionIds.has(session.id)"
             @click="revokeSession(session.id)"
           >
             <AnimatedIcon name="sparkle" :fallback-icon="Trash2" size="md" />
