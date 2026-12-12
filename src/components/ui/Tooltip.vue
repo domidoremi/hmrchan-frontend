@@ -3,8 +3,8 @@
     class="ui-tooltip-trigger"
     @mouseenter="showTooltip"
     @mouseleave="hideTooltip"
-    @focus="showTooltip"
-    @blur="hideTooltip"
+    @focusin="showTooltip"
+    @focusout="hideTooltip"
   >
     <slot />
     <Teleport to="body">
@@ -45,6 +45,8 @@ defineSlots<{
 }>()
 
 const isVisible = ref(false)
+const isHovered = ref(false)
+const isFocused = ref(false)
 const triggerRect = ref<DOMRect | null>(null)
 let showTimeout: ReturnType<typeof setTimeout> | null = null
 
@@ -86,15 +88,34 @@ const tooltipStyle = computed(() => {
 
 function showTooltip(event: Event) {
   const target = event.currentTarget as HTMLElement
+  if (event.type === 'mouseenter') isHovered.value = true
+  else isFocused.value = true
   triggerRect.value = target.getBoundingClientRect()
 
   if (showTimeout) clearTimeout(showTimeout)
   showTimeout = setTimeout(() => {
-    isVisible.value = true
+    showTimeout = null
+    isVisible.value = isHovered.value || isFocused.value
   }, props.delay)
 }
 
-function hideTooltip() {
+function hideTooltip(event: Event) {
+  if (event.type === 'mouseleave') {
+    isHovered.value = false
+  } else {
+    const target = event.currentTarget
+    const nextTarget = (event as FocusEvent).relatedTarget
+    if (
+      target instanceof HTMLElement &&
+      nextTarget instanceof Node &&
+      target.contains(nextTarget)
+    ) {
+      return
+    }
+    isFocused.value = false
+  }
+
+  if (isHovered.value || isFocused.value) return
   if (showTimeout) {
     clearTimeout(showTimeout)
     showTimeout = null
