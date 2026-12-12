@@ -596,6 +596,7 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (!props.isOpen || !isTopMost()) return
   if (
     (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&

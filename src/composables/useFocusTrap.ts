@@ -128,6 +128,7 @@ export function useFocusTrap(
   }
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) return
     const container = getContainer()
     if (!isTopMost() || !container) return
 

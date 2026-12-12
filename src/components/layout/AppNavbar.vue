@@ -708,7 +708,7 @@ async function handleLogout() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+  if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return
 
   if (showUserMenu.value && isUserTrapTopMost()) {
     event.preventDefault()

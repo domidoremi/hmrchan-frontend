@@ -145,6 +145,39 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
   })
 
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('leaves shortcuts to the input method ($isComposing, $keyCode)', async (eventInit) => {
+    const wrapper = createWrapper()
+
+    for (const key of ['ArrowRight', '+', 'Escape']) {
+      const event = new KeyboardEvent('keydown', {
+        ...eventInit,
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      document.dispatchEvent(event)
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(event.defaultPrevented).toBe(false)
+    }
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await wrapper.vm.$nextTick()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    expect(wrapper.get('.zoom-indicator').text()).toBe('125%')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
   it('keeps displaying valid media when the open list shrinks past the selected index', async () => {
     const wrapper = createWrapper({ initialIndex: 1 })
 

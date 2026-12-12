@@ -133,6 +133,33 @@ describe('useFocusTrap', () => {
     expect(document.activeElement).toBe(top.last)
   })
 
+  it.each([
+    { key: 'Escape', isComposing: true, keyCode: 27 },
+    { key: 'Escape', isComposing: false, keyCode: 229 },
+    { key: 'Tab', isComposing: true, keyCode: 9 },
+    { key: 'Tab', isComposing: false, keyCode: 229 },
+  ])('leaves $key to the input method ($isComposing, $keyCode)', async (eventInit) => {
+    const onEscape = vi.fn()
+    const trap = createTrap({ onEscape })
+    await flushFrame()
+    trap.last.focus()
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      bubbles: true,
+      cancelable: true,
+    })
+
+    trap.last.dispatchEvent(event)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(onEscape).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trap.last)
+
+    expect(pressKey(eventInit.key).defaultPrevented).toBe(true)
+    expect(onEscape).toHaveBeenCalledTimes(eventInit.key === 'Escape' ? 1 : 0)
+    expect(document.activeElement).toBe(eventInit.key === 'Escape' ? trap.last : trap.first)
+  })
+
   it('wraps Shift+Tab from the initial container to the last control', async () => {
     const trap = createTrap({ initialFocus: '.test-trap' })
     await flushFrame()

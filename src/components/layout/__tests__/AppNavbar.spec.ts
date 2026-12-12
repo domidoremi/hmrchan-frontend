@@ -420,6 +420,36 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('keeps settings open during composition ($isComposing, $keyCode)', async (eventInit) => {
+    const { wrapper } = await createWrapper()
+    await wrapper.get('button[aria-label="Settings"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(48)
+
+    const panelButton = wrapper.get<HTMLButtonElement>('.settings-panel-focus')
+    panelButton.element.focus()
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    panelButton.element.dispatchEvent(event)
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+    expect(document.activeElement).toBe(panelButton.element)
+    expect(event.defaultPrevented).toBe(false)
+
+    panelButton.element.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    )
+    await nextTick()
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
+  })
+
   it('keeps settings open when a dialog above it does not allow Escape', async () => {
     const { wrapper } = await createWrapper()
     await wrapper.get('button[aria-label="Settings"]').trigger('click')
