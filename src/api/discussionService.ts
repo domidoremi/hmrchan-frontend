@@ -350,11 +350,16 @@ export const discussionService = {
     return normalizeDiscussionComment(data)
   },
 
-  async reportComment(commentId: string, reason: string, description?: string): Promise<void> {
+  async reportComment(
+    commentId: string,
+    reason: string,
+    description?: string,
+    config: RequestConfig = { skipErrorToast: true }
+  ): Promise<void> {
     await apiClient.post(
       `/discussions/comments/${commentId}/report`,
       { reason, description },
-      { skipErrorToast: true }
+      config
     )
   },
 

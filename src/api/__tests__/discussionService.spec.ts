@@ -269,6 +269,24 @@ describe('discussionService', () => {
     })
   })
 
+  it.each([false, true])(
+    'forwards optional report request configuration (%s)',
+    async (withConfig) => {
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      clientMocks.post.mockResolvedValueOnce(undefined)
+
+      await (withConfig
+        ? discussionService.reportComment('comment-1', 'other', 'Report details', config)
+        : discussionService.reportComment('comment-1', 'other', 'Report details'))
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/comments/comment-1/report',
+        { reason: 'other', description: 'Report details' },
+        withConfig ? config : { skipErrorToast: true }
+      )
+    }
+  )
+
   it('builds cursor-based discussion comment replies queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
