@@ -1,4 +1,4 @@
-import { computed, reactive, ref, toRefs } from 'vue'
+import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -246,7 +246,7 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.setFilter.mockClear()
     testState.favoritesStore.updateFavorite.mockClear()
     testState.favoritesStore.removeFavorite.mockClear()
-    testState.favoritesStore.$reset.mockClear()
+    testState.favoritesStore.$reset.mockReset()
     vi.mocked(favoriteService.get).mockReset()
   })
 
@@ -402,6 +402,74 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(1)
     expect(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
+  })
+
+  it('restarts the protected favorites bootstrap when the authenticated owner changes', async () => {
+    const wrapper = await mountReadyFavorites()
+    testState.favoritesStore.items = createFavorites(1)
+    testState.favoritesStore.$reset.mockImplementation(() => {
+      testState.favoritesStore.items = []
+    })
+
+    testState.authStore.user.id = 'bob'
+    await flushPromises()
+
+    expect(testState.authStore.isAuthenticated).toBe(true)
+    expect(testState.favoritesStore.$reset).toHaveBeenCalledOnce()
+    expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+
+    testState.resolveFreshAuthz()
+    await flushPromises()
+
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(2)
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(true)
+    wrapper.unmount()
+  })
+
+  it('restarts a pending bootstrap after deactivation without stale cleanup clearing it', async () => {
+    const authzResolvers: Array<(ready: boolean) => void> = []
+    testState.authStore.ensureFreshAuthz.mockImplementation(
+      () => new Promise<boolean>((resolve) => authzResolvers.push(resolve))
+    )
+
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(FavoritesPage) : null) }),
+    })
+    const wrapper = mount(CachedHost, { global: globalConfig })
+    await flushPromises()
+    expect(authzResolvers).toHaveLength(1)
+
+    visible.value = false
+    await flushPromises()
+    visible.value = true
+    await flushPromises()
+
+    expect(authzResolvers).toHaveLength(2)
+    const pageState = wrapper.findComponent(FavoritesPage).vm as unknown as {
+      isBootstrapping: boolean
+    }
+    expect(pageState.isBootstrapping).toBe(true)
+
+    authzResolvers[0]?.(false)
+    await flushPromises()
+
+    expect(testState.favoritesStore.$reset).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+    expect(pageState.isBootstrapping).toBe(true)
+
+    authzResolvers[1]?.(true)
+    await flushPromises()
+
+    expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledOnce()
+    expect(testState.favoritesStore.fetchTags).toHaveBeenCalledOnce()
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledOnce()
+    expect(pageState.isBootstrapping).toBe(false)
+    wrapper.unmount()
   })
 
   it('resets favorites state immediately when auth becomes unavailable', async () => {
