@@ -141,6 +141,8 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentsController: AbortController | null = null
 let commentsRequestToken = 0
+let commentsSummaryController: AbortController | null = null
+let commentsSummaryRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -162,6 +164,12 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 function abortCommentsRequest() {
   commentsController?.abort()
   commentsController = null
+}
+
+function abortCommentsSummary() {
+  commentsSummaryRequestToken += 1
+  commentsSummaryController?.abort()
+  commentsSummaryController = null
 }
 
 async function fetchComments(reset = true): Promise<boolean> {
@@ -227,16 +235,38 @@ async function loadMore() {
 }
 
 async function refreshCommentsSummary() {
+  abortCommentsSummary()
+  const requestToken = ++commentsSummaryRequestToken
+  const controller = new AbortController()
+  commentsSummaryController = controller
+  const isCurrent = () =>
+    commentsSummaryController === controller &&
+    requestToken === commentsSummaryRequestToken &&
+    !controller.signal.aborted
+
   try {
-    const summary = await historyService.getSummary({ skipErrorToast: true })
+    const summary = await historyService.getSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.comments
     if (total.value === null) {
-      const stats = await historyService.getStats()
+      const stats = await historyService.getStats({
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+      if (!isCurrent()) return
       total.value = normalizeHistorySummaryCounts(stats).comments
     }
   } catch {
+    if (!isCurrent()) return
     total.value = comments.value.length > 0 ? comments.value.length : null
+  } finally {
+    if (commentsSummaryController === controller) {
+      commentsSummaryController = null
+    }
   }
 }
 
@@ -276,6 +306,7 @@ async function confirmDelete() {
 
   try {
     await commentService.deleteComment(commentId)
+    abortCommentsSummary()
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
@@ -295,6 +326,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   abortCommentsRequest()
+  abortCommentsSummary()
 })
 </script>
 

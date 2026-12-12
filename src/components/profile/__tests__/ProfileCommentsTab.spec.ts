@@ -62,9 +62,10 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['total'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :data-total="total ?? \'none\'" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -173,6 +174,60 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.deleteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('does not restore a deleted comment count from an older summary request', async () => {
+    state.getMyComments.mockResolvedValue({
+      items: [
+        {
+          id: 'comment-1',
+          content: 'Comment being deleted',
+          likes_count: 0,
+          replies_count: 0,
+          created_at: '2026-04-14T00:00:00.000Z',
+          post_id: 'post-1',
+          post_title: 'Post title',
+        },
+      ],
+      has_more: true,
+      next_cursor: 'cursor-2',
+    })
+    const pendingSummary = Promise.withResolvers<{ comments: number }>()
+    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileCommentsTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          MessageCircle: true,
+          Trash2: true,
+          ExternalLink: true,
+          Heart: true,
+          AsyncComponentWrapper: {
+            props: ['isOpen', 'title', 'message', 'confirmText'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
+    expect(summarySignal).toBeInstanceOf(AbortSignal)
+
+    await wrapper.get('.delete-btn').trigger('click')
+    await invokeSetupMethod(wrapper, 'confirmDelete')
+    expect(summarySignal?.aborted).toBe(true)
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('none')
+
+    pendingSummary.resolve({ comments: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('none')
+    wrapper.unmount()
   })
 
   it('dedupes load-more results and reports delete failures through a single error path', async () => {
