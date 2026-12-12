@@ -63,30 +63,30 @@ function isCoordinatorMessage(value: unknown): value is AppUpdateCoordinatorMess
   if (!value || typeof value !== 'object') return false
   const message = value as Record<string, unknown>
   if (
-    typeof message.senderTabId !== 'string' ||
-    !message.senderTabId ||
-    typeof message.timestamp !== 'number' ||
-    !Number.isFinite(message.timestamp)
+    typeof message['senderTabId'] !== 'string' ||
+    !message['senderTabId'] ||
+    typeof message['timestamp'] !== 'number' ||
+    !Number.isFinite(message['timestamp'])
   ) {
     return false
   }
 
-  switch (message.type) {
+  switch (message['type']) {
     case 'leader-candidate':
     case 'leader-heartbeat':
       return true
     case 'update-available':
-      return typeof message.scriptUrl === 'string' && message.scriptUrl.length > 0
+      return typeof message['scriptUrl'] === 'string' && message['scriptUrl'].length > 0
     case 'activation-start':
       return (
-        typeof message.scriptUrl === 'string' &&
-        message.scriptUrl.length > 0 &&
-        (message.mode === 'auto' || message.mode === 'manual')
+        typeof message['scriptUrl'] === 'string' &&
+        message['scriptUrl'].length > 0 &&
+        (message['mode'] === 'auto' || message['mode'] === 'manual')
       )
     case 'activation-complete':
-      return message.mode === 'auto' || message.mode === 'manual'
+      return message['mode'] === 'auto' || message['mode'] === 'manual'
     case 'toast-release':
-      return typeof message.reason === 'string'
+      return typeof message['reason'] === 'string'
     default:
       return false
   }
