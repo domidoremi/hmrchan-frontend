@@ -184,4 +184,30 @@ describe('discussion dialog language', () => {
     expect(document.querySelector('#comment-form')).toBeNull()
     expect(mocks.get).toHaveBeenCalledOnce()
   })
+
+  it('aborts reply pagination when a different dialog replaces the discussion', async () => {
+    discussion.open(item())
+    await flushPromises()
+
+    let finish!: (value: unknown) => void
+    mocks.getComments.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    await vi.waitFor(() => expect(mocks.getComments).toHaveBeenCalledTimes(2))
+    const config = mocks.getComments.mock.calls[1]?.[2]
+    expect(config?.signal).toBeInstanceOf(AbortSignal)
+
+    mocks.get.mockResolvedValueOnce({ ...item('Different discussion'), is_closed: false })
+    discussion.open(item('Different discussion'))
+    expect(config?.signal?.aborted).toBe(true)
+
+    finish({ items: [{ user: { username: 'stale reply' }, created_at: '', content: 'stale' }] })
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('Different discussion')
+    expect(document.querySelector('#journal-comments')?.textContent).not.toContain('stale')
+  })
 })

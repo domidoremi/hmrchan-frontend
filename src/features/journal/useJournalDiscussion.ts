@@ -15,6 +15,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     router = useRouter(),
     route = useRoute()
   const lifetime = new AbortController()
+  let dialogController: AbortController | null = null
   let version = 0
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
@@ -39,6 +40,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
       const current = version
+      const controller = new AbortController()
+      dialogController = controller
       document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
         event.preventDefault()
         const form = event.currentTarget as HTMLFormElement
@@ -80,10 +83,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           .getComments(
             item.id,
             { limit: 20, cursor },
-            { signal: lifetime.signal, skipErrorToast: true }
+            { signal: controller.signal, skipErrorToast: true }
           )
           .then((response) => {
-            if (current !== version) return
+            if (controller.signal.aborted || current !== version) return
             comments.push(...response.items)
             cursor = response.next_cursor ?? null
             const target = document.querySelector('#journal-comments')
@@ -92,7 +95,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (more) more.hidden = !cursor
           })
           .catch(() => {
-            if (current === version) ui.toast(t('comment.error.fetchRepliesFailed'))
+            if (!controller.signal.aborted && current === version) {
+              ui.toast(t('comment.error.fetchRepliesFailed'))
+            }
           })
           .finally(() => {
             pending = false
@@ -101,17 +106,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     render()
     const request = version
+    const controller = dialogController
     if (!isUuidV7String(item.id)) return
+    if (!controller) return
     void Promise.all([
-      discussionService.get(item.id, { signal: lifetime.signal, skipErrorToast: true }),
+      discussionService.get(item.id, { signal: controller.signal, skipErrorToast: true }),
       discussionService.getComments(
         item.id,
         { limit: 20 },
-        { signal: lifetime.signal, skipErrorToast: true }
+        { signal: controller.signal, skipErrorToast: true }
       ),
     ])
       .then(([full, response]) => {
-        if (request !== version) return
+        if (controller.signal.aborted || request !== version) return
         discussion = discussionModel(full)
         closed = Boolean(full.is_closed)
         comments = response.items
@@ -127,7 +134,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         }
       })
       .catch(() => {
-        if (request === version) ui.toast(t('journal.toast.discussionFailed'))
+        if (!controller.signal.aborted && request === version) {
+          ui.toast(t('journal.toast.discussionFailed'))
+        }
       })
   }
   function refreshLocalizedControls() {
@@ -149,8 +158,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
   onMounted(() =>
-    document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
+    document.addEventListener(
+      'dialogwillchange',
+      () => {
+        version++
+        dialogController?.abort()
+        dialogController = null
+      },
+      { signal: lifetime.signal }
+    )
   )
-  onBeforeUnmount(() => lifetime.abort())
+  onBeforeUnmount(() => {
+    dialogController?.abort()
+    lifetime.abort()
+  })
   return { open }
 }
