@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   getMyReports: vi.fn(),
@@ -38,12 +40,6 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
 
 vi.mock('@/utils/date', () => ({
   formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
-}))
-
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    template: '<div class="load-more-section-stub" />',
-  },
 }))
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
@@ -137,5 +133,48 @@ describe('ProfileReportsTab', () => {
 
     expect(state.getMyReports).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+  })
+
+  it('keeps reports and the failed cursor available for a visible pagination retry', async () => {
+    const firstReport = {
+      id: 'report-1',
+      target_type: 'comment',
+      target_id: 'comment-1',
+      reason: 'spam',
+      created_at: '2026-04-14T07:00:00.000Z',
+    }
+    state.getMyReports
+      .mockResolvedValueOnce({
+        items: [firstReport],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ ...firstReport, id: 'report-2' }],
+        has_more: false,
+        next_cursor: null,
+      })
+    state.getSummary.mockResolvedValue({ reports: 2 })
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.report-card')).toHaveLength(1)
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.report-card')).toHaveLength(1)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.getMyReports.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyReports.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+    expect(wrapper.findAll('.report-card')).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('common.error')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 })

@@ -5,7 +5,12 @@
       <span v-if="displayTotal" class="item-count profile-item-count">{{ displayTotal }}</span>
     </div>
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchReports" />
+    <StateIndicator
+      v-if="error && reports.length === 0"
+      variant="error"
+      :description="error"
+      @action="fetchReports"
+    />
 
     <div v-else-if="isLoading && reports.length === 0" class="reports-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-card">
@@ -69,6 +74,7 @@
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="error"
         @load-more="loadMore"
       />
     </template>
@@ -159,9 +165,7 @@ async function fetchReports(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== reportsRequestToken) return false
-    if (reports.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (requestToken === reportsRequestToken) {
