@@ -42,6 +42,12 @@ function createWrapper(
   })
 }
 
+function dispatchPointerEvent(target: Element, type: string, pointerId: number, clientX: number) {
+  const event = new MouseEvent(type, { bubbles: true, button: 0, clientX })
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
+  target.dispatchEvent(event)
+}
+
 describe('ThemeModeSwitch', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -107,10 +113,8 @@ describe('ThemeModeSwitch', () => {
       toJSON: () => ({}),
     })
 
-    darkChoice.element.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 266 })
-    )
-    darkChoice.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 266 }))
+    dispatchPointerEvent(darkChoice.element, 'pointerdown', 1, 266)
+    dispatchPointerEvent(darkChoice.element, 'pointerup', 1, 266)
     darkChoice.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await wrapper.vm.$nextTick()
 
@@ -135,15 +139,47 @@ describe('ThemeModeSwitch', () => {
       toJSON: () => ({}),
     })
 
-    track.element.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 34 })
-    )
-    track.element.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 150 }))
-    track.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 150 }))
+    dispatchPointerEvent(track.element, 'pointerdown', 1, 34)
+    dispatchPointerEvent(track.element, 'pointermove', 1, 150)
+    dispatchPointerEvent(track.element, 'pointerup', 1, 150)
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('update:modelValue')).toEqual([['auto']])
 
     wrapper.unmount()
   })
+
+  it.each(['pointerup', 'pointercancel'])(
+    'ignores %s events from a different pointer than the active drag',
+    async (endEvent) => {
+      const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
+      const track = wrapper.get('.theme-mode-switch__track')
+
+      vi.spyOn(track.element, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 300,
+        bottom: 76,
+        width: 300,
+        height: 76,
+        toJSON: () => ({}),
+      })
+
+      dispatchPointerEvent(track.element, 'pointerdown', 1, 34)
+      dispatchPointerEvent(track.element, 'pointermove', 1, 150)
+      dispatchPointerEvent(track.element, 'pointermove', 2, 266)
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.theme-mode-switch').attributes('data-auto')).toBe('true')
+
+      dispatchPointerEvent(track.element, endEvent, 2, 266)
+
+      dispatchPointerEvent(track.element, 'pointerup', 1, 150)
+
+      expect(wrapper.emitted('update:modelValue')).toEqual([['auto']])
+      wrapper.unmount()
+    }
+  )
 })
