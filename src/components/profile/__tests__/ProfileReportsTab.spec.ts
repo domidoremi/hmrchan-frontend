@@ -1,13 +1,17 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   getMyReports: vi.fn(),
-  getSummary: vi.fn(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<Record<string, unknown>>>(),
 }))
+
+const pageSize = ref(20)
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -35,7 +39,7 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -61,8 +65,10 @@ import ProfileReportsTab from '../ProfileReportsTab.vue'
 
 describe('ProfileReportsTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.getMyReports.mockReset()
     state.getSummary.mockReset()
+    vi.mocked(normalizeReportsSummaryCount).mockClear()
   })
 
   it('renders report records with translated status and reason labels plus summary count', async () => {
@@ -176,5 +182,62 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.findAll('.report-card')).toHaveLength(2)
     expect(wrapper.text()).not.toContain('common.error')
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'keeps the newer summary when an obsolete request later %ss',
+    async (completion) => {
+      const older = Promise.withResolvers<Record<string, unknown>>()
+      state.getMyReports.mockResolvedValue({
+        items: [
+          {
+            id: 'report-1',
+            target_type: 'comment',
+            target_id: 'comment-1',
+            reason: 'spam',
+            created_at: '2026-04-14T07:00:00.000Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ reports: 8 })
+      const wrapper = mount(ProfileReportsTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      expect(state.getSummary).toHaveBeenCalledOnce()
+      const olderSignal = state.getSummary.mock.calls[0]?.[0]?.signal
+
+      pageSize.value = 30
+      await flushPromises()
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(olderSignal?.aborted).toBe(true)
+      expect(wrapper.get('.item-count').text()).toBe('8')
+
+      if (completion === 'resolve') older.resolve({ reports: 99 })
+      else older.reject(new Error('Old summary failed'))
+      await flushPromises()
+      expect(wrapper.get('.item-count').text()).toBe('8')
+    }
+  )
+
+  it('aborts the pending summary when the tab unmounts', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>()
+    state.getMyReports.mockResolvedValue({ items: [], has_more: false, next_cursor: null })
+    state.getSummary.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    const signal = state.getSummary.mock.calls[0]?.[0]?.signal
+
+    wrapper.unmount()
+
+    expect(signal?.aborted).toBe(true)
+    pending.resolve({ reports: 99 })
+    await flushPromises()
+    expect(state.getSummary).toHaveBeenCalledOnce()
+    expect(normalizeReportsSummaryCount).not.toHaveBeenCalled()
   })
 })
