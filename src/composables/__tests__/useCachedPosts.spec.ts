@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { effectScope } from 'vue'
 import {
   shouldUseStalePostDetailOnError,
   useCachedPost,
@@ -163,6 +164,26 @@ describe('useCachedPosts', () => {
 
       expect(postCache.clearLists).toHaveBeenCalled()
     })
+
+    it('keeps the current list and total when an older request resolves last', async () => {
+      const older = Promise.withResolvers<{ data: { id: string }[]; total: number }>()
+      const current = { data: [{ id: 'current' }], total: 12 }
+      const mockFetch = vi.fn().mockReturnValueOnce(older.promise).mockResolvedValueOnce(current)
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      const onUpdate = vi.fn()
+      const { load, data, total } = useCachedPostList(mockFetch, { onUpdate })
+
+      const previous = load({ page: 1 })
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+      await load({ page: 2 })
+      older.resolve({ data: [{ id: 'older' }], total: 3 })
+      await previous
+
+      expect(data.value).toEqual(current.data)
+      expect(total.value).toBe(12)
+      expect(onUpdate).toHaveBeenCalledOnce()
+      expect(postCache.setList).toHaveBeenCalledOnce()
+    })
   })
 
   describe('useCachedPost', () => {
@@ -265,6 +286,134 @@ describe('useCachedPosts', () => {
       await invalidate('1')
 
       expect(postCache.deletePostEntity).toHaveBeenCalledWith('1')
+    })
+
+    it('does not publish an older post after the current post has loaded', async () => {
+      const older = Promise.withResolvers<{ id: string }>()
+      const current = { id: 'current' }
+      const mockFetch = vi.fn().mockReturnValueOnce(older.promise).mockResolvedValueOnce(current)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const onUpdate = vi.fn()
+      const { load, data } = useCachedPost(mockFetch, { onUpdate })
+
+      const previous = load('older')
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+      await load('current')
+      older.resolve({ id: 'older' })
+      await expect(previous).resolves.toMatchObject({ data: { id: 'older' } })
+
+      expect(data.value).toEqual(current)
+      expect(onUpdate).toHaveBeenCalledOnce()
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith('current', current)
+    })
+
+    it('does not replace the current post with a late cache read', async () => {
+      const older = Promise.withResolvers<unknown>()
+      vi.mocked(postCache.getPostEntity)
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({ id: 'current' })
+      const { load, data } = useCachedPost(vi.fn(), { revalidate: false })
+
+      const previous = load('older')
+      await load('current')
+      older.resolve({ id: 'older' })
+      await expect(previous).resolves.toMatchObject({ data: { id: 'older' }, fromCache: true })
+
+      expect(data.value).toEqual({ id: 'current' })
+    })
+
+    it('preserves the current loading state when an older request fails', async () => {
+      const older = Promise.withResolvers<{ id: string }>()
+      const current = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi
+        .fn()
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(current.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const { load, state } = useCachedPost(mockFetch)
+
+      const previous = load('older')
+      const rejected = vi.fn()
+      const observed = previous.catch(rejected)
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+      const pending = load('current')
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2))
+      older.reject(new Error('Old request failed'))
+      await observed
+
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Old request failed' })
+      )
+      expect(state.value.loading).toBe(true)
+      expect(state.value.error).toBeNull()
+      current.resolve({ id: 'current' })
+      await pending
+      expect(state.value.loading).toBe(false)
+    })
+
+    it('returns its own response when another load completes during a cache write', async () => {
+      const older = Promise.withResolvers<{ id: string }>()
+      const cacheWrite = Promise.withResolvers<void>()
+      const mockFetch = vi
+        .fn()
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({ id: 'current' })
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      vi.mocked(postCache.setPostEntity)
+        .mockReturnValueOnce(cacheWrite.promise)
+        .mockResolvedValue(undefined)
+      const { load } = useCachedPost(mockFetch)
+
+      const previous = load('older')
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+      const pending = load('current')
+      await vi.waitFor(() => expect(postCache.setPostEntity).toHaveBeenCalledOnce())
+      older.resolve({ id: 'older' })
+      await previous
+      cacheWrite.resolve()
+
+      await expect(pending).resolves.toMatchObject({ data: { id: 'current' } })
+    })
+
+    it('does not treat a cancelled revalidation as a stale-cache success', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi.fn().mockReturnValue(response.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue({ id: 'cached' })
+      const onStale = vi.fn()
+      const controller = new AbortController()
+      const { load, state } = useCachedPost(mockFetch, { onStale })
+      const pending = load('cached', { signal: controller.signal })
+      const rejected = vi.fn()
+      const observed = pending.catch(rejected)
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+
+      controller.abort()
+      response.reject(controller.signal.reason)
+      await observed
+
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }))
+      expect(onStale).not.toHaveBeenCalled()
+      expect(state.value.error).toBeNull()
+      expect(state.value.revalidating).toBe(false)
+    })
+
+    it('does not publish a response after its scope is disposed', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      const scope = effectScope()
+      const mockFetch = vi.fn().mockReturnValue(response.promise)
+      const onUpdate = vi.fn()
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const cached = scope.run(() => useCachedPost(mockFetch, { onUpdate }))!
+      const pending = cached.load('older')
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce())
+
+      scope.stop()
+      response.resolve({ id: 'older' })
+      await pending
+
+      expect(cached.data.value).toBeNull()
+      expect(onUpdate).not.toHaveBeenCalled()
+      expect(postCache.setPostEntity).not.toHaveBeenCalled()
     })
   })
 })

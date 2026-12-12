@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
 
@@ -39,6 +39,22 @@ function toError(err: unknown): Error {
   return new Error('Unknown error occurred')
 }
 
+function useCurrentLoad() {
+  let generation = 0
+  let active = true
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      active = false
+    })
+  }
+
+  return () => {
+    const request = ++generation
+    return () => active && request === generation
+  }
+}
+
 async function loadWithCache<T, P>(
   params: P,
   getCached: (
@@ -53,72 +69,92 @@ async function loadWithCache<T, P>(
   dataRef: { value: T },
   totalRef: { value: number } | null,
   options: UseCachedPostsOptions,
+  isCurrent: () => boolean,
   requestConfig?: CachedLoadConfig
 ): Promise<LoadResult<T>> {
   const { revalidate = true, onStale, onUpdate, shouldUseStaleOnError } = options
+  const previousTotal = totalRef?.value
+  let cached: Awaited<ReturnType<typeof getCached>> = null
 
-  state.value.error = null
-
-  const cached = await getCached(params)
-
-  if (cached) {
-    dataRef.value = cached.data
-    if (totalRef && cached.total !== undefined) {
-      totalRef.value = cached.total
+  try {
+    requestConfig?.signal?.throwIfAborted()
+    if (isCurrent()) {
+      state.value.error = null
+      state.value.loading = false
+      state.value.revalidating = false
     }
-    state.value.source = 'cache'
 
-    if (!revalidate) {
-      return {
-        data: dataRef.value,
-        total: totalRef?.value,
-        meta: cached.meta,
-        fromCache: true,
+    cached = await getCached(params)
+    requestConfig?.signal?.throwIfAborted()
+
+    if (cached) {
+      if (isCurrent()) {
+        dataRef.value = cached.data
+        if (totalRef && cached.total !== undefined) {
+          totalRef.value = cached.total
+        }
+        state.value.source = 'cache'
+      }
+
+      if (!revalidate) {
+        return {
+          data: cached.data,
+          total: cached.total ?? previousTotal,
+          meta: cached.meta,
+          fromCache: true,
+        }
       }
     }
 
-    state.value.revalidating = true
-  } else {
-    state.value.loading = true
-  }
-
-  try {
-    const result = requestConfig ? await fetchFn(params, requestConfig) : await fetchFn(params)
-
-    dataRef.value = result.data
-    if (totalRef && result.total !== undefined) {
-      totalRef.value = result.total
+    if (isCurrent()) {
+      state.value.loading = !cached
+      state.value.revalidating = Boolean(cached)
     }
-    state.value.source = 'network'
 
-    await setCache(params, result.data, result.total, result.meta)
+    const result = requestConfig ? await fetchFn(params, requestConfig) : await fetchFn(params)
+    requestConfig?.signal?.throwIfAborted()
 
-    onUpdate?.()
+    if (isCurrent()) await setCache(params, result.data, result.total, result.meta)
+    requestConfig?.signal?.throwIfAborted()
+
+    if (isCurrent()) {
+      dataRef.value = result.data
+      if (totalRef && result.total !== undefined) {
+        totalRef.value = result.total
+      }
+      state.value.source = 'network'
+      onUpdate?.()
+    }
 
     return {
-      data: dataRef.value,
-      total: totalRef?.value,
+      data: result.data,
+      total: result.total ?? cached?.total ?? previousTotal,
       meta: result.meta,
       fromCache: false,
     }
   } catch (err) {
+    requestConfig?.signal?.throwIfAborted()
     const canUseStaleCache = shouldUseStaleOnError ? shouldUseStaleOnError(err) : true
     if (cached && canUseStaleCache) {
-      state.value.source = 'cache'
-      state.value.error = null
-      onStale?.()
+      if (isCurrent()) {
+        state.value.source = 'cache'
+        state.value.error = null
+        onStale?.()
+      }
       return {
-        data: dataRef.value,
-        total: totalRef?.value,
+        data: cached.data,
+        total: cached.total ?? previousTotal,
         meta: cached.meta,
         fromCache: true,
       }
     }
-    state.value.error = toError(err)
+    if (isCurrent()) state.value.error = toError(err)
     throw err
   } finally {
-    state.value.loading = false
-    state.value.revalidating = false
+    if (isCurrent()) {
+      state.value.loading = false
+      state.value.revalidating = false
+    }
   }
 }
 
@@ -131,6 +167,7 @@ export function useCachedPostList<T>(
 ) {
   const data = shallowRef<T[]>([])
   const total = ref(0)
+  const beginLoad = useCurrentLoad()
   const state = ref<FetchState>({
     loading: false,
     revalidating: false,
@@ -169,6 +206,7 @@ export function useCachedPostList<T>(
       data,
       total,
       options,
+      beginLoad(),
       requestConfig
     )
     return result
@@ -192,6 +230,7 @@ export function useCachedPost<T>(
   options: UseCachedPostsOptions = {}
 ) {
   const data = shallowRef<T | null>(null)
+  const beginLoad = useCurrentLoad()
   const state = ref<FetchState>({
     loading: false,
     revalidating: false,
@@ -214,6 +253,7 @@ export function useCachedPost<T>(
       data as { value: T },
       null,
       options,
+      beginLoad(),
       requestConfig
     )
   }
