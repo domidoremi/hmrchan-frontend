@@ -199,6 +199,47 @@ describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', 
 })
 
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it('窗口失焦应取消未完成拖动并在新的完整点击后恢复播放操作', async () => {
+    await withGestureHost(input, (host) => {
+      host.send('start', { x: 160, y: 120 })
+      host.send('move', { x: 200, y: 120 })
+      const adjustments = host.readAdjustments()
+      expect(adjustments.seek).toHaveLength(1)
+
+      window.dispatchEvent(new Event('blur'))
+      host.send('move', { x: 260, y: 120 })
+      host.send('end', { x: 260, y: 120 })
+      vi.advanceTimersByTime(350)
+      expect(host.readAdjustments()).toEqual(adjustments)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
+  it('窗口失焦应取消待处理单击并使返回后的首次点击独立结算', async () => {
+    await withGestureHost(input, (host) => {
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(100)
+      window.dispatchEvent(new Event('blur'))
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
   it('取消未完成的接触后不触发播放或全屏', async () => {
     await withGestureHost(input, (host) => {
       host.send('start')

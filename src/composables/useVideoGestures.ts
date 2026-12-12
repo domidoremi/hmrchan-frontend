@@ -276,6 +276,7 @@ export function useVideoGestures(options: GestureOptions) {
 
   function initListeners(container: HTMLElement) {
     boundContainer = container
+    window.addEventListener('blur', clearTransientState)
 
     if ('PointerEvent' in window) {
       container.addEventListener('pointerdown', handleStart as EventListener)
@@ -310,6 +311,7 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function cleanupListeners() {
+    window.removeEventListener('blur', clearTransientState)
     // Use the saved container reference to ensure cleanup works even if
     // the ref has already been nulled during component unmount.
     const container = boundContainer ?? getContainerElement()
