@@ -19,6 +19,7 @@
           @touchstart.passive="onTouchStart"
           @touchmove.passive="onTouchMove"
           @touchend="onTouchEnd"
+          @touchcancel="resetDragState"
         >
           <div v-if="showHeader" class="ui-dialog__header">
             <div class="ui-dialog__header-content">
@@ -147,24 +148,32 @@ useFocusTrap(dialogRef, isDialogOpen, {
 /* ── touch drag-to-dismiss ── */
 const dragY = ref(0)
 const isDragging = ref(false)
+let isTouchActive = false
 let touchStartY = 0
 let touchStartX = 0
 let directionLocked = false
 let isVertical = false
 const DISMISS_THRESHOLD = 120
 
-function onTouchStart(e: TouchEvent) {
-  const touch = e.touches[0]
-  if (!touch) return
-  touchStartY = touch.clientY
-  touchStartX = touch.clientX
+function resetDragState() {
+  isTouchActive = false
   dragY.value = 0
   isDragging.value = false
   directionLocked = false
   isVertical = false
 }
 
+function onTouchStart(e: TouchEvent) {
+  resetDragState()
+  const touch = e.touches[0]
+  if (!touch) return
+  isTouchActive = true
+  touchStartY = touch.clientY
+  touchStartX = touch.clientX
+}
+
 function onTouchMove(e: TouchEvent) {
+  if (!isTouchActive) return
   const touch = e.touches[0]
   if (!touch) return
   const dy = touch.clientY - touchStartY
@@ -186,12 +195,11 @@ function onTouchMove(e: TouchEvent) {
 }
 
 function onTouchEnd() {
-  if (!isDragging.value) return
-  if (dragY.value > DISMISS_THRESHOLD) {
+  const shouldDismiss = isTouchActive && isDragging.value && dragY.value > DISMISS_THRESHOLD
+  resetDragState()
+  if (shouldDismiss) {
     close()
   }
-  dragY.value = 0
-  isDragging.value = false
 }
 
 const dialogDragStyle = computed(() => {
@@ -231,15 +239,7 @@ watch(
   },
   { immediate: true }
 )
-watch(
-  () => props.isOpen,
-  (isOpen) => {
-    if (!isOpen) return
-    if (!isDragging.value) {
-      dragY.value = 0
-    }
-  }
-)
+watch(() => props.isOpen, resetDragState)
 
 onDeactivated(() => {
   if (props.isOpen) close()

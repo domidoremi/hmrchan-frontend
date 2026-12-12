@@ -41,6 +41,14 @@ async function flushAnimationFrame() {
   await vi.runAllTimersAsync()
 }
 
+async function startDismissGesture(wrapper: ReturnType<typeof createWrapper>) {
+  const dialog = wrapper.get<HTMLElement>('.ui-dialog')
+  await dialog.trigger('touchstart', { touches: [{ clientX: 50, clientY: 50 }] })
+  await dialog.trigger('touchmove', { touches: [{ clientX: 50, clientY: 70 }] })
+  await dialog.trigger('touchmove', { touches: [{ clientX: 50, clientY: 200 }] })
+  return dialog
+}
+
 describe('Dialog', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -56,6 +64,60 @@ describe('Dialog', () => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
+  })
+
+  it('discards a cancelled dismiss gesture and accepts a new one', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+    try {
+      const dialog = await startDismissGesture(wrapper)
+      expect(dialog.element.style.transform).toBe('translateY(150px)')
+
+      await dialog.trigger('touchcancel')
+
+      expect(dialog.element.style.transform).toBe('')
+      expect(wrapper.get<HTMLElement>('.ui-dialog-overlay').element.style.backgroundColor).toBe('')
+      expect(wrapper.emitted('close')).toBeUndefined()
+
+      await dialog.trigger('touchmove', { touches: [{ clientX: 50, clientY: 300 }] })
+      await dialog.trigger('touchend')
+      expect(dialog.element.style.transform).toBe('')
+      expect(wrapper.emitted('close')).toBeUndefined()
+
+      await startDismissGesture(wrapper)
+      await dialog.trigger('touchend')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+      expect(dialog.element.style.transform).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clears an interrupted dismiss gesture when closed and reopened', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+    try {
+      const dialog = await startDismissGesture(wrapper)
+      expect(dialog.element.style.transform).toBe('translateY(150px)')
+
+      await wrapper.setProps({ isOpen: false })
+      await wrapper.setProps({ isOpen: true })
+
+      const reopened = wrapper.get<HTMLElement>('.ui-dialog')
+      expect(reopened.element.style.transform).toBe('')
+      expect(wrapper.get<HTMLElement>('.ui-dialog-overlay').element.style.backgroundColor).toBe('')
+      await reopened.trigger('touchmove', { touches: [{ clientX: 50, clientY: 300 }] })
+      await reopened.trigger('touchend')
+      expect(reopened.element.style.transform).toBe('')
+      expect(wrapper.emitted('close')).toBeUndefined()
+
+      await startDismissGesture(wrapper)
+      await reopened.trigger('touchend')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('renders description-only header when close button is hidden', async () => {
