@@ -1,14 +1,13 @@
 <template>
   <textarea
     ref="textareaRef"
+    v-model="model"
     :id="textareaId"
     :class="textareaClass"
-    :value="model"
     :disabled="disabled"
     :readonly="readonly"
     :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @input="handleInput"
   />
 </template>
 
@@ -50,10 +49,6 @@ const textareaClass = computed(() => [
     'ui-textarea--readonly': props.readonly,
   },
 ])
-
-function handleInput(event: Event) {
-  model.value = (event.target as HTMLTextAreaElement).value
-}
 
 defineExpose({ el: textareaRef })
 </script>
