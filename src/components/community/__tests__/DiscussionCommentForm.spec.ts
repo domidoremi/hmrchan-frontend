@@ -211,10 +211,14 @@ describe('DiscussionCommentForm', () => {
     await flushPromises()
 
     expect(state.sanitizeComment).toHaveBeenCalledWith('hello')
-    expect(state.addComment).toHaveBeenCalledWith('discussion-1', {
-      content: 'hello',
-      parent_id: 'comment-root',
-    })
+    expect(state.addComment).toHaveBeenCalledWith(
+      'discussion-1',
+      {
+        content: 'hello',
+        parent_id: 'comment-root',
+      },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
     expect(state.rateLimiter.record).toHaveBeenCalled()
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.submitSuccess')
     expect(wrapper.emitted('submitted')?.[0]?.[0]).toMatchObject({
@@ -332,6 +336,33 @@ describe('DiscussionCommentForm', () => {
     await wrapper.find('.textarea-stub').setValue('clean')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
-    expect(state.addComment).toHaveBeenCalledWith('discussion-root', { content: 'clean' })
+    expect(state.addComment).toHaveBeenCalledWith(
+      'discussion-root',
+      { content: 'clean' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+  })
+
+  it('aborts a pending submission when the form unmounts', async () => {
+    let finish!: (value: unknown) => void
+    state.addComment.mockImplementationOnce(
+      (_id: string, _data: unknown, config: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          finish = resolve
+          config.signal.addEventListener('abort', () => resolve(undefined), { once: true })
+        })
+    )
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.find('.textarea-stub').setValue('pending reply')
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    finish({ id: 'late-reply', content: 'pending reply' })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 })

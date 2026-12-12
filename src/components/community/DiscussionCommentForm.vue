@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onUnmounted, ref, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -120,6 +120,7 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 const content = ref('')
 const isSubmitting = ref(false)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
+let submitController: AbortController | null = null
 const maxLength = 2000
 
 const { avatarUrl: userAvatar } = useUserAvatar()
@@ -207,12 +208,19 @@ async function handleSubmit() {
   }
 
   isSubmitting.value = true
+  const controller = new AbortController()
+  submitController = controller
 
   try {
-    const newComment = await discussionService.addComment(props.discussionId, {
-      content: sanitizeComment(content.value),
-      ...(props.parentId ? { parent_id: props.parentId } : {}),
-    })
+    const newComment = await discussionService.addComment(
+      props.discussionId,
+      {
+        content: sanitizeComment(content.value),
+        ...(props.parentId ? { parent_id: props.parentId } : {}),
+      },
+      { signal: controller.signal, skipErrorToast: true }
+    )
+    if (controller.signal.aborted) return
 
     commentRateLimiter.record()
     content.value = ''
@@ -220,15 +228,22 @@ async function handleSubmit() {
     emit('submitted', newComment)
     autoResize()
   } catch (err) {
+    if (controller.signal.aborted) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.addFailed'))
     }
   } finally {
+    if (submitController === controller) submitController = null
     isSubmitting.value = false
   }
 }
+
+onUnmounted(() => {
+  submitController?.abort()
+  submitController = null
+})
 
 function focus() {
   focusSelection()
