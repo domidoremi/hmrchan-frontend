@@ -26,7 +26,7 @@ export interface UseFocusTrapOptions {
 
   initialFocus?: string
 
-  escapeDeactivates?: boolean
+  escapeDeactivates?: MaybeRefOrGetter<boolean>
 
   onEscape?: () => void
 }
@@ -123,7 +123,7 @@ export function useFocusTrap(
     const container = getContainer()
     if (!isCurrentlyActive.value || !container) return
 
-    if (event.key === 'Escape' && trapOptions.escapeDeactivates) {
+    if (event.key === 'Escape' && toValue(trapOptions.escapeDeactivates)) {
       event.preventDefault()
       event.stopPropagation()
       trapOptions.onEscape?.()

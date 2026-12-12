@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import Dialog from '../Dialog.vue'
+
+enableAutoUnmount(afterEach)
 
 const i18n = createI18n({
   legacy: false,
@@ -66,8 +68,6 @@ describe('Dialog', () => {
     expect(wrapper.find('.ui-dialog__description').text()).toBe('Dialog description')
     expect(wrapper.find('.ui-dialog').attributes('aria-labelledby')).toBeUndefined()
     expect(wrapper.find('.ui-dialog').attributes('aria-describedby')).toContain('description')
-
-    wrapper.unmount()
   })
 
   it('activates focus trap for initially open dialogs and closes on Escape', async () => {
@@ -88,7 +88,28 @@ describe('Dialog', () => {
 
     expect(wrapper.emitted('close')).toBeTruthy()
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
-
-    wrapper.unmount()
   })
+
+  it.each([false, true])(
+    'uses the current closeOnEscape value after it changes from %s',
+    async (initialValue) => {
+      const wrapper = createWrapper({
+        isOpen: true,
+        closeOnEscape: initialValue,
+      })
+      await flushAnimationFrame()
+      await wrapper.setProps({ closeOnEscape: !initialValue })
+
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      document.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(!initialValue)
+      expect(wrapper.emitted('close')?.length ?? 0).toBe(initialValue ? 0 : 1)
+      expect(wrapper.emitted('update:isOpen') ?? []).toEqual(initialValue ? [] : [[false]])
+    }
+  )
 })

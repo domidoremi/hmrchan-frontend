@@ -131,7 +131,7 @@ useFocusTrap(dialogRef, isDialogOpen, {
   autoFocus: true,
   restoreFocus: true,
   ...(props.showClose ? { initialFocus: '.ui-dialog__close' } : {}),
-  escapeDeactivates: props.closeOnEscape,
+  escapeDeactivates: () => props.closeOnEscape,
   onEscape: close,
 })
 
