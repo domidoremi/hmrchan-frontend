@@ -242,7 +242,6 @@ import {
   watchPostEffect,
   watchSyncEffect,
   nextTick,
-  onWatcherCleanup,
   useTemplateRef,
 } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -880,10 +879,8 @@ function updateCachedColumnHeights() {
 const handleCardHeightChange = throttleRAF(() => {})
 
 watch(pageSize, () => {
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
   if (posts.value.length === 0 && !isLoading.value) return
-  void fetchPosts(true, controller.signal)
+  void fetchPosts(true)
 })
 
 watch([activeEditorialFilter, feedSearch, feedSort, feedLayout], async () => {

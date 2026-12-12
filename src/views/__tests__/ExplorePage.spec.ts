@@ -448,6 +448,52 @@ describe('ExplorePage', () => {
     }
   })
 
+  it('aborts the active feed request when a cached page is deactivated', async () => {
+    const signals: AbortSignal[] = []
+    const pendingResponses: Array<(value: ReturnType<typeof createPage>) => void> = []
+    exploreMocks.getPublicPostList.mockImplementation(
+      (_params, _listPosts, config) =>
+        new Promise((resolve) => {
+          if (config?.signal) signals.push(config.signal)
+          pendingResponses.push(resolve)
+        })
+    )
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+    })
+    const wrapper = mount(CachedHost, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      expect(signals).toHaveLength(1)
+
+      exploreMocks.preferredPageSize!.value = 25
+      await flushPromises()
+
+      expect(signals).toHaveLength(2)
+      expect(signals[0]?.aborted).toBe(true)
+      expect(signals[1]?.aborted).toBe(false)
+
+      visible.value = false
+      await flushPromises()
+
+      expect(signals[1]?.aborted).toBe(true)
+
+      for (const resolve of pendingResponses) resolve(createPage())
+      await flushPromises()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps loaded posts and offers a manual retry after pagination fails', async () => {
     const { ApiError } = await import('@/api/client')
     exploreMocks.getPublicPostList
