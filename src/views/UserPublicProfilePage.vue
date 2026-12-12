@@ -164,6 +164,12 @@ const error = ref<string | null>(null)
 const actionType = ref<'follow' | 'block' | null>(null)
 let requestToken = 0
 let profileViewToken = 0
+let profileRequestController: AbortController | null = null
+
+function abortProfileRequest() {
+  profileRequestController?.abort()
+  profileRequestController = null
+}
 
 const relationState = computed<UserRelation>(() => {
   if (relation.value) return relation.value
@@ -177,30 +183,43 @@ const relationState = computed<UserRelation>(() => {
 
 async function loadProfile() {
   const currentRequestToken = ++requestToken
+  abortProfileRequest()
   if (!userId.value) return
   if (isCurrentUser.value) {
     await router.replace('/profile')
     return
   }
 
+  const controller = new AbortController()
+  profileRequestController = controller
+
   isLoading.value = true
   error.value = null
 
   try {
     const [profileResponse, relationResponse] = await Promise.all([
-      userRelationsService.getUserProfile(userId.value),
-      userRelationsService.getRelation(userId.value),
+      userRelationsService.getUserProfile(userId.value, {
+        signal: controller.signal,
+        skipErrorToast: true,
+      }),
+      userRelationsService.getRelation(userId.value, {
+        signal: controller.signal,
+        skipErrorToast: true,
+      }),
     ])
 
-    if (currentRequestToken !== requestToken) return
+    if (controller.signal.aborted || currentRequestToken !== requestToken) return
 
     profile.value = profileResponse
     relation.value = relationResponse
   } catch (err) {
-    if (currentRequestToken !== requestToken) return
+    if (controller.signal.aborted || currentRequestToken !== requestToken) return
     error.value = err instanceof ApiError ? err.message : t('common.error')
   } finally {
-    if (currentRequestToken === requestToken) {
+    if (profileRequestController === controller) {
+      profileRequestController = null
+    }
+    if (!controller.signal.aborted && currentRequestToken === requestToken) {
       isLoading.value = false
     }
   }
@@ -281,6 +300,7 @@ watch(
 onUnmounted(() => {
   profileViewToken += 1
   requestToken += 1
+  abortProfileRequest()
 })
 </script>
 

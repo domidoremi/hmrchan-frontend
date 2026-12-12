@@ -147,8 +147,14 @@ describe('UserPublicProfilePage', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledWith('user-2')
-    expect(state.userRelationsService.getRelation).toHaveBeenCalledWith('user-2')
+    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledWith(
+      'user-2',
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
+    expect(state.userRelationsService.getRelation).toHaveBeenCalledWith(
+      'user-2',
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
     expect(wrapper.text()).toContain('alice')
   })
 
@@ -258,6 +264,30 @@ describe('UserPublicProfilePage', () => {
     expect(wrapper.text()).toContain('user-3')
     expect(newFollowButton.attributes('data-loading')).toBe('false')
     expect(newFollowButton.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('aborts profile requests when the route id changes', async () => {
+    state.route = reactive({ ...state.route, params: { ...state.route.params } })
+    const pendingProfile =
+      Promise.withResolvers<Awaited<ReturnType<typeof state.userRelationsService.getUserProfile>>>()
+    const pendingRelation =
+      Promise.withResolvers<Awaited<ReturnType<typeof state.userRelationsService.getRelation>>>()
+    state.userRelationsService.getUserProfile.mockReturnValueOnce(pendingProfile.promise)
+    state.userRelationsService.getRelation.mockReturnValueOnce(pendingRelation.promise)
+
+    const wrapper = mountPage()
+    await flushPromises()
+    const profileRequest = state.userRelationsService.getUserProfile.mock.calls[0]?.[1]
+    const relationRequest = state.userRelationsService.getRelation.mock.calls[0]?.[1]
+    expect(profileRequest?.signal).toBeInstanceOf(AbortSignal)
+    expect(relationRequest?.signal).toBeInstanceOf(AbortSignal)
+
+    state.route.params.id = 'user-3'
+    await flushPromises()
+
+    expect(profileRequest.signal.aborted).toBe(true)
+    expect(relationRequest.signal.aborted).toBe(true)
     wrapper.unmount()
   })
 

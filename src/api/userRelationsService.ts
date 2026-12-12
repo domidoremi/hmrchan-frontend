@@ -104,11 +104,11 @@ export const userRelationsService = {
     return apiClient.get<Record<string, unknown>>('/relations/summary', config)
   },
 
-  async getRelation(userId: string): Promise<UserRelation> {
-    return apiClient.get<UserRelation>(`/relations/status/${userId}`)
+  async getRelation(userId: string, config?: RequestConfig): Promise<UserRelation> {
+    return apiClient.get<UserRelation>(`/relations/status/${userId}`, config)
   },
 
-  async getUserProfile(userId: string): Promise<UserPublicProfile> {
-    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`)
+  async getUserProfile(userId: string, config?: RequestConfig): Promise<UserPublicProfile> {
+    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`, config)
   },
 }
