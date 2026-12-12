@@ -315,6 +315,7 @@ async function confirmUnlike() {
 
   try {
     await commentService.unlikeComment(String(comment.id))
+    abortLikesRequest()
     abortLikesSummary()
     comments.value = comments.value.filter((c) => c.id !== comment.id)
     if (typeof total.value === 'number') {

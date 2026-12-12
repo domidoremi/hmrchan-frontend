@@ -71,7 +71,9 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    template: '<div class="load-more-section-stub" />',
+    emits: ['load-more'],
+    template:
+      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -270,5 +272,66 @@ describe('ProfileLikesTab', () => {
     expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('none')
     expect(summarySignal?.aborted).toBe(true)
     wrapper.unmount()
+  })
+
+  it('does not restore an unliked comment from a pending page load', async () => {
+    const likedComment = {
+      id: '13',
+      created_at: '2026-04-14T08:00:00.000Z',
+      content: 'Like removed during pagination',
+      post_uuid: 'post-pending-page',
+      post_title: 'Pending page post',
+      like_count: 1,
+      reply_count: 0,
+    }
+    const pendingPage = Promise.withResolvers<{
+      items: Array<typeof likedComment>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getMyLikes.mockResolvedValueOnce({
+      items: [likedComment],
+      has_more: true,
+      next_cursor: 'next-page',
+    })
+    state.getMyLikes.mockReturnValueOnce(pendingPage.promise)
+    state.getSummary.mockResolvedValue({ likes: 2 })
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileLikesTab, {
+      props: { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          MessageCircle: true,
+          HeartOff: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await vi.waitFor(() => expect(state.getMyLikes).toHaveBeenCalledTimes(2))
+
+    await wrapper.get('.unlike-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+
+    const pendingPageSignal = state.getMyLikes.mock.calls[1]?.[1]?.signal as AbortSignal | undefined
+
+    pendingPage.resolve({ items: [likedComment], has_more: false, next_cursor: null })
+    await flushPromises()
+
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(pendingPageSignal?.aborted).toBe(true)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 })
