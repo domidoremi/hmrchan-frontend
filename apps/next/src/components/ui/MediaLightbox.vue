@@ -56,6 +56,7 @@
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
+                @touchcancel="handleStageTouchCancel"
                 @dblclick="toggleZoom"
               >
                 <div v-if="!isLoaded && !hasError" class="media-loading">
@@ -573,6 +574,14 @@ function handleStageTouchEnd() {
 
   swipeOffsetX.value = 0
   swipeOffsetY.value = 0
+}
+
+function handleStageTouchCancel() {
+  swipeStart.value = null
+  swipeOffsetX.value = 0
+  swipeOffsetY.value = 0
+  isSwiping.value = false
+  stopDrag()
 }
 
 function onDrag(e: MouseEvent | TouchEvent) {

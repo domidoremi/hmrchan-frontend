@@ -354,6 +354,55 @@ describe('MediaLightbox', () => {
     expect(wrapper.find('.lightbox-toolbar').classes()).toContain('hidden')
   })
 
+  it.each([
+    { direction: 'horizontal', clientX: 50, clientY: 100 },
+    { direction: 'downward', clientX: 200, clientY: 250 },
+  ])('discards a cancelled $direction swipe and accepts a new gesture', async (point) => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    const restingTransform = stage.element.style.transform
+    await stage.trigger('touchstart', { touches: [{ clientX: 200, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [point] })
+    expect(stage.element.style.transform).not.toBe(restingTransform)
+
+    await stage.trigger('touchcancel', { touches: [] })
+
+    expect(stage.element.style.transform).toBe(restingTransform)
+    await stage.trigger('touchend', { touches: [] })
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await stage.trigger('touchstart', { touches: [{ clientX: 200, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [point] })
+    await stage.trigger('touchend', { touches: [] })
+    expect(wrapper.get('.lightbox-count').text()).toBe(
+      point.direction === 'horizontal' ? '2 / 2' : '1 / 2'
+    )
+    expect(wrapper.emitted('close') ?? []).toHaveLength(point.direction === 'downward' ? 1 : 0)
+  })
+
+  it('stops panning after touch cancellation without moving on a later touchmove', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 150, clientY: 130 }] })
+    expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+    const cancelledTransform = stage.element.style.transform
+
+    await stage.trigger('touchcancel', { touches: [] })
+
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    await stage.trigger('touchmove', { touches: [{ clientX: 220, clientY: 180 }] })
+    expect(stage.element.style.transform).toBe(cancelledTransform)
+
+    await stage.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 120, clientY: 100 }] })
+    await stage.trigger('touchend', { touches: [] })
+    expect(stage.element.style.transform).not.toBe(cancelledTransform)
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+  })
+
   it('downloads current image and unlocks body scroll when closed/unmounted', async () => {
     const originalCreateElement = document.createElement.bind(document)
     const clickMock = vi.fn()
