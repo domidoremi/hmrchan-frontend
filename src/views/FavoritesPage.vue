@@ -153,7 +153,7 @@
       :title="$t('favorites.editTitle')"
       :description="editingFavoriteTitle"
       size="sm"
-      @update:isOpen="showEditDialog = $event"
+      @update:isOpen="handleFavoriteDialogOpenChange"
     >
       <div class="favorite-editor">
         <div class="form-group">
@@ -187,7 +187,7 @@
       </div>
 
       <template #footer>
-        <Button type="button" variant="ghost" size="sm" @click="showEditDialog = false">
+        <Button type="button" variant="ghost" size="sm" @click="closeFavoriteEditor">
           {{ $t('common.cancel') }}
         </Button>
         <Button
@@ -265,6 +265,7 @@ const isProtectedDataReady = ref(false)
 const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
+let favoriteDetailRequestId = 0
 
 const selectedFolder = ref('')
 const selectedTag = ref('')
@@ -410,6 +411,7 @@ async function removeFavorite(favoriteId: string) {
 }
 
 async function openFavoriteEditor(favorite: FavoriteResponse) {
+  const requestId = ++favoriteDetailRequestId
   showEditDialog.value = true
   editingFavorite.value = favorite
   favoriteForm.value = {
@@ -420,6 +422,7 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
 
   try {
     const detail = await favoriteService.get(favorite.id)
+    if (requestId !== favoriteDetailRequestId || !showEditDialog.value) return
     editingFavorite.value = {
       ...favorite,
       ...detail,
@@ -429,10 +432,26 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       notes: detail.notes ?? favorite.notes ?? '',
     }
   } catch {
-    toastStore.error(t('favorites.loadDetailFailed'))
+    if (requestId === favoriteDetailRequestId && showEditDialog.value) {
+      toastStore.error(t('favorites.loadDetailFailed'))
+    }
   } finally {
+    if (requestId === favoriteDetailRequestId) {
+      isLoadingFavoriteDetail.value = false
+    }
+  }
+}
+
+function handleFavoriteDialogOpenChange(isOpen: boolean) {
+  showEditDialog.value = isOpen
+  if (!isOpen) {
+    favoriteDetailRequestId += 1
     isLoadingFavoriteDetail.value = false
   }
+}
+
+function closeFavoriteEditor() {
+  handleFavoriteDialogOpenChange(false)
 }
 
 async function saveFavoriteEditor() {
@@ -454,7 +473,7 @@ async function saveFavoriteEditor() {
       return
     }
 
-    showEditDialog.value = false
+    closeFavoriteEditor()
     editingFavorite.value = result.data ?? editingFavorite.value
     toastStore.success(t('favorites.updated'))
     await Promise.all([fetchFavoriteMetadata(), fetchFavorites(true)])

@@ -7,6 +7,7 @@ const testState = vi.hoisted(() => {
 
   return {
     routerPush: vi.fn(),
+    favoriteServiceGet: vi.fn(),
     toastStore: {
       success: vi.fn(),
       error: vi.fn(),
@@ -84,7 +85,7 @@ vi.mock('@/stores', async () => {
 
 vi.mock('@/api/favoriteService', () => ({
   favoriteService: {
-    get: vi.fn(),
+    get: testState.favoriteServiceGet,
   },
 }))
 
@@ -129,8 +130,17 @@ const stubFactories = vi.hoisted(() => ({
   pageMetaChip: { name: 'PageMetaChip', template: '<span><slot /></span>' },
   pageMetaRow: { name: 'PageMetaRow', template: '<div><slot /></div>' },
   pageToolbar: { name: 'PageToolbar', template: '<div><slot /></div>' },
-  button: { name: 'Button', template: '<button type="button"><slot /></button>' },
-  dialog: { name: 'Dialog', template: '<div><slot /><slot name="footer" /></div>' },
+  button: {
+    name: 'Button',
+    props: ['disabled', 'loading'],
+    template: '<button type="button" :disabled="disabled || loading"><slot /></button>',
+  },
+  dialog: {
+    name: 'Dialog',
+    props: ['description'],
+    template:
+      '<div data-testid="favorite-dialog"><p>{{ description }}</p><slot /><slot name="footer" /></div>',
+  },
   input: { name: 'Input', template: '<input />' },
   loadMoreSection: { name: 'LoadMoreSection', template: '<div />' },
   select: { name: 'Select', template: '<select><slot /></select>' },
@@ -140,6 +150,10 @@ const stubFactories = vi.hoisted(() => ({
   thumbnailImage: {
     name: 'ThumbnailImage',
     template: '<div><slot /><slot name="fallback" /></div>',
+  },
+  profilePostPreviewCard: {
+    name: 'ProfilePostPreviewCard',
+    template: '<article><slot name="actions" /></article>',
   },
   animatedIcon: { name: 'AnimatedIcon', template: '<span />' },
 }))
@@ -160,6 +174,9 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({ default: stubFactories.st
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: stubFactories.skeleton }))
 vi.mock('@/components/ui/Textarea.vue', () => ({ default: stubFactories.textarea }))
 vi.mock('@/components/ui/ThumbnailImage.vue', () => ({ default: stubFactories.thumbnailImage }))
+vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
+  default: stubFactories.profilePostPreviewCard,
+}))
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactories.animatedIcon }))
 
 import FavoritesPage from '../FavoritesPage.vue'
@@ -177,6 +194,7 @@ const globalConfig = {
 
 describe('FavoritesPage', () => {
   beforeEach(() => {
+    testState.favoriteServiceGet.mockReset()
     testState.routerPush.mockReset()
     testState.toastStore.success.mockReset()
     testState.toastStore.error.mockReset()
@@ -240,5 +258,58 @@ describe('FavoritesPage', () => {
     await flushPromises()
 
     expect(testState.favoritesStore.$reset).toHaveBeenCalled()
+  })
+
+  it('keeps the newest favorite editor when detail requests resolve out of order', async () => {
+    const firstId = '01900000-0000-7000-8000-000000000010'
+    const secondId = '01900000-0000-7000-8000-000000000020'
+    const firstPostId = '01900000-0000-7000-8000-000000000001'
+    const secondPostId = '01900000-0000-7000-8000-000000000002'
+    const firstFavorite = {
+      id: firstId,
+      post_id: firstPostId,
+      created_at: '2026-12-12',
+      post: { id: firstPostId, title: 'First favorite' },
+    }
+    const secondFavorite = {
+      id: secondId,
+      post_id: secondPostId,
+      created_at: '2026-12-12',
+      post: { id: secondPostId, title: 'Second favorite' },
+    }
+    let resolveFirst!: (favorite: typeof firstFavorite) => void
+    let resolveSecond!: (favorite: typeof secondFavorite) => void
+    testState.favoriteServiceGet
+      .mockReturnValueOnce(
+        new Promise<typeof firstFavorite>((resolve) => {
+          resolveFirst = resolve
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise<typeof secondFavorite>((resolve) => {
+          resolveSecond = resolve
+        })
+      )
+    testState.favoritesStore.items = [firstFavorite, secondFavorite]
+
+    const wrapper = mount(FavoritesPage, { global: globalConfig })
+    const editButtons = wrapper.findAll('button[title="common.edit"]')
+
+    expect(editButtons).toHaveLength(2)
+    await editButtons[0]!.trigger('click')
+    await editButtons[1]!.trigger('click')
+
+    resolveFirst({ ...firstFavorite, post: { ...firstFavorite.post, title: 'First detail' } })
+    await flushPromises()
+    const saveButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('common.save'))
+    expect(saveButton?.attributes('disabled')).toBeDefined()
+
+    resolveSecond({ ...secondFavorite, post: { ...secondFavorite.post, title: 'Second detail' } })
+    await flushPromises()
+
+    expect(saveButton?.attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-testid="favorite-dialog"]').text()).toContain('Second detail')
   })
 })
