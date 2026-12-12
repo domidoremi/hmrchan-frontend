@@ -1,13 +1,15 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 type LikesSummary = { likes?: number | null }
 
 const pageSize = ref(20)
+const authState = reactive<{ user: { id: string } | null }>({ user: { id: 'user-a' } })
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => authState,
   useToastStore: () => state.toastStore,
 }))
 
@@ -99,6 +102,8 @@ import ProfileLikesTab from '../ProfileLikesTab.vue'
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    authState.user = { id: 'user-a' }
+    transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyLikes.mockReset()
@@ -106,6 +111,60 @@ describe('ProfileLikesTab', () => {
     state.getStats.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
+  })
+
+  it('ignores likes loaded by the previous account after a session switch', async () => {
+    const stale = Promise.withResolvers<{
+      items: Array<Record<string, unknown>>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getMyLikes.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+      items: [
+        {
+          id: 'new-account-like',
+          content: 'New account liked comment',
+          post_uuid: 'new-account-post',
+          created_at: '2026-04-14T05:00:00.000Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary.mockResolvedValue({ likes: 1 })
+
+    const wrapper = mount(ProfileLikesTab, {
+      props: { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: { AsyncComponentWrapper: true },
+      },
+    })
+    await flushPromises()
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    const staleConfig = state.getMyLikes.mock.calls[0]?.[1]
+    expect(staleConfig?.signal?.aborted).toBe(true)
+
+    stale.resolve({
+      items: [
+        {
+          id: 'old-account-like',
+          content: 'Old account liked comment',
+          post_uuid: 'old-account-post',
+          created_at: '2026-04-14T04:00:00.000Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('New account liked comment')
+    expect(wrapper.text()).not.toContain('Old account liked comment')
+    wrapper.unmount()
   })
 
   it('normalizes liked comment history, routes to the post, and removes likes after confirm', async () => {
