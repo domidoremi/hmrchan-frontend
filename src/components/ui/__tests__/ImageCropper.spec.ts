@@ -54,6 +54,16 @@ async function loadImage(wrapper: ReturnType<typeof createWrapper>) {
   await image.trigger('load')
 }
 
+function dispatchTouchEvent(
+  target: EventTarget,
+  type: string,
+  touches: Array<{ clientX: number; clientY: number }>
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'touches', { value: touches })
+  target.dispatchEvent(event)
+}
+
 function stubCanvas() {
   const context = {
     beginPath: vi.fn(),
@@ -185,4 +195,28 @@ describe('ImageCropper', () => {
 
     expect(wrapper.emitted('crop')).toBeUndefined()
   })
+
+  it.each(['drag', 'resize'] as const)(
+    'stops the crop %s when its touch is cancelled',
+    async (gesture) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const cropBox = wrapper.get('.crop-overlay')
+      const gestureTarget =
+        gesture === 'drag' ? cropBox.element : wrapper.get('.resize-handle.se').element
+      const initialStyle = cropBox.attributes('style')
+
+      dispatchTouchEvent(gestureTarget, 'touchstart', [{ clientX: 50, clientY: 50 }])
+      dispatchTouchEvent(document, 'touchmove', [{ clientX: 70, clientY: 70 }])
+      await wrapper.vm.$nextTick()
+      const movedStyle = cropBox.attributes('style')
+      expect(movedStyle).not.toBe(initialStyle)
+
+      dispatchTouchEvent(document, 'touchcancel', [])
+      dispatchTouchEvent(document, 'touchmove', [{ clientX: 90, clientY: 90 }])
+      await wrapper.vm.$nextTick()
+
+      expect(cropBox.attributes('style')).toBe(movedStyle)
+    }
+  )
 })
