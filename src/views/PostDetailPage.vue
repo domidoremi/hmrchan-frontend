@@ -1076,6 +1076,11 @@ async function fetchPost(signal?: AbortSignal) {
 
       const result = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
       if (signal?.aborted || requestToken !== fetchPostToken) return
+      const refreshedMediaCount = result.data.media_files?.length ?? 0
+      activeMediaIndex.value =
+        refreshedMediaCount === 0
+          ? 0
+          : Math.min(Math.max(activeMediaIndex.value, 0), refreshedMediaCount - 1)
       post.value = result.data
       syncPostMeta(result.data)
       detailFetched.value = true
