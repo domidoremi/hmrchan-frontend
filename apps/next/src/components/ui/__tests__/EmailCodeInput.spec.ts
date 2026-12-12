@@ -111,6 +111,65 @@ describe('EmailCodeInput model synchronization', () => {
     expect(complete).toHaveBeenCalledExactlyOnceWith('123956')
   })
 
+  it.each(['compositionend', 'change'] as const)(
+    'waits for %s before completing a code entered with an input method',
+    async (confirmation) => {
+      const { input, code, complete } = mountInput('123456', document.body)
+      const digit = input.get('input')
+      digit.element.focus()
+      await digit.trigger('compositionstart')
+      digit.element.value = '9'
+      digit.element.dispatchEvent(
+        new InputEvent('input', {
+          data: '9',
+          inputType: 'insertCompositionText',
+          isComposing: true,
+          bubbles: true,
+        })
+      )
+      await nextTick()
+
+      expect(code.value).toBe('123456')
+      expect(complete).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(digit.element)
+
+      await digit.trigger(confirmation)
+
+      expect(code.value).toBe('923456')
+      expect(complete).toHaveBeenCalledExactlyOnceWith('923456')
+      expect(document.activeElement).toBe(input.findAll('input')[1]!.element)
+    }
+  )
+
+  describe.each([
+    { key: 'Backspace', index: 5 },
+    { key: 'ArrowLeft', index: 5 },
+    { key: 'ArrowRight', index: 0 },
+  ])('while confirming an input method with $key', ({ key, index }) => {
+    it.each([{ isComposing: true }, { keyCode: 229 }])(
+      'preserves the digits and focus for %j',
+      async (composition) => {
+        const { input, code, complete } = mountInput('12345', document.body)
+        const digit = input.findAll('input')[index]!
+        digit.element.focus()
+
+        const event = new KeyboardEvent('keydown', {
+          key,
+          ...composition,
+          bubbles: true,
+          cancelable: true,
+        })
+        digit.element.dispatchEvent(event)
+        await nextTick()
+
+        expect(code.value).toBe('12345')
+        expect(document.activeElement).toBe(digit.element)
+        expect(event.defaultPrevented).toBe(false)
+        expect(complete).not.toHaveBeenCalled()
+      }
+    )
+  })
+
   it('clears the parent model when the error reset clears the displayed digits', async () => {
     vi.useFakeTimers()
     const { input, code, error } = mountInput('123456')

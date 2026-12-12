@@ -120,6 +120,36 @@ describe('EmailVerifyDialog', () => {
     expect(wrapper.emitted('verified')).toEqual([['ok']])
   })
 
+  it('does not verify the previous code while an input method is composing a correction', async () => {
+    const wrapper = await openCodeEntry()
+    vi.mocked(authService.verifyEmailCode).mockResolvedValueOnce({ success: true, message: 'ok' })
+    const digit = wrapper.get('input')
+    await digit.trigger('compositionstart')
+    digit.element.value = '9'
+    digit.element.dispatchEvent(
+      new InputEvent('input', {
+        data: '9',
+        inputType: 'insertCompositionText',
+        isComposing: true,
+        bubbles: true,
+      })
+    )
+    await flushPromises()
+
+    expect(authService.verifyEmailCode).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('verified')).toBeUndefined()
+
+    await digit.trigger('compositionend')
+    await flushPromises()
+
+    expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+    expect(authService.verifyEmailCode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verification_code: '923456' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(wrapper.emitted('verified')).toEqual([['ok']])
+  })
+
   it('automatically sends a code when first mounted open', async () => {
     const wrapper = mountDialog({ isOpen: true, autoSend: true })
     await flushPromises()

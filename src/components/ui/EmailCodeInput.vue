@@ -61,6 +61,7 @@ function getCode(): string {
 
 function handleInput(index: number, event: Event) {
   clearResetTimer()
+  if (event instanceof InputEvent && event.isComposing) return
   const val = digits.value[index] ?? ''
   const inserted = event instanceof InputEvent ? event.data : null
   if (inserted?.length !== 1 && val.replace(/\D/g, '').length > 1) {
@@ -91,6 +92,7 @@ function handleInput(index: number, event: Event) {
 }
 
 function handleKeydown(event: KeyboardEvent, index: number) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Backspace') {
     if (!digits.value[index] && index > 0) {
       clearResetTimer()
