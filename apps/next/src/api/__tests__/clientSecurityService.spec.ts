@@ -207,6 +207,17 @@ describe('clientSecurityService', () => {
     expect(config?.skipSecurity).not.toBe(true)
   })
 
+  it('forwards cancellation for client status requests', async () => {
+    const controller = new AbortController()
+    await clientSecurityService.getStatus({ signal: controller.signal })
+
+    expect(mockApiClient.get).toHaveBeenCalledExactlyOnceWith('/client/status', {
+      signal: controller.signal,
+      skipAuth: true,
+      skipErrorToast: true,
+    })
+  })
+
   it('stores client token even when init response omits client secret', async () => {
     mockApiClient.post.mockResolvedValueOnce({
       client_token: 'token-only',

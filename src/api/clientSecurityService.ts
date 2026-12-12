@@ -397,8 +397,11 @@ export const clientSecurityService = {
     }
   },
 
-  async getStatus(): Promise<ClientStatusResponse> {
-    return apiClient.get<ClientStatusResponse>('/client/status', publicClientConfig)
+  async getStatus(config?: Pick<RequestConfig, 'signal'>): Promise<ClientStatusResponse> {
+    return apiClient.get<ClientStatusResponse>('/client/status', {
+      ...config,
+      ...publicClientConfig,
+    })
   },
 
   async ensureInitialized(): Promise<void> {
