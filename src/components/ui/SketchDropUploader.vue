@@ -106,11 +106,13 @@
           <button
             type="button"
             class="sketch-uploader__action"
-            :disabled="disabled"
+            :disabled="disabled || removingIds.has(item.id)"
+            :aria-busy="removingIds.has(item.id)"
             :aria-label="t('common.remove')"
             @click="removeItem(item.id)"
           >
-            <Trash2 :size="16" />
+            <LoaderCircle v-if="removingIds.has(item.id)" :size="16" class="is-spinning" />
+            <Trash2 v-else :size="16" />
           </button>
         </div>
       </li>
@@ -182,6 +184,7 @@ const emit = defineEmits<{
 const items = shallowRef<UploadQueueItem[]>([])
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const isDragActive = ref(false)
+const removingIds = ref(new Set<string>())
 const controllers = new Map<string, AbortController>()
 const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
 const { t } = useI18n()
@@ -387,26 +390,31 @@ function retryUpload(itemId: string) {
 
 async function removeItem(itemId: string) {
   const item = items.value.find((entry) => entry.id === itemId)
-  if (!item) return
+  if (!item || removingIds.value.has(itemId)) return
 
+  removingIds.value.add(itemId)
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)
   clearProgressTimer(itemId)
 
-  if (item.status === 'success' && props.deleteFn) {
-    try {
+  try {
+    if (item.status === 'success' && props.deleteFn) {
       await props.deleteFn(item)
-    } catch (error) {
+    }
+    if (!removingIds.value.has(itemId)) return
+    cleanupPreview(item)
+    updateQueue(items.value.filter((entry) => entry.id !== itemId))
+    emit('removed', itemId)
+  } catch (error) {
+    if (removingIds.value.has(itemId)) {
       emit(
         'error',
         error instanceof Error && error.message ? error.message : t('uploader.errors.removeFailed')
       )
     }
+  } finally {
+    removingIds.value.delete(itemId)
   }
-
-  cleanupPreview(item)
-  updateQueue(items.value.filter((entry) => entry.id !== itemId))
-  emit('removed', itemId)
 }
 
 function clear() {
@@ -417,6 +425,7 @@ function clear() {
   }
   controllers.clear()
   progressTimers.clear()
+  removingIds.value.clear()
   updateQueue([])
 }
 

@@ -149,3 +149,60 @@ it('locks queue actions while disabled and restores them afterward', async () =>
   expect(remove).toHaveBeenCalledOnce()
   expect(app.queue().map((item) => item.status)).toEqual(['canceled', 'success'])
 })
+
+it('keeps a failed deletion available for retry and sends one request at a time', async () => {
+  const pending = Promise.withResolvers<void>()
+  const remove = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.wrapper.setProps({ deleteFn: remove })
+  await app.select(png('uploaded'))
+  const item = app.queue()[0]!
+  const button = app.wrapper.get<HTMLButtonElement>('[aria-label="Remove"]')
+
+  button.element.click()
+  button.element.click()
+  await nextTick()
+  expect(remove).toHaveBeenCalledExactlyOnceWith(item)
+  expect(button.element.disabled).toBe(true)
+  expect(button.attributes('aria-busy')).toBe('true')
+  expect(app.queue()).toEqual([item])
+
+  pending.reject(new Error('offline'))
+  await flushPromises()
+  expect(button.element.disabled).toBe(false)
+  expect(button.attributes('aria-busy')).toBe('false')
+  expect(app.wrapper.emitted('error')).toEqual([['offline']])
+  expect(app.wrapper.emitted('removed')).toBeUndefined()
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  expect(app.queue()).toEqual([item])
+
+  await button.trigger('click')
+  await flushPromises()
+  expect(remove).toHaveBeenCalledTimes(2)
+  expect(app.queue()).toEqual([])
+  expect(app.wrapper.emitted('removed')).toEqual([[item.id]])
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:owned')
+})
+
+it.each(['success', 'failure'] as const)(
+  'ignores a late deletion %s after the queue is cleared',
+  async (outcome) => {
+    const pending = Promise.withResolvers<void>()
+    const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+    await app.wrapper.setProps({ deleteFn: () => pending.promise })
+    await app.select(png('uploaded'))
+    await app.wrapper.get('[aria-label="Remove"]').trigger('click')
+    app.wrapper.vm.clear()
+    const queueChanges = app.wrapper.emitted('queueChange')?.length
+
+    if (outcome === 'success') pending.resolve()
+    else pending.reject(new Error('offline'))
+    await flushPromises()
+
+    expect(app.queue()).toEqual([])
+    expect(app.wrapper.emitted('queueChange')).toHaveLength(queueChanges!)
+    expect(app.wrapper.emitted('removed')).toBeUndefined()
+    expect(app.wrapper.emitted('error')).toBeUndefined()
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:owned')
+  }
+)
