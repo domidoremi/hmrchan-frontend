@@ -306,6 +306,7 @@ async function confirmDelete() {
 
   try {
     await commentService.deleteComment(commentId)
+    abortCommentsRequest()
     abortCommentsSummary()
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {

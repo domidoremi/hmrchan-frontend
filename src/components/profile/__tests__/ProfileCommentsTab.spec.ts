@@ -230,6 +230,68 @@ describe('ProfileCommentsTab', () => {
     wrapper.unmount()
   })
 
+  it('does not restore a deleted comment from a pending page load', async () => {
+    const deletedComment = {
+      id: 'comment-3',
+      content: 'Comment deleted during pagination',
+      likes_count: 0,
+      replies_count: 0,
+      created_at: '2026-04-14T08:00:00.000Z',
+      post_id: 'post-pending-page',
+      post_title: 'Pending page post',
+    }
+    const pendingPage = Promise.withResolvers<{
+      items: Array<typeof deletedComment>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getMyComments.mockResolvedValueOnce({
+      items: [deletedComment],
+      has_more: true,
+      next_cursor: 'next-page',
+    })
+    state.getMyComments.mockReturnValueOnce(pendingPage.promise)
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    state.apiDelete.mockResolvedValue(undefined)
+
+    const wrapper = mount(ProfileCommentsTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          MessageCircle: true,
+          Trash2: true,
+          ExternalLink: true,
+          Heart: true,
+          AsyncComponentWrapper: {
+            props: ['isOpen', 'title', 'message', 'confirmText'],
+            emits: ['update:isOpen', 'confirm'],
+            template:
+              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await vi.waitFor(() => expect(state.getMyComments).toHaveBeenCalledTimes(2))
+
+    await wrapper.get('.delete-btn').trigger('click')
+    await invokeSetupMethod(wrapper, 'confirmDelete')
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+
+    const pendingPageSignal = state.getMyComments.mock.calls[1]?.[1]?.signal as
+      AbortSignal | undefined
+
+    pendingPage.resolve({ items: [deletedComment], has_more: false, next_cursor: null })
+    await flushPromises()
+
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(pendingPageSignal?.aborted).toBe(true)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('dedupes load-more results and reports delete failures through a single error path', async () => {
     state.getMyComments
       .mockResolvedValueOnce({
