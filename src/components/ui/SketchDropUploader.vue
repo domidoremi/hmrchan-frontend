@@ -106,11 +106,13 @@
           <button
             type="button"
             class="sketch-uploader__action"
-            :disabled="disabled"
+            :disabled="disabled || removingIds.has(item.id)"
+            :aria-busy="removingIds.has(item.id)"
             :aria-label="`${t('common.remove')}: ${item.name}`"
             @click="removeItem(item.id)"
           >
-            <Trash2 :size="16" />
+            <LoaderCircle v-if="removingIds.has(item.id)" :size="16" class="is-spinning" />
+            <Trash2 v-else :size="16" />
           </button>
         </div>
       </li>
@@ -119,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, onUnmounted, ref, shallowReactive, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -184,6 +186,7 @@ const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const isDragActive = ref(false)
 const controllers = new Map<string, AbortController>()
 const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
+const removingIds = shallowReactive(new Set<string>())
 const { t } = useI18n()
 
 const canUpload = computed(() => props.autoUpload && typeof props.uploadFn === 'function')
@@ -388,7 +391,7 @@ function retryUpload(itemId: string) {
 }
 
 async function removeItem(itemId: string) {
-  if (props.disabled) return
+  if (props.disabled || removingIds.has(itemId)) return
   const item = items.value.find((entry) => entry.id === itemId)
   if (!item) return
 
@@ -397,16 +400,24 @@ async function removeItem(itemId: string) {
   clearProgressTimer(itemId)
 
   if (item.status === 'success' && props.deleteFn) {
+    removingIds.add(itemId)
     try {
       await props.deleteFn(item)
     } catch (error) {
-      emit(
-        'error',
-        error instanceof Error && error.message ? error.message : t('uploader.errors.removeFailed')
-      )
+      if (items.value.includes(item)) {
+        emit(
+          'error',
+          error instanceof Error && error.message
+            ? error.message
+            : t('uploader.errors.removeFailed')
+        )
+      }
+    } finally {
+      removingIds.delete(itemId)
     }
   }
 
+  if (!items.value.includes(item)) return
   cleanupPreview(item)
   updateQueue(items.value.filter((entry) => entry.id !== itemId))
   emit('removed', itemId)
@@ -420,6 +431,7 @@ function clear() {
   }
   controllers.clear()
   progressTimers.clear()
+  removingIds.clear()
   updateQueue([])
 }
 

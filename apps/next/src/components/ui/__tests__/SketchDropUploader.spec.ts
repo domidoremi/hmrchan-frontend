@@ -24,6 +24,9 @@ afterEach(() => {
 
 function mountUploader(uploadFn?: Upload) {
   let queue: UploadQueueItem[] = []
+  const queueChange = vi.fn((items: UploadQueueItem[]) => {
+    queue = items
+  })
   const wrapper = mount(Uploader, {
     props: {
       title: '',
@@ -31,9 +34,7 @@ function mountUploader(uploadFn?: Upload) {
       selectLabel: 'Select',
       autoUpload: Boolean(uploadFn),
       uploadFn,
-      onQueueChange: (items: UploadQueueItem[]) => {
-        queue = items
-      },
+      onQueueChange: queueChange,
     },
     global: {
       plugins: [
@@ -48,7 +49,7 @@ function mountUploader(uploadFn?: Upload) {
     await input.trigger('change')
     await flushPromises()
   }
-  return { wrapper, select, queue: () => queue }
+  return { wrapper, select, queueChange, queue: () => queue }
 }
 
 it('keeps the IDs of two concurrent uploads when the second finishes first', async () => {
@@ -204,6 +205,107 @@ it('clears previews and cancels active uploads programmatically while disabled',
   await flushPromises()
   expect(app.queue()).toEqual([])
   expect(app.wrapper.emitted('uploaded')).toBeUndefined()
+})
+
+it('deduplicates pending remote deletions and disables the remove button', async () => {
+  const pending = Promise.withResolvers<void>()
+  const remove = vi.fn<(item: UploadQueueItem) => Promise<void>>().mockReturnValue(pending.promise)
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.select(png('uploaded'))
+  await app.wrapper.setProps({ deleteFn: remove })
+  const queued = app.queue()
+  const button = app.wrapper.get<HTMLButtonElement>('li.is-success button')
+
+  button.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  button.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await nextTick()
+
+  expect(remove).toHaveBeenCalledExactlyOnceWith(queued[0])
+  expect(button.element.disabled).toBe(true)
+  expect(button.attributes('aria-busy')).toBe('true')
+  expect(app.queue()).toEqual(queued)
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+
+  pending.resolve()
+  await flushPromises()
+
+  expect(app.queue()).toEqual([])
+  expect(app.wrapper.emitted('removed')).toEqual([[queued[0]?.id]])
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+})
+
+it.each(['resolve', 'reject'] as const)(
+  'ignores a remote deletion that settles with %s after clearing the queue',
+  async (outcome) => {
+    const pending = Promise.withResolvers<void>()
+    const remove = vi
+      .fn<(item: UploadQueueItem) => Promise<void>>()
+      .mockReturnValue(pending.promise)
+    const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+    await app.select(png('old'))
+    await app.wrapper.setProps({ deleteFn: remove })
+    await app.wrapper.get('li.is-success button').trigger('click')
+
+    app.wrapper.vm.clear()
+    await app.select(png('fresh'))
+    const freshQueue = app.queue()
+    const queueEvents = app.queueChange.mock.calls.length
+
+    if (outcome === 'resolve') pending.resolve()
+    else pending.reject(new Error('old deletion failed'))
+    await flushPromises()
+
+    expect(app.queue()).toEqual(freshQueue)
+    expect(app.queueChange).toHaveBeenCalledTimes(queueEvents)
+    expect(app.wrapper.emitted('removed')).toBeUndefined()
+    expect(app.wrapper.emitted('error')).toBeUndefined()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(app.wrapper.get<HTMLButtonElement>('li.is-success button').element.disabled).toBe(false)
+  }
+)
+
+it.each(['resolve', 'reject'] as const)(
+  'ignores a remote deletion that settles with %s after unmounting',
+  async (outcome) => {
+    const pending = Promise.withResolvers<void>()
+    const remove = vi
+      .fn<(item: UploadQueueItem) => Promise<void>>()
+      .mockReturnValue(pending.promise)
+    const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+    await app.select(png('uploaded'))
+    await app.wrapper.setProps({ deleteFn: remove })
+    await app.wrapper.get('li.is-success button').trigger('click')
+
+    app.wrapper.unmount()
+    const queueEvents = app.queueChange.mock.calls.length
+
+    if (outcome === 'resolve') pending.resolve()
+    else pending.reject(new Error('old deletion failed'))
+    await flushPromises()
+
+    expect(app.queueChange).toHaveBeenCalledTimes(queueEvents)
+    expect(app.wrapper.emitted('removed')).toBeUndefined()
+    expect(app.wrapper.emitted('error')).toBeUndefined()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('still reports a current deletion failure and removes its local preview', async () => {
+  const remove = vi
+    .fn<(item: UploadQueueItem) => Promise<void>>()
+    .mockRejectedValue(new Error('deletion failed'))
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.select(png('uploaded'))
+  await app.wrapper.setProps({ deleteFn: remove })
+  const itemId = app.queue()[0]?.id
+
+  await app.wrapper.get('li.is-success button').trigger('click')
+  await flushPromises()
+
+  expect(app.wrapper.emitted('error')).toEqual([['deletion failed']])
+  expect(app.wrapper.emitted('removed')).toEqual([[itemId]])
+  expect(app.queue()).toEqual([])
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
 })
 
 it('clears successful uploads programmatically while disabled without deleting remote files', async () => {
