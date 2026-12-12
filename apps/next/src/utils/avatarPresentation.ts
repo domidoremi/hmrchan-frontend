@@ -8,7 +8,11 @@ export function getAvatarFallbackLabel(...candidates: Array<string | null | unde
   for (const candidate of candidates) {
     const normalized = candidate?.trim()
     if (normalized) {
-      return normalized.slice(0, 1).toUpperCase()
+      const [firstGrapheme] =
+        typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(normalized)
+          : []
+      return (firstGrapheme?.segment ?? Array.from(normalized)[0] ?? '?').toUpperCase()
     }
   }
 

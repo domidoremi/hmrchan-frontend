@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '../avatarPresentation'
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('avatarPresentation', () => {
   it('normalizes avatar urls through the shared helper', () => {
@@ -24,5 +26,25 @@ describe('avatarPresentation', () => {
     expect(getAvatarFallbackLabel(null, '  ', 'momi')).toBe('M')
     expect(getAvatarFallbackLabel(undefined, 'Alice', 'bob')).toBe('A')
     expect(getAvatarFallbackLabel(null, undefined, '')).toBe('?')
+  })
+
+  it.each([
+    ['😀 reader', '😀'],
+    ['𠮷田', '𠮷'],
+    ['e\u0301lodie', 'E\u0301'],
+    ['🇯🇵 reader', '🇯🇵'],
+    ['👩🏽‍💻 reader', '👩🏽‍💻'],
+  ])('preserves the first grapheme of %s', (name, expected) => {
+    expect(getAvatarFallbackLabel(null, `  ${name}  `, 'Alice')).toBe(expected)
+  })
+
+  it.each([
+    ['😀 reader', '😀'],
+    ['𠮷田', '𠮷'],
+    ['alice', 'A'],
+  ])('keeps complete code points without Intl.Segmenter for %s', (name, expected) => {
+    vi.stubGlobal('Intl', Object.create(Intl, { Segmenter: { value: undefined } }))
+
+    expect(getAvatarFallbackLabel(name)).toBe(expected)
   })
 })
