@@ -44,6 +44,7 @@ interface VideoPlayerProps {
   poster?: string
   playsinline?: boolean
   loop?: boolean
+  subtitles?: Array<{ language: string; format?: string; url?: string }>
 }
 
 const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
@@ -236,6 +237,52 @@ describe('VideoPlayer', () => {
       })
       const video = wrapper.find('video')
       expect(video.attributes('loop')).toBeDefined()
+    })
+
+    it('aborts stale subtitle conversion and skips creating a late blob URL', async () => {
+      let resolveFetch!: (response: Response) => void
+      const fetchPromise = new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      })
+      const fetchMock = vi.fn().mockReturnValue(fetchPromise)
+      vi.stubGlobal('fetch', fetchMock)
+
+      const originalCreateObjectURL = URL.createObjectURL
+      const createObjectURL = vi.fn().mockReturnValue('blob:stale-subtitle')
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: createObjectURL,
+      })
+
+      const wrapper = createWrapper({
+        src: 'https://example.com/video.mp4',
+        subtitles: [{ language: 'en', format: 'srt', url: '/captions.srt' }],
+      })
+
+      try {
+        await flushPromises()
+        const signal = fetchMock.mock.calls[0]![1].signal as AbortSignal
+        expect(signal.aborted).toBe(false)
+
+        await wrapper.setProps({ subtitles: [] })
+        expect(signal.aborted).toBe(true)
+
+        resolveFetch({ ok: true, text: () => Promise.resolve('subtitle text') } as Response)
+        await flushPromises()
+
+        expect(createObjectURL).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+        if (originalCreateObjectURL) {
+          Object.defineProperty(URL, 'createObjectURL', {
+            configurable: true,
+            value: originalCreateObjectURL,
+          })
+        } else {
+          Reflect.deleteProperty(URL, 'createObjectURL')
+        }
+      }
     })
   })
 
