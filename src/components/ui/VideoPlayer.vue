@@ -983,6 +983,7 @@ function seekFromClick(event: MouseEvent) {
 }
 
 function handleProgressKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (!videoRef.value || duration.value <= 0) return
 
   const seek = resolveKeyboardSeekTime({
@@ -1214,6 +1215,7 @@ function startHintTimer() {
 // --- Keyboard ---
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (!videoRef.value || recovery.value || event.defaultPrevented) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return

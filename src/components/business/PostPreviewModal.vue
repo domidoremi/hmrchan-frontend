@@ -403,6 +403,7 @@ function onSheetPointerDown(e: PointerEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Escape') requestClose()
 }
 

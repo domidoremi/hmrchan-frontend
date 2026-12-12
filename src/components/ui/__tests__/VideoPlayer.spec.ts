@@ -1023,6 +1023,83 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
+    it.each([
+      { isComposing: true, keyCode: 27 },
+      { isComposing: false, keyCode: 229 },
+    ])(
+      'leaves player shortcuts to the input method ($isComposing, $keyCode)',
+      async (eventInit) => {
+        const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+        const video = wrapper.get('video')
+        Object.defineProperty(video.element, 'duration', { value: 100 })
+        video.element.currentTime = 25
+        await video.trigger('loadedmetadata')
+        await video.trigger('timeupdate')
+        await wrapper.get('[aria-label="Settings"]').trigger('click')
+        const player = wrapper.get<HTMLElement>('.vp')
+        player.element.focus()
+
+        for (const key of ['ArrowRight', 'k', 'Escape']) {
+          const event = new KeyboardEvent('keydown', {
+            ...eventInit,
+            key,
+            bubbles: true,
+            cancelable: true,
+          })
+          player.element.dispatchEvent(event)
+          await nextTick()
+
+          expect(video.element.currentTime).toBe(25)
+          expect(mockPlay).not.toHaveBeenCalled()
+          expect(wrapper.find('.vp__panel--settings').exists()).toBe(true)
+          expect(event.defaultPrevented).toBe(false)
+        }
+
+        player.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }))
+        expect(mockPlay).toHaveBeenCalledOnce()
+        player.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await nextTick()
+        expect(wrapper.find('.vp__panel--settings').exists()).toBe(false)
+      }
+    )
+
+    it.each([
+      { isComposing: true, keyCode: 39 },
+      { isComposing: false, keyCode: 229 },
+    ])('leaves seek keys to the input method ($isComposing, $keyCode)', async (eventInit) => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      video.element.currentTime = 25
+      await video.trigger('loadedmetadata')
+      await video.trigger('timeupdate')
+      const progress = wrapper.get<HTMLElement>('.vp__progress')
+      progress.element.focus()
+
+      for (const key of ['ArrowRight', 'End']) {
+        const event = new KeyboardEvent('keydown', {
+          ...eventInit,
+          key,
+          bubbles: true,
+          cancelable: true,
+        })
+        progress.element.dispatchEvent(event)
+        await nextTick()
+
+        expect(video.element.currentTime).toBe(25)
+        expect(event.defaultPrevented).toBe(false)
+      }
+
+      const event = new KeyboardEvent('keydown', {
+        key: 'End',
+        bubbles: true,
+        cancelable: true,
+      })
+      progress.element.dispatchEvent(event)
+      expect(video.element.currentTime).toBe(100)
+      expect(event.defaultPrevented).toBe(true)
+    })
+
     it('toggles play/pause via gesture system (single tap)', async () => {
       vi.useFakeTimers()
       const wrapper = createWrapper({

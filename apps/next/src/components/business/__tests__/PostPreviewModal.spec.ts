@@ -181,6 +181,29 @@ describe('PostPreviewModal', () => {
     document.body.innerHTML = ''
   })
 
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('leaves Escape to the input method ($isComposing, $keyCode)', (eventInit) => {
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+
+    window.dispatchEvent(event)
+
+    expect(historyBack).not.toHaveBeenCalled()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+    expect(event.defaultPrevented).toBe(false)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(historyBack).toHaveBeenCalledOnce()
+  })
+
   it('preserves another scroll lock when mounted closed and unmounted', () => {
     lockBodyScroll()
     const wrapper = createWrapper(createInitialPost(), null, false)
