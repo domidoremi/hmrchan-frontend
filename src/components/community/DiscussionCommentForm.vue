@@ -65,7 +65,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              @click="$emit('cancel')"
+              @click="handleCancel"
             >
               {{ t('common.cancel') }}
             </Button>
@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -89,6 +89,7 @@ import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
 import { validateComment, sanitizeComment, commentRateLimiter } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
@@ -120,6 +121,7 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
 const isSubmitting = ref(false)
+let activeSubmission: AbortController | null = null
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
 const maxLength = 2000
 
@@ -151,10 +153,31 @@ const updateBlockerId = computed(
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value
+  return isAuthenticated.value && validation.valid && !isSubmitting.value
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+function cancelSubmission() {
+  const previous = activeSubmission
+  activeSubmission = null
+  previous?.abort()
+  isSubmitting.value = false
+}
+
+function handleCancel() {
+  cancelSubmission()
+  emit('cancel')
+}
+
+const stopSessionSubscription = subscribeAuthSessionScope(cancelSubmission)
+watch([() => props.discussionId, () => props.parentId, isAuthenticated], cancelSubmission, {
+  flush: 'sync',
+})
+onBeforeUnmount(() => {
+  stopSessionSubscription()
+  cancelSubmission()
+})
 
 function autoResize() {
   nextTick(() => {
@@ -207,27 +230,40 @@ async function handleSubmit() {
     return
   }
 
+  const controller = new AbortController()
+  activeSubmission = controller
+  const submittedContent = content.value
+  const isCurrent = () => activeSubmission === controller && !controller.signal.aborted
   isSubmitting.value = true
 
   try {
-    const newComment = await discussionService.addComment(props.discussionId, {
-      content: sanitizeComment(content.value),
-      ...(props.parentId ? { parent_id: props.parentId } : {}),
-    })
+    const newComment = await discussionService.addComment(
+      props.discussionId,
+      {
+        content: sanitizeComment(submittedContent),
+        ...(props.parentId ? { parent_id: props.parentId } : {}),
+      },
+      { signal: controller.signal, skipErrorToast: true }
+    )
+    if (!isCurrent()) return
 
     commentRateLimiter.record()
-    content.value = ''
+    if (content.value === submittedContent) content.value = ''
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted', newComment)
     autoResize()
   } catch (err) {
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.addFailed'))
     }
   } finally {
-    isSubmitting.value = false
+    if (activeSubmission === controller) {
+      activeSubmission = null
+      isSubmitting.value = false
+    }
   }
 }
 

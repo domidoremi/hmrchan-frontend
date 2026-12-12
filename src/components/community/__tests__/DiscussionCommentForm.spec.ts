@@ -1,6 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, nextTick, reactive, toRefs } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => {
   class MockApiError extends Error {}
@@ -63,7 +66,7 @@ vi.mock('vue-router', () => {
 })
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: Record<string, unknown>) => store,
+  storeToRefs: (store: Record<string, unknown>) => toRefs(store),
 }))
 
 vi.mock('@/stores', () => {
@@ -218,10 +221,11 @@ describe('DiscussionCommentForm', () => {
     await flushPromises()
 
     expect(state.sanitizeComment).toHaveBeenCalledWith('hello')
-    expect(state.addComment).toHaveBeenCalledWith('discussion-1', {
-      content: 'hello',
-      parent_id: 'comment-root',
-    })
+    expect(state.addComment).toHaveBeenCalledWith(
+      'discussion-1',
+      { content: 'hello', parent_id: 'comment-root' },
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
     expect(state.rateLimiter.record).toHaveBeenCalled()
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.submitSuccess')
     expect(wrapper.emitted('submitted')?.[0]?.[0]).toMatchObject({
@@ -357,6 +361,111 @@ describe('DiscussionCommentForm', () => {
     await wrapper.find('.textarea-stub').setValue('clean')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
-    expect(state.addComment).toHaveBeenCalledWith('discussion-root', { content: 'clean' })
+    expect(state.addComment).toHaveBeenCalledWith(
+      'discussion-root',
+      { content: 'clean' },
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
+  })
+
+  it('preserves replacement content written while the submitted draft is pending', async () => {
+    const pending = Promise.withResolvers<{ id: string; content: string }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.get('textarea').setValue('submitted draft')
+    await wrapper.get('form').trigger('submit')
+    wrapper.vm.setContent('new draft')
+
+    pending.resolve({ id: 'comment-1', content: 'submitted draft' })
+    await flushPromises()
+
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('new draft')
+    expect(wrapper.emitted('submitted')).toEqual([
+      [{ id: 'comment-1', content: 'submitted draft' }],
+    ])
+    expect(state.rateLimiter.record).toHaveBeenCalledTimes(1)
+  })
+
+  describe.each([
+    { label: 'discussion', props: { discussionId: 'discussion-new' } },
+    { label: 'reply target', props: { parentId: 'parent-new' } },
+  ])('when the $label changes', ({ props }) => {
+    it.each(['resolve', 'reject'] as const)(
+      'ignores an old %s without disturbing a new submission',
+      async (outcome) => {
+        const old = Promise.withResolvers<{ id: string; content: string }>()
+        const current = Promise.withResolvers<{ id: string; content: string }>()
+        state.addComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+        const wrapper = mountDiscussionCommentForm({ parentId: 'parent-old' })
+        await wrapper.get('textarea').setValue('old draft')
+        await wrapper.get('form').trigger('submit')
+        const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
+
+        await wrapper.setProps(props)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+        wrapper.vm.setContent('new draft')
+        await nextTick()
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledTimes(2)
+
+        if (outcome === 'resolve') old.resolve({ id: 'old-comment', content: 'old draft' })
+        else old.reject(new state.ApiError('Old request failed'))
+        await flushPromises()
+
+        expect(signal?.aborted).toBe(true)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(state.rateLimiter.record).not.toHaveBeenCalled()
+        expect(wrapper.emitted('submitted')).toBeUndefined()
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(true)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('new draft')
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledTimes(2)
+
+        current.resolve({ id: 'current-comment', content: 'new draft' })
+        await flushPromises()
+        expect(wrapper.emitted('submitted')).toEqual([
+          [{ id: 'current-comment', content: 'new draft' }],
+        ])
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+      }
+    )
+  })
+
+  describe.each(['unmount', 'session change', 'sign out', 'cancel'] as const)('after %s', (end) => {
+    it.each(['resolve', 'reject'] as const)('ignores a late %s', async (outcome) => {
+      const pending = Promise.withResolvers<{ id: string; content: string }>()
+      state.addComment.mockReturnValueOnce(pending.promise)
+      const wrapper = mountDiscussionCommentForm({ parentId: 'parent-old' })
+      await wrapper.get('textarea').setValue('old draft')
+      await wrapper.get('form').trigger('submit')
+      const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
+
+      if (end === 'unmount') wrapper.unmount()
+      else if (end === 'session change') transitionAuthSessionScope('replacement-fixture')
+      else if (end === 'sign out') state.authStore.isAuthenticated = false
+      else await wrapper.get('.form-actions button').trigger('click')
+      if (outcome === 'resolve') pending.resolve({ id: 'old-comment', content: 'old draft' })
+      else pending.reject(new state.ApiError('Old request failed'))
+      await flushPromises()
+
+      expect(signal?.aborted).toBe(true)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.rateLimiter.record).not.toHaveBeenCalled()
+      expect(wrapper.emitted('submitted')).toBeUndefined()
+    })
+  })
+
+  it('does not submit a prefilled draft after signing out', async () => {
+    const wrapper = mountDiscussionCommentForm()
+    wrapper.vm.setContent('prefilled draft')
+    state.authStore.isAuthenticated = false
+    await nextTick()
+    await wrapper.get('form').trigger('submit')
+
+    expect(state.addComment).not.toHaveBeenCalled()
+    expect(state.rateLimiter.canProceed).not.toHaveBeenCalled()
   })
 })
