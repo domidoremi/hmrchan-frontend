@@ -179,6 +179,35 @@ describe('app update coordinator', () => {
     coordinator.stop()
   })
 
+  it('ignores unknown or malformed storage bus messages', () => {
+    const onMessage = vi.fn()
+    const coordinator = new AppUpdateCoordinator({ onMessage })
+    coordinator.start()
+
+    for (const payload of [
+      { type: 'unknown', senderTabId: 'peer-tab', timestamp: 1 },
+      { type: 'update-available', senderTabId: 'peer-tab', timestamp: 1 },
+      {
+        type: 'activation-start',
+        senderTabId: 'peer-tab',
+        timestamp: 1,
+        scriptUrl: 'https://momichan.com/sw-v2.js',
+        mode: 'automatic',
+      },
+      { type: 'toast-release', senderTabId: 'peer-tab', timestamp: Number.NaN, reason: 'stop' },
+    ]) {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: '__hmrchan_app_update_message__',
+          newValue: JSON.stringify({ id: 'peer:1', payload }),
+        })
+      )
+    }
+
+    expect(onMessage).not.toHaveBeenCalled()
+    coordinator.stop()
+  })
+
   it('drops leadership when another visible tab owns the lease', () => {
     const leadershipChanges = vi.fn()
     const coordinator = new AppUpdateCoordinator({

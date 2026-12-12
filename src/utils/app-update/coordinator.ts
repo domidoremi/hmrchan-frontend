@@ -60,13 +60,36 @@ function createTabId(now: () => number): string {
 }
 
 function isCoordinatorMessage(value: unknown): value is AppUpdateCoordinatorMessage {
-  return Boolean(
-    value &&
-    typeof value === 'object' &&
-    'type' in value &&
-    'senderTabId' in value &&
-    'timestamp' in value
-  )
+  if (!value || typeof value !== 'object') return false
+  const message = value as Record<string, unknown>
+  if (
+    typeof message.senderTabId !== 'string' ||
+    !message.senderTabId ||
+    typeof message.timestamp !== 'number' ||
+    !Number.isFinite(message.timestamp)
+  ) {
+    return false
+  }
+
+  switch (message.type) {
+    case 'leader-candidate':
+    case 'leader-heartbeat':
+      return true
+    case 'update-available':
+      return typeof message.scriptUrl === 'string' && message.scriptUrl.length > 0
+    case 'activation-start':
+      return (
+        typeof message.scriptUrl === 'string' &&
+        message.scriptUrl.length > 0 &&
+        (message.mode === 'auto' || message.mode === 'manual')
+      )
+    case 'activation-complete':
+      return message.mode === 'auto' || message.mode === 'manual'
+    case 'toast-release':
+      return typeof message.reason === 'string'
+    default:
+      return false
+  }
 }
 
 export class AppUpdateCoordinator {
