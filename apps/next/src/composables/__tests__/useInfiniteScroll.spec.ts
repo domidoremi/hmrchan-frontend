@@ -309,6 +309,90 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
   })
 
+  it.each(['cancelled', 'rejected'] as const)(
+    '同一次观察中的加载失败后不应自动重试（%s）',
+    async (outcome) => {
+      const pending = Promise.withResolvers<void | boolean>()
+      const loadMore = vi.fn(() => pending.promise)
+      const wrapper = mountHost(loadMore, true)
+      await nextTick()
+
+      const observer = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      observer.trigger({ isIntersecting: true, target: sentinel })
+
+      if (outcome === 'cancelled') pending.resolve(false)
+      else pending.reject(new Error('Load stopped'))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(loadMore).toHaveBeenCalledOnce()
+      expect(observer.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
+      expect(observer.unobserve).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
+
+  it('重新启用期间的可见回调不应被尚未结束的旧加载吞掉', async () => {
+    const pending = Promise.withResolvers<void | boolean>()
+    const loadMore = vi.fn(() => pending.promise)
+    const enabled = ref(true)
+    const wrapper = mountHost(loadMore, enabled)
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+    observer.trigger({ isIntersecting: true, target: sentinel })
+    enabled.value = false
+    await nextTick()
+    enabled.value = true
+    await nextTick()
+    observer.trigger({ isIntersecting: true, target: sentinel })
+    expect(loadMore).toHaveBeenCalledOnce()
+
+    pending.resolve(false)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(observer.observe).toHaveBeenCalledTimes(3)
+    observer.trigger({ isIntersecting: true, target: sentinel })
+    expect(loadMore).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it.each(['cancelled', 'rejected'] as const)(
+    'KeepAlive 恢复时应在旧加载结束后恢复可见分页（%s）',
+    async (outcome) => {
+      const pending = Promise.withResolvers<void | boolean>()
+      const loadMore = vi.fn(() => pending.promise)
+      const { wrapper, visible } = mountKeepAliveHost(loadMore)
+      await nextTick()
+
+      const firstObserver = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      firstObserver.trigger({ isIntersecting: true, target: sentinel })
+      visible.value = false
+      await nextTick()
+      visible.value = true
+      await nextTick()
+
+      const resumedObserver = MockIntersectionObserver.instances[1]!
+      resumedObserver.trigger({ isIntersecting: true, target: sentinel })
+      expect(loadMore).toHaveBeenCalledOnce()
+
+      if (outcome === 'cancelled') pending.resolve(false)
+      else pending.reject(new Error('Load stopped'))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(resumedObserver.observe).toHaveBeenCalledTimes(2)
+      expect(resumedObserver.unobserve).toHaveBeenCalledExactlyOnceWith(sentinel)
+      resumedObserver.trigger({ isIntersecting: true, target: sentinel })
+      expect(loadMore).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    }
+  )
+
   it('enabled 恢复时应复用已有 observer 实例', async () => {
     const loadMore = vi.fn()
     const enabled = ref(true)

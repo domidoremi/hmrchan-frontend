@@ -39,6 +39,7 @@ export function useInfiniteScroll(
   })
   const isObserving = ref(false)
   let isActive = true
+  let observationVersion = 0
 
   function getSentinel() {
     return toValue(sentinelRef)
@@ -94,6 +95,7 @@ export function useInfiniteScroll(
       observer.unobserve(sentinel)
     }
 
+    observationVersion += 1
     observer.observe(sentinel)
     observerState.observedElement = sentinel
     observerState.lastIsIntersecting = false
@@ -120,21 +122,18 @@ export function useInfiniteScroll(
     if (!sentinel || observerState.observedElement !== sentinel) return
     if (!observerState.lastIsIntersecting) return
 
+    const loadObservationVersion = observationVersion
+    let didLoad = false
     observerState.isTriggering = true
     try {
-      const result = await loadMore()
-      if (result === false) return
-
-      if (!observerState.lastIsIntersecting) return
-      if (!getEnabled()) return
-      if (!observerState.observer) return
-      if (!isObserving.value) return
-
-      rearmObservedSentinel()
+      didLoad = (await loadMore()) !== false
     } catch {
       return
     } finally {
       observerState.isTriggering = false
+      if (isActive && getEnabled() && (didLoad || observationVersion !== loadObservationVersion)) {
+        rearmObservedSentinel()
+      }
     }
   }
 
