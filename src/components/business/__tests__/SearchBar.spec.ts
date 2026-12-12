@@ -346,6 +346,30 @@ describe('SearchBar', () => {
     }
   })
 
+  it('retries a suggestion skipped after blur instead of staying stuck loading', async () => {
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.setValue('editorial')
+      await input.trigger('blur')
+      await vi.advanceTimersByTimeAsync(300)
+
+      expect(getSuggestions).not.toHaveBeenCalled()
+
+      await input.trigger('focus')
+      await vi.waitFor(() => expect(getSuggestions).toHaveBeenCalledOnce())
+      expect(getSuggestions).toHaveBeenCalledWith(
+        'editorial',
+        expect.objectContaining({ limit: 10, skipErrorToast: true })
+      )
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+      expect(wrapper.get('.dropdown-item .item-text').text()).toBe('editorial')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the search input at a mobile-friendly tap height', () => {
     expect(searchBarSource).toContain('.search-input')
     expect(searchBarSource).toContain('min-block-size: 2.75rem')

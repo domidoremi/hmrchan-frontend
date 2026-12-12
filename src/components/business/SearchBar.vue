@@ -111,6 +111,7 @@ import ControlButton from '@/components/appearance/ControlButton.vue'
 
 let suggestionController: AbortController | null = null
 let suggestionRequestToken = 0
+let skippedSuggestionKeyword: string | null = null
 
 function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException) return error.name === 'AbortError'
@@ -118,6 +119,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 function abortActiveSuggestionRequest() {
+  skippedSuggestionKeyword = null
   if (suggestionController) {
     suggestionController.abort()
     suggestionController = null
@@ -228,6 +230,11 @@ function handleFocus() {
   }
   isFocused.value = true
   isExpanded.value = true
+  const skippedKeyword = skippedSuggestionKeyword
+  skippedSuggestionKeyword = null
+  if (skippedKeyword && skippedKeyword === query.value.trim()) {
+    void fetchSuggestions(skippedKeyword)
+  }
 }
 
 function handleBlur() {
@@ -414,7 +421,13 @@ function getSuggestionLabel(type: string) {
 }
 
 watch(debouncedSuggestionKeyword, (keyword) => {
-  if (!isFocused.value || !keyword.trim()) return
+  if (!keyword.trim()) return
+  if (!isFocused.value) {
+    skippedSuggestionKeyword = keyword
+    isLoading.value = false
+    return
+  }
+  skippedSuggestionKeyword = null
   void fetchSuggestions(keyword)
 })
 
