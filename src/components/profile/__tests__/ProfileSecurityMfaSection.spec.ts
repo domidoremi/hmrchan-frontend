@@ -127,6 +127,65 @@ describe('ProfileSecurityMfaSection', () => {
     expect(wrapper.text()).toContain('internal, usb')
   })
 
+  it('aborts a pending status request when the section unmounts', async () => {
+    const pendingStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    testState.twoFactorService.getStatus.mockReturnValueOnce(pendingStatus.promise)
+
+    const wrapper = mountSection()
+    const requestConfig = testState.twoFactorService.getStatus.mock.calls[0]?.[0]
+    const signal = requestConfig?.signal as AbortSignal | undefined
+
+    expect(signal).toBeInstanceOf(AbortSignal)
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
+
+    pendingStatus.resolve(statusResponse())
+    await flushPromises()
+  })
+
+  it('keeps the newer status when a refresh finishes before an older read', async () => {
+    const olderStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    const newerStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    testState.twoFactorService.getStatus
+      .mockReturnValueOnce(olderStatus.promise)
+      .mockReturnValueOnce(newerStatus.promise)
+    testState.twoFactorService.setup.mockResolvedValueOnce({
+      secret: 'test-secret',
+      otpauth_url: 'otpauth://test',
+    })
+
+    const wrapper = mountSection()
+    const setupButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.twoFactorSetupAction'))
+
+    expect(setupButton).toBeDefined()
+    await setupButton!.trigger('click')
+    await flushPromises()
+
+    const olderSignal = testState.twoFactorService.getStatus.mock.calls[0]?.[0]?.signal as
+      AbortSignal | undefined
+    expect(olderSignal?.aborted).toBe(true)
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+
+    newerStatus.resolve(
+      statusResponse({
+        webauthn_credentials: [{ ...passkeyCredential, device_name: 'Current device' }],
+      })
+    )
+    await flushPromises()
+    olderStatus.resolve(
+      statusResponse({
+        webauthn_credentials: [{ ...passkeyCredential, device_name: 'Stale device' }],
+      })
+    )
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Current device')
+    expect(wrapper.text()).not.toContain('Stale device')
+    wrapper.unmount()
+  })
+
   it('renames and deletes passkeys then refreshes status', async () => {
     const wrapper = mountSection()
     await flushPromises()

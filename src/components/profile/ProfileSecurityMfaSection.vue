@@ -297,7 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Shield } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
@@ -361,6 +361,9 @@ const toastStore = useToastStore()
 const status = ref<Awaited<ReturnType<typeof twoFactorService.getStatus>> | null>(null)
 const statusError = ref('')
 const isRefreshingStatus = ref(false)
+let statusRequestController: AbortController | null = null
+let statusRequestToken = 0
+let disposed = false
 const isSettingUpTotp = ref(false)
 const isVerifyingTotp = ref(false)
 const isRegisteringPasskey = ref(false)
@@ -482,11 +485,23 @@ function canRenamePasskey(credential: WebAuthnCredentialSummary): boolean {
 }
 
 async function fetchStatus() {
+  statusRequestController?.abort()
+  const controller = new AbortController()
+  statusRequestController = controller
+  const requestToken = ++statusRequestToken
+  const isCurrent = () =>
+    statusRequestController === controller &&
+    requestToken === statusRequestToken &&
+    !controller.signal.aborted &&
+    !disposed
+
   isRefreshingStatus.value = true
   statusError.value = ''
 
   try {
-    status.value = await twoFactorService.getStatus()
+    const nextStatus = await twoFactorService.getStatus({ signal: controller.signal })
+    if (!isCurrent()) return
+    status.value = nextStatus
     for (const credential of status.value.webauthn_credentials ?? []) {
       if (passkeyDraftNames.value[credential.id] === undefined) {
         passkeyDraftNames.value = {
@@ -499,9 +514,13 @@ async function fetchStatus() {
       showTotpSetup.value = true
     }
   } catch (error) {
+    if (!isCurrent()) return
     statusError.value = error instanceof ApiError ? error.message : t('common.error')
   } finally {
-    isRefreshingStatus.value = false
+    if (isCurrent()) {
+      isRefreshingStatus.value = false
+      statusRequestController = null
+    }
   }
 }
 
@@ -722,5 +741,12 @@ async function handleDisableMfa() {
 
 onMounted(() => {
   void fetchStatus()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  statusRequestToken += 1
+  statusRequestController?.abort()
+  statusRequestController = null
 })
 </script>
