@@ -68,6 +68,7 @@
               :variant="props.mode === 'blocked' ? 'secondary' : 'ghost'"
               size="sm"
               :loading="actionUserId === item.id"
+              :disabled="actionUserId !== null"
               @click="handleRelationAction(item)"
             >
               {{ actionLabel }}
@@ -133,6 +134,7 @@ const actionUserId = ref<string | null>(null)
 let relationsController: AbortController | null = null
 let summaryController: AbortController | null = null
 let relationsRequestToken = 0
+let relationsViewToken = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
@@ -286,29 +288,32 @@ function openUserProfile(userId: string) {
 }
 
 async function handleRelationAction(target: UserListItem) {
-  if (actionUserId.value || target.id === currentUserId.value) return
+  const mode = props.mode
+  if (actionUserId.value || target.id === currentUserId.value || mode === 'followers') return
 
+  const viewToken = relationsViewToken
+  const isCurrentView = () => viewToken === relationsViewToken && mode === props.mode
   actionUserId.value = target.id
   try {
-    if (props.mode === 'following') {
-      await userRelationsService.unfollowUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
-      toastStore.success(t('profile.unfollowSuccess'))
-    } else if (props.mode === 'blocked') {
-      await userRelationsService.unblockUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
-      toastStore.success(t('profile.unblockSuccess'))
+    const config = { skipErrorToast: true }
+    if (mode === 'following') {
+      await userRelationsService.unfollowUser(target.id, config)
+    } else {
+      await userRelationsService.unblockUser(target.id, config)
     }
+    if (!isCurrentView()) return
+    users.value = users.value.filter((item) => item.id !== target.id)
+    if (typeof total.value === 'number') {
+      total.value = Math.max(0, total.value - 1)
+    }
+    toastStore.success(
+      t(mode === 'following' ? 'profile.unfollowSuccess' : 'profile.unblockSuccess')
+    )
   } catch (err) {
+    if (!isCurrentView()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    actionUserId.value = null
+    if (isCurrentView()) actionUserId.value = null
   }
 }
 
@@ -319,6 +324,8 @@ onMounted(() => {
 watch(
   () => props.mode,
   () => {
+    relationsViewToken += 1
+    actionUserId.value = null
     users.value = []
     total.value = null
     hasMoreState.value = false
@@ -332,6 +339,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  relationsViewToken += 1
   abortRelationsRequest()
   abortRelationsSummary()
 })

@@ -17,8 +17,8 @@ const state = vi.hoisted(() => ({
   getFollowing: vi.fn<ListRequest>(),
   getBlockedUsers: vi.fn<ListRequest>(),
   getSummary: vi.fn<(config?: RequestConfig) => Promise<Record<string, unknown>>>(),
-  unfollowUser: vi.fn(),
-  unblockUser: vi.fn(),
+  unfollowUser: vi.fn<(userId: string, config?: RequestConfig) => Promise<void>>(),
+  unblockUser: vi.fn<(userId: string, config?: RequestConfig) => Promise<void>>(),
   authStore: {
     user: {
       id: 'self-user',
@@ -112,10 +112,10 @@ vi.mock('@/components/ui/Avatar.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
-    props: ['loading', 'variant', 'size', 'type'],
+    props: ['loading', 'disabled', 'variant', 'size', 'type'],
     emits: ['click'],
     template:
-      '<button type="button" class="button-stub" :data-loading="String(loading)" @click="$emit(\'click\')"><slot /></button>',
+      '<button type="button" class="button-stub" :disabled="disabled || loading" :data-loading="String(loading)" @click="$emit(\'click\')"><slot /></button>',
   },
 }))
 
@@ -234,7 +234,9 @@ describe('ProfileRelationsTab', () => {
     await buttons[1]!.trigger('click')
     await flushPromises()
 
-    expect(state.unfollowUser).toHaveBeenCalledWith('followed-user')
+    expect(state.unfollowUser).toHaveBeenCalledExactlyOnceWith('followed-user', {
+      skipErrorToast: true,
+    })
     expect(wrapper.findAll('.relation-card')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfollowSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -277,7 +279,9 @@ describe('ProfileRelationsTab', () => {
     await buttons[1]!.trigger('click')
     await flushPromises()
 
-    expect(state.unblockUser).toHaveBeenCalledWith('blocked-user')
+    expect(state.unblockUser).toHaveBeenCalledExactlyOnceWith('blocked-user', {
+      skipErrorToast: true,
+    })
     expect(wrapper.findAll('.relation-card')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unblockSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -297,6 +301,114 @@ describe('ProfileRelationsTab', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
   }
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a previous mode action that %ss without clearing a newer action',
+    async (completion) => {
+      const older = Promise.withResolvers<void>()
+      const newer = Promise.withResolvers<void>()
+      state.getFollowing.mockResolvedValue(list('target-user'))
+      state.getBlockedUsers.mockResolvedValue(list('target-user'))
+      state.getSummary.mockResolvedValue({ following: 5, blocked: 3 })
+      state.unfollowUser.mockReturnValueOnce(older.promise)
+      state.unblockUser.mockReturnValueOnce(newer.promise)
+      const wrapper = mountRelations()
+      await flushPromises()
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+
+      await wrapper.setProps({ mode: 'blocked' })
+      await flushPromises()
+      const action = wrapper.findAll('.button-stub')[1]!
+      expect(action.attributes('disabled')).toBeUndefined()
+      await action.trigger('click')
+      expect(state.unblockUser).toHaveBeenCalledOnce()
+
+      if (completion === 'resolve') older.resolve()
+      else older.reject(new Error('Old action failed'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('target-user')
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('3')
+      expect(action.attributes('data-loading')).toBe('true')
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+
+      newer.resolve()
+      await flushPromises()
+      expect(wrapper.findAll('.relation-card')).toHaveLength(0)
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('2')
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unblockSuccess')
+    }
+  )
+
+  it('ignores an old action after leaving and returning to the same mode', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getFollowing.mockResolvedValue(list('target-user'))
+    state.getBlockedUsers.mockResolvedValue(list('target-user'))
+    state.getSummary.mockResolvedValue({ following: 2, blocked: 1 })
+    state.unfollowUser.mockReturnValueOnce(pending.promise)
+    const wrapper = mountRelations()
+    await flushPromises()
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+
+    await wrapper.setProps({ mode: 'blocked' })
+    await flushPromises()
+    await wrapper.setProps({ mode: 'following' })
+    await flushPromises()
+    pending.resolve()
+    await flushPromises()
+    expect(wrapper.text()).toContain('target-user')
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('2')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'suppresses action feedback when a request %ss after unmount',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getBlockedUsers.mockResolvedValue(list('target-user'))
+      state.getSummary.mockResolvedValue({ blocked: 1 })
+      state.unblockUser.mockReturnValueOnce(pending.promise)
+      const wrapper = mountRelations('blocked')
+      await flushPromises()
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+
+      wrapper.unmount()
+      if (completion === 'resolve') pending.resolve()
+      else pending.reject(new Error('Action failed after leaving'))
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('disables relation actions while pending and restores them for retry after failure', async () => {
+    const pending = Promise.withResolvers<void>()
+    const first = list('first-user')
+    const second = list('second-user')
+    state.getFollowing.mockResolvedValue({ ...first, items: [...first.items, ...second.items] })
+    state.getSummary.mockResolvedValue({ following: 2 })
+    state.unfollowUser.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+    const wrapper = mountRelations()
+    await flushPromises()
+    const actions = wrapper.findAll('.relation-actions').map((row) => row.findAll('button')[1]!)
+
+    await actions[0]!.trigger('click')
+    expect(actions[0]!.attributes('data-loading')).toBe('true')
+    expect(actions.every((action) => action.attributes('disabled') !== undefined)).toBe(true)
+    await actions[1]!.trigger('click')
+    expect(state.unfollowUser).toHaveBeenCalledOnce()
+    pending.reject(new Error('Temporary failure'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(wrapper.findAll('.relation-card')).toHaveLength(2)
+    expect(actions.every((action) => action.attributes('disabled') === undefined)).toBe(true)
+
+    await actions[1]!.trigger('click')
+    await flushPromises()
+    expect(state.unfollowUser).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('first-user')
+    expect(wrapper.text()).not.toContain('second-user')
+  })
 
   it.each(['resolve', 'reject'] as const)(
     'ignores an old list that %ss after switching modes',

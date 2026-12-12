@@ -58,8 +58,8 @@ export const userRelationsService = {
     return apiClient.post(`/relations/follow/${userId}`)
   },
 
-  async unfollowUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/follow/${userId}`)
+  async unfollowUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/follow/${userId}`, config)
   },
 
   async getFollowers(
@@ -86,8 +86,8 @@ export const userRelationsService = {
     return apiClient.post(`/relations/block/${userId}`)
   },
 
-  async unblockUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/block/${userId}`)
+  async unblockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/block/${userId}`, config)
   },
 
   async getBlockedUsers(

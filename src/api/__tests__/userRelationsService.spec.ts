@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    delete: clientMocks.delete,
   },
 }))
 
@@ -63,4 +65,20 @@ describe('userRelationsService', () => {
 
     expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/relations/summary', config)
   })
+
+  it.each([
+    { method: 'unfollowUser', path: '/relations/follow/target-user' },
+    { method: 'unblockUser', path: '/relations/block/target-user' },
+  ] as const)(
+    'preserves default and caller-owned error handling for $method',
+    async ({ method, path }) => {
+      const config = { skipErrorToast: true }
+
+      await userRelationsService[method]('target-user')
+      await userRelationsService[method]('target-user', config)
+
+      expect(clientMocks.delete).toHaveBeenNthCalledWith(1, path, undefined)
+      expect(clientMocks.delete).toHaveBeenNthCalledWith(2, path, config)
+    }
+  )
 })
