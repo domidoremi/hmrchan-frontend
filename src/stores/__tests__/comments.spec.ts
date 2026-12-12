@@ -1365,6 +1365,26 @@ describe('comments store', () => {
     )
   })
 
+  it.each([true, false])(
+    'forwards report cancellation and preserves result handling (%s)',
+    async (ok) => {
+      const store = useCommentsStore()
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      if (ok) commentServiceMocks.reportComment.mockResolvedValueOnce(undefined)
+      else commentServiceMocks.reportComment.mockRejectedValueOnce(new Error('Report failed'))
+
+      await expect(store.reportComment('comment-1', 'spam', 'Details', config)).resolves.toEqual(
+        ok ? { success: true } : { success: false, error: 'comment.error.reportFailed' }
+      )
+      expect(commentServiceMocks.reportComment).toHaveBeenCalledExactlyOnceWith(
+        'comment-1',
+        'spam',
+        'Details',
+        config
+      )
+    }
+  )
+
   it('prepends a newly created top-level comment to local state after the api succeeds', async () => {
     const store = useCommentsStore()
 

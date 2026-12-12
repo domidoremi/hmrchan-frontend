@@ -130,6 +130,7 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
 
 vi.mock('@/components/ui/Dialog.vue', () => ({
   default: {
+    name: 'Dialog',
     props: ['isOpen'],
     emits: ['update:isOpen'],
     template: `
@@ -143,6 +144,7 @@ vi.mock('@/components/ui/Dialog.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
+    props: ['loading'],
     template: '<button class="button-stub"><slot /></button>',
   },
 }))
@@ -182,6 +184,7 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 }))
 
 import CommentCard from '../CommentCard.vue'
+import Button from '@/components/ui/Button.vue'
 
 function createComment(overrides: Partial<Comment> = {}): Comment {
   return {
@@ -494,7 +497,10 @@ describe('CommentCard', () => {
 
     await wrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
-    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined)
+    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.reportSubmitted')
 
     state.reportComment
@@ -507,6 +513,103 @@ describe('CommentCard', () => {
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.reportFailed')
   })
+
+  it.each(
+    (['close and reopen', 'session change', 'owner change', 'unmount'] as const).flatMap((change) =>
+      (['success', 'failure'] as const).map((outcome) => ({ change, outcome }))
+    )
+  )('ignores a stale report $outcome after $change', async ({ change, outcome }) => {
+    const pending = Promise.withResolvers<{ success: boolean; error?: string }>()
+    const replacement = Promise.withResolvers<{ success: boolean; error?: string }>()
+    state.reportComment
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(replacement.promise)
+    const { wrapper } = mountCommentCard()
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+    await wrapper.get('textarea').setValue('Original report')
+    await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+    const signal = state.reportComment.mock.calls[0]?.[3]?.signal as AbortSignal | undefined
+
+    if (change === 'unmount') wrapper.unmount()
+    else {
+      if (change === 'close and reopen') {
+        const dialog = wrapper.findComponent({ name: 'Dialog' })
+        dialog.vm.$emit('update:isOpen', false)
+        dialog.vm.$emit('update:isOpen', true)
+      } else if (change === 'session change') transitionAuthSessionScope('viewer-1')
+      else state.authStore.user.id = 'viewer-2'
+      await wrapper.get('textarea').setValue('New report draft')
+      await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+    }
+
+    pending.resolve({ success: outcome === 'success', error: 'Old report failed' })
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    if (change === 'unmount') return
+    expect(state.reportComment).toHaveBeenCalledTimes(2)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('New report draft')
+    expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(true)
+    replacement.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
+    expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('deduplicates a pending report and allows retry after a current failure', async () => {
+    const pending = Promise.withResolvers<{ success: boolean; error?: string }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+    await wrapper.get('textarea').setValue('Keep this description')
+    const submit = wrapper.findAll('.button-stub').at(-1)!
+    await Promise.all([submit.trigger('click'), submit.trigger('click')])
+    const requestsWhilePending = state.reportComment.mock.calls.length
+    pending.resolve({ success: false, error: 'Report failed' })
+    await flushPromises()
+
+    expect(requestsWhilePending).toBe(1)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Report failed')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep this description')
+    expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(false)
+    await submit.trigger('click')
+    await flushPromises()
+    expect(state.reportComment).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['reason', 'description'] as const)(
+    'preserves a newer report %s when the submitted report succeeds',
+    async (field) => {
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      state.reportComment.mockReturnValueOnce(pending.promise)
+      const { wrapper } = mountCommentCard()
+      await wrapper.get('.menu-btn').trigger('click')
+      await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+      await wrapper.get('textarea').setValue('Original description')
+      await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+      if (field === 'reason') await wrapper.get('select').setValue('other')
+      else await wrapper.get('textarea').setValue('Updated description')
+      pending.resolve({ success: true })
+      await flushPromises()
+
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
+      expect(wrapper.find('.dialog-stub').exists()).toBe(true)
+      expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe(
+        field === 'reason' ? 'other' : 'spam'
+      )
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+        field === 'description' ? 'Updated description' : 'Original description'
+      )
+      expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(false)
+      wrapper.unmount()
+    }
+  )
 
   it('completes a partial preview, retries the same cursor in place, and focuses newly loaded replies', async () => {
     const replies = createReplies(5)

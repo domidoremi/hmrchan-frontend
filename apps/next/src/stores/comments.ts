@@ -633,9 +633,14 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function reportComment(commentId: string, reason: string, description?: string) {
+  async function reportComment(
+    commentId: string,
+    reason: string,
+    description?: string,
+    config: RequestConfig = { skipErrorToast: true }
+  ) {
     try {
-      await commentService.reportComment(commentId, reason, description, { skipErrorToast: true })
+      await commentService.reportComment(commentId, reason, description, config)
 
       return { success: true }
     } catch {

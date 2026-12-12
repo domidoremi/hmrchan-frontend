@@ -230,7 +230,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  nextTick,
+  onUnmounted,
+  onDeactivated,
+  watch,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -249,6 +259,7 @@ import type { Comment } from '@/types'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
@@ -312,13 +323,26 @@ const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
 const showReportDialog = ref(false)
-const isSubmittingReport = ref(false)
+const reporting = useAuthEntryAttempt()
+const isSubmittingReport = reporting.busy
 const reportReason = ref('spam')
 const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
 let cardDisposed = false
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) reporting.cancel()
+  },
+  { flush: 'sync' }
+)
+watch([() => props.comment.id, () => props.postId, () => user.value?.id], reporting.cancel, {
+  flush: 'sync',
+})
+onDeactivated(reporting.cancel)
 
 async function moveReplyFocus(id: string | null) {
   const button = repliesAction.value
@@ -552,15 +576,19 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!reportReason.value) return
-
-  isSubmittingReport.value = true
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const attempt = reporting.begin()
+  if (!attempt) return
+  const reason = reportReason.value
+  const description = reportDescription.value
   try {
     const result = await commentsStore.reportComment(
       String(props.comment.id),
-      reportReason.value,
-      reportDescription.value || undefined
+      reason,
+      description || undefined,
+      { signal: attempt.signal, skipErrorToast: true }
     )
+    if (!attempt.isCurrent()) return
 
     if (!result.success) {
       toastStore.error(t(result.error || 'comment.error.reportFailed'))
@@ -568,11 +596,13 @@ async function submitReport() {
     }
 
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportReason.value = 'spam'
-    reportDescription.value = ''
+    if (reportReason.value === reason && reportDescription.value === description) {
+      showReportDialog.value = false
+      reportReason.value = 'spam'
+      reportDescription.value = ''
+    }
   } finally {
-    isSubmittingReport.value = false
+    attempt.dispose()
   }
 }
 
