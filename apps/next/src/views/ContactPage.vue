@@ -84,7 +84,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -106,7 +106,16 @@ const isSubmitting = ref(false),
   submitted = ref(false),
   error = ref('')
 let pendingFocusController: AbortController | null = null
-onBeforeUnmount(() => pendingFocusController?.abort())
+let submissionController: AbortController | null = null
+function cancelPendingSubmission() {
+  submissionController?.abort()
+  submissionController = null
+  pendingFocusController?.abort()
+  pendingFocusController = null
+  isSubmitting.value = false
+}
+onBeforeUnmount(cancelPendingSubmission)
+onDeactivated(cancelPendingSubmission)
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -121,6 +130,9 @@ function revealMessageOnFocus(event: FocusEvent) {
 }
 async function handleSubmit(event: Event) {
   if (isSubmitting.value) return
+  const controller = new AbortController()
+  submissionController = controller
+  const isCurrent = () => submissionController === controller && !controller.signal.aborted
   const activeElement = document.activeElement
   const focusedControl =
     activeElement instanceof HTMLElement &&
@@ -149,30 +161,39 @@ async function handleSubmit(event: Event) {
   error.value = ''
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
-    const response = await contactService.sendMessage({
-      ...form,
-      subject: topic + '｜' + form.subject,
-    })
+    const response = await contactService.sendMessage(
+      {
+        ...form,
+        subject: topic + '｜' + form.subject,
+      },
+      { signal: controller.signal }
+    )
+    if (!isCurrent()) return
     if (!response.success) throw new Error('Contact submission failed')
     submitted.value = true
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
+    if (!isCurrent()) return
     error.value = t('contact.error')
   } finally {
-    isSubmitting.value = false
-    await nextTick()
-    if (
-      error.value &&
-      focusedControl?.isConnected &&
-      !focusController?.signal.aborted &&
-      !focusedControl.matches(':disabled') &&
-      document.activeElement === document.body &&
-      document.hasFocus()
-    ) {
-      focusedControl.focus()
+    if (isCurrent()) {
+      isSubmitting.value = false
+      await nextTick()
+      if (
+        isCurrent() &&
+        error.value &&
+        focusedControl?.isConnected &&
+        !focusController?.signal.aborted &&
+        !focusedControl.matches(':disabled') &&
+        document.activeElement === document.body &&
+        document.hasFocus()
+      ) {
+        focusedControl.focus()
+      }
+      if (submissionController === controller) submissionController = null
     }
     focusController?.abort()
-    pendingFocusController = null
+    if (pendingFocusController === focusController) pendingFocusController = null
   }
 }
 </script>

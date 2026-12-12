@@ -1,4 +1,11 @@
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  RouterLinkStub,
+  type VueWrapper,
+} from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import messages from '@/i18n/locales/zh-CN.json'
@@ -6,6 +13,7 @@ import ContactPage from '../ContactPage.vue'
 
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
 vi.mock('@/api/contactService', () => ({ contactService: { sendMessage: mocks.sendMessage } }))
+enableAutoUnmount(afterEach)
 const setup = (attachTo?: HTMLElement) =>
   mount(ContactPage, {
     ...(attachTo ? { attachTo } : {}),
@@ -14,14 +22,30 @@ const setup = (attachTo?: HTMLElement) =>
       stubs: { RouterLink: RouterLinkStub },
     },
   })
-async function fill(wrapper: ReturnType<typeof setup>) {
+function setupCached() {
+  const visible = ref(true)
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ContactPage) : null) }),
+    }),
+    {
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } })],
+        stubs: { RouterLink: RouterLinkStub },
+      },
+    }
+  )
+  return { wrapper, visible }
+}
+async function fill(wrapper: VueWrapper) {
   await wrapper.get('#contact-name').setValue('Test reader')
   await wrapper.get('#contact-email').setValue('reader@example.invalid')
   await wrapper.get('#contact-subject').setValue('Image display')
   await wrapper.get('#contact-message').setValue('A photo does not load.')
   await wrapper.get('input[value="bug"]').setValue(true)
 }
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => vi.resetAllMocks())
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -82,12 +106,15 @@ describe('ContactPage', () => {
     await fill(wrapper)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.sendMessage).toHaveBeenCalledWith({
-      name: 'Test reader',
-      email: 'reader@example.invalid',
-      subject: '问题反馈｜Image display',
-      message: 'A photo does not load.',
-    })
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      {
+        name: 'Test reader',
+        email: 'reader@example.invalid',
+        subject: '问题反馈｜Image display',
+        message: 'A photo does not load.',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
     wrapper.unmount()
@@ -137,6 +164,51 @@ describe('ContactPage', () => {
     await flushPromises()
     wrapper.unmount()
   })
+  it.each(['resolve', 'reject'] as const)(
+    'keeps the draft and replacement submission after a deactivated request settles with %s',
+    async (outcome) => {
+      const old = Promise.withResolvers<{ success: boolean }>()
+      const current = Promise.withResolvers<{ success: boolean }>()
+      mocks.sendMessage.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+      const { wrapper, visible } = setupCached()
+      try {
+        await fill(wrapper)
+        await wrapper.get('form').trigger('submit')
+        const signal = mocks.sendMessage.mock.calls[0]?.[1]?.signal
+
+        visible.value = false
+        await nextTick()
+        expect(signal?.aborted).toBe(true)
+        visible.value = true
+        await nextTick()
+        expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe(
+          'A photo does not load.'
+        )
+        expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+        await wrapper.get('#contact-message').setValue('A replacement draft.')
+        await wrapper.get('form').trigger('submit')
+        expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+        if (outcome === 'resolve') old.resolve({ success: true })
+        else old.reject(new Error('Old request failed'))
+        await flushPromises()
+
+        expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe(
+          'A replacement draft.'
+        )
+        expect(wrapper.find('[role="status"]').exists()).toBe(false)
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+        expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+        current.resolve({ success: true })
+        await flushPromises()
+        expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+        expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe('')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
   it.each([
     ['button[type="submit"]', 'rejected'],
     ['button[type="submit"]', 'declined'],
@@ -242,9 +314,11 @@ describe('ContactPage', () => {
     const restore = vi.spyOn(control, 'focus')
     control.focus()
     await wrapper.get('form').trigger('submit')
+    const signal = mocks.sendMessage.mock.calls[0]?.[1]?.signal
     control.blur()
     restore.mockClear()
     wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
     pending.reject(new Error('unavailable'))
     await flushPromises()
     expect(restore).not.toHaveBeenCalled()
