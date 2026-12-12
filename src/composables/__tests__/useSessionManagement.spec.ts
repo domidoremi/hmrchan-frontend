@@ -8,7 +8,11 @@ import { useSessionManagement } from '../useSessionManagement'
 const mocks = vi.hoisted(() => ({
   getDevices: vi.fn<(config?: RequestConfig) => Promise<DeviceListResponse>>(),
   getCurrentDevice: vi.fn<(config?: RequestConfig) => Promise<Device>>(),
+  revokeDevice: vi.fn<(id: Device['id']) => Promise<void>>(),
   revokeAllDevices: vi.fn<() => Promise<{ revoked_count: number }>>(),
+  trustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
+  untrustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
+  updateDeviceName: vi.fn<(id: Device['id'], name: string) => Promise<{ success: boolean }>>(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }))
@@ -17,7 +21,11 @@ vi.mock('@/api', () => ({
   deviceService: {
     getDevices: mocks.getDevices,
     getCurrentDevice: mocks.getCurrentDevice,
+    revokeDevice: mocks.revokeDevice,
     revokeAllDevices: mocks.revokeAllDevices,
+    trustDevice: mocks.trustDevice,
+    untrustDevice: mocks.untrustDevice,
+    updateDeviceName: mocks.updateDeviceName,
   },
 }))
 
@@ -44,6 +52,42 @@ function device(id: string, isCurrent = false): Device {
 
 const otherDevice = device('0195fe30-6f9d-7f31-9e6f-c9a5c478a001')
 const currentDevice = device('0195fe30-6f9d-7f31-9e6f-c9a5c478a002', true)
+
+const mutations: {
+  name: string
+  prepare: (pending: Promise<void>) => void
+  run: (state: ReturnType<typeof useSessionManagement>) => Promise<void | boolean>
+}[] = [
+  {
+    name: 'single revocation',
+    prepare: (pending) => mocks.revokeDevice.mockReturnValueOnce(pending),
+    run: (state) => state.revokeSession(otherDevice.id),
+  },
+  {
+    name: 'bulk revocation',
+    prepare: (pending) =>
+      mocks.revokeAllDevices.mockReturnValueOnce(pending.then(() => ({ revoked_count: 1 }))),
+    run: (state) => state.revokeAllOthers(),
+  },
+  {
+    name: 'trust',
+    prepare: (pending) =>
+      mocks.trustDevice.mockReturnValueOnce(pending.then(() => ({ success: true }))),
+    run: (state) => state.toggleTrust(currentDevice),
+  },
+  {
+    name: 'untrust',
+    prepare: (pending) =>
+      mocks.untrustDevice.mockReturnValueOnce(pending.then(() => ({ success: true }))),
+    run: (state) => state.toggleTrust({ ...currentDevice, is_trusted: true }),
+  },
+  {
+    name: 'rename',
+    prepare: (pending) =>
+      mocks.updateDeviceName.mockReturnValueOnce(pending.then(() => ({ success: true }))),
+    run: (state) => state.updateDeviceName(currentDevice.id, 'New name'),
+  },
+]
 
 describe('useSessionManagement request lifecycle', () => {
   let scope: EffectScope
@@ -176,6 +220,88 @@ describe('useSessionManagement request lifecycle', () => {
     expect(state.isRevoking.value).toBe(false)
     expect(mocks.revokeAllDevices).not.toHaveBeenCalled()
     expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each(mutations)('ignores a successful $name after disposal', async ({ prepare, run }) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pending = Promise.withResolvers<void>()
+    prepare(pending.promise)
+    const response = run(state)
+
+    scope.stop()
+    pending.resolve()
+    const result = await response
+
+    expect(result).not.toBe(true)
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each(mutations)('ignores a failed $name after disposal', async ({ prepare, run }) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pending = Promise.withResolvers<void>()
+    prepare(pending.promise)
+    const response = run(state)
+
+    scope.stop()
+    pending.reject(new Error('Request failed'))
+    await response
+
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each(mutations)(
+    'refreshes and reports a successful $name while active',
+    async ({ prepare, run }) => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      prepare(Promise.resolve())
+      mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice] })
+
+      await run(state)
+
+      expect(mocks.getDevices).toHaveBeenCalledOnce()
+      expect(state.sessions.value).toEqual([currentDevice])
+      expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+      expect(mocks.toastError).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not report a rename as active when disposal happens during its refresh', async () => {
+    mocks.updateDeviceName.mockResolvedValueOnce({ success: true })
+    const refresh = Promise.withResolvers<DeviceListResponse>()
+    mocks.getDevices.mockReturnValueOnce(refresh.promise)
+    const response = state.updateDeviceName(currentDevice.id, 'New name')
+    await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+
+    scope.stop()
+    refresh.resolve({ items: [currentDevice] })
+
+    expect(await response).toBe(false)
+    expect(state.sessions.value).toEqual([])
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('does not start reads or mutations after disposal', async () => {
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    scope.stop()
+
+    await state.fetchSessions()
+    for (const { run } of mutations) await run(state)
+
+    expect(confirmation).not.toHaveBeenCalled()
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.getCurrentDevice).not.toHaveBeenCalled()
+    expect(mocks.revokeDevice).not.toHaveBeenCalled()
+    expect(mocks.revokeAllDevices).not.toHaveBeenCalled()
+    expect(mocks.trustDevice).not.toHaveBeenCalled()
+    expect(mocks.untrustDevice).not.toHaveBeenCalled()
+    expect(mocks.updateDeviceName).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
