@@ -133,6 +133,37 @@ describe('useFocusTrap', () => {
     expect(document.activeElement).toBe(top.last)
   })
 
+  it('wraps Shift+Tab from the initial container to the last control', async () => {
+    const trap = createTrap({ initialFocus: '.test-trap' })
+    await flushFrame()
+
+    expect(document.activeElement).toBe(trap.container)
+    expect(pressKey('Tab', true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(trap.last)
+  })
+
+  it('keeps disabled and negative-tabindex controls out of the Tab boundary', async () => {
+    const trap = createTrap()
+    const disabled = document.createElement('button')
+    disabled.disabled = true
+    disabled.tabIndex = 0
+    trap.container.prepend(disabled)
+    const programmatic = document.createElement('button')
+    programmatic.tabIndex = -1
+    trap.container.append(programmatic)
+    const negative = document.createElement('button')
+    negative.tabIndex = -2
+    trap.container.append(negative)
+    await flushFrame()
+
+    expect(trap.controls.getFocusableElements()).toEqual([trap.first, trap.last])
+    expect(document.activeElement).toBe(trap.first)
+    expect(pressKey('Tab', true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(trap.last)
+    expect(pressKey('Tab').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(trap.first)
+  })
+
   it('does not let pending lower autofocus or focusout work steal focus from a new trap', async () => {
     const trigger = createTrigger()
     const bottom = createTrap()

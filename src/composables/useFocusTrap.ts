@@ -85,7 +85,12 @@ export function useFocusTrap(
     const container = getContainer()
     if (!container) return []
     return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) => {
-      return el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden'
+      return (
+        (!el.hasAttribute('tabindex') || el.tabIndex >= 0) &&
+        !el.matches(':disabled') &&
+        el.offsetParent !== null &&
+        getComputedStyle(el).visibility !== 'hidden'
+      )
     })
   }
 
@@ -159,9 +164,9 @@ export function useFocusTrap(
       return
     }
 
-    if (!container.contains(activeElement)) {
+    if (!elements.includes(activeElement)) {
       event.preventDefault()
-      firstElement.focus()
+      ;(event.shiftKey ? lastElement : firstElement).focus()
     }
   }
 
