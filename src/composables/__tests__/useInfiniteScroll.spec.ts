@@ -17,13 +17,20 @@ class MockIntersectionObserver {
   }
 
   trigger(entry: Partial<IntersectionObserverEntry> = {}) {
-    const payload = {
-      isIntersecting: false,
-      target: document.createElement('div'),
-      ...entry,
-    } as IntersectionObserverEntry
+    this.triggerBatch([entry])
+  }
 
-    this.callback([payload], this as unknown as IntersectionObserver)
+  triggerBatch(entries: Partial<IntersectionObserverEntry>[]) {
+    const payload = entries.map(
+      (entry) =>
+        ({
+          isIntersecting: false,
+          target: document.createElement('div'),
+          ...entry,
+        }) as IntersectionObserverEntry
+    )
+
+    this.callback(payload, this as unknown as IntersectionObserver)
   }
 }
 
@@ -147,6 +154,58 @@ describe('useInfiniteScroll', () => {
 
     expect(loadMore).toHaveBeenCalledTimes(1)
 
+    wrapper.unmount()
+  })
+
+  it.each([
+    { firstVisible: true, lastVisible: false, expectedLoads: 0 },
+    { firstVisible: false, lastVisible: true, expectedLoads: 1 },
+  ])(
+    '批量通知应以当前 sentinel 的最后状态决定分页（$firstVisible → $lastVisible）',
+    async ({ firstVisible, lastVisible, expectedLoads }) => {
+      const loadMore = vi.fn()
+      const wrapper = mountHost(loadMore, true)
+      await nextTick()
+
+      const observer = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      const unrelatedTarget = document.createElement('div')
+
+      observer.triggerBatch([
+        { target: unrelatedTarget, isIntersecting: !lastVisible },
+        { target: sentinel, isIntersecting: firstVisible },
+        { target: unrelatedTarget, isIntersecting: !lastVisible },
+        { target: sentinel, isIntersecting: lastVisible },
+        { target: unrelatedTarget, isIntersecting: !lastVisible },
+      ])
+      await Promise.resolve()
+
+      expect(loadMore).toHaveBeenCalledTimes(expectedLoads)
+      wrapper.unmount()
+    }
+  )
+
+  it('加载期间批量通知的最终状态离屏时不应重新观察并续页', async () => {
+    const pendingLoad = Promise.withResolvers<void | boolean>()
+    const loadMore = vi.fn(() => pendingLoad.promise)
+    const wrapper = mountHost(loadMore, true)
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+    observer.trigger({ target: sentinel, isIntersecting: true })
+    observer.triggerBatch([
+      { target: sentinel, isIntersecting: true },
+      { target: sentinel, isIntersecting: false },
+    ])
+
+    pendingLoad.resolve(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(loadMore).toHaveBeenCalledOnce()
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
+    expect(observer.unobserve).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
