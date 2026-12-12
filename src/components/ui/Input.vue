@@ -1,14 +1,13 @@
 <template>
   <input
+    v-model="model"
     :id="inputId"
     :class="inputClass"
     :type="type"
-    :value="model"
     :disabled="disabled"
     :readonly="readonly"
     :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @input="handleInput"
   />
 </template>
 
@@ -50,10 +49,6 @@ const inputClass = computed(() => [
     'ui-input--readonly': props.readonly,
   },
 ])
-
-function handleInput(event: Event) {
-  model.value = (event.target as HTMLInputElement).value
-}
 </script>
 
 <style scoped>
