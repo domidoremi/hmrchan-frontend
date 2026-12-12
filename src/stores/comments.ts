@@ -22,6 +22,7 @@ interface FirstPageRead {
   signal: AbortSignal | undefined
   confirmedRootIds: Set<string>
   confirmedInteractions: Map<string, CommentInteractionPatch>
+  confirmedReplies: Map<string, { replies: Map<string, Comment>; replyCount: number }>
   deletedIds: Set<string>
 }
 
@@ -150,7 +151,53 @@ export const useCommentsStore = defineStore('comments', () => {
     const confirmed = getCommentsByPostId(read.postId).filter(
       ({ id }) => read.confirmedRootIds.has(id) && !seen.has(id)
     )
-    return [...confirmed, ...serverItems]
+    return [...confirmed, ...reconcileConfirmedReplies(serverItems, read)]
+  }
+
+  function reconcileConfirmedReplies(data: Comment[], read: FirstPageRead): Comment[] {
+    return data.flatMap((comment) => {
+      if (read.deletedIds.has(comment.id)) return []
+
+      const replies = comment.replies?.length
+        ? reconcileConfirmedReplies(comment.replies, read)
+        : comment.replies
+      const confirmed = read.confirmedReplies.get(comment.id)
+      const deletedReplyCount =
+        comment.replies?.filter(({ id }) => read.deletedIds.has(id)).length ?? 0
+      if (!confirmed && !deletedReplyCount) {
+        return [replies === comment.replies ? comment : { ...comment, replies }]
+      }
+
+      const mergedReplies: Comment[] = []
+      const seen = new Set<string>()
+      for (const reply of replies ?? []) {
+        if (read.deletedIds.has(reply.id)) continue
+        const localReply = confirmed?.replies.get(reply.id)
+        mergedReplies.push(
+          localReply ? normalizeCommentTree(localReply, read.confirmedInteractions) : reply
+        )
+        seen.add(reply.id)
+      }
+      for (const [replyId, reply] of confirmed?.replies ?? []) {
+        if (read.deletedIds.has(replyId) || seen.has(replyId)) continue
+        mergedReplies.push(normalizeCommentTree(reply, read.confirmedInteractions))
+      }
+
+      const replyCount = Math.max(
+        0,
+        getCommentReplyCount(comment) - deletedReplyCount,
+        confirmed?.replyCount ?? 0,
+        mergedReplies.length
+      )
+      return [
+        {
+          ...comment,
+          replies: mergedReplies,
+          reply_count: replyCount,
+          replies_count: replyCount,
+        },
+      ]
+    })
   }
 
   function readNextCommentsCursor(data: CommentListResponse, seenCursors?: ReadonlySet<string>) {
@@ -226,6 +273,7 @@ export const useCommentsStore = defineStore('comments', () => {
       signal,
       confirmedRootIds: new Set(),
       confirmedInteractions: new Map(),
+      confirmedReplies: new Map(),
       deletedIds: new Set(),
     }
     firstPageRead = read
@@ -498,16 +546,24 @@ export const useCommentsStore = defineStore('comments', () => {
       const postComments = comments.value.get(postId) || []
       if (formData.parent_id) {
         const parentIdStr = String(formData.parent_id)
+        const read = activeFirstPageRead(postId)
         const updateReplies = (commentList: Comment[]): Comment[] => {
           return commentList.map((comment) => {
             if (String(comment.id) === parentIdStr) {
               if (comment.replies?.some(({ id }) => id === normalizedNewComment.id)) return comment
               repliesAwaitingPosition.add(normalizedNewComment)
+              const replyCount = getCommentReplyCount(comment) + 1
+              if (read) {
+                const confirmed = read.confirmedReplies.get(comment.id)
+                const replies = new Map(confirmed?.replies)
+                replies.set(normalizedNewComment.id, normalizedNewComment)
+                read.confirmedReplies.set(comment.id, { replies, replyCount })
+              }
               return {
                 ...comment,
                 replies: [...(comment.replies || []), normalizedNewComment],
-                reply_count: getCommentReplyCount(comment) + 1,
-                replies_count: getCommentReplyCount(comment) + 1,
+                reply_count: replyCount,
+                replies_count: replyCount,
               }
             }
             if (comment.replies && comment.replies.length > 0) {
@@ -547,7 +603,8 @@ export const useCommentsStore = defineStore('comments', () => {
       await apiClient.delete(`/comments/${commentId}`, { skipErrorToast: true })
 
       // A confirmed deletion applies to this ID regardless of the current viewer.
-      activeFirstPageRead(postId)?.deletedIds.add(commentId)
+      const read = activeFirstPageRead(postId)
+      read?.deletedIds.add(commentId)
       const continuation = pendingLoadMore
       if (continuation?.postId === postId && !continuation.signal?.aborted) {
         continuation.deletedIds.add(commentId)
@@ -560,7 +617,12 @@ export const useCommentsStore = defineStore('comments', () => {
         if (read.postId === postId) read.deletedIds.add(commentId)
       }
       const postComments = comments.value.get(postId)
+      const replyParent = postComments ? findCommentParent(postComments, commentId) : null
       if (postComments && removeComment(postComments, commentId)) {
+        const confirmed = replyParent && read?.confirmedReplies.get(replyParent.id)
+        if (confirmed && replyParent) {
+          confirmed.replyCount = getCommentReplyCount(replyParent)
+        }
         comments.value.set(postId, [...postComments])
         touchComments()
       }
@@ -649,6 +711,18 @@ export const useCommentsStore = defineStore('comments', () => {
       if (String(comment.id) === commentIdStr) return comment
       if (comment.replies) {
         const found = findComment(comment.replies, commentId)
+        if (found) return found
+      }
+    }
+    return null
+  }
+
+  function findCommentParent(commentList: Comment[], commentId: string): Comment | null {
+    const commentIdStr = String(commentId)
+    for (const comment of commentList) {
+      if (comment.replies?.some(({ id }) => String(id) === commentIdStr)) return comment
+      if (comment.replies) {
+        const found = findCommentParent(comment.replies, commentId)
         if (found) return found
       }
     }

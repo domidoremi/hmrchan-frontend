@@ -1431,6 +1431,111 @@ describe('comments store', () => {
     })
   })
 
+  it('keeps a confirmed reply when an earlier first-page snapshot arrives', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const previews = [1, 2, 3].map((index) =>
+      commentFixture(`reply-${index}`, `Existing reply ${index}`, { parent_id: 'root' })
+    )
+    const parent = commentFixture('root', 'Cached root', {
+      reply_count: 4,
+      replies_count: 4,
+      replies: previews,
+    })
+    const submitted = commentFixture('reply-4', 'Confirmed reply', { parent_id: 'root' })
+    store.comments.set('post-1', [parent])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.post.mockResolvedValueOnce(submitted)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await expect(
+      store.addComment('post-1', { content: submitted.content, parent_id: 'root' })
+    ).resolves.toMatchObject({ success: true, data: submitted })
+
+    expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([...previews, submitted])
+
+    page.resolve({
+      items: [
+        commentFixture('root', 'Fresh server root', {
+          reply_count: 4,
+          replies_count: 4,
+          replies: previews,
+        }),
+      ],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      content: 'Fresh server root',
+      reply_count: 5,
+      replies_count: 5,
+      replies: [...previews, submitted],
+    })
+  })
+
+  it('does not restore a reply deleted while the first page was in flight', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const preview = commentFixture('existing-reply', 'Existing reply', { parent_id: 'root' })
+    const parent = commentFixture('root', 'Cached root', {
+      reply_count: 1,
+      replies: [preview],
+    })
+    const submitted = commentFixture('new-reply', 'Confirmed reply', { parent_id: 'root' })
+    store.comments.set('post-1', [parent])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.post.mockResolvedValueOnce(submitted)
+    apiMocks.delete.mockResolvedValueOnce(undefined)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await store.addComment('post-1', { content: submitted.content, parent_id: 'root' })
+    await expect(store.deleteComment('post-1', submitted.id)).resolves.toEqual({ success: true })
+
+    page.resolve({
+      items: [
+        commentFixture('root', 'Fresh server root', {
+          reply_count: 2,
+          replies: [preview, submitted],
+        }),
+      ],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 1,
+      replies_count: 1,
+      replies: [preview],
+    })
+  })
+
+  it('does not restore an existing reply deleted while the first page was in flight', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const deleted = commentFixture('deleted-reply', 'Deleted reply', { parent_id: 'root' })
+    store.comments.set('post-1', [
+      commentFixture('root', 'Cached root', { reply_count: 1, replies: [deleted] }),
+    ])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.delete.mockResolvedValueOnce(undefined)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await expect(store.deleteComment('post-1', deleted.id)).resolves.toEqual({ success: true })
+
+    page.resolve({
+      items: [commentFixture('root', 'Fresh server root', { reply_count: 1, replies: [deleted] })],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 0,
+      replies_count: 0,
+      replies: [],
+    })
+  })
+
   it('clears individual post caches and advances the read version only on a full reset', () => {
     const store = useCommentsStore()
 
