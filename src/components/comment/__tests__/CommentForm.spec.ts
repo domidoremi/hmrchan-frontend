@@ -1,7 +1,10 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, nextTick, reactive, toRefs } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { commentService } from '@/api/commentService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -65,7 +68,7 @@ vi.mock('vue-router', () => {
 })
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: Record<string, unknown>) => store,
+  storeToRefs: (store: Record<string, unknown>) => toRefs(store),
 }))
 
 vi.mock('@/stores', () => {
@@ -486,5 +489,125 @@ describe('CommentForm', () => {
       image_ids: [],
     })
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.addFailed')
+  })
+
+  it('keeps a newer draft when the previous content submits successfully', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountCommentForm()
+    await wrapper.get('textarea').setValue('submitted content')
+    await wrapper.get('form').trigger('submit')
+    wrapper.vm.setContent('new draft')
+
+    pending.resolve({ success: true })
+    await flushPromises()
+
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('new draft')
+    expect(wrapper.emitted('submitted')).toHaveLength(1)
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.submitSuccess')
+  })
+
+  it('keeps replacement attachments when the submitted images finish attaching', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountCommentForm()
+    await wrapper.get('.toolbar-media-btn').trigger('click')
+    await wrapper.get('.uploader-success-btn').trigger('click')
+    await wrapper.get('textarea').setValue('submitted content')
+    await wrapper.get('form').trigger('submit')
+
+    const replacement = [
+      { id: 'new-local', file: { name: 'new.png' }, status: 'success', remoteId: 'new-image' },
+    ]
+    wrapper.getComponent({ name: 'SketchDropUploader' }).vm.$emit('queue-change', replacement)
+    await nextTick()
+    pending.resolve({ success: true })
+    await flushPromises()
+
+    expect(state.uploaderClear).not.toHaveBeenCalled()
+    expect(wrapper.find('.uploader-stub').exists()).toBe(true)
+    expect(wrapper.text()).toContain('1 / 9 comment.toolbar.media')
+    expect(state.addComment).toHaveBeenCalledWith('post-1', {
+      content: 'submitted content',
+      image_ids: ['image-2'],
+    })
+  })
+
+  describe.each([
+    { label: 'post', props: { postId: 'post-new' } },
+    { label: 'reply target', props: { replyTo: 'reply-new' } },
+  ])('when the $label changes', ({ props }) => {
+    it.each([true, false])(
+      'ignores an old success=%s while a new submission is pending',
+      async (success) => {
+        const old = Promise.withResolvers<{ success: boolean; error?: string }>()
+        const current = Promise.withResolvers<{ success: boolean }>()
+        state.addComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+        const wrapper = mountCommentForm({ replyTo: 'reply-old' })
+        await wrapper.get('.toolbar-media-btn').trigger('click')
+        await wrapper.get('.uploader-success-btn').trigger('click')
+        await wrapper.get('textarea').setValue('old draft')
+        await wrapper.get('form').trigger('submit')
+
+        await wrapper.setProps(props)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+        wrapper.vm.setContent('new draft')
+        await nextTick()
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledTimes(2)
+
+        old.resolve({ success, error: 'old submission failed' })
+        await flushPromises()
+
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(state.uploaderClear).not.toHaveBeenCalled()
+        expect(wrapper.emitted('submitted')).toBeUndefined()
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('new draft')
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(true)
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledTimes(2)
+
+        current.resolve({ success: true })
+        await flushPromises()
+        expect(wrapper.emitted('submitted')).toHaveLength(1)
+        expect(state.uploaderClear).toHaveBeenCalledTimes(1)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+      }
+    )
+  })
+
+  describe.each(['unmount', 'session change', 'sign out'] as const)('after %s', (end) => {
+    it.each([true, false])('ignores a late success=%s', async (success) => {
+      const pending = Promise.withResolvers<{ success: boolean; error?: string }>()
+      state.addComment.mockReturnValueOnce(pending.promise)
+      const wrapper = mountCommentForm()
+      await wrapper.get('.toolbar-media-btn').trigger('click')
+      await wrapper.get('.uploader-success-btn').trigger('click')
+      await wrapper.get('textarea').setValue('old draft')
+      await wrapper.get('form').trigger('submit')
+
+      if (end === 'unmount') wrapper.unmount()
+      else if (end === 'session change') transitionAuthSessionScope('replacement-fixture')
+      else state.authStore.isAuthenticated = false
+      pending.resolve({ success, error: 'old submission failed' })
+      await flushPromises()
+
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.uploaderClear).not.toHaveBeenCalled()
+      expect(wrapper.emitted('submitted')).toBeUndefined()
+    })
+  })
+
+  it('does not submit a prefilled draft after signing out', async () => {
+    const wrapper = mountCommentForm()
+    wrapper.vm.setContent('prefilled draft')
+    state.authStore.isAuthenticated = false
+    await nextTick()
+    await wrapper.get('form').trigger('submit')
+
+    expect(state.addComment).not.toHaveBeenCalled()
   })
 })

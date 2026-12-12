@@ -110,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -120,6 +120,7 @@ import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { validateComment } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
@@ -153,6 +154,7 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
 const isSubmitting = ref(false)
+let activeSubmission: object | null = null
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -203,10 +205,26 @@ const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value && !isUploadingImages.value
+  return (
+    isAuthenticated.value && validation.valid && !isSubmitting.value && !isUploadingImages.value
+  )
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+function invalidateSubmission() {
+  activeSubmission = null
+  isSubmitting.value = false
+}
+
+const stopSessionSubscription = subscribeAuthSessionScope(invalidateSubmission)
+watch([() => props.postId, () => props.replyTo, isAuthenticated], invalidateSubmission, {
+  flush: 'sync',
+})
+onBeforeUnmount(() => {
+  stopSessionSubscription()
+  invalidateSubmission()
+})
 
 function autoResize() {
   nextTick(() => {
@@ -289,20 +307,28 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 async function handleSubmit() {
   if (!canSubmit.value) return
 
+  const submission = {}
+  activeSubmission = submission
+  const submittedContent = content.value
+  const submittedAttachments = attachmentItems.value
   isSubmitting.value = true
 
   const result = await commentsStore.addComment(props.postId, {
-    content: content.value,
+    content: submittedContent,
     image_ids: successfulImageIds.value,
     ...(props.replyTo ? { parent_id: props.replyTo } : {}),
   })
 
+  if (activeSubmission !== submission) return
+  activeSubmission = null
   isSubmitting.value = false
 
   if (result.success) {
-    content.value = ''
-    uploaderRef.value?.clear()
-    showUploader.value = false
+    if (content.value === submittedContent) content.value = ''
+    if (attachmentItems.value === submittedAttachments) {
+      uploaderRef.value?.clear()
+      showUploader.value = false
+    }
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted')
     autoResize()
