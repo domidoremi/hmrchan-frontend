@@ -140,6 +140,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let fetchPreferencesToken = 0
   let streamController: AbortController | null = null
   let streamConnectionToken = 0
+  let streamLifecycleToken = 0
   let streamReconnectTimer: ReturnType<typeof setTimeout> | null = null
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
@@ -626,6 +627,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function initialize(): Promise<boolean> {
+    const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     clearReconnectTimer()
     reconnectAttempts = 0
@@ -635,6 +637,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       fetchNotifications(true),
       fetchSummary(true),
     ])
+
+    if (lifecycleToken !== streamLifecycleToken || !shouldKeepStreamAlive) return false
 
     if (notificationsOk && summaryOk) {
       hasInitialized.value = true
@@ -648,6 +652,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   function stopStream() {
     shouldKeepStreamAlive = false
+    streamLifecycleToken += 1
     clearReconnectTimer()
     abortStream()
     streamState.value = 'idle'
@@ -655,6 +660,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function retryStream(): Promise<boolean> {
+    const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     reconnectAttempts = 0
     streamError.value = null
@@ -663,6 +669,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       fetchNotifications(true),
       fetchSummary(true),
     ])
+
+    if (lifecycleToken !== streamLifecycleToken || !shouldKeepStreamAlive) return false
 
     if (!notificationsOk || !summaryOk) {
       streamState.value = 'degraded'

@@ -520,6 +520,63 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it('ignores an older initialization after a newer initialization starts the stream', async () => {
+    const staleNotifications = Promise.withResolvers<InboxListResponse>()
+    const currentNotifications = Promise.withResolvers<InboxListResponse>()
+    const staleSummary = Promise.withResolvers<InboxSummary>()
+    const currentSummary = Promise.withResolvers<InboxSummary>()
+    const streamResponse = Promise.withResolvers<Response>()
+
+    vi.mocked(inboxService.getInbox)
+      .mockReturnValueOnce(staleNotifications.promise)
+      .mockReturnValueOnce(currentNotifications.promise)
+    vi.mocked(inboxService.getInboxSummary)
+      .mockReturnValueOnce(staleSummary.promise)
+      .mockReturnValueOnce(currentSummary.promise)
+    vi.mocked(inboxService.openInboxStreamResponse).mockReturnValueOnce(streamResponse.promise)
+
+    const store = useNotificationsStore()
+
+    try {
+      const staleInitialization = store.initialize()
+      const currentInitialization = store.initialize()
+
+      currentNotifications.resolve({ items: [], has_more: false })
+      currentSummary.resolve(createSummary({ total: 0, interaction: 0 }))
+      await expect(currentInitialization).resolves.toBe(true)
+      expect(store.streamState).toBe('connecting')
+
+      staleNotifications.resolve({ items: [], has_more: false })
+      staleSummary.resolve(createSummary({ total: 0, interaction: 0 }))
+      await expect(staleInitialization).resolves.toBe(false)
+
+      expect(store.streamState).toBe('connecting')
+    } finally {
+      store.stopStream()
+      streamResponse.resolve(new Response('ok'))
+      await flushPromises()
+    }
+  })
+
+  it('does not accept a retry result after the stream lifecycle stops', async () => {
+    const notifications = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+
+    vi.mocked(inboxService.getInbox).mockReturnValueOnce(notifications.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+
+    const store = useNotificationsStore()
+    const retry = store.retryStream()
+    store.stopStream()
+
+    notifications.resolve({ items: [], has_more: false })
+    summary.resolve(createSummary({ total: 0, interaction: 0 }))
+
+    await expect(retry).resolves.toBe(false)
+    expect(store.streamState).toBe('idle')
+    expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+  })
+
   it.each(['stream first', 'http first', 'opening snapshot first'])(
     'keeps unread badges consistent when a read refresh overlaps a live update (%s)',
     async (order) => {
