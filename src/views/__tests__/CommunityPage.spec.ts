@@ -291,6 +291,39 @@ describe('CommunityPage snapshot request ownership', () => {
     }
   )
 
+  it('does not expose the previous search cursor while a new query is debouncing', async () => {
+    const { wrapper, state } = await mountCommunity()
+    await query(wrapper, 'first')
+    expect(state.searchResults.map((item) => item.id)).toEqual(['current-live'])
+    expect(state.searchNextCursor).toBe('current-cursor')
+    expect(state.searchHasMore).toBe(true)
+
+    await wrapper.get('input[type="search"]').setValue('second')
+
+    expect(state.searchResults).toEqual([])
+    expect(state.searchNextCursor).toBeNull()
+    expect(state.searchHasMore).toBe(false)
+    expect(state.isSearching).toBe(true)
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(services.search).toHaveBeenCalledTimes(1)
+
+    services.search.mockResolvedValueOnce({
+      items: [discussion('second-live')],
+      next_cursor: null,
+      has_more: false,
+    })
+    await vi.advanceTimersByTimeAsync(350)
+    await flushPromises()
+
+    expect(services.search).toHaveBeenLastCalledWith(
+      'second',
+      { limit: 20, cursor: null },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(state.searchResults.map((item) => item.id)).toEqual(['second-live'])
+    expect(state.isSearching).toBe(false)
+  })
+
   it.each([true, false])(
     'ignores a pending pagination snapshot after a new query (cached: %s)',
     async (cached) => {

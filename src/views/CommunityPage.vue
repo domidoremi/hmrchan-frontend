@@ -695,6 +695,8 @@ async function searchDiscussions(
   reset = true
 ): Promise<boolean> {
   const token = requestToken ?? ++searchRequestToken
+  if (signal?.aborted || token !== searchRequestToken) return false
+
   const requestCursor = reset ? null : searchNextCursor.value
   if (reset) {
     isSearching.value = true
@@ -792,6 +794,14 @@ watch(
       searchHasMore.value = false
       return
     }
+
+    searchResults.value = []
+    isSearching.value = true
+    isSearchingMore.value = false
+    searchError.value = null
+    searchSource.value = 'live'
+    searchNextCursor.value = null
+    searchHasMore.value = false
 
     const controller = new AbortController()
     const requestToken = ++searchRequestToken
