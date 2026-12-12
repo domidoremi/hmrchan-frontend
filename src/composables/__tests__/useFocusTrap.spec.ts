@@ -1,0 +1,111 @@
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFocusTrap } from '../useFocusTrap'
+
+const wrappers: VueWrapper[] = []
+
+async function setup(content: string) {
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        const container = ref<HTMLElement | null>(null)
+        useFocusTrap(container, () => true)
+        return { container }
+      },
+      template: `<div ref="container" tabindex="-1">${content}</div>`,
+    }),
+    { attachTo: document.body }
+  )
+  wrappers.push(wrapper)
+  await vi.runAllTimersAsync()
+  return wrapper
+}
+
+function pressTab(shiftKey = false) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey,
+    bubbles: true,
+    cancelable: true,
+  })
+  document.activeElement?.dispatchEvent(event)
+  return event
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+    window.setTimeout(() => callback(performance.now()), 16)
+  )
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.parentElement
+  })
+})
+
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.clearAllTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
+
+describe('useFocusTrap keyboard navigation', () => {
+  it('skips controls with negative tabindex when focusing and wrapping', async () => {
+    const wrapper = await setup(`
+      <button tabindex="-1">Unselected tab</button>
+      <button id="first">Selected tab</button>
+      <button id="last">Save</button>
+      <input tabindex="-2" aria-label="Programmatic focus only">
+    `)
+    const first = wrapper.get<HTMLButtonElement>('#first').element
+    const last = wrapper.get<HTMLButtonElement>('#last').element
+
+    expect(document.activeElement).toBe(first)
+    expect(pressTab(true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(last)
+    expect(pressTab().defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(first)
+  })
+
+  it.each([
+    '<button disabled tabindex="0">Unavailable</button>',
+    '<fieldset disabled><button>Unavailable</button></fieldset>',
+    '<div inert><button>Unavailable</button></div>',
+  ])('does not count unavailable controls in the Tab boundary: %s', async (unavailable) => {
+    const wrapper = await setup(`<button id="available">Available</button>${unavailable}`)
+    const available = wrapper.get<HTMLButtonElement>('#available').element
+
+    expect(document.activeElement).toBe(available)
+    expect(pressTab().defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(available)
+    expect(pressTab(true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(available)
+  })
+
+  it.each([false, true])(
+    'moves from the dialog container to the correct Tab boundary (shift=%s)',
+    async (shiftKey) => {
+      const wrapper = await setup(`
+        <button id="first">First</button>
+        <button id="last">Last</button>
+      `)
+      const container = wrapper.element as HTMLElement
+      container.focus()
+
+      expect(pressTab(shiftKey).defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get(shiftKey ? '#last' : '#first').element)
+    }
+  )
+
+  it('leaves normal Tab movement between controls to the browser', async () => {
+    await setup('<button>First</button><button>Last</button>')
+
+    expect(pressTab().defaultPrevented).toBe(false)
+  })
+})
