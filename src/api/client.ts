@@ -487,7 +487,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
     if (response.status === 304) {
       onResponseHeaders?.(response.headers)
-      return parseSuccessfulResponse<T>(response, responseType)
+      return await parseSuccessfulResponse<T>(response, responseType)
     }
 
     if (!response.ok && errorMeta?.code === 'PERMISSION_VERSION_STALE') {
@@ -557,7 +557,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     onResponseHeaders?.(response.headers)
-    return parseSuccessfulResponse<T>(response, responseType)
+    return await parseSuccessfulResponse<T>(response, responseType)
   } catch (error) {
     if (error instanceof ApiError) {
       throw error

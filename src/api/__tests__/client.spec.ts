@@ -21,6 +21,7 @@ const mockClientSecurity = vi.hoisted(() => ({
 }))
 const mockEnsureVerificationToken = vi.hoisted(() => vi.fn())
 const mockReportClientEvent = vi.hoisted(() => vi.fn())
+const mockToastError = vi.hoisted(() => vi.fn())
 const mockFetch = vi.hoisted(() => vi.fn())
 
 global.fetch = mockFetch
@@ -53,7 +54,7 @@ vi.mock('@/i18n', () => ({
 
 vi.mock('@/stores/toast', () => ({
   useToastStore: () => ({
-    error: vi.fn(),
+    error: mockToastError,
     success: vi.fn(),
   }),
 }))
@@ -740,6 +741,56 @@ describe('apiClient', () => {
   })
 
   describe('error handling', () => {
+    it.each([false, true])(
+      'normalizes malformed successful JSON with skipErrorToast=%s',
+      async (skipErrorToast) => {
+        mockFetch.mockResolvedValueOnce(new Response('{"items":'))
+
+        await expect(apiClient.get('/feed', { skipErrorToast })).rejects.toMatchObject({
+          name: 'ApiError',
+          message: 'error.networkError',
+          status: 0,
+        })
+        expect(mockToastError).toHaveBeenCalledTimes(skipErrorToast ? 0 : 1)
+        expect(mockReportClientEvent).toHaveBeenCalledWith(
+          'client.request.transport_failed',
+          { endpoint: '/feed', method: 'GET' },
+          expect.any(Object)
+        )
+      }
+    )
+
+    it.each(['json', 'text', 'blob'] as const)(
+      'normalizes an interrupted %s response body',
+      async (responseType) => {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new Error('Response body interrupted'))
+          },
+        })
+        mockFetch.mockResolvedValueOnce(new Response(body))
+
+        await expect(
+          apiClient.request('/download', { responseType, skipErrorToast: true })
+        ).rejects.toMatchObject({
+          name: 'ApiError',
+          message: 'error.networkError',
+          status: 0,
+        })
+      }
+    )
+
+    it('returns raw responses without consuming the body', async () => {
+      const response = new Response('event: ready\ndata: {}\n\n')
+      mockFetch.mockResolvedValueOnce(response)
+
+      const result = await apiClient.response('/inbox/stream')
+
+      expect(result).toBe(response)
+      expect(result.bodyUsed).toBe(false)
+      expect(mockReportClientEvent).not.toHaveBeenCalled()
+    })
+
     it('throws ApiError for 404 responses', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ detail: 'Not found' }, { status: 404 }))
 
