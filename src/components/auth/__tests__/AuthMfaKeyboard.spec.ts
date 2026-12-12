@@ -111,6 +111,68 @@ describe('MFA method keyboard and accessible relationships', () => {
     expect(wrapper.get('label').attributes('for')).toBe(wrapper.get('input').attributes('id'))
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'keeps a composing Enter in the code field with %j',
+    async (composition) => {
+      state.completeMfaLogin.mockResolvedValueOnce({
+        status: 'error',
+        error: 'auth.error.twoFactorInvalid',
+      })
+      const wrapper = mountMfa()
+      const input = wrapper.get('input')
+      await input.setValue('123456')
+      await input.trigger('keydown', { key: 'Enter', ...composition })
+      await input.trigger('keyup', { key: 'Enter', ...composition })
+      await flushPromises()
+
+      expect(state.completeMfaLogin).not.toHaveBeenCalled()
+      expect(wrapper.emitted('resolved')).toBeUndefined()
+      expect(input.element.value).toBe('123456')
+
+      await input.trigger('keydown', { key: 'Enter' })
+      await input.trigger('keyup', { key: 'Enter' })
+      await flushPromises()
+      expect(state.completeMfaLogin).toHaveBeenCalledExactlyOnceWith('fixture-token', '123456', {
+        signal: expect.any(AbortSignal),
+      })
+      expect(wrapper.emitted('resolved')).toEqual([
+        [{ status: 'error', error: 'auth.error.twoFactorInvalid' }],
+      ])
+    }
+  )
+
+  it('does not submit when releasing Enter after composition ends', async () => {
+    state.completeMfaLogin.mockResolvedValueOnce({
+      status: 'error',
+      error: 'auth.error.twoFactorInvalid',
+    })
+    const wrapper = mountMfa()
+    const input = wrapper.get('input')
+    await input.setValue('123456')
+    await input.trigger('compositionstart')
+    input.element.value = '654321'
+    await input.trigger('input')
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await input.trigger('compositionend')
+    await input.trigger('keyup', { key: 'Enter', isComposing: false })
+    await flushPromises()
+
+    expect(state.completeMfaLogin).not.toHaveBeenCalled()
+    expect(wrapper.emitted('resolved')).toBeUndefined()
+    expect(input.element.value).toBe('654321')
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(state.completeMfaLogin).toHaveBeenCalledExactlyOnceWith('fixture-token', '654321', {
+      signal: expect.any(AbortSignal),
+    })
+
+    await input.trigger('keydown', { key: 'Enter', repeat: true })
+    await flushPromises()
+    expect(state.completeMfaLogin).toHaveBeenCalledOnce()
+  })
+
   it('does not switch methods or dispatch another verification while pending', async () => {
     let complete!: (result: { status: 'error'; error: string }) => void
     state.completeMfaLogin.mockReturnValueOnce(

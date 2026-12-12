@@ -50,7 +50,7 @@
           :aria-describedby="`${stepId}-hint${errorMessage ? ` ${stepId}-error` : ''}`"
           :aria-invalid="errorMessage ? 'true' : undefined"
           :disabled="isBusy"
-          @keyup.enter="handleCodeSubmit"
+          @keydown.enter="handleCodeEnter"
         />
       </div>
       <p v-else class="auth-helper">{{ $t('auth.mfa.passkeyHint') }}</p>
@@ -217,6 +217,11 @@ function localizeMethod(method: string): string {
     default:
       return t('profile.mfaMethodTotp')
   }
+}
+
+function handleCodeEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  void handleCodeSubmit()
 }
 
 async function handleCodeSubmit() {
