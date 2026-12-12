@@ -105,6 +105,7 @@ import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
+import { optionalLocalStorage } from '@/utils/optionalStorage'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -155,7 +156,8 @@ interface HistoryItem {
   timestamp: number
 }
 
-const searchHistory = ref<string[]>([])
+const historyItems = ref<HistoryItem[]>([])
+const searchHistory = computed(() => historyItems.value.map((item) => item.term))
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
@@ -169,7 +171,7 @@ const selectableCount = computed(() =>
 
 function loadHistory() {
   try {
-    const saved = localStorage.getItem(HISTORY_KEY)
+    const saved = optionalLocalStorage.getItem(HISTORY_KEY)
     if (saved) {
       const parsed = JSON.parse(saved)
       const now = Date.now()
@@ -181,56 +183,40 @@ function loadHistory() {
             term,
             timestamp: now,
           }))
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
-          searchHistory.value = parsed.slice(0, MAX_HISTORY)
+          optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
+          historyItems.value = migrated.slice(0, MAX_HISTORY)
         } else {
           const validItems = (parsed as HistoryItem[]).filter(
             (item) => now - item.timestamp < expiryMs
           )
-          searchHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
+          historyItems.value = validItems.slice(0, MAX_HISTORY)
 
           if (validItems.length < parsed.length) {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
+            optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
           }
         }
       }
     }
   } catch {
-    searchHistory.value = []
-    localStorage.removeItem(HISTORY_KEY)
+    historyItems.value = []
+    optionalLocalStorage.removeItem(HISTORY_KEY)
   }
 }
 
 function saveHistory(term: string) {
   if (!term.trim()) return
 
-  try {
-    const saved = localStorage.getItem(HISTORY_KEY)
-    let items: HistoryItem[] = []
-
-    if (saved) {
-      const parsed = JSON.parse(saved)
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        if (typeof parsed[0] === 'object') {
-          items = parsed as HistoryItem[]
-        }
-      }
-    }
-
-    items = items.filter((item) => item.term !== term)
-
-    items.unshift({ term, timestamp: Date.now() })
-
-    items = items.slice(0, MAX_HISTORY)
-
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(items))
-    searchHistory.value = items.map((item) => item.term)
-  } catch {}
+  historyItems.value = [
+    { term, timestamp: Date.now() },
+    ...historyItems.value.filter((item) => item.term !== term),
+  ].slice(0, MAX_HISTORY)
+  optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems.value))
 }
 
 function clearHistory() {
-  searchHistory.value = []
-  localStorage.removeItem(HISTORY_KEY)
+  historyItems.value = []
+  selectedIndex.value = -1
+  optionalLocalStorage.removeItem(HISTORY_KEY)
 }
 
 function handleFocus() {

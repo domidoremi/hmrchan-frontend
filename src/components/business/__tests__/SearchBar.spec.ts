@@ -61,6 +61,7 @@ describe('SearchBar', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -202,6 +203,86 @@ describe('SearchBar', () => {
       expect(keydown.defaultPrevented).toBe(false)
       expect(push).not.toHaveBeenCalled()
       expect(input.element.value).toBe('ひめ')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('still searches and clears in-memory history when storage access is denied', async () => {
+    const storage = vi.spyOn(window, 'localStorage', 'get')
+    const wrapper = renderSearchBar()
+    try {
+      storage.mockImplementation(() => {
+        throw new DOMException('Storage denied', 'SecurityError')
+      })
+      await wrapper.get('input').setValue('offline search')
+      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'offline search' },
+      })
+      await wrapper.get('input').trigger('focus')
+      expect(wrapper.get('.dropdown-item .item-text').text()).toBe('offline search')
+      await wrapper.get('.clear-history-btn').trigger('click')
+      expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('mounts and accepts input when the browser denies storage from the start', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    const wrapper = mount(SearchBar, {
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+    try {
+      await wrapper.get('input').setValue('new search')
+      expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('new search')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('persists new history without losing timestamps or duplicating existing entries', async () => {
+    const wrapper = renderSearchBar(['previous search'])
+    try {
+      const previous = JSON.parse(localStorage.getItem('search_history')!)[0]
+      vi.advanceTimersByTime(1000)
+      await wrapper.get('input').setValue('new search')
+      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+        { term: 'new search', timestamp: Date.now() },
+        previous,
+      ])
+      await wrapper.get('input').setValue('previous search')
+      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+        { term: 'previous search', timestamp: Date.now() },
+        { term: 'new search', timestamp: Date.now() },
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps current history usable when persistence runs out of space', async () => {
+    const wrapper = renderSearchBar(['previous search'])
+    try {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      })
+      await wrapper.get('input').setValue('new search')
+      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+      await wrapper.get('input').trigger('focus')
+      expect(wrapper.findAll('.dropdown-item .item-text').map((item) => item.text())).toEqual([
+        'new search',
+        'previous search',
+      ])
     } finally {
       wrapper.unmount()
     }

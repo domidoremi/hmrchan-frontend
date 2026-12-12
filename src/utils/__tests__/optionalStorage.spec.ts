@@ -41,4 +41,18 @@ describe('optional preference persistence', () => {
     optionalLocalStorage.setItem('theme', 'dark')
     expect(storage.setItem).toHaveBeenCalledWith('theme', 'dark')
   })
+
+  it('treats denied storage access as optional when removing an item', () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    expect(() => optionalLocalStorage.removeItem('search_history')).not.toThrow()
+  })
+
+  it('removes the requested item when storage is available', () => {
+    const storage = { removeItem: vi.fn() }
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue(storage as unknown as Storage)
+    optionalLocalStorage.removeItem('search_history')
+    expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith('search_history')
+  })
 })
