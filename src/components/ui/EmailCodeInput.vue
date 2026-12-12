@@ -60,6 +60,7 @@ function getCode(): string {
 }
 
 function handleInput(index: number) {
+  clearResetTimer()
   // Only keep last digit if multiple chars somehow entered
   const val = digits.value[index] ?? ''
   if (val.length > 1) {
@@ -69,7 +70,6 @@ function handleInput(index: number) {
   // Strip non-numeric
   if (digits.value[index] && !/^\d$/.test(digits.value[index]!)) {
     digits.value[index] = ''
-    return
   }
 
   modelValue.value = getCode()
@@ -91,6 +91,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
     if (!digits.value[index] && index > 0) {
       // Move to previous input on backspace if current is empty
       event.preventDefault()
+      clearResetTimer()
       digits.value[index - 1] = ''
       inputRefs[index - 1]?.focus()
       modelValue.value = getCode()
@@ -108,6 +109,7 @@ function handlePaste(event: ClipboardEvent) {
   event.preventDefault()
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
+  clearResetTimer()
 
   for (let i = 0; i < props.length; i++) {
     digits.value[i] = pasted[i] || ''
@@ -133,6 +135,7 @@ function handleFocus(index: number) {
 
 /** Reset all digits */
 function reset() {
+  clearResetTimer()
   digits.value = createDigitsFromCode('')
   modelValue.value = ''
   nextTick(() => inputRefs[0]?.focus())
@@ -144,6 +147,11 @@ function focus() {
 }
 
 let resetTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearResetTimer() {
+  if (resetTimer) clearTimeout(resetTimer)
+  resetTimer = null
+}
 
 watch(
   () => modelValue.value,
@@ -159,20 +167,15 @@ watch(
 watch(
   () => props.error,
   (hasError) => {
+    clearResetTimer()
     if (hasError) {
       // Reset after shake animation
-      if (resetTimer) clearTimeout(resetTimer)
       resetTimer = setTimeout(() => reset(), 600)
     }
   }
 )
 
-onUnmounted(() => {
-  if (resetTimer) {
-    clearTimeout(resetTimer)
-    resetTimer = null
-  }
-})
+onUnmounted(clearResetTimer)
 
 defineExpose({ reset, focus })
 </script>

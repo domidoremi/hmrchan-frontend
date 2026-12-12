@@ -184,9 +184,9 @@
               <label>{{ $t('auth.verificationCode') }}</label>
               <EmailCodeInput
                 ref="codeInputRef"
+                v-model="verificationCode"
                 :disabled="isLoading"
                 :error="codeError"
-                @complete="handleCodeComplete"
               />
               <div class="resend-row">
                 <button
@@ -1129,10 +1129,6 @@ function handleResendCodeClick() {
 
 function handleChangeEmailClick() {
   goBackToEmail()
-}
-
-function handleCodeComplete(code: string) {
-  verificationCode.value = code
 }
 
 function goBackToEmail() {

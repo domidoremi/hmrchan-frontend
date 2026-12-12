@@ -31,9 +31,10 @@
 
         <EmailCodeInput
           ref="codeInputRef"
+          v-model="currentCode"
           :disabled="isVerifying"
           :error="codeError"
-          @complete="handleCodeComplete"
+          @complete="verifyCode()"
         />
 
         <p v-if="errorMessage" class="verify-error">{{ errorMessage }}</p>
@@ -222,11 +223,6 @@ async function sendCode() {
       }
     }
   }
-}
-
-function handleCodeComplete(code: string) {
-  currentCode.value = code
-  verifyCode()
 }
 
 async function verifyCode() {

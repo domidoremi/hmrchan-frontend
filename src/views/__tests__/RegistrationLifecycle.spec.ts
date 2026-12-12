@@ -95,7 +95,7 @@ async function registrationForm() {
   await wrapper.get('#reg-username').setValue('fixture')
   await wrapper.get('#reg-password').setValue(password)
   await wrapper.get('#reg-confirm-password').setValue(password)
-  wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '123456')
+  wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('update:modelValue', '123456')
   await flushPromises()
   useToastStore().toasts = []
   transport.post.mockClear()
@@ -335,6 +335,17 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.find('#reg-email').exists()).toBe(true)
   })
 
+  it('stops registration when editing a completed verification code makes it incomplete', async () => {
+    const wrapper = await registrationForm()
+    await wrapper.getComponent({ name: 'EmailCodeInput' }).get('input').setValue('x')
+
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).not.toHaveBeenCalled()
+    expect(state.execute).not.toHaveBeenCalled()
+  })
+
   it('executes a fresh challenge after token expiry and captures the submitted fields', async () => {
     const wrapper = await registrationForm()
     await vi.advanceTimersByTimeAsync(301000)
@@ -346,7 +357,7 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
     await wrapper.get('#reg-username').setValue('replacement')
     await wrapper.get('#reg-password').setValue('replacement-password')
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('update:modelValue', '654321')
     await wrapper.get('form').trigger('submit')
     pending.resolve('fresh-token')
     await flushPromises()
@@ -463,7 +474,7 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.text()).toContain('Choose a different password')
     await wrapper.get('#reg-password').setValue(password + '-retry')
     await wrapper.get('#reg-confirm-password').setValue(password + '-retry')
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('update:modelValue', '654321')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(navigation.replace).toHaveBeenCalledOnce()
@@ -478,7 +489,7 @@ describe('registration lifecycle through real page, store and services', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.findComponent({ name: 'TurnstileWidget' }).exists()).toBe(true)
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('update:modelValue', '654321')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     const requests = transport.post.mock.calls.filter((row) => row[0] === '/auth/register')
