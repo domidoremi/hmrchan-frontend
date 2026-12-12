@@ -1,13 +1,15 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 type HistorySummary = { history?: number | null }
 
 const pageSize = ref(20)
+const authState = reactive<{ user: { id: string } | null }>({ user: { id: 'user-a' } })
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => authState,
   useToastStore: () => state.toastStore,
 }))
 
@@ -129,6 +132,8 @@ async function confirmHistoryClear(wrapper: ReturnType<typeof mountHistoryTab>) 
 describe('ProfileHistoryTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    authState.user = { id: 'user-a' }
+    transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
@@ -172,6 +177,129 @@ describe('ProfileHistoryTab', () => {
       has_more: true,
       next_cursor: 'next-page',
     })
+  })
+
+  it('ignores history loaded by the previous account after a session switch', async () => {
+    const stale = Promise.withResolvers<{
+      items: Array<Record<string, unknown>>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getBrowsingHistory.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+      items: [
+        {
+          id: 3,
+          content_uuid: 'new-account-post',
+          post_title: 'New account history',
+          created_at: '2026-04-14T12:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getStats.mockResolvedValue({ history: 1 })
+
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const staleConfig = state.getBrowsingHistory.mock.calls[0]?.[1]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(staleConfig?.signal?.aborted).toBe(true)
+
+    stale.resolve({
+      items: [
+        {
+          id: 4,
+          content_uuid: 'old-account-post',
+          post_title: 'Old account history',
+          created_at: '2026-04-14T11:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('New account history')
+    expect(wrapper.text()).not.toContain('Old account history')
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('ignores a history count from the previous account after a session switch', async () => {
+    const stale = Promise.withResolvers<HistorySummary>()
+    state.getStats.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ history: 7 })
+
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const staleConfig = state.getStats.mock.calls[0]?.[0]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(staleConfig?.signal?.aborted).toBe(true)
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(7)
+
+    stale.resolve({ history: 99 })
+    await flushPromises()
+
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(7)
+    wrapper.unmount()
+  })
+
+  it('ignores a clear completion from the previous account after a session switch', async () => {
+    const pendingClear = Promise.withResolvers<void>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 1,
+            content_uuid: 'old-account-post',
+            post_title: 'Old account history',
+            created_at: '2026-04-14T10:00:00Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 2,
+            content_uuid: 'new-account-post',
+            post_title: 'New account history',
+            created_at: '2026-04-14T12:00:00Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+    state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
+
+    const wrapper = mountHistoryTab(true)
+    await flushPromises()
+    await confirmHistoryClear(wrapper)
+    const clearConfig = state.clearBrowsingHistory.mock.calls[0]?.[0]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(clearConfig?.signal?.aborted).toBe(true)
+    expect(Reflect.get(wrapper.vm, 'isClearing')).toBe(false)
+
+    pendingClear.resolve()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('New account history')
+    expect(wrapper.text()).not.toContain('Old account history')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {
@@ -376,9 +504,10 @@ describe('ProfileHistoryTab', () => {
     await flushPromises()
     await confirmHistoryClear(wrapper)
     wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
-    expect
-      .soft(state.clearBrowsingHistory)
-      .toHaveBeenCalledExactlyOnceWith({ skipErrorToast: true })
+    expect.soft(state.clearBrowsingHistory).toHaveBeenCalledExactlyOnceWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
 
     pending.reject(new Error('Clear unavailable'))
     await flushPromises()
