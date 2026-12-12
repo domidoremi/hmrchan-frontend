@@ -141,6 +141,35 @@ describe('community request lifecycle', () => {
     }
   })
 
+  it('aborts an in-flight search when the query changes', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<{ items: Discussion[]; has_more: boolean }>()
+    mocks.discussionSearch.mockReturnValueOnce(pending.promise)
+
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const input = wrapper.get<HTMLInputElement>('.discussion-search-input')
+
+      await input.setValue('older query')
+      await vi.advanceTimersByTimeAsync(350)
+      await flushPromises()
+
+      const signal = mocks.discussionSearch.mock.calls[0]![2].signal as AbortSignal
+      expect(signal.aborted).toBe(false)
+
+      await input.setValue('newer query')
+      expect(signal.aborted).toBe(true)
+
+      pending.resolve({ items: [discussion('stale')], has_more: false })
+      await flushPromises()
+      expect(wrapper.find('.discussion-title').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores an older hot-topic snapshot after a refreshed request completes', async () => {
     const staleSnapshot = Promise.withResolvers<
       Array<{

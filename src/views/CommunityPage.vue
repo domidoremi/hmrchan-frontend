@@ -443,6 +443,7 @@ const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let searchRequestToken = 0
+let searchController: AbortController | null = null
 
 type HotTopicCard = {
   id: string
@@ -661,6 +662,8 @@ async function fetchHotTopics() {
 }
 
 function clearSearch() {
+  searchController?.abort()
+  searchController = null
   searchQuery.value = ''
   searchResults.value = []
   isSearching.value = false
@@ -677,6 +680,8 @@ function cleanupCommunityTransientState() {
     clearTimeout(searchDebounceTimer)
     searchDebounceTimer = null
   }
+  searchController?.abort()
+  searchController = null
   searchRequestToken += 1
   isSearching.value = false
   isSearchingMore.value = false
@@ -770,6 +775,9 @@ async function searchDiscussions(
       isSearching.value = false
       isSearchingMore.value = false
     }
+    if (searchController?.signal === signal) {
+      searchController = null
+    }
   }
 }
 
@@ -782,6 +790,8 @@ watch(
     }
 
     if (!query) {
+      searchController?.abort()
+      searchController = null
       searchRequestToken += 1
       searchResults.value = []
       isSearching.value = false
@@ -793,7 +803,9 @@ watch(
       return
     }
 
+    searchController?.abort()
     const controller = new AbortController()
+    searchController = controller
     const requestToken = ++searchRequestToken
 
     searchDebounceTimer = setTimeout(() => {
@@ -805,6 +817,7 @@ watch(
         clearTimeout(searchDebounceTimer)
         searchDebounceTimer = null
       }
+      if (searchController === controller) searchController = null
       controller.abort()
     })
   }
