@@ -131,6 +131,7 @@ export function useVideoGestures(options: GestureOptions) {
     if (!container) return
     if (isInteractiveTarget(event)) return
 
+    if ('button' in event && event.button !== 0) return
     if ('buttons' in event && event.buttons === 0) return
 
     const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX

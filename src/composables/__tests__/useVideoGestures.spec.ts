@@ -150,6 +150,54 @@ async function withGestureHost(
   }
 }
 
+describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', (input) => {
+  it.each([
+    { button: 1, buttons: 4, drag: false },
+    { button: 2, buttons: 2, drag: false },
+    { button: 1, buttons: 4, drag: true },
+    { button: 2, buttons: 2, drag: true },
+  ])('忽略辅助按钮操作并保留主键点击（button=$button, drag=$drag）', async (scenario) => {
+    await withGestureHost(input === 'pointer' ? 'pointer' : 'touch', (host) => {
+      function send(phase: 'down' | 'move' | 'up', button: number, buttons: number, x = 160) {
+        const type = `${input}${phase}`
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          button,
+          buttons,
+          clientX: x,
+          clientY: 120,
+        }
+        const event =
+          input === 'pointer'
+            ? new PointerEvent(type, {
+                ...init,
+                pointerId: 1,
+                pointerType: 'mouse',
+                isPrimary: true,
+              })
+            : new MouseEvent(type, init)
+        host.video.dispatchEvent(event)
+      }
+
+      send('down', scenario.button, scenario.buttons)
+      if (scenario.drag) send('move', scenario.button, scenario.buttons, 220)
+      send('up', scenario.button, 0)
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+
+      send('down', 0, 1)
+      send('up', 0, 0)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+})
+
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
   it('取消未完成的接触后不触发播放或全屏', async () => {
     await withGestureHost(input, (host) => {
