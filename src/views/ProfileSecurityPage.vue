@@ -168,6 +168,7 @@
                     variant="danger"
                     size="sm"
                     :disabled="otherSessionsCount === 0"
+                    :loading="isRevoking"
                     @click="revokeAllOthers"
                   >
                     {{ $t('devices.revokeAll') }}
@@ -266,7 +267,8 @@ const devicesPanelRef = ref<HTMLElement | null>(null)
 const activityPanelRef = ref<HTMLElement | null>(null)
 
 const sessionManagement = useSessionManagement()
-const { sessions, otherSessionsCount, fetchSessions, revokeAllOthers } = sessionManagement
+const { sessions, isRevoking, otherSessionsCount, fetchSessions, revokeAllOthers } =
+  sessionManagement
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({

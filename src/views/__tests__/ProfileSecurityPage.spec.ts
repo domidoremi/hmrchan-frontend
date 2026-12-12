@@ -1,7 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { computed } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { computed, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRouter, createMemoryHistory } from 'vue-router'
+
+enableAutoUnmount(afterEach)
 
 const securityPageState = vi.hoisted(() => ({
   sessions: [
@@ -37,6 +39,8 @@ const securityPageState = vi.hoisted(() => ({
   },
 }))
 
+const isRevoking = ref(false)
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
@@ -47,6 +51,7 @@ vi.mock('@/composables/useSessionManagement', () => ({
   useSessionManagement: () => ({
     sessions: computed(() => securityPageState.sessions),
     isLoading: computed(() => securityPageState.isLoading),
+    isRevoking,
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
     fetchSessions: securityPageState.fetchSessions,
     revokeAllOthers: securityPageState.revokeAllOthers,
@@ -87,13 +92,6 @@ vi.mock('@/components/profile/DeviceManagement.vue', () => ({
     props: ['management'],
     template:
       '<div data-testid="profile-security-devices" :data-count="management.sessions.value.length" :data-loading="String(management.isLoading.value)" />',
-  },
-}))
-
-vi.mock('@/components/ui/Button.vue', () => ({
-  default: {
-    emits: ['click'],
-    template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
   },
 }))
 
@@ -149,6 +147,7 @@ function createTestRouter(initialPath = '/profile/security') {
 
 describe('ProfileSecurityPage', () => {
   beforeEach(() => {
+    isRevoking.value = false
     securityPageState.fetchSessions.mockClear()
     securityPageState.revokeAllOthers.mockClear()
     securityPageState.getProfile.mockClear()
@@ -213,13 +212,22 @@ describe('ProfileSecurityPage', () => {
       wrapper.findComponent({ name: 'DeviceManagement' }).props('management').fetchSessions
     ).toBe(securityPageState.fetchSessions)
 
-    const revokeButton = wrapper
-      .findAll('button')
-      .find((node) => node.text().includes('devices.revokeAll'))
-
-    await revokeButton?.trigger('click')
+    const revokeButton = wrapper.get<HTMLButtonElement>('.security-section-actions button')
+    await revokeButton.trigger('click')
 
     expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)
+
+    isRevoking.value = true
+    await flushPromises()
+    expect(revokeButton.element.disabled).toBe(true)
+    expect(revokeButton.attributes('aria-busy')).toBe('true')
+    revokeButton.element.click()
+    expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)
+
+    isRevoking.value = false
+    await flushPromises()
+    expect(revokeButton.element.disabled).toBe(false)
+    expect(revokeButton.attributes('aria-busy')).toBeUndefined()
   })
 
   it('switches workspace when activity hash is requested', async () => {

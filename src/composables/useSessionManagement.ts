@@ -121,7 +121,7 @@ export function useSessionManagement() {
   }
 
   async function revokeAllOthers() {
-    if (!confirm(t('devices.confirm.revokeAll'))) return
+    if (isRevoking.value || !confirm(t('devices.confirm.revokeAll'))) return
 
     isRevoking.value = true
     try {
