@@ -77,7 +77,7 @@ vi.mock('@/components/ui/Button.vue', () => ({
     props: ['loading', 'disabled', 'variant', 'size', 'type'],
     emits: ['click'],
     template:
-      '<button :disabled="disabled" :type="type || \'button\'" @click="$emit(\'click\')"><slot /></button>',
+      '<button :disabled="disabled" :data-loading="String(loading)" :type="type || \'button\'" @click="$emit(\'click\')"><slot /></button>',
   },
 }))
 
@@ -209,5 +209,131 @@ describe('UserPublicProfilePage', () => {
     await flushPromises()
 
     expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2')
+  })
+
+  it('resets a cached profile on id changes and ignores an earlier follow completion', async () => {
+    state.route = reactive({ ...state.route, params: { ...state.route.params } })
+    state.userRelationsService.getUserProfile.mockImplementation(async (id: string) => ({
+      id,
+      username: id,
+      avatar_url: null,
+      bio: 'hello',
+      follower_count: 3,
+      following_count: 4,
+      is_following: false,
+      is_followed_by: false,
+      is_blocking: false,
+      is_blocked_by: false,
+      created_at: '2026-04-01T00:00:00Z',
+    }))
+    const pendingFollow = Promise.withResolvers<void>()
+    state.userRelationsService.followUser.mockReturnValueOnce(pendingFollow.promise)
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const followButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.followAction'))!
+    await followButton.trigger('click')
+    expect(followButton.attributes('disabled')).toBeDefined()
+    const blockButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.blockAction'))!
+    expect(blockButton.attributes('disabled')).toBeDefined()
+
+    state.route.params.id = 'user-3'
+    await flushPromises()
+    expect(wrapper.text()).toContain('user-3')
+    expect(wrapper.text()).not.toContain('alice')
+    expect(wrapper.text()).not.toContain('user-2')
+    const newFollowButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.followAction'))!
+    expect(newFollowButton.attributes('data-loading')).toBe('false')
+    expect(newFollowButton.attributes('disabled')).toBeUndefined()
+
+    pendingFollow.resolve()
+    await flushPromises()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('user-3')
+    expect(newFollowButton.attributes('data-loading')).toBe('false')
+    expect(newFollowButton.attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'does not emit action feedback when a mutation %ss after unmount',
+    async (completion) => {
+      const pendingFollow = Promise.withResolvers<void>()
+      state.userRelationsService.followUser.mockReturnValueOnce(pendingFollow.promise)
+      const wrapper = mountPage()
+      await flushPromises()
+      const followButton = wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('profile.followAction'))!
+      await followButton.trigger('click')
+      wrapper.unmount()
+
+      if (completion === 'resolve') pendingFollow.resolve()
+      else pendingFollow.reject(new Error('Action failed after leaving'))
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('ignores an earlier action after leaving and returning to the same profile id', async () => {
+    state.route = reactive({ ...state.route, params: { ...state.route.params } })
+    const pendingFollow = Promise.withResolvers<void>()
+    state.userRelationsService.followUser.mockReturnValueOnce(pendingFollow.promise)
+    const wrapper = mountPage()
+    await flushPromises()
+    const followButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.followAction'))!
+    await followButton.trigger('click')
+
+    state.route.name = 'discussion-detail'
+    state.route.params.id = 'other-content'
+    await flushPromises()
+    state.route.name = 'user-public-profile'
+    state.route.params.id = 'user-2'
+    await flushPromises()
+
+    pendingFollow.resolve()
+    await flushPromises()
+    expect(wrapper.text()).toContain('alice')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    const currentFollowButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.followAction'))!
+    expect(currentFollowButton.attributes('data-loading')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('allows retry after a relation mutation fails', async () => {
+    state.userRelationsService.followUser
+      .mockRejectedValueOnce(new Error('Temporary failure'))
+      .mockResolvedValueOnce(undefined)
+    const wrapper = mountPage()
+    await flushPromises()
+    const followButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.followAction'))!
+    const blockButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.blockAction'))!
+
+    await followButton.trigger('click')
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledOnce()
+    expect(followButton.attributes('disabled')).toBeUndefined()
+    expect(blockButton.attributes('disabled')).toBeUndefined()
+
+    await followButton.trigger('click')
+    await flushPromises()
+    expect(state.userRelationsService.followUser).toHaveBeenCalledTimes(2)
+    expect(state.toastStore.success).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 })

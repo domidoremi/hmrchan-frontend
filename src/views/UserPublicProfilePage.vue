@@ -97,7 +97,7 @@
                 type="button"
                 size="sm"
                 :loading="actionType === 'follow'"
-                :disabled="relationState.is_blocked_by"
+                :disabled="relationState.is_blocked_by || actionType !== null"
                 @click="toggleFollow"
               >
                 {{
@@ -112,6 +112,7 @@
                 :variant="relationState.is_blocking ? 'secondary' : 'danger'"
                 size="sm"
                 :loading="actionType === 'block'"
+                :disabled="actionType !== null"
                 @click="toggleBlock"
               >
                 {{
@@ -131,7 +132,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'UserPublicProfilePage' })
 
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -162,6 +163,7 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const actionType = ref<'follow' | 'block' | null>(null)
 let requestToken = 0
+let profileViewToken = 0
 
 const relationState = computed<UserRelation>(() => {
   if (relation.value) return relation.value
@@ -207,40 +209,50 @@ async function loadProfile() {
 async function toggleFollow() {
   if (!profile.value || actionType.value) return
 
+  const targetId = profile.value.id
+  const viewToken = profileViewToken
+  const wasFollowing = relationState.value.is_following
+  const isCurrentView = () => viewToken === profileViewToken && targetId === userId.value
   actionType.value = 'follow'
   try {
-    if (relationState.value.is_following) {
-      await userRelationsService.unfollowUser(profile.value.id)
-      toastStore.success(t('profile.unfollowSuccess'))
+    if (wasFollowing) {
+      await userRelationsService.unfollowUser(targetId)
     } else {
-      await userRelationsService.followUser(profile.value.id)
-      toastStore.success(t('profile.followSuccess'))
+      await userRelationsService.followUser(targetId)
     }
+    if (!isCurrentView()) return
+    toastStore.success(t(wasFollowing ? 'profile.unfollowSuccess' : 'profile.followSuccess'))
     await loadProfile()
   } catch (err) {
+    if (!isCurrentView()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    actionType.value = null
+    if (isCurrentView()) actionType.value = null
   }
 }
 
 async function toggleBlock() {
   if (!profile.value || actionType.value) return
 
+  const targetId = profile.value.id
+  const viewToken = profileViewToken
+  const wasBlocking = relationState.value.is_blocking
+  const isCurrentView = () => viewToken === profileViewToken && targetId === userId.value
   actionType.value = 'block'
   try {
-    if (relationState.value.is_blocking) {
-      await userRelationsService.unblockUser(profile.value.id)
-      toastStore.success(t('profile.unblockSuccess'))
+    if (wasBlocking) {
+      await userRelationsService.unblockUser(targetId)
     } else {
-      await userRelationsService.blockUser(profile.value.id)
-      toastStore.success(t('profile.blockSuccess'))
+      await userRelationsService.blockUser(targetId)
     }
+    if (!isCurrentView()) return
+    toastStore.success(t(wasBlocking ? 'profile.unblockSuccess' : 'profile.blockSuccess'))
     await loadProfile()
   } catch (err) {
+    if (!isCurrentView()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    actionType.value = null
+    if (isCurrentView()) actionType.value = null
   }
 }
 
@@ -255,10 +267,21 @@ function goToOwnProfile() {
 watch(
   userId,
   () => {
+    profileViewToken += 1
+    profile.value = null
+    relation.value = null
+    isLoading.value = false
+    error.value = null
+    actionType.value = null
     void loadProfile()
   },
   { immediate: true }
 )
+
+onUnmounted(() => {
+  profileViewToken += 1
+  requestToken += 1
+})
 </script>
 
 <style scoped>
