@@ -163,12 +163,21 @@ export function useVideoGestures(options: GestureOptions) {
     }
   }
 
-  function handleEnd() {
+  function handleEnd(event: Event) {
     if (!touchState.value.isPointerDown) return
     const wasDragging = touchState.value.isDragging
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null
+
+    if (event.type === 'pointercancel' || event.type === 'touchcancel') {
+      touchState.value.lastTapTime = 0
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer)
+        singleTapTimer = null
+      }
+      return
+    }
 
     if (!wasDragging && touchState.value.lastTapTime > 0) {
       if (singleTapTimer) clearTimeout(singleTapTimer)
