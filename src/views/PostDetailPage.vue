@@ -383,6 +383,7 @@ import {
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
+import { optionalSessionStorage } from '@/utils/optionalStorage'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -1047,7 +1048,7 @@ async function fetchPost(signal?: AbortSignal) {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
 
-  const cachedThumb = sessionStorage.getItem(`post-thumbnail-${currentPostId}`)
+  const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
   if (cachedThumb) {
     cachedThumbnailUrl.value = cachedThumb
     primeImageRequest(resolveThumbnailSrc(cachedThumb, 'large') || cachedThumb)
@@ -1150,7 +1151,7 @@ watch(postId, (nextId, prevId) => {
   isSwitchingPost.value = false
 
   if (prevId && prevId !== nextId) {
-    sessionStorage.removeItem(`post-thumbnail-${prevId}`)
+    optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
   }
   cachedThumbnailUrl.value = null
   preloadedImages.value = new Set()
@@ -1308,7 +1309,7 @@ onUnmounted(() => {
     postNavHintTimer = null
   }
 
-  sessionStorage.removeItem(`post-thumbnail-${postId.value}`)
+  optionalSessionStorage.removeItem(`post-thumbnail-${postId.value}`)
 })
 </script>
 

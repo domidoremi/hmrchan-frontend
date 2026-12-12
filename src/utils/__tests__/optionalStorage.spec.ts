@@ -2,7 +2,7 @@ import { createApp, nextTick } from 'vue'
 import { createPinia, defineStore } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { optionalLocalStorage } from '../optionalStorage'
+import { optionalLocalStorage, optionalSessionStorage } from '../optionalStorage'
 
 describe('optional preference persistence', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -54,5 +54,38 @@ describe('optional preference persistence', () => {
     vi.spyOn(window, 'localStorage', 'get').mockReturnValue(storage as unknown as Storage)
     optionalLocalStorage.removeItem('search_history')
     expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith('search_history')
+  })
+
+  it('reads, writes, and removes optional session data when storage is available', () => {
+    const storage = { getItem: vi.fn(() => 'preview'), setItem: vi.fn(), removeItem: vi.fn() }
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue(storage as unknown as Storage)
+    expect(optionalSessionStorage.getItem('post-thumbnail-1')).toBe('preview')
+    optionalSessionStorage.setItem('post-thumbnail-1', 'preview')
+    optionalSessionStorage.removeItem('post-thumbnail-1')
+    expect(storage.setItem).toHaveBeenCalledExactlyOnceWith('post-thumbnail-1', 'preview')
+    expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith('post-thumbnail-1')
+  })
+
+  it('treats a denied session storage getter as a cache miss', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    expect(optionalSessionStorage.getItem('preview')).toBeNull()
+    expect(() => optionalSessionStorage.setItem('preview', 'value')).not.toThrow()
+    expect(() => optionalSessionStorage.removeItem('preview')).not.toThrow()
+  })
+
+  it('ignores failing session storage operations including exhausted quota', () => {
+    const fail = () => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    }
+    vi.spyOn(window, 'sessionStorage', 'get').mockReturnValue({
+      getItem: fail,
+      setItem: fail,
+      removeItem: fail,
+    } as unknown as Storage)
+    expect(optionalSessionStorage.getItem('preview')).toBeNull()
+    expect(() => optionalSessionStorage.setItem('preview', 'value')).not.toThrow()
+    expect(() => optionalSessionStorage.removeItem('preview')).not.toThrow()
   })
 })

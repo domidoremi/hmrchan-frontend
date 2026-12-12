@@ -440,7 +440,32 @@ describe('PostDetailPage', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     vi.clearAllMocks()
+  })
+
+  it('loads, switches, and leaves posts when session storage is denied', async () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    const errorHandler = vi.fn()
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const wrapper = mountDetailPage({ errorHandler })
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain('Sample post')
+
+    const nextId = '01900000-0000-7000-8000-000000000042'
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, id: nextId, title: 'Next post' },
+      fromCache: false,
+    })
+    mocks.mockedRoute.params.id = nextId
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.post-title').text()).toContain('Next post')
+
+    wrapper.unmount()
+    expect(errorHandler).not.toHaveBeenCalled()
   })
 
   it('redirects to not-found when the detail request returns 404', async () => {

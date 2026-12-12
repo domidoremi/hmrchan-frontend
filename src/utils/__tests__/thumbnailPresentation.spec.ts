@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cachePostThumbnailPreview,
   resolveThumbnailSrc,
@@ -6,6 +6,8 @@ import {
 } from '../thumbnailPresentation'
 
 describe('thumbnailPresentation', () => {
+  afterEach(() => vi.restoreAllMocks())
+
   it('normalizes media thumbnail urls to the requested presentation size', () => {
     expect(
       resolveThumbnailSrc(
@@ -39,5 +41,12 @@ describe('thumbnailPresentation', () => {
     )
 
     expect(sessionStorage.getItem('post-thumbnail-post-1')).toContain('/thumbnail?size=medium')
+  })
+
+  it('does not interrupt navigation when the preview cache cannot be written', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    expect(() => cachePostThumbnailPreview('post-1', '/thumbnail.jpg')).not.toThrow()
   })
 })
