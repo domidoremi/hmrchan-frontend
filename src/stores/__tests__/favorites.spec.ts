@@ -46,6 +46,44 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(302)
   })
 
+  it.each(['add', 'remove'] as const)(
+    'keeps the confirmed %s state when an earlier check settles late',
+    async (action) => {
+      const store = useFavoritesStore()
+      let resolveCheck!: (value: { is_favorited: boolean }) => void
+      favoriteServiceMocks.check.mockReturnValueOnce(
+        new Promise<{ is_favorited: boolean }>((resolve) => {
+          resolveCheck = resolve
+        })
+      )
+      favoriteServiceMocks.create.mockResolvedValueOnce({
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-12-12',
+      })
+      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+
+      const check = store.checkFavorited(postId(1))
+      const duplicateCheck = store.checkFavorited(postId(1))
+      await Promise.resolve()
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(1)
+
+      const confirmed =
+        action === 'add'
+          ? await store.addFavorite(postId(1))
+          : await store.removeFavoriteByPostId(postId(1))
+      expect(confirmed.success).toBe(true)
+
+      resolveCheck({ is_favorited: action === 'remove' })
+      await expect(Promise.all([check, duplicateCheck])).resolves.toEqual([
+        action === 'add',
+        action === 'add',
+      ])
+      expect(await store.checkFavorited(postId(1))).toBe(action === 'add')
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('rejects invalid identifiers before calling the API', async () => {
     const store = useFavoritesStore()
     expect(await store.checkFavorited('invalid')).toBe(false)

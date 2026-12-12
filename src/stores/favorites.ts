@@ -44,6 +44,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const error = ref<string | null>(null)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
+  const pendingPostChecks = new Map<string, Promise<boolean>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -73,6 +74,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   function rememberCheckedPost(postId: string, value: boolean): void {
+    pendingPostChecks.delete(postId)
     const cache = checkedPosts.value
     if (cache.has(postId)) {
       cache.delete(postId)
@@ -207,16 +209,31 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function checkFavorited(postId: string): Promise<boolean> {
     const cached = checkedPosts.value.get(postId)
     if (cached !== undefined) return cached
+    const pendingCheck = pendingPostChecks.get(postId)
+    if (pendingCheck) return pendingCheck
 
     const sessionVersion = restoreSessionVersion
-    try {
-      const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
-      if (sessionVersion !== restoreSessionVersion) return false
-      rememberCheckedPost(postId, res.is_favorited)
-      return res.is_favorited
-    } catch {
-      return false
-    }
+    const request = Promise.resolve()
+      .then(async () => {
+        try {
+          const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
+          if (sessionVersion !== restoreSessionVersion) return false
+          if (pendingPostChecks.get(postId) !== request) {
+            return checkedPosts.value.get(postId) ?? false
+          }
+          rememberCheckedPost(postId, res.is_favorited)
+          return res.is_favorited
+        } catch {
+          return false
+        }
+      })
+      .finally(() => {
+        if (pendingPostChecks.get(postId) === request) {
+          pendingPostChecks.delete(postId)
+        }
+      })
+    pendingPostChecks.set(postId, request)
+    return request
   }
 
   async function addFavorite(
@@ -360,6 +377,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()
+    pendingPostChecks.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }
