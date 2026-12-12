@@ -110,6 +110,98 @@ describe('VideoPlayer', () => {
     vi.clearAllMocks()
   })
 
+  describe('Keyboard shortcuts', () => {
+    it('leaves arrow keys on the volume slider to its native keyboard behavior', async () => {
+      const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
+
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        Object.defineProperty(video.element, 'duration', { value: 120, configurable: true })
+        video.element.currentTime = 30
+        await video.trigger('loadedmetadata')
+        await video.trigger('timeupdate')
+        const initialVolume = video.element.volume
+        const slider = wrapper.get<HTMLInputElement>('.vp__volume-track input')
+        slider.element.focus()
+
+        for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+          const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          slider.element.dispatchEvent(event)
+
+          expect(event.defaultPrevented).toBe(false)
+          expect(document.activeElement).toBe(slider.element)
+          expect(video.element.currentTime).toBe(30)
+          expect(video.element.volume).toBe(initialVolume)
+        }
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each([
+      { key: 'f', ctrlKey: true },
+      { key: 'f', metaKey: true },
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowRight', shiftKey: true },
+      { key: 'k', isComposing: true },
+      { key: 'k', keyCode: 229 },
+    ])('leaves modified or composing shortcuts to their owner (%j)', async (shortcut) => {
+      const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
+
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        Object.defineProperty(video.element, 'duration', { value: 120, configurable: true })
+        video.element.currentTime = 30
+        await video.trigger('loadedmetadata')
+        await video.trigger('timeupdate')
+        wrapper.get<HTMLElement>('.vp').element.focus()
+        const event = new KeyboardEvent('keydown', {
+          ...shortcut,
+          bubbles: true,
+          cancelable: true,
+        })
+        document.activeElement?.dispatchEvent(event)
+
+        expect(event.defaultPrevented).toBe(false)
+        expect(video.element.currentTime).toBe(30)
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps ordinary playback and seek shortcuts on the focused player', async () => {
+      const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
+
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        Object.defineProperty(video.element, 'duration', { value: 120, configurable: true })
+        video.element.currentTime = 30
+        await video.trigger('loadedmetadata')
+        await video.trigger('timeupdate')
+        const player = wrapper.get<HTMLElement>('.vp').element
+        player.focus()
+
+        const play = new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true })
+        player.dispatchEvent(play)
+        expect(play.defaultPrevented).toBe(true)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+
+        const seek = new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          bubbles: true,
+          cancelable: true,
+        })
+        player.dispatchEvent(seek)
+        expect(seek.defaultPrevented).toBe(true)
+        expect(video.element.currentTime).toBe(35)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
   describe('Rendering', () => {
     it('renders video element with correct src', () => {
       const wrapper = createWrapper({

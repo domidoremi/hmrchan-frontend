@@ -1243,8 +1243,11 @@ function startHintTimer() {
 
 function handleKeydown(event: KeyboardEvent) {
   if (!videoRef.value || recovery.value || event.defaultPrevented) return
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
+  if (event.key !== 'Escape' && document.activeElement?.matches('input, select, textarea')) return
   if (
     event.key === ' ' &&
     document.activeElement?.matches('button, input, select, textarea, a[href], [role="button"]')
