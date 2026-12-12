@@ -126,7 +126,8 @@ function abortActiveSuggestionRequest() {
 }
 
 function abortSuggestionRequest() {
-  cancelSuggestionDebounce()
+  suggestionKeyword.value = ''
+  flushSuggestionDebounce()
   abortActiveSuggestionRequest()
 }
 
@@ -142,7 +143,7 @@ const isExpanded = ref(false)
 const isLoading = ref(false)
 const suggestions = ref<SearchSuggestion[]>([])
 const selectedIndex = ref(-1)
-const { debounced: debouncedSuggestionKeyword, cancel: cancelSuggestionDebounce } = useDebouncedRef(
+const { debounced: debouncedSuggestionKeyword, flush: flushSuggestionDebounce } = useDebouncedRef(
   suggestionKeyword,
   300
 )
@@ -219,15 +220,20 @@ function clearHistory() {
   optionalLocalStorage.removeItem(HISTORY_KEY)
 }
 
+let blurTimer: ReturnType<typeof setTimeout> | null = null
 function handleFocus() {
+  if (blurTimer) {
+    clearTimeout(blurTimer)
+    blurTimer = null
+  }
   isFocused.value = true
   isExpanded.value = true
 }
 
-let blurTimer: ReturnType<typeof setTimeout> | null = null
 function handleBlur() {
   if (blurTimer) clearTimeout(blurTimer)
   blurTimer = setTimeout(() => {
+    blurTimer = null
     isFocused.value = false
   }, 200)
 }
@@ -408,7 +414,7 @@ function getSuggestionLabel(type: string) {
 }
 
 watch(debouncedSuggestionKeyword, (keyword) => {
-  if (!isFocused.value) return
+  if (!isFocused.value || !keyword.trim()) return
   void fetchSuggestions(keyword)
 })
 

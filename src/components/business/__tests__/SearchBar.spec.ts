@@ -288,6 +288,64 @@ describe('SearchBar', () => {
     }
   })
 
+  it.each(['clear button', 'empty input', 'escape'])(
+    'fetches suggestions again for the same query after %s',
+    async (reset) => {
+      const wrapper = renderSearchBar()
+      try {
+        const input = wrapper.get('input')
+        await input.trigger('focus')
+        await input.setValue('editorial')
+        await vi.advanceTimersByTimeAsync(300)
+        expect(getSuggestions).toHaveBeenCalledOnce()
+
+        if (reset === 'clear button') await wrapper.get('.clear-btn').trigger('click')
+        else if (reset === 'empty input') await input.setValue('')
+        else {
+          await input.trigger('keydown', { key: 'Escape' })
+          await input.trigger('focus')
+        }
+        await input.setValue('editorial')
+        await vi.advanceTimersByTimeAsync(300)
+        expect(getSuggestions).toHaveBeenCalledTimes(2)
+        expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+        expect(wrapper.get('.dropdown-item .item-text').text()).toBe('editorial')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps the suggestion list open when focus returns before the blur delay', async () => {
+    const wrapper = renderSearchBar(['previous search'])
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.trigger('blur')
+      await vi.advanceTimersByTimeAsync(100)
+      await input.trigger('focus')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('cancels a pending suggestion debounce when the query is cleared', async () => {
+    const wrapper = renderSearchBar()
+    try {
+      await wrapper.get('input').trigger('focus')
+      await wrapper.get('input').setValue('editorial')
+      await vi.advanceTimersByTimeAsync(100)
+      await wrapper.get('.clear-btn').trigger('click')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(getSuggestions).not.toHaveBeenCalled()
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the search input at a mobile-friendly tap height', () => {
     expect(searchBarSource).toContain('.search-input')
     expect(searchBarSource).toContain('min-block-size: 2.75rem')
