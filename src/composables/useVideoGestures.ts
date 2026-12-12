@@ -149,18 +149,6 @@ export function useVideoGestures(options: GestureOptions) {
       isPointerDown: true,
       gestureAxis: null,
     }
-
-    const now = Date.now()
-    if (now - touchState.value.lastTapTime < DOUBLE_TAP_DELAY) {
-      if (singleTapTimer) {
-        clearTimeout(singleTapTimer)
-        singleTapTimer = null
-      }
-      onDoubleTap?.()
-      touchState.value.lastTapTime = 0
-    } else {
-      touchState.value.lastTapTime = now
-    }
   }
 
   function handleEnd(event: Event) {
@@ -170,22 +158,26 @@ export function useVideoGestures(options: GestureOptions) {
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null
 
-    if (event.type === 'pointercancel' || event.type === 'touchcancel') {
-      touchState.value.lastTapTime = 0
-      if (singleTapTimer) {
-        clearTimeout(singleTapTimer)
-        singleTapTimer = null
-      }
+    if (wasDragging || event.type === 'pointercancel' || event.type === 'touchcancel') {
       return
     }
 
-    if (!wasDragging && touchState.value.lastTapTime > 0) {
-      if (singleTapTimer) clearTimeout(singleTapTimer)
-      singleTapTimer = setTimeout(() => {
-        singleTapTimer = null
-        onTogglePlay?.()
-      }, DOUBLE_TAP_DELAY)
+    const now = Date.now()
+    if (singleTapTimer && now - touchState.value.lastTapTime < DOUBLE_TAP_DELAY) {
+      clearTimeout(singleTapTimer)
+      singleTapTimer = null
+      touchState.value.lastTapTime = 0
+      onDoubleTap?.()
+      return
     }
+
+    touchState.value.lastTapTime = now
+    if (singleTapTimer) clearTimeout(singleTapTimer)
+    singleTapTimer = setTimeout(() => {
+      singleTapTimer = null
+      touchState.value.lastTapTime = 0
+      onTogglePlay?.()
+    }, DOUBLE_TAP_DELAY)
   }
 
   function handleMove(event: TouchEvent | MouseEvent | PointerEvent) {

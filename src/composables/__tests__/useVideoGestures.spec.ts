@@ -30,18 +30,22 @@ function setup(mode: InputMode) {
     })
   )
 
-  function send(phase: 'start' | 'end' | 'cancel') {
+  function send(phase: 'start' | 'move' | 'end' | 'cancel', clientX = 20, clientY = 20) {
     const element = wrapper!.element
     if (mode === 'pointer') {
-      const eventType =
-        phase === 'start' ? 'pointerdown' : `pointer${phase === 'end' ? 'up' : phase}`
+      const eventType = `pointer${phase === 'start' ? 'down' : phase === 'end' ? 'up' : phase}`
       element.dispatchEvent(
-        new MouseEvent(eventType, { bubbles: true, buttons: phase === 'start' ? 1 : 0 })
+        new MouseEvent(eventType, {
+          bubbles: true,
+          buttons: phase === 'start' || phase === 'move' ? 1 : 0,
+          clientX,
+          clientY,
+        })
       )
     } else {
       const event = new Event(`touch${phase}`, { bubbles: true })
       Object.defineProperty(event, 'touches', {
-        value: phase === 'start' ? [{ clientX: 20, clientY: 20 }] : [],
+        value: phase === 'start' || phase === 'move' ? [{ clientX, clientY }] : [],
       })
       element.dispatchEvent(event)
     }
@@ -107,6 +111,79 @@ describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
     vi.advanceTimersByTime(350)
     expect(onTogglePlay).toHaveBeenCalledOnce()
     expect(onDoubleTap).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the second completed tap before invoking the double tap callback', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(100)
+    send('start')
+
+    expect(onDoubleTap).not.toHaveBeenCalled()
+
+    send('end')
+    expect(onDoubleTap).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).not.toHaveBeenCalled()
+  })
+
+  it('preserves the first completed tap when the second input is cancelled', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(100)
+    send('start')
+    send('cancel')
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+
+  it('preserves the first completed tap when the second input becomes a drag', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(100)
+    send('start')
+    send('move', 20, 50)
+    send('end')
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+
+  it('does not count a drag toward the next double tap', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('move', 20, 50)
+    send('end')
+    vi.advanceTimersByTime(100)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+
+  it('treats a second tap completed after the double tap window as another single tap', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(100)
+    send('start')
+    vi.advanceTimersByTime(250)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+
+    send('end')
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).toHaveBeenCalledTimes(2)
+    expect(onDoubleTap).not.toHaveBeenCalled()
   })
 
   it('does not complete an old gesture on a replacement container', async () => {
