@@ -3,6 +3,8 @@ import { postService, type PostDetailResponse } from '@/api/postService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { favoriteModel, type JournalPost } from './models'
 
+const INACTIVE_DETAIL_LIMIT = 300
+
 export function useJournalFavoritePosts(enabled: Ref<boolean>) {
   const auth = useAuthStore(),
     favorites = useFavoritesStore()
@@ -15,39 +17,40 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
     async ([active, userId, authenticated], _, onCleanup) => {
       const controller = new AbortController()
       onCleanup(() => controller.abort())
-      if (owner !== userId) {
+      if (owner !== userId || !authenticated) {
         details.clear()
         owner = userId
       }
-      if (!active || !authenticated) {
-        posts.value = []
-        return
+      const items = active && authenticated ? [...favorites.items] : []
+      const positions = new Map<string, number[]>()
+      const rows = items.map((item, index) => {
+        const id = item.post_id
+        const indices = positions.get(id)
+        if (indices) indices.push(index)
+        else positions.set(id, [index])
+        return favoriteModel(item, details.get(id))
+      })
+      if (details.size > INACTIVE_DETAIL_LIMIT) {
+        const unused = [...details.keys()].filter((id) => !positions.has(id))
+        for (const id of unused.slice(0, -INACTIVE_DETAIL_LIMIT)) details.delete(id)
       }
+      posts.value = rows.slice()
+      if (!items.length) return
       const current = () => !controller.signal.aborted && auth.user?.id === userId
-      const render = () => {
-        if (current()) {
-          posts.value = favorites.items.map((item) =>
-            favoriteModel(item, details.get(item.post_id))
-          )
-        }
-      }
-      render()
-      const queue = [...new Set(favorites.items.map((item) => item.post_id))].filter(
-        (id) => !details.has(id)
-      )
+      const queue = positions.entries()
       async function worker() {
-        while (current()) {
-          const id = queue.shift()
-          if (!id) return
+        for (const [id, indices] of queue) {
+          if (!current()) return
+          if (details.has(id)) continue
           try {
             const detail = await postService.getPost(id, {
               signal: controller.signal,
               skipErrorToast: true,
             })
             if (!current()) return
-            if (details.size >= 300) details.delete(details.keys().next().value!)
             details.set(id, detail)
-            render()
+            for (const index of indices) rows[index] = favoriteModel(items[index]!, detail)
+            posts.value = rows.slice()
           } catch {
             // Keep a saved entry available when its public detail cannot be loaded.
           }

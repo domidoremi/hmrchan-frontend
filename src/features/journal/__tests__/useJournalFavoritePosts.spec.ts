@@ -17,7 +17,9 @@ vi.mock('@/api/postService', () => ({ postService: { getPost: mocks.getPost } })
 vi.mock('../models', () => ({
   favoriteModel: (item: FavoriteResponse, detail?: { title: string }) => ({
     id: item.post_id,
+    favoriteId: item.id,
     title: detail?.title ?? 'summary',
+    text: item.notes,
   }),
 }))
 let scope: EffectScope
@@ -26,9 +28,9 @@ const item = (id: string): FavoriteResponse => ({
   post_id: id,
   created_at: '2026-11-07T12:00:00Z',
 })
-function start() {
+function start(enabled = ref(true)) {
   scope = effectScope()
-  return scope.run(() => useJournalFavoritePosts(ref(true)))!
+  return scope.run(() => useJournalFavoritePosts(enabled))!
 }
 beforeEach(() => {
   vi.clearAllMocks()
@@ -38,6 +40,51 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal favorite detail loading', () => {
+  it('retains every active detail across the cache limit and bounds reuse after leaving', async () => {
+    mocks.getPost.mockImplementation(async (id: string) => ({ title: `detail ${id}` }))
+    mocks.favorites.items = Array.from({ length: 300 }, (_, i) => item(String(i)))
+    const enabled = ref(true)
+    const posts = start(enabled)
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe('detail 0')
+    for (const next of ['300', '301']) {
+      mocks.favorites.items.push(item(next))
+      await flushPromises()
+      expect.soft(posts.value[0]?.title).toBe('detail 0')
+      expect(posts.value.at(-1)?.title).toBe(`detail ${next}`)
+    }
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+
+    enabled.value = false
+    await flushPromises()
+    expect(posts.value).toEqual([])
+    mocks.favorites.items = [item('0'), item('301')]
+    enabled.value = true
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(303)
+    expect(mocks.getPost.mock.lastCall?.[0]).toBe('0')
+    expect(posts.value.map((post) => post.title)).toEqual(['detail 0', 'detail 301'])
+  })
+
+  it('only replaces rows for the completed post while preserving each favorite’s notes', async () => {
+    const pending = Promise.withResolvers<{ title: string }>()
+    mocks.getPost.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ title: 'Other' })
+    mocks.favorites.items = [
+      { ...item('photo'), notes: 'first note' },
+      item('other'),
+      { ...item('photo'), id: 'second', notes: 'second note' },
+    ]
+    const posts = start()
+    await flushPromises()
+    const other = posts.value[1]
+    pending.resolve({ title: 'Shared' })
+    await flushPromises()
+    expect(posts.value[1]).toBe(other)
+    expect(posts.value[0]).toMatchObject({ title: 'Shared', text: 'first note' })
+    expect(posts.value[2]).toMatchObject({ title: 'Shared', text: 'second note' })
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps a removed favorite out when its detail request finishes late', async () => {
     let finish!: (value: { title: string }) => void
     mocks.getPost.mockReturnValue(

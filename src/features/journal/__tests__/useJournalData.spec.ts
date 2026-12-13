@@ -1,13 +1,20 @@
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FavoriteResponse } from '@/api/favoriteService'
 import { useJournalData } from '../useJournalData'
 
 const mocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, string> },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [], hasMore: false, isLoading: false, fetchFavorites: vi.fn() },
+  favorites: {
+    items: [] as FavoriteResponse[],
+    hasMore: false,
+    isLoading: false,
+    fetchFavorites: vi.fn(),
+  },
   posts: vi.fn(),
+  getPost: vi.fn(),
   search: vi.fn(),
   schedules: vi.fn(),
   discussions: vi.fn(),
@@ -17,7 +24,9 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
 }))
-vi.mock('@/api/postService', () => ({ postService: { listPosts: mocks.posts } }))
+vi.mock('@/api/postService', () => ({
+  postService: { listPosts: mocks.posts, getPost: mocks.getPost },
+}))
 vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.search } }))
 vi.mock('@/api/scheduleService', () => ({ scheduleService: { list: mocks.schedules } }))
 vi.mock('@/api/discussionService', () => ({ discussionService: { list: mocks.discussions } }))
@@ -25,7 +34,10 @@ vi.mock('../models', () => ({
   postModel: (v: unknown) => v,
   eventModel: (v: unknown) => v,
   discussionModel: (v: unknown) => v,
-  favoriteModel: (v: unknown) => v,
+  favoriteModel: (v: FavoriteResponse, detail?: { title: string }) => ({
+    id: v.post_id,
+    title: detail?.title ?? 'summary',
+  }),
 }))
 let scope: EffectScope
 const response = (id: string) => ({ items: [{ id }], has_more: false, next_cursor: null })
@@ -94,6 +106,22 @@ describe('journal live data', () => {
     expect(data.discussions.value).toBe(discussions)
     expect(data.resourceStates.value.events).toBe('ready')
     expect(data.resourceStates.value.discussions).toBe('ready')
+  })
+
+  it('shows late favorite details without overwriting another card’s updated like', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = ['a', 'b'].map((id) => ({ id, post_id: id, created_at: '2026-11-07' }))
+    const pending = Promise.withResolvers<{ title: string }>()
+    mocks.getPost.mockResolvedValueOnce({ title: 'First' }).mockReturnValueOnce(pending.promise)
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.posts.value.map((post) => post.title)).toEqual(['First', 'summary'])
+    data.posts.value[0]!.liked = true
+    pending.resolve({ title: 'Second' })
+    await flushPromises()
+    expect(data.posts.value.map((post) => post.title)).toEqual(['First', 'Second'])
+    expect(data.posts.value[0]?.liked).toBe(true)
   })
 
   it('follows the latest favorites cursor when the store refreshes the page size', async () => {

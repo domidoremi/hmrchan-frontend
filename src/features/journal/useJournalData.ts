@@ -265,14 +265,10 @@ export function useJournalData(page: Ref<string>) {
     },
     { immediate: true }
   )
-  watch(
-    favoritePosts,
-    (items) => {
-      if (page.value === 'favorites' && !fixture.value)
-        posts.value = auth.isAuthenticated ? items : []
-    },
-    { deep: true }
-  )
+  watch(favoritePosts, (items) => {
+    if (page.value === 'favorites' && !fixture.value)
+      posts.value = auth.isAuthenticated ? items : []
+  })
   onScopeDispose(() => {
     generation++
     controller?.abort()
