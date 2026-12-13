@@ -520,6 +520,71 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it.each(['summary first', 'filter first'])(
+    'starts one live stream when a filter replaces the initial page (%s)',
+    async (order) => {
+      const first = Promise.withResolvers<InboxListResponse>()
+      const filtered = Promise.withResolvers<InboxListResponse>()
+      const summary = Promise.withResolvers<InboxSummary>()
+      const row = createMessage('filtered')
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(filtered.promise)
+      vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+      const store = useNotificationsStore()
+      const stream = mockLiveInbox()
+
+      try {
+        const pending = store.initialize()
+        store.setStatus('unread')
+        if (order === 'summary first') summary.resolve(createSummary())
+        else filtered.resolve({ items: [row], has_more: false })
+        await flushPromises()
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        if (order === 'summary first') filtered.resolve({ items: [row], has_more: false })
+        else summary.resolve(createSummary())
+        await flushPromises()
+        expect(store.streamState).toBe('live')
+        first.resolve({ items: [], has_more: false })
+        await pending
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        expect(store.items).toEqual([row])
+        const emit = await stream
+        await emit({ event: 'summary.updated', data: createSummary({ total: 7 }) })
+        expect(store.unreadCount).toBe(7)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each(['list', 'summary'])(
+    'opens the stream after retrying a failed initial %s',
+    async (part) => {
+      const endpoint = part === 'list' ? apiMocks.getInbox : apiMocks.getInboxSummary
+      endpoint.mockRejectedValueOnce(new Error('offline'))
+      const store = useNotificationsStore()
+      try {
+        await expect(store.initialize()).resolves.toBe(false)
+        expect(store.streamState).toBe('degraded')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        mockLiveInbox()
+        if (part === 'list') await store.fetchNotifications(true)
+        else await store.fetchSummary(true)
+        await flushPromises()
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        await store.fetchNotifications(true)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it('ignores an older initialization after a newer initialization starts the stream', async () => {
     const staleNotifications = Promise.withResolvers<InboxListResponse>()
     const currentNotifications = Promise.withResolvers<InboxListResponse>()
@@ -575,6 +640,24 @@ describe('useNotificationsStore', () => {
     await expect(retry).resolves.toBe(false)
     expect(store.streamState).toBe('idle')
     expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+  })
+
+  it('aborts the live connection and prevents reconnects when the store is disposed', async () => {
+    vi.useFakeTimers()
+    const store = useNotificationsStore()
+    const ready = mockLiveInbox()
+    try {
+      await store.initialize()
+      await ready
+      const signal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[0]?.[0]?.signal
+      expect(signal?.aborted).toBe(false)
+      store.$dispose()
+      expect(signal?.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(80_000)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+    } finally {
+      store.stopStream()
+    }
   })
 
   it.each(['stream first', 'http first', 'opening snapshot first'])(
@@ -799,6 +882,32 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it('does not reopen the stream when an old reconnect refresh finishes after remount', async () => {
+    vi.useFakeTimers()
+    const oldRefresh = Promise.withResolvers<InboxListResponse>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('stream failed'))
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      await flushPromises()
+      vi.mocked(inboxService.getInbox).mockReturnValueOnce(oldRefresh.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(inboxService.getInbox).toHaveBeenCalledTimes(2)
+      store.stopStream()
+
+      mockLiveInbox()
+      await store.initialize()
+      await flushPromises()
+      expect(store.streamState).toBe('live')
+      oldRefresh.resolve({ items: [], has_more: false })
+      await flushPromises()
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(store.streamState).toBe('live')
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('stops automatic retries when each stream sends only its snapshot before closing', async () => {
     vi.useFakeTimers()
     const { consumeInboxStream } =
@@ -880,7 +989,7 @@ describe('useNotificationsStore', () => {
 
   it('times out while waiting for stream headers without retrying after stop', async () => {
     vi.useFakeTimers()
-    let signal: AbortSignal | undefined
+    let signal: AbortSignal | null | undefined
     vi.mocked(inboxService.openInboxStreamResponse).mockImplementationOnce((config) => {
       signal = config?.signal
       return new Promise<Response>((_, reject) => {

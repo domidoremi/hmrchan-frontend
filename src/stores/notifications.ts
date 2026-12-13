@@ -145,6 +145,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
+  let waitingForStreamData = false
   let writeSession = new AbortController()
   let sessionVersion = 0
   let summaryRevision = 0
@@ -315,6 +316,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
           streamRowsDuringFirstPage = null
         }
         isLoading.value = false
+        startStreamWhenReady()
       }
     }
   }
@@ -363,6 +365,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         if (fetchSummaryController === controller) {
           fetchSummaryController = null
         }
+        startStreamWhenReady()
       }
     }
   }
@@ -562,9 +565,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
     reconnectAttempts += 1
 
+    const lifecycleToken = streamLifecycleToken
     streamReconnectTimer = setTimeout(async () => {
       await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      if (!shouldKeepStreamAlive) return
+      if (lifecycleToken !== streamLifecycleToken) return
       void openStreamConnection()
     }, delay)
   }
@@ -626,32 +630,34 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
+  // A filter change or retry can replace either request while initialization is pending.
+  function startStreamWhenReady() {
+    if (!waitingForStreamData || isLoading.value || isSummaryLoading.value) return
+    if (error.value || summaryError.value) {
+      streamState.value = 'degraded'
+      return
+    }
+    waitingForStreamData = false
+    void openStreamConnection()
+  }
+
   async function initialize(): Promise<boolean> {
     const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     clearReconnectTimer()
+    abortStream()
     reconnectAttempts = 0
     streamError.value = null
+    streamState.value = 'connecting'
+    waitingForStreamData = true
 
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
-
-    if (lifecycleToken !== streamLifecycleToken || !shouldKeepStreamAlive) return false
-
-    if (notificationsOk && summaryOk) {
-      hasInitialized.value = true
-      void openStreamConnection()
-    } else {
-      streamState.value = 'idle'
-    }
-
-    return notificationsOk && summaryOk
+    await Promise.all([fetchNotifications(true), fetchSummary(true)])
+    return lifecycleToken === streamLifecycleToken && !waitingForStreamData
   }
 
   function stopStream() {
     shouldKeepStreamAlive = false
+    waitingForStreamData = false
     streamLifecycleToken += 1
     clearReconnectTimer()
     abortStream()
@@ -659,26 +665,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     streamError.value = null
   }
 
-  async function retryStream(): Promise<boolean> {
-    const lifecycleToken = ++streamLifecycleToken
-    shouldKeepStreamAlive = true
-    reconnectAttempts = 0
-    streamError.value = null
-
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
-
-    if (lifecycleToken !== streamLifecycleToken || !shouldKeepStreamAlive) return false
-
-    if (!notificationsOk || !summaryOk) {
-      streamState.value = 'degraded'
-      return false
-    }
-
-    void openStreamConnection()
-    return true
+  function retryStream(): Promise<boolean> {
+    return initialize()
   }
 
   function $reset() {
@@ -713,6 +701,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
+  onScopeDispose(stopStream)
   onScopeDispose(registerPrivateSessionReset($reset))
 
   return {
