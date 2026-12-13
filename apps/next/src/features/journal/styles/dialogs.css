@@ -370,6 +370,10 @@ body.site-body.app-dialog-open {
   margin-top: 10px;
   overflow-wrap: anywhere;
 }
+.site-body #app-dialog [data-more-comments][aria-disabled='true'] {
+  cursor: progress;
+  color: var(--muted);
+}
 .site-body #app-dialog .comment-form {
   display: flex;
   gap: 12px;

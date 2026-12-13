@@ -18,18 +18,32 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const operations = useJournalOperationScope(() => auth.user?.id)
   const lifetime = new AbortController()
   let version = 0
+  function updateMoreLabel(button: Element) {
+    button.textContent = t(
+      button.getAttribute('aria-busy') === 'true' ? 'common.loading' : 'comment.loadMoreReplies'
+    )
+  }
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
     let discussion = item,
       comments: DiscussionComment[] = [],
-      cursor: string | null = null,
-      pending = false
+      cursor: string | null = null
+    let pending: 'reply' | 'page' | null = null
     let completedContent: string | null = null
     let closed = false,
       renderedVersion = version
     const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
+    const syncPending = () => {
+      if (!isCurrent()) return
+      document.querySelector('#comment-form button')?.toggleAttribute('disabled', Boolean(pending))
+      const more = document.querySelector('[data-more-comments]')
+      if (!more) return
+      more.setAttribute('aria-disabled', String(Boolean(pending)))
+      more.setAttribute('aria-busy', String(pending === 'page'))
+      updateMoreLabel(more)
+    }
     const rows = () =>
       comments
         .map(
@@ -50,17 +64,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (input.value.trim() === completedContent) input.value = ''
         completedContent = null
       })
-      document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
+      syncPending()
       document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
         event.preventDefault()
         const form = event.currentTarget as HTMLFormElement
         const input = form.elements.namedItem('comment') as HTMLInputElement
-        const button = form.querySelector('button')!
         const content = input.value.trim()
         if (!content || pending || !isUuidV7String(item.id)) return
         let currentSession = auth.isAuthenticated ? operations.capture() : undefined
-        pending = true
-        button.disabled = true
+        pending = 'reply'
+        syncPending()
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
@@ -99,15 +112,15 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (isCurrent() && (!currentSession || currentSession()))
               ui.toast(t('comment.error.addFailed'))
           } finally {
-            pending = false
-            if (isCurrent())
-              document.querySelector('#comment-form button')?.removeAttribute('disabled')
+            pending = null
+            syncPending()
           }
         })()
       })
       document.querySelector('[data-more-comments]')?.addEventListener('click', () => {
         if (!cursor || pending) return
-        pending = true
+        pending = 'page'
+        syncPending()
         void discussionService
           .getComments(
             item.id,
@@ -133,9 +146,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
           })
           .finally(() => {
-            pending = false
-            if (isCurrent())
-              document.querySelector('#comment-form button')?.removeAttribute('disabled')
+            pending = null
+            syncPending()
           })
       })
     }
@@ -183,7 +195,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const category = root.querySelector<HTMLElement>('.discussion-category')
     if (category) category.textContent = journalCategoryLabel(category.dataset['category']!, t)
     const more = root.querySelector('[data-more-comments]')
-    if (more) more.textContent = t('comment.loadMoreReplies')
+    if (more) updateMoreLabel(more)
     const closed = root.querySelector('.discussion-closed')
     if (closed) closed.textContent = t('journal.community.closed')
     const input = root.querySelector<HTMLInputElement>('#comment-form input')

@@ -151,6 +151,10 @@ describe('discussion dialog language', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
     expect(submit.disabled).toBe(true)
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    expect(more.getAttribute('aria-disabled')).toBe('true')
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledOnce()
     i18n.global.locale.value = 'ja'
     await nextTick()
     expect(form.querySelector('input')).toBe(input)
@@ -168,6 +172,7 @@ describe('discussion dialog language', () => {
     })
     await flushPromises()
     expect(submit.disabled).toBe(false)
+    expect(more.getAttribute('aria-disabled')).not.toBe('true')
     expect(input.value).toBe('')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('作者原回复 <&>')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('原作者 <&>')
@@ -526,6 +531,44 @@ describe('discussion dialog loading', () => {
     }
   )
 
+  it('keeps paging feedback localized and preserves the draft and focus for retry', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const page = Promise.withResolvers<unknown>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    const submit = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.value = 'Draft reply'
+    more.focus()
+    more.click()
+    expect(submit.disabled).toBe(true)
+    expect(more.getAttribute('aria-disabled')).toBe('true')
+    expect(more.getAttribute('aria-busy')).toBe('true')
+    expect(more.textContent).toBe(i18n.global.t('common.loading'))
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledTimes(2)
+
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(more.textContent).toBe(i18n.global.t('common.loading'))
+    page.reject(new Error('Offline'))
+    await flushPromises()
+    expect(more.getAttribute('aria-disabled')).not.toBe('true')
+    expect(more.getAttribute('aria-busy')).not.toBe('true')
+    expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
+    expect(document.activeElement).toBe(more)
+    expect(input.value).toBe('Draft reply')
+    expect(submit.disabled).toBe(false)
+
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], has_more: false, next_cursor: null })
+    more.click()
+    await flushPromises()
+    expect(more.hidden).toBe(true)
+    expect(submit.disabled).toBe(false)
+    expect(input.value).toBe('Draft reply')
+  })
+
   it('re-enables reply submission after returning to a failed comment page', async () => {
     let failPage!: (cause: Error) => void
     mocks.getComments
@@ -543,6 +586,9 @@ describe('discussion dialog loading', () => {
     returnToDiscussion()
     const button = document.querySelector<HTMLButtonElement>('#comment-form button')!
     expect(button.disabled).toBe(true)
+    expect(document.querySelector('[data-more-comments]')!.textContent).toBe(
+      i18n.global.t('common.loading')
+    )
 
     failPage(new Error('Comment page unavailable'))
     await flushPromises()
