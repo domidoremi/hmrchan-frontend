@@ -379,7 +379,7 @@ describe('cached author results', () => {
       `019ab002-0000-7000-8000-${value.toString(16).padStart(12, '0')}`
     const first = { ...post('Cached author result'), id: uuid(1), authorId: id }
     dialogs.remember([
-      first,
+      { ...first, title: 'Outdated preview' },
       ...Array.from({ length: 119 }, (_, index) => ({
         ...post(`Page result ${index + 1}`),
         id: uuid(index + 100),
@@ -397,9 +397,12 @@ describe('cached author results', () => {
     mocks.listAuthorPosts.mockResolvedValueOnce({ items: recent })
     mocks.getPost.mockImplementation(async (postId: string) => {
       const preview = recent.find((value) => value.id === postId)!
-      return { ...preview, title: `Full ${preview.title}` }
+      return { ...preview, title: `Full ${preview.title}`, image: '/full.webp', time: 'Updated' }
     })
     await dialogs.openAuthor(id, '作者原名')
+    expect(document.querySelector('.author-dialog .search-result')?.textContent).toContain(
+      first.title
+    )
     expect(
       [...document.querySelectorAll<HTMLButtonElement>('.author-dialog .search-result')].map(
         (button) => button.dataset['dialogPost']
@@ -417,6 +420,10 @@ describe('cached author results', () => {
     document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
     expect(dialog.classList.contains('author-dialog')).toBe(true)
     expect(document.querySelectorAll('.author-dialog .search-result')).toHaveLength(12)
+    const restored = document.querySelector(`[data-dialog-post="${second.id}"]`)!
+    expect(restored.textContent).toContain(`Full ${second.title}`)
+    expect(restored.querySelector('img')?.getAttribute('src')).toBe('/full.webp')
+    expect(restored.querySelector('[data-post-time]')?.textContent).toBe('Updated')
     expect(mocks.getAuthor).toHaveBeenCalledOnce()
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
     document.querySelector<HTMLButtonElement>(`[data-dialog-post="${first.id}"]`)!.click()
