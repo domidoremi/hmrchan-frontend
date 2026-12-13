@@ -311,10 +311,13 @@ describe('SchedulePage', () => {
   it('returns to /schedule when the detail rail is closed', async () => {
     const { wrapper, router } = await mountSchedule()
 
+    expect(scheduleApi.calendar).not.toHaveBeenCalled()
     await wrapper.find('.schedule-detail-shell__close').trigger('click')
     await flushPromises()
 
     expect(router.currentRoute.value.name).toBe('schedule')
+    expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 
   it('ignores a pending detail while breadcrumb return is waiting for navigation', async () => {

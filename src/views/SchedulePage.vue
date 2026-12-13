@@ -1464,8 +1464,9 @@ async function fetchEvents(signal?: AbortSignal) {
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
 watch(
-  [currentYear, currentMonth],
+  [currentYear, currentMonth, routeScheduleId],
   () => {
+    if (routeScheduleId.value) return
     const controller = new AbortController()
     void fetchEvents(controller.signal)
     onWatcherCleanup(() => controller.abort())
@@ -1493,7 +1494,6 @@ watch(
   },
   { immediate: true }
 )
-
 watch(plannerView, () => {
   if (!selectedDay.value) {
     selectedDay.value = buildCalendarDay(new Date())
