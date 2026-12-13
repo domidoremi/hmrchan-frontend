@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   likePost: vi.fn(),
   unlikePost: vi.fn(),
   savedFeedback: vi.fn(),
+  push: vi.fn(),
+  toast: vi.fn(),
   loadAuth: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/stores', () => ({
@@ -28,7 +30,7 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, fullPath: '/' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({
   ensureAuthStoreLoaded: mocks.loadAuth,
@@ -83,7 +85,7 @@ function start() {
       escape,
       icon: () => '<svg></svg>',
       hydrate: vi.fn(),
-      toast: vi.fn(),
+      toast: mocks.toast,
       closeDialog: () => document.querySelector('dialog')!.removeAttribute('open'),
       openDialog: (content: string, className: string) => {
         document.dispatchEvent(new Event('dialogwillchange'))
@@ -386,15 +388,77 @@ describe('journal dialog requests and real media', () => {
       expect(mocks.favorites.getFavoriteStatus).not.toHaveBeenCalled()
     }
   )
+  it.each(['like', 'save'])(
+    'keeps the post open when the %s account check is inconclusive',
+    async (action) => {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      await dialogs.openPost(post())
+      const button = document.querySelector<HTMLButtonElement>(`[data-dialog-${action}]`)!
+      button.click()
+      await flushPromises()
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(document.querySelector('dialog')!.open).toBe(true)
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+        createJournalTestI18n().global.t('journal.toast.connectFailed'),
+        undefined,
+        { type: 'error' }
+      )
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(mocks.favorites.getFavoriteStatus).not.toHaveBeenCalled()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+
+      mocks.auth.isInitialized = true
+      button.click()
+      await flushPromises()
+      expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
+        path: '/login',
+        query: { redirect: '/' },
+      })
+      expect(document.querySelector('dialog')!.open).toBe(false)
+    }
+  )
+
+  it.each(['guest', 'signed in', 'offline'])(
+    'ignores a pending post action after switching dialogs when the account is %s',
+    async (outcome) => {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      await dialogs.openPost(post())
+      const check = Promise.withResolvers<void>()
+      mocks.loadAuth.mockReturnValueOnce(check.promise)
+      document.querySelector<HTMLButtonElement>('[data-dialog-like]')!.click()
+      expect(mocks.loadAuth).toHaveBeenCalledOnce()
+      await dialogs.openPost({ ...post('Another post'), id: 'another' })
+      mocks.auth.isInitialized = outcome !== 'offline'
+      if (outcome === 'signed in') {
+        mocks.auth.user.id = 'first'
+        mocks.auth.isAuthenticated = true
+      }
+      check.resolve()
+      await flushPromises()
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(mocks.toast).not.toHaveBeenCalled()
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(document.querySelector('dialog[open] #dialog-title')?.textContent).toBe('Another post')
+    }
+  )
+
   it('allows a click to finish after initial account restoration', async () => {
     mocks.auth.user.id = undefined
     mocks.auth.isAuthenticated = false
     mocks.auth.isInitialized = false
-    await dialogs.openPost(post())
+    const detail = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    const opening = dialogs.openPost(post())
     const loading = Promise.withResolvers<void>()
     mocks.loadAuth.mockReturnValueOnce(loading.promise)
     mocks.likePost.mockResolvedValueOnce({ is_liked: true, community_like_count: 1 })
     document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    detail.resolve(post('Full post'))
+    await opening
     mocks.auth.user.id = 'first'
     mocks.auth.isAuthenticated = true
     mocks.auth.isInitialized = true

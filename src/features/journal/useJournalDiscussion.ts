@@ -1,27 +1,21 @@
 import { onBeforeUnmount, onMounted, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
 import {
   discussionService,
   type DiscussionComment,
   type DiscussionCommentListResponse,
 } from '@/api/discussionService'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
-import { useAuthStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { journalCategoryLabel } from './controlLabels'
 import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalRuntime } from './runtime'
-import { useJournalOperationScope } from './useJournalOperationScope'
+import { useJournalAccount } from './useJournalAccount'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
-  const auth = useAuthStore(),
-    router = useRouter(),
-    route = useRoute()
   const lifetime = new AbortController()
-  const operations = useJournalOperationScope(() => auth.user?.id)
+  const operations = useJournalAccount(runtime, 'dialog')
   let dialogController: AbortController | null = null
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
@@ -90,18 +84,11 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (!content || pending || controller.signal.aborted || state !== 'ready') return
         setPending('reply')
         void (async () => {
-          const restoring = !auth.isInitialized && !auth.user?.id
-          let currentSession = restoring ? undefined : operations.capture()
-          const active = () => !controller.signal.aborted && (currentSession?.() ?? true)
+          let currentSession: (() => boolean) | undefined
+          const active = () => !controller.signal.aborted && currentSession?.()
           try {
-            await ensureAuthStoreLoaded({ initialize: true })
+            currentSession = await operations.requireAccount(() => !controller.signal.aborted)
             if (!active()) return
-            if (!auth.isAuthenticated) {
-              ui.closeDialog(true)
-              await router.push({ path: '/login', query: { redirect: route.fullPath } })
-              return
-            }
-            currentSession ??= operations.capture()
             const response = await discussionService.addComment(
               item.id,
               { content },

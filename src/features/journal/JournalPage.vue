@@ -100,7 +100,6 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { useSettingsStore } from '@/stores/settings'
 import { getAppearancePresetSpec } from '@/config/appearance'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
 import { isUuidV7String } from '@/types/publicId'
@@ -115,7 +114,7 @@ import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
-import { useJournalOperationScope } from './useJournalOperationScope'
+import { useJournalAccount } from './useJournalAccount'
 import { discussionModel } from './models'
 import type { JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
@@ -311,15 +310,12 @@ const saveCards = new Map<Element, string>()
 const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
 const checkingSaves = new Set<string>()
-const operations = useJournalOperationScope(
-  () => auth.user?.id,
-  () => {
-    pendingSaves.clear()
-    checkingSaves.clear()
-    confirmedSaves.value.clear()
-    saveSession.value++
-  }
-)
+const operations = useJournalAccount(runtime, 'page', () => {
+  pendingSaves.clear()
+  checkingSaves.clear()
+  confirmedSaves.value.clear()
+  saveSession.value++
+})
 const { reminders } = eventDialogs
 watch(
   () => auth.user?.id,
@@ -341,29 +337,7 @@ function resetFilters() {
     for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete query[key]
   })
 }
-async function requireAccount() {
-  const path = route.path
-  // The first session check may restore a user or confirm a guest.
-  const restoring = !auth.isInitialized && !auth.user?.id
-  const current = restoring ? () => Boolean(root.value) : operations.capture()
-  const active = () => route.path === path && current()
-  const unavailable = () =>
-    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-  try {
-    await ensureAuthStoreLoaded({ initialize: true })
-  } catch {
-    if (active()) unavailable()
-    return
-  }
-  if (!active()) return
-  if (auth.isAuthenticated) return operations.capture()
-  if (!auth.isInitialized) {
-    unavailable()
-    return
-  }
-  void router.push({ path: '/login', query: { redirect: route.fullPath } })
-  return undefined
-}
+const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
 async function save(post: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })

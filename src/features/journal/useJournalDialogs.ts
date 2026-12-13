@@ -8,11 +8,10 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { authorService } from '@/api/authorService'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
@@ -25,7 +24,7 @@ import { journalPostTimeLabel } from './localizedPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
 import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
-import { useJournalOperationScope } from './useJournalOperationScope'
+import { useJournalAccount } from './useJournalAccount'
 import type { JournalRuntime } from './runtime'
 
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
@@ -34,7 +33,6 @@ export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs
 export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const route = useRoute(),
-    router = useRouter(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
   const fixture = computed(
@@ -47,20 +45,17 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const pending = new Map<string, 'save' | 'like'>(),
     liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, boolean>()
-  const operations = useJournalOperationScope(
-    () => auth.user?.id,
-    () => {
-      pending.clear()
-      liked.clear()
-      confirmed.clear()
-      for (const post of posts.values()) delete post.liked
-      for (const post of dialogPosts.values()) delete post.liked
-      refreshSaves()
-      for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
-        button.setAttribute('aria-pressed', 'false')
-      }
+  const operations = useJournalAccount(runtime, 'dialog', () => {
+    pending.clear()
+    liked.clear()
+    confirmed.clear()
+    for (const post of posts.values()) delete post.liked
+    for (const post of dialogPosts.values()) delete post.liked
+    refreshSaves()
+    for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
+      button.setAttribute('aria-pressed', 'false')
     }
-  )
+  })
   const lifetime = new AbortController()
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
   let dialogRead: AbortController | undefined,
@@ -380,22 +375,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     galleryImages = images
     renderGallery(0)
   }
-  async function account() {
-    // An initial guest check may restore a session. Existing sessions must stay current.
-    const restoring = !auth.isInitialized && !auth.user?.id
-    const current = restoring ? () => !lifetime.signal.aborted : operations.capture()
-    try {
-      await ensureAuthStoreLoaded({ initialize: true })
-    } catch {
-      if (current()) ui().toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-      return
-    }
-    if (!current()) return
-    if (auth.isAuthenticated) return operations.capture()
-    ui().closeDialog(true)
-    await router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return undefined
-  }
+  // The full detail can replace the clicked button while the same post stays open.
+  const account = (id: string) =>
+    operations.requireAccount(
+      () =>
+        !lifetime.signal.aborted &&
+        dialogPosts.has(id) &&
+        (active('detail-dialog') || active('journal-real-gallery'))
+    )
   function setSaving(id: string, saving: boolean) {
     if (saving) pending.set(id, 'save')
     else pending.delete(id)
@@ -403,7 +390,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function toggleSave(id: string, requested: boolean) {
     if (!isUuidV7String(id) || pending.has(id)) return
-    const currentSession = await account()
+    const currentSession = await account(id)
     if (!currentSession?.() || pending.has(id)) return
     setSaving(id, true)
     try {
@@ -464,7 +451,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function toggleLike(id: string) {
     if (!isUuidV7String(id) || pending.has(id)) return
-    const currentSession = await account()
+    const currentSession = await account(id)
     if (!currentSession?.() || pending.has(id)) return
     pending.set(id, 'like')
     const wasLiked = liked.get(id)?.active ?? findPost(id)?.liked ?? false

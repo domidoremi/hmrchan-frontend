@@ -303,6 +303,48 @@ describe('discussion dialog language', () => {
     }
   )
 
+  it.each(['unresolved', 'rejected'])(
+    'keeps the draft available for retry when the account check is %s',
+    async (outcome) => {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      if (outcome === 'rejected') mocks.ensureAccount.mockRejectedValueOnce(new Error('Offline'))
+      discussion.open(item())
+      await flushPromises()
+      const form = document.querySelector<HTMLFormElement>('#comment-form')!
+      const input = form.querySelector('input')!
+      input.value = '保留草稿'
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(mocks.addComment).not.toHaveBeenCalled()
+      expect(host.dialog.open).toBe(true)
+      expect(input.value).toBe('保留草稿')
+      expect(form.querySelector('button')!.disabled).toBe(false)
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('journal.toast.connectFailed'),
+        undefined,
+        { type: 'error' }
+      )
+
+      mocks.auth.user.id = 'owner'
+      mocks.auth.isAuthenticated = true
+      mocks.auth.isInitialized = true
+      mocks.addComment.mockResolvedValueOnce(reply('保留草稿'))
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { content: '保留草稿' },
+        expect.any(Object)
+      )
+      expect(input.value).toBe('')
+      expect(replyTexts()).toEqual(['保留草稿'])
+    }
+  )
+
   it('still redirects a guest submitting from the current dialog', async () => {
     mocks.auth.user.id = undefined
     mocks.auth.isAuthenticated = false
