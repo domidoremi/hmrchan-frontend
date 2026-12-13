@@ -71,7 +71,7 @@ beforeEach(() => {
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.addComment.mockReset()
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
-  mocks.getComments.mockResolvedValue({ items: [], next_cursor: 'next-page' })
+  mocks.getComments.mockResolvedValue({ items: [], has_more: true, next_cursor: 'next-page' })
   host = prepareJournalDialogHost()
   i18n = createJournalTestI18n('en')
   runtime = createJournalRuntime(vi.fn(), {
@@ -454,7 +454,11 @@ describe('discussion dialog loading', () => {
 
   it('keeps details received while hidden and renders them when returning', async () => {
     const finishDetails = delayDetails()
-    mocks.getComments.mockResolvedValueOnce({ items: [reply], next_cursor: 'hidden-page' })
+    mocks.getComments.mockResolvedValueOnce({
+      items: [reply],
+      has_more: true,
+      next_cursor: 'hidden-page',
+    })
     discussion.open(item())
     const input = document.querySelector<HTMLInputElement>('#comment-form input')!
     input.value = 'Draft kept in the discussion trail'
@@ -491,7 +495,7 @@ describe('discussion dialog loading', () => {
       const next = { ...reply, id: 'next-reply', content: 'Next reply' }
       let finishPage!: (value: unknown) => void
       mocks.getComments
-        .mockResolvedValueOnce({ items: [first], next_cursor: 'next-page' })
+        .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'next-page' })
         .mockReturnValueOnce(
           new Promise((resolve) => {
             finishPage = resolve
@@ -504,7 +508,7 @@ describe('discussion dialog loading', () => {
       coverDiscussion()
 
       if (completion === 'after returning') returnToDiscussion()
-      finishPage({ items: [next], next_cursor: null })
+      finishPage({ items: [next], has_more: false, next_cursor: null })
       await flushPromises()
       expect(document.querySelector('#dialog-title')!.textContent).toBe(
         completion === 'before returning' ? 'Search overlay' : item().title
@@ -572,7 +576,7 @@ describe('discussion dialog loading', () => {
   it('re-enables reply submission after returning to a failed comment page', async () => {
     let failPage!: (cause: Error) => void
     mocks.getComments
-      .mockResolvedValueOnce({ items: [], next_cursor: 'next-page' })
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'next-page' })
       .mockReturnValueOnce(
         new Promise((_, reject) => {
           failPage = reject
@@ -643,7 +647,7 @@ describe('discussion dialog loading', () => {
     { snapshot: 'a snapshot containing the same reply ID', comments: [reply] },
   ])('retains one submitted reply when details arrive after $snapshot', async ({ comments }) => {
     const finishDetails = delayDetails()
-    mocks.getComments.mockResolvedValueOnce({ items: comments, next_cursor: null })
+    mocks.getComments.mockResolvedValueOnce({ items: comments, has_more: false, next_cursor: null })
     mocks.addComment.mockResolvedValueOnce(reply)
     discussion.open(item())
     await flushPromises()
@@ -765,7 +769,11 @@ describe('discussion dialog loading', () => {
   it('keeps one reply when the initial snapshot contains its ID before the POST completes', async () => {
     const finishDetails = delayDetails()
     let finishReply!: (value: unknown) => void
-    mocks.getComments.mockResolvedValueOnce({ items: [{ ...reply }], next_cursor: null })
+    mocks.getComments.mockResolvedValueOnce({
+      items: [{ ...reply }],
+      has_more: false,
+      next_cursor: null,
+    })
     mocks.addComment.mockReturnValueOnce(
       new Promise((resolve) => {
         finishReply = resolve
@@ -796,6 +804,62 @@ describe('discussion dialog loading', () => {
     expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
     expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
   })
+
+  it('ignores a stale cursor when the first comment page is the last', async () => {
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], has_more: false, next_cursor: 'old' })
+    discussion.open(item())
+    await flushPromises()
+
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    expect(more.hidden).toBe(true)
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledOnce()
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+  })
+
+  it.each(['page-a', 'page-b', '   ', null])(
+    'keeps the last valid comment page and retries after an invalid cursor %j',
+    async (invalid) => {
+      const second = { ...reply, id: 'second', content: 'Second reply' }
+      const rejected = { ...reply, id: 'invalid', content: 'Invalid page' }
+      const last = { ...reply, id: 'last', content: 'Last reply' }
+      mocks.getComments
+        .mockResolvedValueOnce({ items: [reply], has_more: true, next_cursor: 'page-a' })
+        .mockResolvedValueOnce({ items: [second], has_more: true, next_cursor: 'page-b' })
+        .mockResolvedValueOnce({ items: [rejected], has_more: true, next_cursor: invalid })
+      discussion.open(item())
+      await flushPromises()
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      const contents = () =>
+        [...document.querySelectorAll('#journal-comments p')].map((p) => p.textContent)
+      more.click()
+      await flushPromises()
+      more.click()
+      await flushPromises()
+
+      expect(contents()).toEqual([reply.content, second.content])
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('comment.error.fetchRepliesFailed')
+      )
+      expect(more.hidden).toBe(false)
+      mocks.getComments.mockResolvedValueOnce({
+        items: [last],
+        has_more: false,
+        next_cursor: 'page-b',
+      })
+      more.click()
+      await flushPromises()
+
+      expect(mocks.getComments.mock.calls.map(([, params]) => params.cursor)).toEqual([
+        undefined,
+        'page-a',
+        'page-b',
+        'page-b',
+      ])
+      expect(contents()).toEqual([reply.content, second.content, last.content])
+      expect(more.hidden).toBe(true)
+    }
+  )
 
   it('keeps one copy of loaded and submitted replies across overlapping comment pages', async () => {
     const first = { ...reply, id: 'first-reply', content: 'Already loaded reply' }

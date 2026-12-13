@@ -6,6 +6,7 @@ import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { journalCategoryLabel } from './controlLabels'
+import { readFeedCursor } from './feedCursor'
 import { discussionModel, type JournalDiscussion } from './models'
 import { useJournalOperationScope } from './useJournalOperationScope'
 import type { JournalRuntime } from './runtime'
@@ -27,6 +28,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
+    const cursors = new Set<string>()
     let discussion = item,
       comments: DiscussionComment[] = [],
       cursor: string | null = null
@@ -129,13 +131,15 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           )
           .then((response) => {
             if (lifetime.signal.aborted) return
+            const next = readFeedCursor(response, cursors)
             const seen = new Set(comments.map((comment) => comment.id))
             for (const comment of response.items) {
               if (seen.has(comment.id)) continue
               seen.add(comment.id)
               comments.push(comment)
             }
-            cursor = response.next_cursor ?? null
+            if (next) cursors.add(next)
+            cursor = next
             if (!isCurrent()) return
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
@@ -163,12 +167,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     ])
       .then(([full, response]) => {
         if (lifetime.signal.aborted) return
+        const next = readFeedCursor(response, cursors)
         discussion = discussionModel(full)
         closed = Boolean(full.is_closed)
         const loaded = new Map(response.items.map((comment) => [comment.id, comment]))
         for (const comment of comments) loaded.set(comment.id, comment)
         comments = [...loaded.values()]
-        cursor = response.next_cursor ?? null
+        if (next) cursors.add(next)
+        cursor = next
         if (!isCurrent()) return
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
         const value = field?.value || '',

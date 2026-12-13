@@ -5,6 +5,7 @@ import { searchService } from '@/api/searchService'
 import { discussionService } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { readFeedCursor } from './feedCursor'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
@@ -34,18 +35,6 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
     throw new Error('Invalid schedule cursor')
   }
   cursors.add(next)
-  return next
-}
-
-function readFeedCursor(
-  page: { has_more: boolean; next_cursor?: string | null },
-  seen: ReadonlySet<string>
-) {
-  if (!page.has_more) return null
-  const next = page.next_cursor
-  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
-    throw new Error('Invalid Journal feed cursor')
-  }
   return next
 }
 
