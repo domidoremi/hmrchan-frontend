@@ -125,12 +125,86 @@ describe('discussion dialog language', () => {
     finish({ ...item('取得した原題'), is_closed: false })
     await flushPromises()
     expect(document.querySelector('#dialog-title')!.textContent).toBe('取得した原題')
-    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe(
-      'まだ送信しない草稿 <&>'
-    )
+    const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(restored.value).toBe('まだ送信しない草稿 <&>')
+    expect(document.activeElement).toBe(restored)
+    expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 5])
     expect(document.querySelector('#comment-form button')!.textContent).toBe(
       i18n.global.t('comment.reply')
     )
+  })
+
+  it('allows drafting but waits for the first page of replies before enabling submission', async () => {
+    const page = Promise.withResolvers<unknown>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    discussion.open(item())
+    await flushPromises()
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    form.querySelector('input')!.value = '先写草稿'
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(mocks.ensureAccount).not.toHaveBeenCalled()
+    const button = form.querySelector('button')!
+    expect(button.disabled).toBe(true)
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(button.textContent).toBe(i18n.global.t('common.loading'))
+
+    page.resolve({ items: [], has_more: false })
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('先写草稿')
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('resumes an interrupted discussion load on back and ignores the earlier result', async () => {
+    const first = Promise.withResolvers<unknown>()
+    mocks.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce(item('刷新后的讨论'))
+    discussion.open(item())
+    document.querySelector<HTMLInputElement>('#comment-form input')!.value = '未发送草稿'
+    runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog', {
+      key: 'other',
+      render: vi.fn(),
+    })
+    expect(mocks.get.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    first.resolve({ ...item('旧数据'), is_closed: true })
+    await flushPromises()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('刷新后的讨论')
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe(
+      '未发送草稿'
+    )
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+  })
+
+  it('retries a failed discussion without sending or losing the draft', async () => {
+    const detail = Promise.withResolvers<unknown>()
+    mocks.get.mockReturnValueOnce(detail.promise)
+    discussion.open(item())
+    document.querySelector<HTMLInputElement>('#comment-form input')!.value = '重试时保留'
+    detail.reject(new Error('Unavailable'))
+    await flushPromises()
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    expect(form.querySelector('button')!.disabled).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(mocks.ensureAccount).not.toHaveBeenCalled()
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    const retry = document.querySelector<HTMLButtonElement>('[data-discussion-retry]')!
+    expect(retry.textContent).toBe(i18n.global.t('common.retry'))
+    expect(host.content.textContent).toContain(i18n.global.t('journal.toast.discussionFailed'))
+    retry.click()
+    retry.click()
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(mocks.getComments).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-discussion-retry]')).toBeNull()
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe(
+      '重试时保留'
+    )
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+    expect(mocks.addComment).not.toHaveBeenCalled()
   })
 
   it('keeps pending submission disabled and uses the current locale when the reply finishes', async () => {

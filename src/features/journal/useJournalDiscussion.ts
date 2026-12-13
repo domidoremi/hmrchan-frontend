@@ -18,16 +18,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const lifetime = new AbortController()
   const operations = useJournalOperationScope(() => auth.user?.id)
   let dialogController: AbortController | null = null
-  let version = 0
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
     let discussion = item,
       comments: DiscussionComment[] = [],
-      cursor: string | null = null,
-      pending = false
-    let closed = false
+      cursor: string | null = null
+    let state: 'preview' | 'loading' | 'ready' | 'closed' | 'failed' = isUuidV7String(item.id)
+      ? 'loading'
+      : 'preview'
     const rows = () =>
       comments
         .map(
@@ -36,21 +36,35 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         )
         .join('')
     const render = () => {
+      const failure =
+        state === 'failed'
+          ? `<p class="dialog-copy" role="status" data-discussion-error>${esc(t('journal.toast.discussionFailed'))}</p><button class="text-button" data-discussion-retry>${esc(t('common.retry'))}</button>`
+          : ''
+      const reply =
+        state === 'closed'
+          ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>`
+          : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small" ${state === 'ready' ? '' : 'disabled'} ${state === 'loading' ? 'aria-busy="true"' : ''}>${esc(t(state === 'loading' ? 'common.loading' : 'comment.reply'))}</button></form>`
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${failure}${reply}`,
         'discussion-dialog',
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
-      const current = version
+      let pending = false
       const controller = new AbortController()
       dialogController = controller
+      if (state === 'loading') void load(controller.signal)
+      document.querySelector('[data-discussion-retry]')?.addEventListener('click', () => {
+        if (controller.signal.aborted || state !== 'failed') return
+        state = 'loading'
+        refresh()
+      })
       document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
         event.preventDefault()
         const form = event.currentTarget as HTMLFormElement
         const input = form.elements.namedItem('comment') as HTMLInputElement
         const button = form.querySelector('button')!
         const content = input.value.trim()
-        if (!content || pending || controller.signal.aborted || !isUuidV7String(item.id)) return
+        if (!content || pending || controller.signal.aborted || state !== 'ready') return
         pending = true
         button.disabled = true
         void (async () => {
@@ -87,7 +101,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         })()
       })
       document.querySelector('[data-more-comments]')?.addEventListener('click', () => {
-        if (!cursor || pending) return
+        if (!cursor || pending || controller.signal.aborted) return
         pending = true
         void discussionService
           .getComments(
@@ -96,7 +110,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             { signal: controller.signal, skipErrorToast: true }
           )
           .then((response) => {
-            if (controller.signal.aborted || current !== version) return
+            if (controller.signal.aborted) return
             comments.push(...response.items)
             cursor = response.next_cursor ?? null
             const target = document.querySelector('#journal-comments')
@@ -105,7 +119,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (more) more.hidden = !cursor
           })
           .catch(() => {
-            if (!controller.signal.aborted && current === version) {
+            if (!controller.signal.aborted) {
               ui.toast(t('comment.error.fetchRepliesFailed'))
             }
           })
@@ -114,40 +128,40 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           })
       })
     }
-    render()
-    const request = version
-    const controller = dialogController
-    if (!isUuidV7String(item.id)) return
-    if (!controller) return
-    void Promise.all([
-      discussionService.get(item.id, { signal: controller.signal, skipErrorToast: true }),
-      discussionService.getComments(
-        item.id,
-        { limit: 20 },
-        { signal: controller.signal, skipErrorToast: true }
-      ),
-    ])
-      .then(([full, response]) => {
-        if (controller.signal.aborted || request !== version) return
+    function refresh() {
+      const field = document.querySelector<HTMLInputElement>('#comment-form input')
+      const focused = field === document.activeElement
+      render()
+      const restored = document.querySelector<HTMLInputElement>('#comment-form input')
+      if (field && restored) {
+        restored.value = field.value
+        restored.setSelectionRange(
+          field.selectionStart,
+          field.selectionEnd,
+          field.selectionDirection ?? 'none'
+        )
+        if (focused) restored.focus({ preventScroll: true })
+      }
+    }
+    async function load(signal: AbortSignal) {
+      const config = { signal, skipErrorToast: true }
+      try {
+        const [full, page] = await Promise.all([
+          discussionService.get(item.id, config),
+          discussionService.getComments(item.id, { limit: 20 }, config),
+        ])
+        if (signal.aborted) return
         discussion = discussionModel(full)
-        closed = Boolean(full.is_closed)
-        comments = response.items
-        cursor = response.next_cursor ?? null
-        const field = document.querySelector<HTMLInputElement>('#comment-form input')
-        const value = field?.value || '',
-          focused = field === document.activeElement
-        render()
-        const restored = document.querySelector<HTMLInputElement>('#comment-form input')
-        if (restored) {
-          restored.value = value
-          if (focused) restored.focus({ preventScroll: true })
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && request === version) {
-          ui.toast(t('journal.toast.discussionFailed'))
-        }
-      })
+        state = full.is_closed ? 'closed' : 'ready'
+        comments = page.items
+        cursor = page.next_cursor ?? null
+      } catch {
+        if (signal.aborted) return
+        state = 'failed'
+      }
+      refresh()
+    }
+    render()
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog.discussion-dialog[open]')
@@ -164,14 +178,18 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       input.setAttribute('aria-label', t('journal.community.replyLabel'))
     }
     const submit = root.querySelector('#comment-form button[type="submit"]')
-    if (submit) submit.textContent = t('comment.reply')
+    if (submit)
+      submit.textContent = t(submit.hasAttribute('aria-busy') ? 'common.loading' : 'comment.reply')
+    const failure = root.querySelector('[data-discussion-error]')
+    if (failure) failure.textContent = t('journal.toast.discussionFailed')
+    const retry = root.querySelector('[data-discussion-retry]')
+    if (retry) retry.textContent = t('common.retry')
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
   onMounted(() =>
     document.addEventListener(
       'dialogwillchange',
       () => {
-        version++
         dialogController?.abort()
         dialogController = null
       },
