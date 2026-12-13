@@ -91,6 +91,7 @@ import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -209,8 +210,7 @@ async function loadMorePosts() {
       return
     }
 
-    const seen = new Set(posts.value.map((post) => post.id))
-    posts.value = [...posts.value, ...response.items.filter((post) => !seen.has(post.id))]
+    posts.value = mergeById(posts.value, response.items)
     postsCursor.value = nextCursor
     hasMorePosts.value = Boolean(responseHasMore && nextCursor?.trim())
     if (hasMorePosts.value && nextCursor) seenPostCursors.add(nextCursor)
@@ -270,7 +270,8 @@ async function fetchAuthor() {
     if (signal.aborted) return
 
     author.value = authorRes
-    posts.value = postsRes.items
+    const firstPagePosts = mergeById([], postsRes.items)
+    posts.value = firstPagePosts
     applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
     liveAuthorId = targetAuthorId
     syncAuthorMeta(targetAuthorId, authorRes)
@@ -282,7 +283,7 @@ async function fetchAuthor() {
       { id: targetAuthorId },
       {
         author: authorRes,
-        posts: postsRes.items,
+        posts: firstPagePosts,
         next_cursor: postsRes.next_cursor ?? null,
         has_more: Boolean(postsRes.has_more),
       }
@@ -302,7 +303,7 @@ async function fetchAuthor() {
 
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
-        posts.value = cachedSnapshot.posts
+        posts.value = mergeById([], cachedSnapshot.posts)
         applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)
         dataSource.value = 'cached'
         error.value = null
@@ -317,7 +318,7 @@ async function fetchAuthor() {
           limit: 24,
         })
         author.value = fallbackAuthor
-        posts.value = fallbackPosts.items
+        posts.value = mergeById([], fallbackPosts.items)
         dataSource.value = 'fallback'
         error.value = null
         syncAuthorMeta(targetAuthorId, fallbackAuthor)
