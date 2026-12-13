@@ -65,7 +65,10 @@
               @click="goToPost"
             />
 
-            <StateIndicator v-if="posts.length === 0" variant="empty" />
+            <StateIndicator
+              v-if="posts.length === 0 && !hasMorePosts && !postsError && !needsPostsRefresh"
+              variant="empty"
+            />
           </template>
         </div>
         <div v-if="hasMorePosts || postsError || needsPostsRefresh" class="author-load-more">
@@ -74,7 +77,7 @@
             :loading="isLoadingMore || isLoading"
             :disabled="isLoadingMore || isLoading"
             @click="needsPostsRefresh ? fetchAuthor() : loadMorePosts()"
-            >{{ $t(needsPostsRefresh ? 'common.retry' : 'common.loadMore') }}</Button
+            >{{ $t(needsPostsRefresh || postsError ? 'common.retry' : 'common.loadMore') }}</Button
           >
         </div>
       </template>

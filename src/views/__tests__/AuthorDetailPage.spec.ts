@@ -134,6 +134,73 @@ it('keeps the current author when an earlier public snapshot finishes reading', 
 })
 
 describe('author detail pagination', () => {
+  it.each(['request failure', 'invalid cursor'] as const)(
+    'only shows an empty result after retrying an empty continuation with %s',
+    async (failure) => {
+      const pending = Promise.withResolvers<{
+        items: never[]
+        has_more: boolean
+        next_cursor: null
+      }>()
+      mocks.posts
+        .mockReset()
+        .mockResolvedValueOnce({ items: [], next_cursor: 'cursor-two', has_more: true })
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        const empty = () => wrapper.find('[variant="empty"]').exists()
+        const button = wrapper.get('.author-load-more button')
+        expect.soft(empty()).toBe(false)
+        expect(button.text()).toBe('common.loadMore')
+        await button.trigger('click')
+        expect(button.attributes('disabled')).toBeDefined()
+        expect.soft(empty()).toBe(false)
+
+        if (failure === 'request failure') pending.reject(new Error('offline'))
+        else pending.resolve({ items: [], next_cursor: null, has_more: true })
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+        expect.soft(empty()).toBe(false)
+        expect.soft(button.text()).toBe('common.retry')
+
+        await button.trigger('click')
+        await flushPromises()
+        expect(mocks.posts.mock.calls.map(([, params]) => params.cursor)).toEqual([
+          null,
+          'cursor-two',
+          'cursor-two',
+        ])
+        expect(empty()).toBe(true)
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('retries an empty first page with a missing cursor before showing an empty result', async () => {
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: true })
+      .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect.soft(wrapper.find('[variant="empty"]').exists()).toBe(false)
+      const button = wrapper.get('.author-load-more button')
+      expect(button.text()).toBe('common.retry')
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.posts.mock.calls.map(([, params]) => params.cursor)).toEqual([null, null])
+      expect(wrapper.find('[variant="empty"]').exists()).toBe(true)
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('restores a saved first-page cursor and continues after returning to an unavailable author', async () => {
     const wrapper = setup()
     try {
