@@ -7,7 +7,7 @@
             ? t('common.showing', { count: displayCount, total: displayTotal })
             : t('common.loadedCount', { count: displayCount })
         }}</span>
-        <span v-if="hasKnownTotal" class="progress-value">{{ Math.round(progressPercent) }}%</span>
+        <span v-if="hasKnownTotal" class="progress-value">{{ progressLabel }}%</span>
       </PageMetaChip>
     </header>
 
@@ -19,7 +19,10 @@
 
     <div class="load-more-body">
       <div v-if="hasMore" class="load-more-state">
-        <div :ref="setSentinelRef" class="scroll-sentinel">
+        <div
+          :ref="setSentinelRef"
+          :class="sentinelRef || loading || errorMessage ? 'scroll-sentinel' : 'sr-only'"
+        >
           <p
             v-if="errorMessage !== undefined"
             class="sentinel-error"
@@ -33,7 +36,7 @@
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
             </div>
-            <div v-else class="sentinel-idle">
+            <div v-else-if="sentinelRef" class="sentinel-idle">
               <span class="idle-dot" />
               <span>{{ t('common.scrollToLoad') || t('common.loadMore') }}</span>
             </div>
@@ -100,16 +103,22 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const hasKnownTotal = computed(
-  () => typeof props.total === 'number' && Number.isFinite(props.total)
+  () =>
+    typeof props.total === 'number' &&
+    Number.isFinite(props.total) &&
+    (!props.hasMore || props.total > props.count)
 )
 
-const metrics = computed(() => resolveLoadMoreMetrics(props.count, props.total))
+const metrics = computed(() =>
+  resolveLoadMoreMetrics(props.count, hasKnownTotal.value ? props.total : undefined)
+)
 const displayCount = computed(() => metrics.value.count)
 const displayTotal = computed(() => metrics.value.total)
 
-const progressPercent = computed(() => {
-  return metrics.value.progressPercent
-})
+const progressPercent = computed(() => metrics.value.progressPercent)
+const progressLabel = computed(() =>
+  Math.min(props.hasMore ? 99 : 100, Math.round(progressPercent.value))
+)
 
 const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
   const resolved = el instanceof HTMLElement ? el : null
