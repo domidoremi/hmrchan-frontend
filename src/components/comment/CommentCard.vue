@@ -239,7 +239,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -324,6 +324,29 @@ const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
+let reportController: AbortController | null = null
+
+function cancelReportSubmission() {
+  reportController?.abort()
+  reportController = null
+  isSubmittingReport.value = false
+}
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) cancelReportSubmission()
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  [() => props.comment.id, () => props.postId, () => user.value?.id, isAuthenticated],
+  () => {
+    showReportDialog.value = false
+  },
+  { flush: 'sync' }
+)
 
 async function moveReplyFocus(id: string | null) {
   const button = repliesAction.value
@@ -548,15 +571,18 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!reportReason.value) return
-
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const controller = new AbortController()
+  reportController = controller
   isSubmittingReport.value = true
   try {
     const result = await commentsStore.reportComment(
       String(props.comment.id),
       reportReason.value,
-      reportDescription.value || undefined
+      reportDescription.value || undefined,
+      { signal: controller.signal }
     )
+    if (controller.signal.aborted) return
 
     if (!result.success) {
       toastStore.error(t(result.error || 'comment.error.reportFailed'))
@@ -568,12 +594,16 @@ async function submitReport() {
     reportReason.value = 'spam'
     reportDescription.value = ''
   } finally {
-    isSubmittingReport.value = false
+    if (reportController === controller) {
+      reportController = null
+      isSubmittingReport.value = false
+    }
   }
 }
 
 onUnmounted(() => {
   fetchRepliesController?.abort()
+  cancelReportSubmission()
 })
 </script>
 

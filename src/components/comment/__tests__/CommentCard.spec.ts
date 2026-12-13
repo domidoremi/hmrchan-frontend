@@ -1,7 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { commentTreeContextKey } from '../commentTreeContext'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   likeComment: vi.fn().mockResolvedValue(undefined),
@@ -141,7 +143,8 @@ vi.mock('@/components/ui/Dialog.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
-    template: '<button class="button-stub"><slot /></button>',
+    props: ['loading'],
+    template: '<button class="button-stub" :disabled="loading"><slot /></button>',
   },
 }))
 
@@ -232,8 +235,6 @@ function mountCommentCard({
       },
     },
   })
-  if (attachToBody) onTestFinished(() => wrapper.unmount())
-
   return { wrapper, onDeleted, onReplySubmitted }
 }
 
@@ -436,7 +437,9 @@ describe('CommentCard', () => {
 
     await wrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
-    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined)
+    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined, {
+      signal: expect.any(AbortSignal),
+    })
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.reportSubmitted')
 
     state.reportComment
@@ -448,6 +451,75 @@ describe('CommentCard', () => {
     await failureWrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.reportFailed')
+  })
+
+  async function openReport(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.findAll('.menu-item')[2]!.trigger('click')
+  }
+
+  it.each(['cancel', 'user', 'logout', 'comment', 'unmount'] as const)(
+    'cancels pending report feedback on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      let signal: AbortSignal | undefined
+      state.reportComment.mockImplementationOnce(async (_id, _reason, _description, config) => {
+        signal = config?.signal
+        return pending.promise
+      })
+      const { wrapper } = mountCommentCard()
+      await openReport(wrapper)
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      if (change === 'cancel') await wrapper.findAll('.button-stub')[0]!.trigger('click')
+      else if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else if (change === 'logout') state.authStore.isAuthenticated = false
+      else if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      else wrapper.unmount()
+      await flushPromises()
+      pending.resolve({ success: true })
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves a reopened form when an old report completes', async () => {
+    const oldReport = Promise.withResolvers<{ success: boolean }>()
+    const currentReport = Promise.withResolvers<{ success: boolean }>()
+    state.reportComment
+      .mockReturnValueOnce(oldReport.promise)
+      .mockReturnValueOnce(currentReport.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await wrapper.findAll('.button-stub')[0]!.trigger('click')
+    await openReport(wrapper)
+    await wrapper.get('textarea').setValue('New report')
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+
+    oldReport.resolve({ success: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('New report')
+    expect(wrapper.findAll('.button-stub')[1]!.attributes('disabled')).toBeDefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    currentReport.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
+    expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+  })
+
+  it('ignores a failed old report after the dialog is cancelled', async () => {
+    const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await wrapper.findAll('.button-stub')[0]!.trigger('click')
+    pending.resolve({ success: false, error: 'comment.error.reportFailed' })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('completes a partial preview, retries the same cursor in place, and focuses newly loaded replies', async () => {

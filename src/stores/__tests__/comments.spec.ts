@@ -1013,6 +1013,21 @@ describe('comments store', () => {
     )
   })
 
+  it('forwards report cancellation while keeping errors handled by the caller', async () => {
+    const store = useCommentsStore()
+    const signal = new AbortController().signal
+    commentServiceMocks.reportComment.mockResolvedValueOnce(undefined)
+    await expect(
+      store.reportComment('comment-1', 'spam', 'duplicate', { signal, skipErrorToast: false })
+    ).resolves.toEqual({ success: true })
+    expect(commentServiceMocks.reportComment).toHaveBeenCalledWith(
+      'comment-1',
+      'spam',
+      'duplicate',
+      { signal, skipErrorToast: true }
+    )
+  })
+
   it('prepends a newly created top-level comment to local state after the api succeeds', async () => {
     const store = useCommentsStore()
 
