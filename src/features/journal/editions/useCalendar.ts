@@ -19,18 +19,32 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const days = computed(() => new Date(year.value, number.value, 0).getDate())
   const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
   const currentEvents = computed(() =>
-    props.events.filter((item) => !props.savedOnly || props.reminders.has(item.id))
+    props.savedOnly ? props.events.filter((item) => props.reminders.has(item.id)) : props.events
+  )
+  const eventsByDay = computed(() => {
+    const index = new Map<number, JournalEvent[]>()
+    for (const item of currentEvents.value) {
+      const { day } = item
+      const events = index.get(day)
+      if (events) events.push(item)
+      else index.set(day, [item])
+    }
+    return index
+  })
+  const dayEvents = (day: number) => eventsByDay.value.get(day) ?? []
+  const selectedDay = computed(() =>
+    props.selectedDay === 'all' ? null : Number(props.selectedDay)
   )
   const visible = computed(() =>
-    currentEvents.value.filter(
-      (item) => props.selectedDay === 'all' || item.day === Number(props.selectedDay)
-    )
+    selectedDay.value === null ? currentEvents.value : dayEvents(selectedDay.value)
   )
-  const groups = computed(() =>
-    [...new Set(visible.value.map((item) => item.day))]
-      .sort((a, b) => a - b)
-      .map((day) => ({ day, events: visible.value.filter((item) => item.day === day) }))
-  )
+  const groups = computed(() => {
+    if (selectedDay.value !== null)
+      return visible.value.length ? [{ day: selectedDay.value, events: visible.value }] : []
+    return [...eventsByDay.value]
+      .sort(([a], [b]) => a - b)
+      .map(([day, events]) => ({ day, events }))
+  })
   const date = (day: number) => new Date(Date.UTC(year.value, number.value - 1, day, 4))
   const monthName = computed(() =>
     new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
@@ -91,7 +105,6 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   })
   const isToday = (day: number) =>
     props.month + '-' + String(day).padStart(2, '0') === taipeiToday.value
-  const dayEvents = (day: number) => currentEvents.value.filter((item) => item.day === day)
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>
     Array.from({ length: 7 }, (_, index) => weekday(1 + ((7 - offset.value) % 7) + index))

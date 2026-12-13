@@ -1,6 +1,6 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import EditorialSchedule from '../editions/EditorialSchedule.vue'
 import ArchiveSchedule from '../editions/ArchiveSchedule.vue'
 import JournalEventCard from '../JournalEventCard.vue'
@@ -90,6 +90,57 @@ describe.each([
       expect(wrapper.text()).toContain(i18n.global.t('schedule.allDay'))
       expect(wrapper.emitted('change')).toBeUndefined()
     }
+  })
+
+  it('keeps day counts and list order in sync with date and saved filters', async () => {
+    const i18n = createJournalTestI18n('en')
+    const reminders = reactive(new Set([event.id]))
+    const earlier = { ...event, id: 'earlier', day: 3, date: '2026-11-03' }
+    const later = { ...event, id: 'later' }
+    const wrapper = mount(component, {
+      props: { ...props, events: [event, earlier, later], selectedDay: 'all', reminders },
+      global: { plugins: [i18n], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const rows = () => wrapper.findAll('[data-event]').map((row) => row.attributes('data-event'))
+    const expectCount = (item: JournalEvent, count: number) => {
+      const day = wrapper.get(`[data-day="${item.day}"]`)
+      expect(
+        edition === 'Archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
+      ).toBe(
+        i18n.global.t('journal.calendar.dayLabel', {
+          date: journalDateLabel(item.date, 'en'),
+          count,
+        })
+      )
+    }
+
+    expect(rows()).toEqual(
+      component === ArchiveSchedule
+        ? [event.id, earlier.id, later.id]
+        : [earlier.id, event.id, later.id]
+    )
+    expectCount(event, 2)
+    await wrapper.setProps({ selectedDay: '14' })
+    expect(rows()).toEqual([event.id, later.id])
+    expectCount(earlier, 1)
+    await wrapper.setProps({ savedOnly: true })
+    expect(rows()).toEqual([event.id])
+    expectCount(event, 1)
+    expectCount(earlier, 0)
+    reminders.delete(event.id)
+    reminders.add(earlier.id)
+    await nextTick()
+    expect(rows()).toEqual([])
+    expect(wrapper.find('.schedule-day-group').exists()).toBe(false)
+    expectCount(event, 0)
+    expectCount(earlier, 1)
+    await wrapper.setProps({ selectedDay: 'all' })
+    expect(rows()).toEqual([earlier.id])
+    await wrapper.setProps({ events: [later], savedOnly: false })
+    expect(rows()).toEqual([later.id])
+    expectCount(earlier, 0)
+    expectCount(event, 1)
   })
 
   it('keeps leap-month days and month navigation independent of interface language', async () => {
