@@ -191,7 +191,9 @@
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
                     :disabled="notifStore.savingPreferences[row.category]"
-                    @update:model-value="handleInboxPreferenceChange(row.category, $event)"
+                    @update:model-value="
+                      handlePreferenceChange(row.category, { inbox_enabled: $event })
+                    "
                   />
                 </label>
 
@@ -201,7 +203,9 @@
                     :model-value="row.preference.email_enabled"
                     size="sm"
                     :disabled="notifStore.savingPreferences[row.category]"
-                    @update:model-value="handleEmailPreferenceChange(row.category, $event)"
+                    @update:model-value="
+                      handlePreferenceChange(row.category, { email_enabled: $event })
+                    "
                   />
                 </label>
               </div>
@@ -248,6 +252,7 @@ const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
 const activeBulkAction = ref<'markAllRead' | 'archiveRead' | null>(null)
+let isUnmounted = false
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -369,6 +374,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   activeBulkAction.value = null
   notifStore.stopStream()
 })
@@ -434,21 +440,17 @@ async function handleArchiveRead() {
 
 async function handleRetryStream() {
   const ok = await notifStore.retryStream()
-  if (!ok) {
+  if (!ok && !isUnmounted && notifStore.streamState === 'degraded') {
     toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
   }
 }
 
-async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
-  const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
-  if (!ok) {
-    toastStore.error(t('notification.error.preferencesFailed'))
-  }
-}
-
-async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
-  const ok = await notifStore.savePreferences(category, { email_enabled: value })
-  if (!ok) {
+async function handlePreferenceChange(
+  category: InboxCategory,
+  patch: { inbox_enabled: boolean } | { email_enabled: boolean }
+) {
+  const ok = await notifStore.savePreferences(category, patch)
+  if (!ok && !isUnmounted) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
 }

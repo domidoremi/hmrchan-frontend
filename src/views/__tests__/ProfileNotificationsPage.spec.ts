@@ -274,6 +274,51 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.archiveRead).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['degraded', 'connecting', 'live', 'unmounted'] as const)(
+    'only reports a failed stream retry if the page still needs a retry (%s)',
+    async (state) => {
+      testState.store.streamState = 'degraded'
+      const pending = Promise.withResolvers<boolean>()
+      testState.store.retryStream.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      await wrapper.get('.notifications-live-pill__retry').trigger('click')
+      expect(testState.store.retryStream).toHaveBeenCalledOnce()
+      if (state === 'unmounted') wrapper.unmount()
+      else testState.store.streamState = state
+      pending.resolve(false)
+      await flushPromises()
+      expect(testState.toastStore.error.mock.calls).toEqual(
+        state === 'degraded' ? [['notification.error.streamFailed']] : []
+      )
+    }
+  )
+
+  it.each([
+    { channel: 'inbox', patch: { inbox_enabled: false }, unmount: true },
+    { channel: 'email', patch: { email_enabled: true }, unmount: true },
+    { channel: 'email', patch: { email_enabled: true }, unmount: false },
+  ])(
+    'only reports a failed $channel preference change on the current page (unmount $unmount)',
+    async ({ channel, patch, unmount }) => {
+      const pending = Promise.withResolvers<boolean>()
+      testState.store.savePreferences.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      await wrapper.get('.notifications-header-actions button').trigger('click')
+      await flushPromises()
+      const selector = channel === 'inbox' ? 'label:first-child' : 'label:last-child'
+      await wrapper
+        .get(`.notification-preference-row__controls ${selector} button`)
+        .trigger('click')
+      expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', patch)
+      if (unmount) wrapper.unmount()
+      pending.resolve(false)
+      await flushPromises()
+      expect(testState.toastStore.error.mock.calls).toEqual(
+        unmount ? [] : [['notification.error.preferencesFailed']]
+      )
+    }
+  )
+
   it.each([
     { label: 'profile.markAllRead', storeAction: 'markAllAsRead' as const },
     { label: 'profile.archiveRead', storeAction: 'archiveRead' as const },
