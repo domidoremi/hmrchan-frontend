@@ -352,6 +352,89 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it('shows a saved event immediately when the calendar covers its pending detail', async () => {
+    const detail = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify([id])
+    mocks.getById.mockReturnValueOnce(detail.promise)
+    document.dispatchEvent(new Event('journalnotifications'))
+    events.remember([item()])
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(true)
+    detail.reject(new Error('unavailable'))
+    await flushPromises()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+    expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
+  it('clears a detail failure when the calendar later supplies the saved event', async () => {
+    values = JSON.stringify([id])
+    mocks.getById.mockRejectedValueOnce(new Error('unavailable'))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    events.remember([item()])
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+    expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
+  it('keeps retry available only for entries still missing after a calendar update', async () => {
+    const second = { ...item(), id: 'second', title: 'Other event' }
+    values = JSON.stringify([second.id, id])
+    mocks.getById
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    events.remember([item()])
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    expect(mocks.getById).toHaveBeenCalledTimes(2)
+    mocks.getById.mockResolvedValueOnce(detailItem(second))
+    document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
+    await flushPromises()
+    expect(mocks.getById).toHaveBeenCalledTimes(3)
+    expect(mocks.getById).toHaveBeenLastCalledWith(second.id, expect.any(Object))
+    expect(
+      Array.from(document.querySelectorAll('.search-result'), (row) =>
+        row.getAttribute('data-event')
+      )
+    ).toEqual([second.id, id])
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+  })
+
+  it('keeps pending details for other events and skips a later batch covered by the calendar', async () => {
+    const entries = monthEvents('July', 4)
+    const pending = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify(entries.map((entry) => entry.id))
+    mocks.getById
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce(detailItem(entries[2]))
+    document.dispatchEvent(new Event('journalnotifications'))
+    events.remember([entries[1]!, entries[3]!])
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(false)
+    pending.resolve(detailItem(entries[0]))
+    await flushPromises()
+    expect(mocks.getById).toHaveBeenCalledTimes(3)
+    expect(document.querySelectorAll('.search-result')).toHaveLength(4)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 4 })
+    )
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+  })
+
   it('switches reminder storage on account change and stops listening on unmount', () => {
     openEvent()
     const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!

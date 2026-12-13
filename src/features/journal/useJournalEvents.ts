@@ -89,12 +89,20 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     trimRecentEvents()
   }
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
+    const fillsGap =
+      (notificationState.failed || notificationState.loading) &&
+      items.some((item) => reminders.value.has(item.id) && !findEvent(item.id))
     const snapshot = new Map(items.map((item) => [item.id, item]))
     pageEvents = snapshot
     cacheEvents(items)
     onCleanup?.(() => {
       if (pageEvents === snapshot) pageEvents = undefined
     })
+    if (fillsGap && document.querySelector('#app-dialog.notifications-dialog[open]')) {
+      // Replacing the dialog cancels its request, so keep any other pending details alive.
+      if (notificationState.loading && [...reminders.value].some((id) => !findEvent(id))) return
+      renderNotifications()
+    }
   }
   function findEvent(id: string) {
     return pageEvents?.get(id) ?? savedEvents.get(id) ?? recentEvents.get(id)
@@ -135,40 +143,38 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     refreshLocalizedControls()
     ui().toast(t(save ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
   }
+  function renderNotifications(loading = false) {
+    const list = Array.from(reminders.value, findEvent).filter((item) => item !== undefined)
+    const failed = !loading && list.length < reminders.value.size
+    const esc = ui().escape
+    notificationState = { loading, failed, count: list.length }
+    ui().openDialog(
+      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small></span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+      'notifications-dialog',
+      {
+        key: 'notifications',
+        labelKey: 'journal.nav.savedSchedule',
+        render: () => {
+          void notifications()
+        },
+      }
+    )
+  }
   async function notifications() {
     reminders.value = readReminders()
-    const ids = [...reminders.value]
     const owner = key.value
-    const render = (loading = false, failed = false) => {
-      const selected = reminders.value
-      const list = ids
-        .filter((id) => selected.has(id))
-        .map(findEvent)
-        .filter((item) => item !== undefined)
-      const esc = ui().escape
-      notificationState = { loading, failed, count: list.length }
-      ui().openDialog(
-        `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small></span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
-        'notifications-dialog',
-        {
-          key: 'notifications',
-          labelKey: 'journal.nav.savedSchedule',
-          render: () => {
-            void notifications()
-          },
-        }
-      )
-    }
-    const missing = ids.filter((id) => !findEvent(id))
-    render(Boolean(missing.length))
+    const missing = [...reminders.value].filter((id) => !findEvent(id))
+    renderNotifications(missing.length > 0)
+    if (!missing.length) return
     const request = version
     const controller = new AbortController()
     notificationController = controller
-    let failed = false
     try {
       for (let index = 0; index < missing.length; index += 3) {
+        const batch = missing.slice(index, index + 3).filter((id) => !findEvent(id))
+        if (!batch.length) continue
         const loaded = await Promise.allSettled(
-          missing.slice(index, index + 3).map((id) =>
+          batch.map((id) =>
             scheduleService.getById(id, {
               signal: controller.signal,
               skipErrorToast: true,
@@ -184,14 +190,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           return
         }
         for (const value of loaded) {
-          if (value.status === 'fulfilled') {
-            const event = value.value
-            const source = resolveScheduleSourceDays(event)
-            cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
-          } else failed = true
+          if (value.status !== 'fulfilled' || findEvent(value.value.id)) continue
+          const event = value.value
+          const source = resolveScheduleSourceDays(event)
+          cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
         }
       }
-      if (missing.length && request === version) render(false, failed)
+      renderNotifications()
     } finally {
       if (notificationController === controller) notificationController = null
     }
