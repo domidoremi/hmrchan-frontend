@@ -286,6 +286,75 @@ describe('event dialog language', () => {
     }
   )
 
+  it.each(['succeeds', 'fails'])(
+    'keeps the calendar result when a pending saved event request %s',
+    async (outcome) => {
+      values = JSON.stringify([id])
+      const pending = Promise.withResolvers<ScheduleResponse>()
+      mocks.getById.mockReturnValueOnce(pending.promise)
+      document.dispatchEvent(new Event('journalnotifications'))
+      expect(mocks.getById).toHaveBeenCalledOnce()
+
+      const current = { ...item(), title: 'New calendar title', time: '21:30' }
+      events.remember([current])
+      if (outcome === 'succeeds') pending.resolve(detailItem())
+      else pending.reject(new Error('Offline'))
+      await flushPromises()
+
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.calendar.eventCount', { count: 1 })
+      )
+      expect(
+        document.querySelector('.notifications-dialog [data-action="notifications"]')
+      ).toBeNull()
+      const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+      expect(saved.textContent).toContain(current.title)
+      expect(saved.querySelector('.notification-time')?.textContent).toBe(current.time)
+      events.remember(monthEvents('December', 301))
+      saved.click()
+      expect(document.querySelector('#dialog-title')?.textContent).toBe(current.title)
+      expect(document.querySelector('.event-time')?.textContent).toBe(current.time)
+    }
+  )
+
+  it.each(['offline', 'wrong ID'])(
+    'skips calendar results in later batches and retries only the missing event after %s',
+    async (failure) => {
+      const saved = monthEvents('November', 4)
+      const ids = saved.map((event) => event.id)
+      values = JSON.stringify(ids)
+      const details = new Map(saved.map((event) => [event.id, detailItem(event)]))
+      mocks.getById.mockImplementation(async (eventId: string) => details.get(eventId))
+      if (failure === 'offline') mocks.getById.mockRejectedValueOnce(new Error('Offline'))
+      else mocks.getById.mockResolvedValueOnce(detailItem())
+      document.dispatchEvent(new Event('journalnotifications'))
+      events.remember(saved.slice(3))
+      await flushPromises()
+
+      expect(mocks.getById).toHaveBeenCalledTimes(3)
+      expect(document.querySelectorAll('.notifications-dialog .search-result')).toHaveLength(3)
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.calendar.partialLoad')
+      )
+      document
+        .querySelector<HTMLButtonElement>('.notifications-dialog [data-action="notifications"]')!
+        .click()
+      await flushPromises()
+      expect(mocks.getById.mock.calls.map(([eventId]) => eventId)).toEqual([
+        ...ids.slice(0, 3),
+        ids[0],
+      ])
+      expect(
+        [...document.querySelectorAll<HTMLElement>('.notifications-dialog [data-event]')].map(
+          (button) => button.dataset['event']
+        )
+      ).toEqual(ids)
+      expect(
+        document.querySelector('.notifications-dialog [data-action="notifications"]')
+      ).toBeNull()
+    }
+  )
+
   it('releases the page lookup on leave and can reload an older saved event', async () => {
     const cleanup = vi.fn<(release: () => void) => void>()
     const August = monthEvents('August', 301)

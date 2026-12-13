@@ -26,7 +26,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const auth = useAuthStore(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
-  let notificationEvents: { owner: string; items: Map<string, JournalEvent> } | undefined
+  let notificationEvents:
+    { owner: string; items: Map<string, JournalEvent | undefined> } | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
   let notificationLoad: AbortController | undefined
@@ -118,11 +119,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   async function notifications() {
     const ids = [...reminders()]
     const owner = key.value
-    const snapshot = new Map<string, JournalEvent>()
-    for (const id of ids) {
-      const item = findEvent(id)
-      if (item) snapshot.set(id, item)
-    }
+    // Keep missing IDs in the snapshot so the calendar can fill them while details load.
+    const snapshot = new Map(ids.map((id) => [id, findEvent(id)]))
     notificationEvents = { owner, items: snapshot }
     const render = (loading = false, failed = false) => {
       const selected = reminders()
@@ -144,31 +142,31 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
       )
     }
-    const missing = ids.filter((id) => !snapshot.has(id))
+    const isMissing = (id: string) => !snapshot.get(id)
+    const missing = ids.filter(isMissing)
     render(Boolean(missing.length))
     if (!missing.length) return
     notificationLoad = new AbortController()
     const { signal } = notificationLoad
-    let failed = false
     for (let index = 0; index < missing.length; index += 3) {
+      const batch = missing.slice(index, index + 3).filter(isMissing)
+      if (!batch.length) continue
       const loaded = await Promise.allSettled(
-        missing
-          .slice(index, index + 3)
-          .map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
+        batch.map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
       )
       if (signal.aborted || owner !== key.value) return
-      for (const value of loaded) {
-        if (value.status === 'fulfilled') {
-          const event = value.value
-          const source = resolveScheduleSourceDays(event)
-          const item = eventModel(source ? { ...event, display_day: source.start } : event)
-          snapshot.set(item.id, item)
-          cacheEvents([item])
-        } else failed = true
+      for (const [position, value] of loaded.entries()) {
+        if (value.status !== 'fulfilled') continue
+        const event = value.value
+        if (event.id !== batch[position] || !isMissing(event.id)) continue
+        const source = resolveScheduleSourceDays(event)
+        const item = eventModel(source ? { ...event, display_day: source.start } : event)
+        snapshot.set(item.id, item)
+        cacheEvents([item])
       }
     }
     notificationLoad = undefined
-    render(false, failed)
+    render(false, missing.some(isMissing))
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
