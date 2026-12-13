@@ -83,7 +83,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -104,24 +104,43 @@ const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
   error = ref('')
+let submissionController: AbortController | null = null
+function cancelSubmission() {
+  submissionController?.abort()
+  submissionController = null
+  isSubmitting.value = false
+}
+onDeactivated(cancelSubmission)
+onBeforeUnmount(cancelSubmission)
+
 async function handleSubmit() {
   if (isSubmitting.value) return
+  const controller = new AbortController()
+  submissionController = controller
   isSubmitting.value = true
   submitted.value = false
   error.value = ''
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
-    const response = await contactService.sendMessage({
-      ...form,
-      subject: topic + '｜' + form.subject,
-    })
+    const response = await contactService.sendMessage(
+      {
+        ...form,
+        subject: topic + '｜' + form.subject,
+      },
+      { signal: controller.signal }
+    )
+    if (controller.signal.aborted) return
     if (!response.success) throw new Error('Contact submission failed')
     submitted.value = true
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
+    if (controller.signal.aborted) return
     error.value = t('contact.error')
   } finally {
-    isSubmitting.value = false
+    if (submissionController === controller) {
+      submissionController = null
+      isSubmitting.value = false
+    }
   }
 }
 </script>

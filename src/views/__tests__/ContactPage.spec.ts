@@ -1,18 +1,41 @@
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ContactMessageResponse } from '@/api/contactService'
 import messages from '@/i18n/locales/zh-CN.json'
 import ContactPage from '../ContactPage.vue'
 
+enableAutoUnmount(afterEach)
+
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
 vi.mock('@/api/contactService', () => ({ contactService: { sendMessage: mocks.sendMessage } }))
+const globalOptions = () => ({
+  plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } })],
+  stubs: { RouterLink: RouterLinkStub },
+})
 const setup = () =>
   mount(ContactPage, {
-    global: {
-      plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } })],
-      stubs: { RouterLink: RouterLinkStub },
-    },
+    global: globalOptions(),
   })
+function setupCached() {
+  const visible = ref(true)
+  const otherPage = defineComponent({ render: () => h('div', 'Other page') })
+  const host = defineComponent({
+    setup: () => () => h(KeepAlive, () => h(visible.value ? ContactPage : otherPage)),
+  })
+  const wrapper = mount(host, { global: globalOptions() })
+  return { wrapper, visible, page: () => wrapper.getComponent(ContactPage) }
+}
+function deferred() {
+  let resolve!: (value: ContactMessageResponse) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<ContactMessageResponse>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 async function fill(wrapper: ReturnType<typeof setup>) {
   await wrapper.get('#contact-name').setValue('Test reader')
   await wrapper.get('#contact-email').setValue('reader@example.invalid')
@@ -28,12 +51,15 @@ describe('ContactPage', () => {
     await fill(wrapper)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(mocks.sendMessage).toHaveBeenCalledWith({
-      name: 'Test reader',
-      email: 'reader@example.invalid',
-      subject: '问题反馈｜Image display',
-      message: 'A photo does not load.',
-    })
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      {
+        name: 'Test reader',
+        email: 'reader@example.invalid',
+        subject: '问题反馈｜Image display',
+        message: 'A photo does not load.',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
     wrapper.unmount()
@@ -83,4 +109,81 @@ describe('ContactPage', () => {
     await flushPromises()
     wrapper.unmount()
   })
+
+  it('cancels submission when the page unmounts', async () => {
+    const pending = deferred()
+    mocks.sendMessage.mockReturnValueOnce(pending.promise)
+    const wrapper = setup()
+    await fill(wrapper)
+    await wrapper.get('form').trigger('submit')
+    const signal = mocks.sendMessage.mock.calls[0]?.[1]?.signal as AbortSignal | undefined
+
+    expect(signal?.aborted).toBe(false)
+    wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
+    pending.reject(new Error('cancelled'))
+    await flushPromises()
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'preserves the cached draft after an inactive submission returns %s',
+    async (outcome) => {
+      const pending = deferred()
+      mocks.sendMessage.mockReturnValueOnce(pending.promise)
+      const { visible, page } = setupCached()
+      const contact = page()
+      await fill(contact)
+      await contact.get('form').trigger('submit')
+      const signal = mocks.sendMessage.mock.calls[0]?.[1]?.signal as AbortSignal | undefined
+
+      visible.value = false
+      await nextTick()
+      expect(signal?.aborted).toBe(true)
+      if (outcome === 'success') pending.resolve({ success: true })
+      else pending.reject(new Error('late error'))
+      await flushPromises()
+      visible.value = true
+      await nextTick()
+
+      expect(page().get('#contact-message').element).toHaveProperty(
+        'value',
+        'A photo does not load.'
+      )
+      expect(page().find('[role="status"]').exists()).toBe(false)
+      expect(page().find('[role="alert"]').exists()).toBe(false)
+      expect(page().get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    }
+  )
+
+  it.each(['success', 'failure'] as const)(
+    'keeps a new submission pending when the previous page request returns %s',
+    async (outcome) => {
+      const previous = deferred()
+      const current = deferred()
+      mocks.sendMessage.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+      const { visible, page } = setupCached()
+      await fill(page())
+      await page().get('form').trigger('submit')
+      visible.value = false
+      await nextTick()
+      visible.value = true
+      await nextTick()
+      await page().get('#contact-message').setValue('Updated message')
+      await page().get('form').trigger('submit')
+
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      if (outcome === 'success') previous.resolve({ success: true })
+      else previous.reject(new Error('late error'))
+      await flushPromises()
+
+      expect(page().get('#contact-message').element).toHaveProperty('value', 'Updated message')
+      expect(page().find('[role="status"]').exists()).toBe(false)
+      expect(page().find('[role="alert"]').exists()).toBe(false)
+      expect(page().get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      current.resolve({ success: true })
+      await flushPromises()
+      expect(page().get('[role="status"]').text()).toBe(messages.contact.success)
+      expect(page().get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    }
+  )
 })
