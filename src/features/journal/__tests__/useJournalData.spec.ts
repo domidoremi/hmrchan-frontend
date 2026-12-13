@@ -51,10 +51,11 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
-  it('does not refetch the home schedule or discussions while loading another post page', async () => {
+  it('preserves home sections when a post continuation fails and is retried', async () => {
     mocks.route.query['month'] = '2026-11'
     mocks.posts
       .mockResolvedValueOnce({ items: [{ id: 'first' }], has_more: true, next_cursor: 'cursor-2' })
+      .mockRejectedValueOnce(new Error('post continuation unavailable'))
       .mockResolvedValueOnce({ items: [{ id: 'second' }], has_more: false, next_cursor: null })
     mocks.schedules.mockResolvedValue({
       calendar_month: '2026-11',
@@ -73,8 +74,20 @@ describe('journal live data', () => {
 
     await data.load(true)
 
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.hasMore.value).toBe(true)
+    expect(data.events.value).toBe(events)
+    expect(data.discussions.value).toBe(discussions)
+    expect(data.resourceStates.value.events).toBe('ready')
+    expect(data.resourceStates.value.discussions).toBe('ready')
+    expect(mocks.posts.mock.calls[1]![0].cursor).toBe('cursor-2')
+
+    await data.load(true)
+
     expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
-    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    expect(mocks.posts).toHaveBeenCalledTimes(3)
+    expect(mocks.posts.mock.calls[2]![0].cursor).toBe('cursor-2')
     expect(mocks.schedules).toHaveBeenCalledOnce()
     expect(mocks.discussions).toHaveBeenCalledOnce()
     expect(data.events.value).toBe(events)

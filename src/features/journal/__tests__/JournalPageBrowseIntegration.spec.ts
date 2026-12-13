@@ -489,6 +489,35 @@ afterEach(() => {
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.runIf(edition === 'archive')(
+    'retries a failed home post continuation without clearing existing posts',
+    async () => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      data.hasMore.value = true
+      data.resourceStates.value = { posts: 'error', events: 'ready', discussions: 'ready' }
+      const request = deferred()
+      mocks.load.mockImplementation((more = false) => {
+        beginRequest(data, more)
+        return request.promise
+      })
+      const { wrapper } = await renderPage(edition, '/', data)
+      const retry = wrapper.get('.browse-state-action')
+      await retry.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+      expect(data.resourceStates.value.events).toBe('ready')
+      expect(data.resourceStates.value.discussions).toBe('ready')
+
+      data.posts.value.push(post('second'))
+      finishRequest(data, 'ready')
+      request.complete()
+      await flushPromises()
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.resourceStates.value.posts).toBe('ready')
+    }
+  )
+
   it.each(routes)('preserves searches matching filter defaults on %s', async (path) => {
     reflectQueryChanges()
     mocks.route.query = { view: 'list', sort: 'popular' }
