@@ -92,6 +92,19 @@ describe('commentService', () => {
     expect(clientMocks.get).toHaveBeenCalledWith('/comments/comment-2/replies?limit=20', undefined)
   })
 
+  it('keeps deletion verification when callers handle their own error messages', async () => {
+    await commentService.deleteComment('first')
+    await commentService.deleteComment('second', { skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/comments/first', {
+      verificationAction: 'delete_content',
+    })
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(2, '/comments/second', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
   it('passes request config through comment mutation helpers', async () => {
     vi.mocked(clientMocks.post).mockResolvedValue({})
     vi.mocked(clientMocks.delete).mockResolvedValue({})

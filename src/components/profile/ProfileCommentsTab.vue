@@ -24,7 +24,7 @@
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
-          v-memo="getUserCommentMemo(comment)"
+          v-memo="[comment, idx, deletingId]"
           class="timeline-item"
           :class="{ 'timeline-item--deleting': deletingId === comment.id }"
           :style="{ '--i': idx }"
@@ -46,7 +46,7 @@
                 <button
                   type="button"
                   class="delete-btn"
-                  :disabled="deletingId === comment.id"
+                  :disabled="deletingId !== null"
                   :aria-label="$t('common.delete')"
                   @click.stop="handleDelete(comment.id)"
                 >
@@ -143,6 +143,7 @@ let commentsController: AbortController | null = null
 let commentsRequestToken = 0
 let commentsSummaryController: AbortController | null = null
 let commentsSummaryRequestToken = 0
+let isUnmounted = false
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -270,17 +271,6 @@ async function refreshCommentsSummary() {
   }
 }
 
-function getUserCommentMemo(comment: UserComment) {
-  return [
-    comment.id,
-    comment.created_at,
-    comment.likes_count ?? 0,
-    comment.replies_count ?? 0,
-    comment.post_id,
-    comment.post_title ?? '',
-  ]
-}
-
 watch(pageSize, () => {
   if (comments.value.length === 0 && !isLoading.value) return
   void fetchComments(true)
@@ -300,12 +290,13 @@ function handleDelete(commentId: string) {
 }
 
 async function confirmDelete() {
-  if (!pendingDeleteId.value) return
+  if (deletingId.value !== null || !pendingDeleteId.value) return
   const commentId = pendingDeleteId.value
   deletingId.value = commentId
 
   try {
-    await commentService.deleteComment(commentId)
+    await commentService.deleteComment(commentId, { skipErrorToast: true })
+    if (isUnmounted) return
     abortCommentsRequest()
     abortCommentsSummary()
     comments.value = comments.value.filter((c) => c.id !== commentId)
@@ -314,6 +305,7 @@ async function confirmDelete() {
     }
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
+    if (isUnmounted) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
     pendingDeleteId.value = null
@@ -326,6 +318,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   abortCommentsRequest()
   abortCommentsSummary()
 })

@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -52,8 +54,10 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
+const pageSize = ref(20)
+
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -86,22 +90,9 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 
-async function invokeSetupMethod(wrapper: ReturnType<typeof mount>, method: string) {
-  const vm = wrapper.vm as Record<string, unknown> & {
-    $?: {
-      setupState?: Record<string, unknown>
-    }
-  }
-  const candidate = vm[method] ?? vm.$?.setupState?.[method]
-  if (typeof candidate !== 'function') {
-    throw new Error(`Missing setup method: ${method}`)
-  }
-
-  await candidate()
-}
-
 describe('ProfileCommentsTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyComments.mockReset()
@@ -110,6 +101,98 @@ describe('ProfileCommentsTab', () => {
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
   })
+
+  function mountComments() {
+    return mount(ProfileCommentsTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          MessageCircle: true,
+          Trash2: true,
+          ExternalLink: true,
+          Heart: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template: `
+              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
+                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
+              </div>
+            `,
+          },
+        },
+      },
+    })
+  }
+
+  function comment(id: string, content = id) {
+    return { id, content, created_at: '2026-04-14T00:00:00.000Z', like_count: 0, reply_count: 0 }
+  }
+
+  it('renders refreshed comment text even when the metadata is unchanged', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce({ items: [comment('first', 'original')] })
+      .mockResolvedValueOnce({ items: [comment('first', 'edited')] })
+    state.getSummary.mockResolvedValue({ comments: 1 })
+    const wrapper = mountComments()
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('original')
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('edited')
+  })
+
+  it('marks the selected comment and prevents overlapping deletes until a failure settles', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getMyComments.mockResolvedValue({ items: [comment('first'), comment('second')] })
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+    const wrapper = mountComments()
+    await flushPromises()
+    const buttons = wrapper.findAll('.delete-btn')
+    await buttons[0]!.trigger('click')
+    const confirm = wrapper.get('.confirm-dialog-confirm')
+    await confirm.trigger('click')
+    expect(wrapper.get('.timeline-item--deleting .card-body').text()).toBe('first')
+    expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('false')
+    await confirm.trigger('click')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
+
+    pending.reject(new Error('Unavailable'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.deleteFailed')
+    expect(wrapper.find('.timeline-item--deleting').exists()).toBe(false)
+    expect(buttons.every((button) => button.attributes('disabled') === undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(state.apiDelete).toHaveBeenLastCalledWith('second', { skipErrorToast: true })
+    expect(wrapper.get('.card-body').text()).toBe('first')
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores deletion feedback when the request %ss after unmount',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyComments.mockResolvedValue({ items: [comment('first')] })
+      state.getSummary.mockResolvedValue({ comments: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      const wrapper = mountComments()
+      await flushPromises()
+      await wrapper.get('.delete-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      expect(state.apiDelete).toHaveBeenCalledOnce()
+      wrapper.unmount()
+
+      if (completion === 'resolve') pending.resolve()
+      else pending.reject(new Error('Late failure'))
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 
   it('renders normalized comment history, routes to the source post, and removes the item after delete confirm', async () => {
     state.getMyComments.mockResolvedValue({
@@ -130,28 +213,7 @@ describe('ProfileCommentsTab', () => {
     state.getSummary.mockResolvedValue({ comments: 5 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentsTab, {
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          MessageCircle: true,
-          Trash2: true,
-          ExternalLink: true,
-          Heart: true,
-          AsyncComponentWrapper: {
-            props: ['isOpen', 'title', 'message', 'confirmText'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountComments()
 
     await flushPromises()
 
@@ -167,10 +229,12 @@ describe('ProfileCommentsTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith('/post/post-1')
 
     await wrapper.get('.delete-btn').trigger('click')
-    await invokeSetupMethod(wrapper, 'confirmDelete')
+    expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('true')
+    expect(state.apiDelete).not.toHaveBeenCalled()
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('comment-1')
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('comment-1', { skipErrorToast: true })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.deleteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -196,30 +260,15 @@ describe('ProfileCommentsTab', () => {
     state.getSummary.mockReturnValueOnce(pendingSummary.promise)
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentsTab, {
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          MessageCircle: true,
-          Trash2: true,
-          ExternalLink: true,
-          Heart: true,
-          AsyncComponentWrapper: {
-            props: ['isOpen', 'title', 'message', 'confirmText'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountComments()
 
     await flushPromises()
     const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
     expect(summarySignal).toBeInstanceOf(AbortSignal)
 
     await wrapper.get('.delete-btn').trigger('click')
-    await invokeSetupMethod(wrapper, 'confirmDelete')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
     expect(summarySignal?.aborted).toBe(true)
     expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('none')
 
@@ -254,30 +303,15 @@ describe('ProfileCommentsTab', () => {
     state.getSummary.mockResolvedValue({ comments: 2 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentsTab, {
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          MessageCircle: true,
-          Trash2: true,
-          ExternalLink: true,
-          Heart: true,
-          AsyncComponentWrapper: {
-            props: ['isOpen', 'title', 'message', 'confirmText'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountComments()
 
     await flushPromises()
     await wrapper.get('.load-more-section-stub').trigger('click')
     await vi.waitFor(() => expect(state.getMyComments).toHaveBeenCalledTimes(2))
 
     await wrapper.get('.delete-btn').trigger('click')
-    await invokeSetupMethod(wrapper, 'confirmDelete')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
 
     const pendingPageSignal = state.getMyComments.mock.calls[1]?.[1]?.signal as
@@ -337,28 +371,7 @@ describe('ProfileCommentsTab', () => {
     state.getStats.mockResolvedValue({ comments: 2 })
     state.apiDelete.mockRejectedValue(new Error('delete-failed'))
 
-    const wrapper = mount(ProfileCommentsTab, {
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          MessageCircle: true,
-          Trash2: true,
-          ExternalLink: true,
-          Heart: true,
-          AsyncComponentWrapper: {
-            props: ['isOpen', 'title', 'message', 'confirmText'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountComments()
 
     await flushPromises()
     await wrapper.get('.load-more-section-stub').trigger('click')
@@ -369,7 +382,7 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.text()).toContain('New page comment')
 
     await items[1]!.get('.delete-btn').trigger('click')
-    await invokeSetupMethod(wrapper, 'confirmDelete')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')

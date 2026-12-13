@@ -93,8 +93,12 @@ export const commentService = {
       : apiClient.post<Comment>(`/posts/${postId}/comments`, data, config)
   },
 
-  async deleteComment(commentId: string): Promise<void> {
+  async deleteComment(
+    commentId: string,
+    config: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<void> {
     return apiClient.delete(`/comments/${commentId}`, {
+      ...config,
       verificationAction: 'delete_content',
     })
   },
