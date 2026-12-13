@@ -9,6 +9,7 @@ export interface CalendarProps {
   reminders: Set<string>
   savedOnly: boolean
   loading: boolean
+  error: string
   view: string
 }
 export function useCalendar(props: CalendarProps, change: (key: string, value: string) => void) {
@@ -17,6 +18,7 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const number = computed(() => Number(props.month.slice(5)))
   const days = computed(() => new Date(year.value, number.value, 0).getDate())
   const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
+  const countsKnown = computed(() => !props.loading && !props.error)
   const currentEvents = computed(() =>
     props.events.filter((item) => !props.savedOnly || props.reminders.has(item.id))
   )
@@ -46,11 +48,12 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const weekdays = computed(() =>
     Array.from({ length: 7 }, (_, index) => weekday(1 + ((7 - offset.value) % 7) + index))
   )
-  const dayLabel = (day: number) =>
-    t('journal.calendar.dayLabel', {
-      date: journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value),
-      count: dayEvents(day).length,
-    })
+  function dayLabel(day: number) {
+    const label = journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value)
+    return countsKnown.value
+      ? t('journal.calendar.dayLabel', { date: label, count: dayEvents(day).length })
+      : label
+  }
   function stepMonth(delta: number) {
     const next = new Date(year.value, number.value - 1 + delta, 1)
     change('month', next.getFullYear() + '-' + String(next.getMonth() + 1).padStart(2, '0'))
@@ -60,6 +63,7 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     number,
     days,
     offset,
+    countsKnown,
     visible,
     groups,
     monthName,

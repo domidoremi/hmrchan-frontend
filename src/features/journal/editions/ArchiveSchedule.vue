@@ -86,7 +86,7 @@
                 : number + ' / ' + selectedDay
             }}
           </h2>
-          <span class="meta-count">{{ visible.length }}</span>
+          <span class="meta-count">{{ countsKnown ? visible.length : '—' }}</span>
         </div>
         <article v-for="event in visible" :key="event.id" class="calendar-inspector-event">
           <div>
@@ -114,7 +114,7 @@
           <p>{{ event.venue }}</p>
           <span class="badge">{{ event.type }}</span>
         </article>
-        <div v-if="!visible.length" class="empty-state">
+        <div v-if="!error && !visible.length" class="empty-state">
           <JournalIcon name="calendar" />
           <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
@@ -136,6 +136,7 @@ const {
   number,
   days,
   offset,
+  countsKnown,
   visible,
   monthName,
   isToday,

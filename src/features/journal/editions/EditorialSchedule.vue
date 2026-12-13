@@ -3,7 +3,8 @@
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
-          {{ t('nav.schedule') }}<em>{{ String(events.length).padStart(2, '0') }}</em>
+          {{ t('nav.schedule')
+          }}<em>{{ countsKnown ? String(events.length).padStart(2, '0') : '—' }}</em>
         </h1>
         <button class="text-button" data-action="notifications">
           <JournalIcon name="bookmark" />{{ t('journal.nav.savedSchedule') }} {{ reminders.size }}
@@ -44,7 +45,8 @@
             :class="{ active: selectedDay === 'all' }"
             @click="$emit('change', 'day', 'all')"
           >
-            {{ t('journal.calendar.allEvents') }} <span>{{ events.length }}</span></button
+            {{ t('journal.calendar.allEvents') }}
+            <span>{{ countsKnown ? events.length : '—' }}</span></button
           ><button
             class="text-button"
             :aria-pressed="savedOnly"
@@ -106,11 +108,11 @@
               </button>
             </article>
           </div>
-          <div v-if="!visible.length" class="empty-state">
+          <div v-if="!error && !visible.length" class="empty-state">
             <JournalIcon name="calendar" />
             <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
             <button
-              v-if="selectedDay !== 'all'"
+              v-if="countsKnown && selectedDay !== 'all'"
               class="text-button"
               @click="$emit('change', 'day', 'all')"
             >
@@ -135,6 +137,7 @@ const {
   year,
   number,
   days,
+  countsKnown,
   visible,
   groups,
   monthName,

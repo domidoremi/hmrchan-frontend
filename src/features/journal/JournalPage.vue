@@ -60,6 +60,7 @@
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
       :loading="loading"
+      :error="error"
       @change="change"
       ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
     ></JournalSchedule>

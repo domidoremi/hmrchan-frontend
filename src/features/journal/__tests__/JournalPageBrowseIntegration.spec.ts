@@ -13,12 +13,18 @@ import {
   type Discussion,
   type DiscussionListResponse,
 } from '@/api/discussionService'
+import {
+  scheduleService,
+  type ScheduleListResponse,
+  type ScheduleResponse,
+} from '@/api/scheduleService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey } from '../context'
+import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
@@ -105,7 +111,8 @@ vi.mock('../useJournalData', async (importOriginal) => {
   return {
     useJournalData: (page: Ref<string>) => {
       mocks.usedPages.push(page.value)
-      if (page.value === 'community') return actual.useJournalData(page)
+      if (page.value === 'community' || page.value === 'schedule')
+        return actual.useJournalData(page)
       if (!mocks.data) throw new Error('Controlled journal data was not prepared')
       return mocks.data
     },
@@ -238,18 +245,10 @@ async function renderPage(
     },
   })
   wrappers.push(wrapper)
+  const section =
+    path === '/' ? 'home' : ['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'
   await vi.waitFor(() => {
-    expect(
-      wrapper
-        .find(
-          path === '/'
-            ? edition === 'archive'
-              ? '.archive-home'
-              : '.editorial-home'
-            : `.${edition}-${path === '/community' ? 'community' : 'browse'}`
-        )
-        .exists()
-    ).toBe(true)
+    expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
   })
   await flushPromises()
   return { wrapper, i18n }
@@ -324,6 +323,64 @@ beforeEach(() => {
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+})
+
+describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', (edition) => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([0, 1])('waits for a successful retry before showing %i events', async (count) => {
+    mocks.route.query = { month: '2026-11', day: '14' }
+    const event: ScheduleResponse = {
+      id: 'calendar-event',
+      title: 'Evening concert',
+      category: 'live',
+      display_day: '2026-11-14',
+      start_date: '2026-11-14T11:00:00Z',
+      is_all_day: false,
+      is_published: true,
+      created_at: '2026-11-01T00:00:00Z',
+    }
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    const list = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper, i18n } = await renderPage(edition, '/schedule', null)
+    const date = journalDateLabel('2026-11-14', 'en')
+    const day = wrapper.get('[data-day="14"]')
+    const label = () =>
+      edition === 'archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
+    const total = wrapper.get(
+      edition === 'archive' ? '.archive-calendar-inspector .meta-count' : 'h1 em'
+    )
+    expect(wrapper.get('.journal-state p').text()).toBe(i18n.global.t('common.loadingFailed'))
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(total.text()).toBe('—')
+    expect(label()).toBe(date)
+
+    await wrapper.get('.journal-state button').trigger('click')
+    expect(list.mock.calls.map(([params]) => params?.month)).toEqual(['2026-11', '2026-11'])
+    expect(wrapper.find('.journal-state').exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toBe(i18n.global.t('common.loading'))
+    expect(total.text()).toBe('—')
+    expect(label()).toBe(date)
+
+    retry.resolve({
+      calendar_month: '2026-11',
+      items: count ? [event] : [],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+    expect(total.text()).toBe(edition === 'archive' ? String(count) : `0${count}`)
+    expect(label()).toBe(i18n.global.t('journal.calendar.dayLabel', { date, count }))
+    expect(wrapper.findAll('[data-event]').map((button) => button.text())).toEqual(
+      count ? [event.title] : []
+    )
+    expect(wrapper.findAll('.empty-state').map((state) => state.get('h3').text())).toEqual(
+      count ? [] : [i18n.global.t('journal.states.noEvents')]
+    )
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
