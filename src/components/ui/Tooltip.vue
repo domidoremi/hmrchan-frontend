@@ -49,6 +49,7 @@ const isHovered = ref(false)
 const isFocused = ref(false)
 const triggerRect = ref<DOMRect | null>(null)
 let showTimeout: ReturnType<typeof setTimeout> | null = null
+let isDismissed = false
 
 const tooltipStyle = computed(() => {
   if (!triggerRect.value) return {}
@@ -90,9 +91,11 @@ function showTooltip(event: Event) {
   const target = event.currentTarget as HTMLElement
   if (event.type === 'mouseenter') isHovered.value = true
   else isFocused.value = true
+  if (isDismissed) return
   triggerRect.value = target.getBoundingClientRect()
 
-  if (showTimeout) clearTimeout(showTimeout)
+  clearShowTimeout()
+  document.addEventListener('keydown', handleKeydown)
   showTimeout = setTimeout(() => {
     showTimeout = null
     isVisible.value = isHovered.value || isFocused.value
@@ -116,15 +119,30 @@ function hideTooltip(event: Event) {
   }
 
   if (isHovered.value || isFocused.value) return
+  isDismissed = false
+  clearShowTimeout()
+  document.removeEventListener('keydown', handleKeydown)
+  isVisible.value = false
+}
+
+function clearShowTimeout() {
   if (showTimeout) {
     clearTimeout(showTimeout)
     showTimeout = null
   }
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+  isDismissed = true
+  clearShowTimeout()
   isVisible.value = false
+  document.removeEventListener('keydown', handleKeydown)
 }
 
 onUnmounted(() => {
-  if (showTimeout) clearTimeout(showTimeout)
+  clearShowTimeout()
+  document.removeEventListener('keydown', handleKeydown)
 })
 </script>
 
