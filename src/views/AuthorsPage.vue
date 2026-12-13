@@ -202,6 +202,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
     if (reset) {
+      seenCursors.clear()
       authors.value = res.items
     } else {
       authors.value = mergeUniqueAuthorsById(authors.value, res.items)

@@ -106,6 +106,69 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
   wrapper.findAll('.test-author-card').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  describe('cached first page', () => {
+    beforeEach(() => {
+      mocks.getList.mockResolvedValue({
+        cache_key: 'authors',
+        cached_at: Date.now(),
+        data: [author('cached')],
+        total: 1,
+        meta: { has_more: true, next_cursor: 'A' },
+      })
+    })
+
+    it('accepts a cursor from the old cache after a successful refresh', async () => {
+      const refresh = Promise.withResolvers<Page>()
+      mocks.listAuthors
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce(page([author('second')], 'A'))
+        .mockResolvedValueOnce(page([author('last')]))
+      const { wrapper } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+
+      refresh.resolve(page([author('first')], 'B'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first'])
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+      expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'last'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
+      for (const [index, cursor] of [null, 'B', 'A'].entries()) {
+        expect(mocks.listAuthors).toHaveBeenNthCalledWith(
+          index + 1,
+          { cursor, limit: 24 },
+          expect.anything()
+        )
+      }
+    })
+
+    it('rejects a repeated cached cursor after a failed refresh', async () => {
+      mocks.listAuthors
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockResolvedValueOnce(page([author('invalid')], 'A'))
+      const { wrapper } = render()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'A', limit: 24 },
+        expect.anything()
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+      expect(wrapper.text()).toContain('journal.browse.moreRetryHint')
+      expect(wrapper.get('.load-more-btn').text()).toBe('common.retry')
+    })
+  })
+
   it.each(['manual retry', 'returning to the directory'] as const)(
     'keeps real bundled authors out of invalid routes and recovers after %s',
     async (recoveryAction) => {
