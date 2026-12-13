@@ -166,7 +166,9 @@ describe('journal favorites store synchronization', () => {
   )
 
   it('reports an independent reload failure and clears it when the real store recovers', async () => {
-    mocks.list.mockResolvedValueOnce(favoritePage(15)).mockRejectedValueOnce(new Error('Offline'))
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(15, 'old-next'))
+      .mockRejectedValueOnce(new Error('Offline'))
     const data = start()
     await flushPromises()
 
@@ -176,6 +178,11 @@ describe('journal favorites store synchronization', () => {
     expect(data.resourceStates.value.posts).toBe('error')
     expect(data.error.value).not.toBe('')
     expect(data.loading.value).toBe(false)
+
+    expect(data.hasMore.value).toBe(false)
+    expect(useFavoritesStore().nextCursor).toBeNull()
+    await data.load(true)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
 
     const recovery = heldPage()
     mocks.list.mockReturnValueOnce(recovery.promise)
@@ -193,7 +200,29 @@ describe('journal favorites store synchronization', () => {
     expect(data.error.value).toBe('')
   })
 
-  it.each(['aborted', 'late'] as const)(
+  it('retries a failed continuation with the same cursor and keeps existing favorites', async () => {
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(20, 'next-page'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce(favoritePage(5, null, 20))
+    const data = start()
+    await flushPromises()
+    await data.load(true)
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.posts.value).toHaveLength(20)
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
+    expect(mocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'next-page' }),
+      expect.anything()
+    )
+    expect(data.posts.value).toHaveLength(25)
+    expect(data.hasMore.value).toBe(false)
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
+  it.each(['aborted', 'late', 'late failure'] as const)(
     'follows the replacement request when the original journal load is %s',
     async (completion) => {
       mocks.list.mockResolvedValueOnce(favoritePage(15))
@@ -228,7 +257,8 @@ describe('journal favorites store synchronization', () => {
       expect(data.loading.value).toBe(false)
       expect(data.error.value).toBe('')
 
-      original.complete(favoritePage(1))
+      if (completion === 'late failure') original.fail(new Error('Stale request'))
+      else original.complete(favoritePage(1))
       await flushPromises()
       expect(data.posts.value).toHaveLength(10)
       expect(data.hasMore.value).toBe(true)

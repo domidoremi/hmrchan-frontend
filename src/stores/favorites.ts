@@ -184,6 +184,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
+      if (reset) {
+        nextCursor.value = null
+        hasMoreState.value = false
+      }
       error.value = 'favorite.error.fetchFailed'
       return false
     } finally {

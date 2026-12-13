@@ -859,6 +859,37 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expectCount(wrapper, edition, i18n, 0)
   })
 
+  it('retries a failed favorites refresh from the first page while keeping old rows', async () => {
+    const data = controlledData()
+    data.posts.value = [post('old')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+
+    data.hasMore.value = false
+    finishRequest(data, 'error')
+    await nextTick()
+    expect(wrapper.text()).toContain('Original title old')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    expect(wrapper.get('.journal-browse-state').text()).toContain(
+      i18n.global.t('journal.browse.retryHint')
+    )
+
+    mocks.load.mockImplementationOnce(async () => {
+      data.posts.value = [post('new')]
+      data.hasMore.value = true
+      finishRequest(data, 'ready')
+    })
+    await wrapper.get('.browse-state-action').trigger('click')
+    await flushPromises()
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(false)
+    expect(wrapper.text()).toContain('Original title new')
+    expect(wrapper.text()).not.toContain('Original title old')
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+  })
+
   it('retries an activated continuation even when the first page has no rows', async () => {
     const data = controlledData()
     data.hasMore.value = true
