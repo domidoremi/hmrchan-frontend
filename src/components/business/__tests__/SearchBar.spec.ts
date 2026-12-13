@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { nextTick } from 'vue'
+import { nextTick, shallowReactive } from 'vue'
 import SearchBar from '../SearchBar.vue'
 
 const push = vi.fn()
-const route = { query: {} as Record<string, unknown> }
+const route = shallowReactive({ query: {} as Record<string, unknown> })
 const getSuggestions = vi.fn()
 const searchBarSource = readFileSync(
   resolve(process.cwd(), 'src/components/business/SearchBar.vue'),
@@ -171,6 +171,36 @@ describe('SearchBar', () => {
       wrapper.unmount()
     }
   })
+
+  it.each(['loaded', 'pending'])(
+    'discards %s suggestions when the route replaces the query',
+    async (state) => {
+      const request = Promise.withResolvers<unknown>()
+      if (state === 'pending') getSuggestions.mockReturnValueOnce(request.promise)
+      const wrapper = renderSearchBar()
+      try {
+        const input = wrapper.get<HTMLInputElement>('input')
+        await input.trigger('focus')
+        await input.setValue('edi')
+        await vi.advanceTimersByTimeAsync(300)
+        expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+        await input.trigger('blur')
+        await vi.advanceTimersByTimeAsync(200)
+
+        route.query = { q: 'new term' }
+        await nextTick()
+        expect(input.element.value).toBe('new term')
+        expect(getSuggestions.mock.calls[0]?.[1].signal.aborted).toBe(state === 'pending')
+        request.resolve([{ id: '1', type: 'post', label: 'editorial' }])
+        await flushPromises()
+        await input.trigger('focus')
+        expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+        expect(getSuggestions).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('preserves edits made while a submitted search is navigating', async () => {
     const navigation = Promise.withResolvers<void>()

@@ -268,25 +268,24 @@ function handleBlur(event: FocusEvent) {
   }, 200)
 }
 
-function handleClose() {
+function resetQuery(next: string) {
   searchSubmissionToken += 1
   abortSuggestionRequest()
-  query.value = ''
+  query.value = next
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
+}
+
+function handleClose() {
+  resetQuery('')
   isFocused.value = false
   isExpanded.value = false
   inputRef.value?.blur()
 }
 
 function clearQuery() {
-  searchSubmissionToken += 1
-  abortSuggestionRequest()
-  query.value = ''
-  suggestions.value = []
-  selectedIndex.value = -1
-  isLoading.value = false
+  resetQuery('')
   inputRef.value?.focus()
 }
 
@@ -487,8 +486,8 @@ watch(
   (q) => {
     const next = typeof q === 'string' ? q : ''
     // Avoid fighting user typing.
-    if (isFocused.value) return
-    query.value = next
+    if (isFocused.value || query.value === next) return
+    resetQuery(next)
   }
 )
 
