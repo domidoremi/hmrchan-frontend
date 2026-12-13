@@ -452,16 +452,42 @@ describe('SearchBar', () => {
     }
   })
 
+  it('submits the typed query after leaving and reopening the suggestion list', async () => {
+    const wrapper = renderSearchBar([], true)
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(300)
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('editorial')
+
+      input.element.blur()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      input.element.focus()
+      await nextTick()
+      expect(wrapper.get('.dropdown-item .item-text').text()).toBe('editorial')
+      expect.soft(wrapper.find('.dropdown-item.selected').exists()).toBe(false)
+      expect.soft(wrapper.get('[role="status"]').text()).toBe('')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'edi' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the suggestion list open when focus returns before the blur delay', async () => {
     const wrapper = renderSearchBar(['previous search'])
     try {
       const input = wrapper.get('input')
       await input.trigger('focus')
+      await input.trigger('keydown', { key: 'ArrowDown' })
       await input.trigger('blur')
       await vi.advanceTimersByTimeAsync(100)
       await input.trigger('focus')
       await vi.advanceTimersByTimeAsync(200)
-      expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+      expect(wrapper.get('.dropdown-item.selected').text()).toBe('previous search')
     } finally {
       wrapper.unmount()
     }

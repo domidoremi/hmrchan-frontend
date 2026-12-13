@@ -264,6 +264,7 @@ function handleBlur(event: FocusEvent) {
   blurTimer = setTimeout(() => {
     blurTimer = null
     isFocused.value = false
+    selectedIndex.value = -1
   }, 200)
 }
 
