@@ -100,11 +100,25 @@ describe('ProfileCommentFavoritesTab', () => {
     state.toastStore.error.mockReset()
   })
 
-  function mountFavorites() {
+  function mountFavorites(showHeader = true) {
     return mount(ProfileCommentFavoritesTab, {
+      props: { showHeader },
       global: {
         mocks: { $t: (key: string) => key },
-        stubs: { ConfirmDialog: true },
+        stubs: {
+          Heart: true,
+          Bookmark: true,
+          BookmarkMinus: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template: `
+              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
+                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
+              </div>
+            `,
+          },
+        },
       },
     })
   }
@@ -181,6 +195,74 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
   })
 
+  it('updates edited comment text even when the other fields do not change', async () => {
+    const initial = page('original')
+    state.getMyCommentFavorites.mockResolvedValueOnce(initial).mockResolvedValueOnce({
+      ...initial,
+      items: [{ ...initial.items[0], comment_content: 'edited' }],
+    })
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    const wrapper = mountFavorites()
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('original')
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('edited')
+  })
+
+  it('blocks overlapping confirmations and lets another item be removed after a failure', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getMyCommentFavorites.mockResolvedValue({
+      ...page('first'),
+      items: [...page('first').items, ...page('second').items],
+    })
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+    const wrapper = mountFavorites()
+    await flushPromises()
+    const buttons = wrapper.findAll('.unfav-btn')
+    await buttons[0]!.trigger('click')
+    const confirm = wrapper.get('.confirm-dialog-confirm')
+    await confirm.trigger('click')
+    expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('false')
+    await confirm.trigger('click')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
+
+    pending.reject(new Error('Unavailable'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(buttons.every((button) => button.attributes('disabled') === undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(state.apiDelete).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.card-text').text()).toBe('first')
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores unfavorite feedback when the request %ss after unmount',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyCommentFavorites.mockResolvedValue(page('leaving'))
+      state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      const wrapper = mountFavorites()
+      await flushPromises()
+      await wrapper.get('.unfav-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      expect(state.apiDelete).toHaveBeenCalledOnce()
+      wrapper.unmount()
+
+      if (completion === 'resolve') pending.resolve()
+      else pending.reject(new Error('Late failure'))
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('renders favorited comments, routes back to the post, and updates local state after unfavorite', async () => {
     state.getMyCommentFavorites.mockResolvedValue({
       items: [
@@ -200,30 +282,7 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getSummary.mockResolvedValue({ commentFavorites: 3 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentFavoritesTab, {
-      props: {
-        showHeader: false,
-      },
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          Heart: true,
-          Bookmark: true,
-          BookmarkMinus: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountFavorites(false)
 
     await flushPromises()
 
@@ -239,7 +298,9 @@ describe('ProfileCommentFavoritesTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('fav-comment-1')
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('fav-comment-1', {
+      skipErrorToast: true,
+    })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfavoriteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -264,30 +325,7 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getSummary.mockResolvedValue({ commentFavorites: 1 })
     state.apiDelete.mockRejectedValue(new Error('unfavorite-failed'))
 
-    const wrapper = mount(ProfileCommentFavoritesTab, {
-      props: {
-        showHeader: false,
-      },
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          Heart: true,
-          Bookmark: true,
-          BookmarkMinus: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountFavorites(false)
 
     await flushPromises()
     await wrapper.get('.unfav-btn').trigger('click')
@@ -320,22 +358,7 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getSummary.mockReturnValueOnce(pendingSummary.promise)
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentFavoritesTab, {
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          Heart: true,
-          Bookmark: true,
-          BookmarkMinus: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountFavorites()
 
     await flushPromises()
     const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
@@ -374,23 +397,7 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getSummary.mockResolvedValue({ commentFavorites: 2 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileCommentFavoritesTab, {
-      props: { showHeader: false },
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          Heart: true,
-          Bookmark: true,
-          BookmarkMinus: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountFavorites(false)
 
     await flushPromises()
     await wrapper.get('.load-more-btn').trigger('click')

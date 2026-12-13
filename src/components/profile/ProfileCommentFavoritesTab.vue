@@ -35,7 +35,7 @@
         <article
           v-for="(item, idx) in items"
           :key="item.id"
-          v-memo="getCommentFavoriteMemo(item)"
+          v-memo="[item, idx, isUnfavoriting]"
           class="timeline-item"
           :style="{ '--stagger': idx }"
         >
@@ -76,7 +76,7 @@
                 <button
                   type="button"
                   class="unfav-btn"
-                  :disabled="unfavoritingId === item.id"
+                  :disabled="isUnfavoriting"
                   @click.stop="handleUnfavorite(item)"
                 >
                   <BookmarkMinus :size="12" />
@@ -146,7 +146,7 @@ type CommentFavorite = MyCommentFavoriteItem & {
   content: string
 }
 const items = ref<CommentFavorite[]>([])
-const unfavoritingId = ref<string | number | null>(null)
+const isUnfavoriting = ref(false)
 const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
@@ -159,6 +159,7 @@ let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
+let isUnmounted = false
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -276,17 +277,6 @@ async function refreshCommentFavoritesSummary() {
   }
 }
 
-function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
-  return [
-    item.id,
-    item.created_at,
-    item.likes_count ?? 0,
-    item.author_username ?? '',
-    item.post_id ?? item.post_uuid ?? '',
-    item.post_title ?? '',
-  ]
-}
-
 watch(pageSize, () => {
   if (items.value.length === 0 && !isLoading.value) return
   void fetchFavorites(true)
@@ -306,12 +296,13 @@ function handleUnfavorite(item: CommentFavorite) {
 }
 
 async function confirmUnfavorite() {
-  if (!pendingUnfavoriteItem.value) return
+  if (isUnfavoriting.value || !pendingUnfavoriteItem.value) return
   const item = pendingUnfavoriteItem.value
-  unfavoritingId.value = item.id
+  isUnfavoriting.value = true
 
   try {
-    await commentService.unfavoriteComment(String(item.id))
+    await commentService.unfavoriteComment(item.id, { skipErrorToast: true })
+    if (isUnmounted) return
     abortCommentFavoritesRequest()
     abortCommentFavoritesSummary()
     items.value = items.value.filter((c) => c.id !== item.id)
@@ -320,9 +311,10 @@ async function confirmUnfavorite() {
     }
     toastStore.success(t('profile.unfavoriteSuccess'))
   } catch (err) {
+    if (isUnmounted) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unfavoritingId.value = null
+    isUnfavoriting.value = false
     pendingUnfavoriteItem.value = null
   }
 }
@@ -332,6 +324,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   abortCommentFavoritesRequest()
   abortCommentFavoritesSummary()
 })
