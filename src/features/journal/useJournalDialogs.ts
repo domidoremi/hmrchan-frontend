@@ -196,11 +196,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    input.addEventListener('input', () => {
-      query = input.value
+    const scheduleSearch = (event: Event) => {
       clearTimeout(timer)
+      if (event instanceof InputEvent && event.isComposing) return
+      query = input.value
       timer = setTimeout(() => void search(query), 250)
-    })
+    }
+    input.addEventListener('input', scheduleSearch)
+    input.addEventListener('compositionend', scheduleSearch)
     void search(initial)
     input.focus({ preventScroll: true })
   }

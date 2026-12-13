@@ -293,6 +293,31 @@ describe('journal dialog requests and real media', () => {
     expect(button.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('waits for IME confirmation before searching the dialog input', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.searchPosts.mockResolvedValueOnce({
+        items: [post('Confirmed result')],
+        has_more: false,
+      })
+      dialogs.openSearch()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'draft'
+      input.dispatchEvent(new Event('input'))
+      input.value = 'draftけん'
+      input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+
+      input.value = 'draft検索'
+      input.dispatchEvent(new CompositionEvent('compositionend'))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['draft検索'])
+      expect(document.querySelector('#search-results')!.textContent).toContain('Confirmed result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('keeps the newer search when an old request finishes later', async () => {
     let finish!: (value: unknown) => void
     mocks.searchPosts
