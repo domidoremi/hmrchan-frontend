@@ -86,7 +86,7 @@
                 : number + ' / ' + selectedDay
             }}
           </h2>
-          <span class="meta-count">{{ visible.length }}</span>
+          <span v-if="countsAvailable" class="meta-count">{{ visible.length }}</span>
         </div>
         <article v-for="event in visible" :key="event.id" class="calendar-inspector-event">
           <div>
@@ -114,13 +114,13 @@
           <p>{{ event.venue }}</p>
           <span class="badge">{{ event.type }}</span>
         </article>
-        <div v-if="!visible.length" class="empty-state">
+        <div v-if="!visible.length && !failed" class="empty-state" role="status">
           <JournalIcon name="calendar" />
           <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
+        <slot name="state" />
       </section>
     </div>
-    <slot name="state" />
   </div>
 </template>
 <script setup lang="ts">
@@ -141,6 +141,7 @@ const {
   isToday,
   dayEvents,
   weekdays,
+  countsAvailable,
   dayLabel,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))

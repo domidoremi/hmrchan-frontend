@@ -9,6 +9,7 @@ export interface CalendarProps {
   reminders: Set<string>
   savedOnly: boolean
   loading: boolean
+  failed?: boolean
   view: string
 }
 export function useCalendar(props: CalendarProps, change: (key: string, value: string) => void) {
@@ -95,11 +96,13 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const weekdays = computed(() =>
     Array.from({ length: 7 }, (_, index) => weekday(1 + ((7 - offset.value) % 7) + index))
   )
-  const dayLabel = (day: number) =>
-    t('journal.calendar.dayLabel', {
-      date: journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value),
-      count: dayEvents(day).length,
-    })
+  const countsAvailable = computed(() => !props.loading && !props.failed)
+  function dayLabel(day: number) {
+    const label = journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value)
+    return countsAvailable.value
+      ? t('journal.calendar.dayLabel', { date: label, count: dayEvents(day).length })
+      : label
+  }
   function stepMonth(delta: number) {
     const next = new Date(year.value, number.value - 1 + delta, 1)
     change('month', next.getFullYear() + '-' + String(next.getMonth() + 1).padStart(2, '0'))
@@ -116,6 +119,7 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     dayEvents,
     weekday,
     weekdays,
+    countsAvailable,
     dayLabel,
     stepMonth,
   }

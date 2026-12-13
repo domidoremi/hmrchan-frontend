@@ -13,6 +13,7 @@ import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey } from '../context'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
+import { journalDateLabel } from '../localizedDate'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
 import type { JournalResourceStates } from '../resourceState'
 import { createJournalTestI18n } from './journalTestI18n'
@@ -537,6 +538,48 @@ describe.each(['editorial', 'archive'] as const)(
         expect(mocks.router.replace).not.toHaveBeenCalled()
       }
     )
+
+    it('only announces an empty calendar and zero events after a successful retry', async () => {
+      mocks.route.query = { day: '8' }
+      const data = controlledData()
+      data.resourceStates.value.events = 'error'
+      data.error.value = 'Controlled request failure'
+      const { wrapper, i18n } = await renderPage(edition, '/schedule', data)
+      const count =
+        edition === 'archive'
+          ? '.archive-calendar-inspector .meta-count'
+          : '.editorial-page-heading h1 em'
+      const date = journalDateLabel('2026-11-08', 'en')
+      const day = wrapper.get('[data-day="8"]')
+      const dayLabel = () => day.attributes('aria-label')
+
+      expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+      expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('common.loadingFailed'))
+      expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.text()).not.toContain(data.error.value)
+      expect(wrapper.find(count).exists()).toBe(false)
+      expect(dayLabel()).toBe(date)
+
+      await wrapper.get('.journal-state button').trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(undefined)
+      data.error.value = ''
+      data.loading.value = true
+      data.resourceStates.value.events = 'loading'
+      await nextTick()
+      expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('common.loading'))
+      expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.find(count).exists()).toBe(false)
+      expect(dayLabel()).toBe(date)
+
+      data.loading.value = false
+      data.resourceStates.value.events = 'ready'
+      await nextTick()
+      expect(wrapper.get('.empty-state').text()).toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '0' : '00')
+      expect(dayLabel()).toBe(i18n.global.t('journal.calendar.dayLabel', { date, count: 0 }))
+      expect(day.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find('.journal-state').exists()).toBe(false)
+    })
 
     async function storage(key: string | null, storageArea: Storage | null = localStorage) {
       window.dispatchEvent(new StorageEvent('storage', { key, storageArea, newValue: stored }))
