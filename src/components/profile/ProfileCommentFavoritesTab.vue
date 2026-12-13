@@ -6,7 +6,12 @@
       :count="displayTotal"
     />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchFavorites" />
+    <StateIndicator
+      v-if="error && items.length === 0"
+      variant="error"
+      :description="error"
+      @action="fetchFavorites"
+    />
 
     <div v-else-if="isLoading && items.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -89,6 +94,7 @@
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="error"
         @load-more="loadMore"
       />
     </template>
@@ -174,7 +180,6 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     abortCommentFavoritesRequest()
     abortCommentFavoritesSummary()
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
@@ -217,9 +222,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    if (items.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (requestToken === commentFavoritesRequestToken) {

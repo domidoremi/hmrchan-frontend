@@ -54,8 +54,10 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
+const pageSize = ref(20)
+
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -66,14 +68,6 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: {
     props: ['count'],
     template: '<div class="profile-tab-header-stub" :data-count="count ?? \'none\'" />',
-  },
-}))
-
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -96,6 +90,7 @@ import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 
 describe('ProfileCommentFavoritesTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyCommentFavorites.mockReset()
@@ -103,6 +98,87 @@ describe('ProfileCommentFavoritesTab', () => {
     state.getStats.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
+  })
+
+  function mountFavorites() {
+    return mount(ProfileCommentFavoritesTab, {
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: { ConfirmDialog: true },
+      },
+    })
+  }
+
+  function page(id: string, cursor: string | null = null) {
+    return {
+      items: [{ comment_id: id, comment_content: id, favorited_at: '2026-04-14T05:00:00.000Z' }],
+      has_more: cursor !== null,
+      next_cursor: cursor,
+    }
+  }
+
+  it('retries a failed initial request from the first page', async () => {
+    state.getMyCommentFavorites
+      .mockRejectedValueOnce(new Error('Favorites unavailable'))
+      .mockResolvedValueOnce(page('first-comment'))
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    const wrapper = mountFavorites()
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: null })
+    expect(wrapper.get('.card-text').text()).toBe('first-comment')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('keeps loaded comments visible and retries the failed page with its cursor', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(page('first-comment', 'page-2'))
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockReturnValueOnce(retry.promise)
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    const wrapper = mountFavorites()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('first-comment')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    expect(state.getMyCommentFavorites.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+    retry.resolve(page('second-comment'))
+    await flushPromises()
+    expect(wrapper.findAll('.card-text').map((card) => card.text())).toEqual([
+      'first-comment',
+      'second-comment',
+    ])
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('preserves the last successful cursor when a page-size refresh fails', async () => {
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(page('first-comment', 'page-2'))
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+      .mockResolvedValueOnce(page('second-comment'))
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    const wrapper = mountFavorites()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.get('.card-text').text()).toBe('first-comment')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'page-2' })
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
   })
 
   it('renders favorited comments, routes back to the post, and updates local state after unfavorite', async () => {
@@ -317,7 +393,7 @@ describe('ProfileCommentFavoritesTab', () => {
     })
 
     await flushPromises()
-    await wrapper.get('.load-more-section-stub').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
     await vi.waitFor(() => expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2))
 
     await wrapper.get('.unfav-btn').trigger('click')
