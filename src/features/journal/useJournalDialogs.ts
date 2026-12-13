@@ -10,7 +10,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { authorService } from '@/api/authorService'
-import { postService } from '@/api/postService'
+import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore, useFavoritesStore } from '@/stores'
@@ -69,6 +69,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     galleryPost: JournalPost | undefined,
     galleryIndex = 0
   let galleryImages: { src: string; thumb: string }[] = []
+  let pendingDetail: { id: string; showGallery: boolean } | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
   const icon = (name: string) => ui().icon(name)
@@ -268,6 +269,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     renderPost(post)
     const request = generation
     if (!isUuidV7String(post.id)) return
+    const loading = { id: post.id, showGallery: false }
+    pendingDetail = loading
     try {
       const response = await detail(post.id)
       if (request !== generation || !active('detail-dialog')) return
@@ -280,15 +283,18 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       } else if (full.liked !== undefined) {
         liked.set(full.id, { active: full.liked, count: full.communityLikes })
       }
-      remember([full])
-      if (request === generation && active('detail-dialog')) renderPost(full)
+      if (loading.showGallery) showGallery(full, response.media_files)
+      else renderPost(full)
       if (auth.isAuthenticated) {
         const user = auth.user?.id,
           value = await favorites.checkFavorited(post.id)
         if (user === auth.user?.id) confirm(post.id, value)
       }
     } catch {
-      if (request === generation) ui().toast(t('journal.toast.postFailed'))
+      if (request !== generation) return
+      pendingDetail = undefined
+      ui().toast(t('journal.toast.postFailed'))
+      if (loading.showGallery) showGallery(post)
     }
   }
   function renderGallery(index: number, focus?: string) {
@@ -326,36 +332,38 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function openGallery(post: JournalPost) {
     if (!post.image) return
+    if (pendingDetail?.id === post.id) {
+      pendingDetail.showGallery = true
+      return
+    }
     const request = generation
-    let current = post,
-      images = [{ src: post.originalImage || post.image, thumb: post.image }]
     if (isUuidV7String(post.id)) {
       try {
         const response = await detail(post.id)
         if (request !== generation) return
-        current = postModel(response)
-        remember([current])
-        const originals = (response.media_files || [])
-          .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
-          .map((file) => ({
-            src: getMediaStreamUrl(file.id),
-            thumb: getMediaThumbnailUrl(file.id, 'large'),
-          }))
-        images = originals.length
-          ? originals
-          : current.image
-            ? [{ src: current.originalImage || current.image, thumb: current.image }]
-            : []
+        return showGallery(postModel(response), response.media_files)
       } catch {
         if (request === generation) ui().toast(t('common.imageLoadFailed'))
       }
     }
-    if (request !== generation) return
+    if (request === generation) showGallery(post)
+  }
+  function showGallery(current: JournalPost, media: PostDetailResponse['media_files'] = []) {
+    const images = media
+      .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
+      .map((file) => ({
+        src: getMediaStreamUrl(file.id),
+        thumb: getMediaThumbnailUrl(file.id, 'large'),
+      }))
+    if (!images.length && current.image) {
+      images.push({ src: current.originalImage || current.image, thumb: current.image })
+    }
     if (!images.length) {
       ui().toast(t('journal.gallery.noImages'))
       if (active('detail-dialog')) renderPost(current)
       return
     }
+    remember([current])
     galleryPost = current
     galleryImages = images
     renderGallery(0)
@@ -610,6 +618,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   const changed = () => {
     generation++
+    pendingDetail = undefined
     cancelSearch()
   }
   onMounted(() => {

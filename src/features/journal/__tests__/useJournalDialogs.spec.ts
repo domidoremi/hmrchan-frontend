@@ -186,6 +186,44 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#dialog-title')!.textContent).toBe('Newest content')
   })
 
+  it('opens the requested gallery from a pending detail refresh without fetching twice', async () => {
+    const detail = Promise.withResolvers<unknown>()
+    mocks.getPost.mockReturnValue(detail.promise)
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    detail.resolve({
+      ...post('Updated photo'),
+      media_files: [{ id: 'updated', file_type: 'image/jpeg' }],
+    })
+    await opening
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
+      '/media/updated/stream'
+    )
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledWith(id)
+  })
+  it('shows the preview if the requested gallery shares a failed refresh', async () => {
+    mocks.getPost.mockRejectedValueOnce(new Error('Offline'))
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await opening
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/preview.webp')
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+  it('discards a queued gallery opening when the dialog changes', async () => {
+    const detail = Promise.withResolvers<unknown>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    dialogs.openSearch()
+    detail.resolve(post())
+    await opening
+    expect(document.querySelector('#global-search')).not.toBeNull()
+    await dialogs.openPost(post())
+    expect(document.querySelector('.detail-photo')).not.toBeNull()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
   it('does not reuse an old gallery after the backend removes its image', async () => {
     await dialogs.openPost(post())
     mocks.getPost.mockResolvedValue({ ...post('Now text only'), image: null, media_files: [] })
