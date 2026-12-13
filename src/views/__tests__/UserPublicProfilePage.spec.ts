@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UserRelation } from '@/api'
 
 const state = vi.hoisted(() => ({
   route: {
@@ -116,8 +117,7 @@ describe('UserPublicProfilePage', () => {
     state.router.back.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.authStore.user = { id: 'viewer-1' }
-    state.authStore.isAuthenticated = true
+    state.authStore = reactive({ user: { id: 'viewer-1' }, isAuthenticated: true })
     state.userRelationsService.getUserProfile.mockReset().mockResolvedValue({
       id: 'user-2',
       username: 'alice',
@@ -156,6 +156,85 @@ describe('UserPublicProfilePage', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
     )
     expect(wrapper.text()).toContain('alice')
+  })
+
+  it('aborts old reads and reloads relation state when the viewer changes', async () => {
+    const pendingRelation = Promise.withResolvers<UserRelation>()
+    state.userRelationsService.getRelation
+      .mockReturnValueOnce(pendingRelation.promise)
+      .mockResolvedValueOnce({
+        is_following: true,
+        is_followed_by: false,
+        is_blocking: false,
+        is_blocked_by: false,
+      })
+    const wrapper = mountPage()
+    await flushPromises()
+    const profileRequest = state.userRelationsService.getUserProfile.mock.calls[0]?.[1]
+    const relationRequest = state.userRelationsService.getRelation.mock.calls[0]?.[1]
+
+    state.authStore.user = { id: 'viewer-2' }
+    await flushPromises()
+
+    expect(profileRequest?.signal.aborted).toBe(true)
+    expect(relationRequest?.signal.aborted).toBe(true)
+    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledTimes(2)
+    expect(state.userRelationsService.getRelation).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('profile.unfollowAction')
+
+    pendingRelation.resolve({
+      is_following: false,
+      is_followed_by: false,
+      is_blocking: true,
+      is_blocked_by: false,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('profile.relationshipBlocked')
+    expect(wrapper.text()).toContain('profile.unfollowAction')
+    wrapper.unmount()
+  })
+
+  it('clears actions on logout and waits for a viewer before requesting relations again', async () => {
+    const pendingBlock = Promise.withResolvers<void>()
+    state.userRelationsService.blockUser.mockReturnValueOnce(pendingBlock.promise)
+    const wrapper = mountPage()
+    await flushPromises()
+    const block = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'profile.blockAction')!
+    await block.trigger('click')
+    expect(state.userRelationsService.blockUser).toHaveBeenCalledOnce()
+
+    state.authStore.user = null
+    state.authStore.isAuthenticated = false
+    await flushPromises()
+    expect(wrapper.find('.profile-hero').exists()).toBe(false)
+    expect(wrapper.find('.action-list').exists()).toBe(false)
+    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledOnce()
+    expect(state.userRelationsService.getRelation).toHaveBeenCalledOnce()
+
+    state.authStore.user = { id: 'viewer-2' }
+    state.authStore.isAuthenticated = true
+    await flushPromises()
+    pendingBlock.resolve()
+    await flushPromises()
+    expect(wrapper.find('.action-list button:disabled').exists()).toBe(false)
+    expect(wrapper.text()).toContain('profile.blockAction')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.userRelationsService.getRelation).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('redirects when the viewer becomes the profile owner', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    state.authStore.user = { id: 'user-2' }
+    await flushPromises()
+
+    expect(state.router.replace).toHaveBeenCalledWith('/profile')
+    wrapper.unmount()
   })
 
   it('shows a reverse block and prevents following that user', async () => {

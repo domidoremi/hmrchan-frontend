@@ -184,7 +184,7 @@ const relationState = computed<UserRelation>(() => {
 async function loadProfile() {
   const currentRequestToken = ++requestToken
   abortProfileRequest()
-  if (!userId.value) return
+  if (!userId.value || !currentUserId.value) return
   if (isCurrentUser.value) {
     await router.replace('/profile')
     return
@@ -284,7 +284,7 @@ function goToOwnProfile() {
 }
 
 watch(
-  userId,
+  [userId, currentUserId],
   () => {
     profileViewToken += 1
     profile.value = null
