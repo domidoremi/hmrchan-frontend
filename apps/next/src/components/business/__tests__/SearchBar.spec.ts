@@ -114,6 +114,48 @@ describe('SearchBar', () => {
     wrapper.unmount()
   })
 
+  it('shows search history instead of an empty suggestions panel for whitespace input', async () => {
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify([{ term: 'saved query', timestamp: Date.now() }])
+    )
+    const wrapper = mount(SearchBar, {
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+
+    const input = wrapper.get('input')
+    await input.trigger('focus')
+    await input.setValue('   ')
+
+    expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(['saved query'])
+    expect(wrapper.find('.dropdown-empty').exists()).toBe(false)
+    expect(getSuggestions).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('shows the empty prompt instead of a blank panel for whitespace input without history', async () => {
+    const wrapper = mount(SearchBar, {
+      global: {
+        plugins: [i18n],
+        stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+      },
+    })
+
+    await wrapper.get('input').trigger('focus')
+    await wrapper.get('input').setValue('   ')
+
+    expect(wrapper.find('.dropdown-empty').text()).toContain('Start typing')
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(0)
+    expect(getSuggestions).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
   it('keeps the search input at a mobile-friendly tap height', () => {
     expect(searchBarSource).toContain('.search-input')
     expect(searchBarSource).toContain('min-block-size: 2.75rem')

@@ -108,7 +108,7 @@
             </div>
           </div>
 
-          <div v-if="!query && searchHistory.length === 0" class="dropdown-empty">
+          <div v-if="!hasSearchText && searchHistory.length === 0" class="dropdown-empty">
             <AnimatedIcon name="search" :fallback-icon="Search" size="lg" class="empty-icon" />
             <p>{{ $t('search.startTyping') }}</p>
           </div>
@@ -188,10 +188,11 @@ const searchHistory = ref<HistoryItem[]>([])
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
 )
+const hasSearchText = computed(() => Boolean(query.value.trim()))
 const visibleHistory = computed(() =>
-  query.value ? [] : searchHistory.value.slice(0, 5).map((item) => item.term)
+  hasSearchText.value ? [] : searchHistory.value.slice(0, 5).map((item) => item.term)
 )
-const visibleSuggestions = computed(() => (query.value ? suggestions.value : []))
+const visibleSuggestions = computed(() => (hasSearchText.value ? suggestions.value : []))
 const visibleOptions = computed(() => [
   ...visibleHistory.value,
   ...visibleSuggestions.value.map((suggestion) => suggestion.text ?? suggestion.label ?? ''),
