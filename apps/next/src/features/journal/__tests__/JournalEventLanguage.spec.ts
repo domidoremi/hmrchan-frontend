@@ -261,6 +261,31 @@ describe('event dialog language', () => {
     }
   )
 
+  it.each([0, 301])(
+    'keeps a saved event updated after switching to a month with %i other events',
+    async (count) => {
+      values = JSON.stringify([id])
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+      expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+      runtime.UI.closeDialog(true)
+
+      const updated = { ...item(), title: 'Rescheduled event', time: '21:30' }
+      events.remember([updated])
+      events.remember(monthEvents('December', count))
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+
+      expect(mocks.getById).toHaveBeenCalledTimes(1)
+      const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+      expect(saved.textContent).toContain(updated.title)
+      expect(saved.querySelector('.notification-time')?.textContent).toBe(updated.time)
+      saved.click()
+      expect(document.querySelector('#dialog-title')?.textContent).toBe(updated.title)
+      expect(document.querySelector('.event-time')?.textContent).toBe(updated.time)
+    }
+  )
+
   it('releases the page lookup on leave and can reload an older saved event', async () => {
     const cleanup = vi.fn<(release: () => void) => void>()
     const August = monthEvents('August', 301)

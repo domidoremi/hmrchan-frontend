@@ -62,6 +62,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
     const snapshot = new Map(items.map((item) => [item.id, item]))
     pageEvents = snapshot
+    if (notificationEvents?.owner === key.value) {
+      const saved = notificationEvents.items
+      for (const [id, item] of snapshot) {
+        if (saved.has(id)) saved.set(id, item)
+      }
+    }
     cacheEvents(items)
     onCleanup?.(() => {
       if (pageEvents === snapshot) pageEvents = undefined
