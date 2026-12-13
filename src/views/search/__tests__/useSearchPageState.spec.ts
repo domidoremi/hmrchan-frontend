@@ -278,6 +278,56 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('keeps loaded posts and cursor available when loading the next page fails', async () => {
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-1', platform: 'youtube' }],
+        next_cursor: 'cursor-2',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('load more failed'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-2', platform: 'tiktok' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      await state.loadMore()
+
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1'])
+      expect(state.loadMoreError.value).toBe('common.error')
+      expect(state.isLoadingMore.value).toBe(false)
+
+      await state.loadMore()
+
+      expect(mocks.searchPosts.mock.calls[1]?.[0]).toMatchObject({
+        q: 'editorial',
+        cursor: 'cursor-2',
+      })
+      expect(mocks.searchPosts.mock.calls[2]?.[0]).toMatchObject({
+        q: 'editorial',
+        cursor: 'cursor-2',
+      })
+      expect(state.results.value.map((post) => post.id)).toEqual(['post-1', 'post-2'])
+      expect(state.loadMoreError.value).toBeNull()
+      expect(state.hasMore.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('does not repeat a completed empty author search when opening its tab', async () => {
     let state!: ReturnType<typeof useSearchPageState>
     const wrapper = mount(

@@ -101,6 +101,7 @@
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
+              :error-message="loadMoreError"
               @load-more="loadMore"
             />
 
@@ -389,6 +390,7 @@ const {
   isHistoryLoading,
   isHistoryMutating,
   error,
+  loadMoreError,
   authorError,
   discoverError,
   historyError,

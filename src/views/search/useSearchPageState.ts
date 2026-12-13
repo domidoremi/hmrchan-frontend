@@ -59,6 +59,7 @@ export function useSearchPageState() {
   const isHistoryLoading = ref(false)
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
+  const loadMoreError = ref<string | null>(null)
   const authorError = ref<string | null>(null)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
@@ -172,6 +173,7 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     error.value = null
+    loadMoreError.value = null
     nextCursor.value = null
     hasMoreState.value = false
 
@@ -220,6 +222,7 @@ export function useSearchPageState() {
     postsLoadMoreController = controller
     const requestToken = postsRequestToken
     isLoadingMore.value = true
+    loadMoreError.value = null
 
     try {
       const res = await searchService.searchPosts(
@@ -253,6 +256,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
       }
+      loadMoreError.value = t('common.error')
     } finally {
       if (requestToken === postsRequestToken) {
         isLoadingMore.value = false
@@ -549,6 +553,7 @@ export function useSearchPageState() {
     isHistoryLoading,
     isHistoryMutating,
     error,
+    loadMoreError,
     authorError,
     discoverError,
     historyError,

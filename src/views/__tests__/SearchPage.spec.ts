@@ -103,9 +103,10 @@ vi.mock('@/components/business/PostCardSkeleton.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-stub" @click="$emit(\'load-more\')">load more</button>',
+      '<button type="button" class="load-more-stub" :data-error-message="errorMessage ?? \'\'" @click="$emit(\'load-more\')">load more</button>',
   },
 }))
 
@@ -136,6 +137,7 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
     isHistoryLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
+    loadMoreError: ref<string | null>(null),
     authorError: ref<string | null>(null),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),
@@ -233,6 +235,7 @@ describe('SearchPage', () => {
       ]),
       total: ref(2),
       hasMore: ref(true),
+      loadMoreError: ref('common.error'),
       loadMoreTotal: ref(22),
       mayHaveMoreResults: ref(true),
     })
@@ -243,6 +246,7 @@ describe('SearchPage', () => {
     expect(wrapper.text()).toContain('search.resultsFor')
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(2)
     expect(wrapper.find('.load-more-stub').exists()).toBe(true)
+    expect(wrapper.find('.load-more-stub').attributes('data-error-message')).toBe('common.error')
     expect(wrapper.find('.login-hint').exists()).toBe(true)
 
     await wrapper.find('.back-btn').trigger('click')
