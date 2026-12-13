@@ -136,7 +136,7 @@ interface LikedComment {
 
 function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   return {
-    id: item.id ?? item.comment_id,
+    id: item.comment_id ?? item.id,
     content: item.content ?? item.comment_content ?? '',
     post_uuid: item.post_uuid ?? item.post_id ?? '',
     ...(item.post_title === undefined ? {} : { post_title: item.post_title }),

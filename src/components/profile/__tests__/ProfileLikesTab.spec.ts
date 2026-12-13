@@ -109,6 +109,7 @@ describe('ProfileLikesTab', () => {
     state.getMyLikes.mockResolvedValue({
       items: [
         {
+          id: 'like-7',
           comment_id: 10,
           liked_at: '2026-04-14T03:00:00.000Z',
           comment_content: 'Liked comment body',

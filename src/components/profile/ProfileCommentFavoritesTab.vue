@@ -206,7 +206,8 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
     const nextItems = (res.items ?? []).map((item): CommentFavorite => ({
       ...item,
-      id: item.id ?? item.comment_id,
+      id: item.comment_id ?? item.id,
+      author_username: item.author_username ?? item.comment_author ?? '',
       created_at: item.created_at ?? item.favorited_at,
       content: item.content ?? item.comment_content ?? '',
     }))

@@ -210,6 +210,23 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.get('.card-text').text()).toBe('edited')
   })
 
+  it('shows the history author and removes the comment by its ID even with a separate favorite ID', async () => {
+    const favorite = page('comment-42')
+    state.getMyCommentFavorites.mockResolvedValue({
+      ...favorite,
+      items: [{ ...favorite.items[0], id: 'favorite-7', comment_author: 'alice' }],
+    })
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mountFavorites()
+    await flushPromises()
+    expect(wrapper.get('.card-author').text()).toBe('@alice')
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('comment-42', { skipErrorToast: true })
+  })
+
   it('blocks overlapping confirmations and lets another item be removed after a failure', async () => {
     const pending = Promise.withResolvers<void>()
     state.getMyCommentFavorites.mockResolvedValue({
