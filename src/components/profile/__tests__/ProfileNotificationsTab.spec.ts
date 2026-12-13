@@ -12,6 +12,7 @@ import type {
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
 import { useNotificationsStore } from '@/stores/notifications'
+import { useToastStore } from '@/stores/toast'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
 vi.mock('@/api/inboxService', () => ({
@@ -79,7 +80,7 @@ async function renderTab(
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store, router }
+  return { wrapper, store, router, toastStore: useToastStore(pinia) }
 }
 
 async function renderStreamingTab() {
@@ -151,14 +152,17 @@ describe('ProfileNotificationsTab', () => {
       const operation = action === 'read' ? markInboxRead : archiveInboxMessage
       operation.mockReturnValueOnce(firstRequest.promise).mockReturnValueOnce(secondRequest.promise)
 
-      const { wrapper } = await renderTab({
+      const { wrapper, toastStore } = await renderTab({
         items: [firstMessage, secondMessage],
         has_more: false,
       })
-      const rows = wrapper.findAll('.notification-item')
-      const actionIndex = action === 'read' ? 0 : 1
-      const firstButton = rows[0]!.findAll('button')[actionIndex]!
-      const secondButton = rows[1]!.findAll('button')[actionIndex]!
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      const actionButton = (id: string) =>
+        wrapper.get<HTMLButtonElement>(
+          `[data-notification-id="${id}"] .notification-item__actions ${selector}`
+        )
+      const firstButton = actionButton('first')
+      const secondButton = actionButton('second')
 
       await firstButton.trigger('click')
       await secondButton.trigger('click')
@@ -169,12 +173,29 @@ describe('ProfileNotificationsTab', () => {
       await flushPromises()
       expect(firstButton.element.disabled).toBe(false)
       expect(secondButton.element.disabled).toBe(true)
+      expect(toastStore.toasts).toMatchObject([
+        {
+          type: 'error',
+          title: action === 'read' ? en.profile.markAsRead : en.profile.archiveAction,
+          message: en.toast.actionFailed,
+        },
+      ])
 
       secondRequest.reject(new Error('Second action failed'))
       await flushPromises()
       expect(firstButton.element.disabled).toBe(false)
       expect(secondButton.element.disabled).toBe(false)
       expect(operation).toHaveBeenCalledTimes(2)
+      expect(toastStore.toasts).toHaveLength(2)
+
+      const retry = Promise.withResolvers<InboxMessageActionResponse>()
+      operation.mockReturnValueOnce(retry.promise)
+      await firstButton.trigger('click')
+      expect(operation).toHaveBeenCalledTimes(3)
+      wrapper.unmount()
+      retry.reject(apiUnavailable)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(2)
     }
   )
 
@@ -207,7 +228,7 @@ describe('ProfileNotificationsTab', () => {
     await flushPromises()
     expect(live.text()).toBe(en.notification.error.fetchFailed)
     expect(original.text()).toBe(en.common.retry)
-    expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, cursor, cursor])
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
   })
 
   it('focuses the first new notification after a terminal page with overlap', async () => {
@@ -281,7 +302,7 @@ describe('ProfileNotificationsTab', () => {
       getInbox.mockResolvedValueOnce({ items: [message('recovered')], has_more: false })
       await button.trigger('click')
       await flushPromises()
-      expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, cursor, cursor])
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
       expect(document.activeElement?.textContent?.trim()).toBe('Notification recovered')
     } finally {
       store.stopStream()
@@ -366,7 +387,7 @@ describe('ProfileNotificationsTab', () => {
     getInbox.mockResolvedValueOnce({ items: [message('recovered')], has_more: false })
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(getInbox.mock.calls.map(([query]) => query.cursor)).toEqual([null, null])
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
     expect(wrapper.get('article').text()).toContain('Notification recovered')
   })
 })

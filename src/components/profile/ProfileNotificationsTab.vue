@@ -119,7 +119,7 @@
               variant="ghost"
               size="sm"
               :loading="pendingReadIds.has(message.id)"
-              @click.stop="handleMarkAsRead(message.id)"
+              @click.stop="handleMessageAction(message.id, 'read')"
             >
               {{ t('profile.markAsRead') }}
             </Button>
@@ -128,7 +128,7 @@
               variant="ghost"
               size="sm"
               :loading="pendingArchiveIds.has(message.id)"
-              @click.stop="handleArchive(message.id)"
+              @click.stop="handleMessageAction(message.id, 'archive')"
             >
               {{ t('profile.archiveAction') }}
             </Button>
@@ -178,11 +178,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowReactive,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
-import { useNotificationsStore } from '@/stores'
+import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
@@ -196,6 +206,7 @@ import Avatar from '@/components/ui/Avatar.vue'
 const { t } = useI18n()
 const router = useRouter()
 const notifStore = useNotificationsStore()
+const toastStore = useToastStore()
 
 const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
@@ -223,8 +234,13 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadIds = shallowRef<ReadonlySet<string>>(new Set())
-const pendingArchiveIds = shallowRef<ReadonlySet<string>>(new Set())
+const pendingReadIds = shallowReactive(new Set<string>())
+const pendingArchiveIds = shallowReactive(new Set<string>())
+
+onBeforeUnmount(() => {
+  pendingReadIds.clear()
+  pendingArchiveIds.clear()
+})
 
 watch(
   () => isLoading.value && !hasMore.value,
@@ -299,27 +315,21 @@ async function loadMore(event: MouseEvent) {
   }
 }
 
-async function handleMarkAsRead(messageId: string) {
-  if (pendingReadIds.value.has(messageId)) return
-  pendingReadIds.value = new Set([...pendingReadIds.value, messageId])
+async function handleMessageAction(messageId: string, action: 'read' | 'archive') {
+  const pending = action === 'read' ? pendingReadIds : pendingArchiveIds
+  if (pending.has(messageId)) return
+  pending.add(messageId)
   try {
-    await notifStore.markAsRead(messageId)
+    const ok = await (action === 'read'
+      ? notifStore.markAsRead(messageId)
+      : notifStore.archiveMessage(messageId))
+    if (!ok && pending.has(messageId)) {
+      toastStore.error(t('toast.actionFailed'), undefined, {
+        title: t(action === 'read' ? 'profile.markAsRead' : 'profile.archiveAction'),
+      })
+    }
   } finally {
-    const nextPending = new Set(pendingReadIds.value)
-    nextPending.delete(messageId)
-    pendingReadIds.value = nextPending
-  }
-}
-
-async function handleArchive(messageId: string) {
-  if (pendingArchiveIds.value.has(messageId)) return
-  pendingArchiveIds.value = new Set([...pendingArchiveIds.value, messageId])
-  try {
-    await notifStore.archiveMessage(messageId)
-  } finally {
-    const nextPending = new Set(pendingArchiveIds.value)
-    nextPending.delete(messageId)
-    pendingArchiveIds.value = nextPending
+    pending.delete(messageId)
   }
 }
 
