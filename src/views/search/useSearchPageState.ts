@@ -423,6 +423,10 @@ export function useSearchPageState() {
     abortPostsLoadMoreRequest()
 
     if (nextQuery) {
+      results.value = []
+      authors.value = []
+      total.value = 0
+      authorTotal.value = 0
       discoverRequestToken += 1
       abortDiscoverRequest()
       historyRequestToken += 1

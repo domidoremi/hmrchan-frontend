@@ -18,6 +18,13 @@ vi.mock('@/components/business/PostCard.vue', () => ({
   default: { props: ['post'], template: '<article>{{ post.title }}</article>' },
 }))
 
+vi.mock('@/components/business/AuthorCard.vue', () => ({
+  default: {
+    props: ['author'],
+    template: '<article class="author-card-stub">{{ author.id }}</article>',
+  },
+}))
+
 it('recovers from a repeated search query and retries a failed search from the page', async () => {
   const term = 'editorial'
   const collection = { items: [], has_more: false, next_cursor: null }
@@ -88,6 +95,93 @@ it('recovers from a repeated search query and retries a failed search from the p
       } else {
         localStorage.setItem(historyKey, previousHistory)
       }
+    }
+  }
+})
+
+it('does not show posts from the previous query while the next search is loading', async () => {
+  get.mockReset()
+  const secondSearch = Promise.withResolvers<unknown>()
+  const secondAuthorSearch = Promise.withResolvers<unknown>()
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/authors') {
+      if (searchParams.get('q') === 'first') {
+        return { items: [{ id: 'first-author' }], has_more: false, next_cursor: null }
+      }
+      if (searchParams.get('q') === 'second') return secondAuthorSearch.promise
+      return { items: [], has_more: false, next_cursor: null }
+    }
+    if (pathname === '/search/posts' && searchParams.get('q') === 'first') {
+      return {
+        items: [{ id: 'first-post', title: 'First query result' }],
+        has_more: false,
+        next_cursor: null,
+      }
+    }
+    if (pathname === '/search/posts' && searchParams.get('q') === 'second') {
+      return secondSearch.promise
+    }
+    throw new Error(`Unexpected request: ${endpoint}`)
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: { common: { retry: 'Retry' } } },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search?q=first')
+  await router.isReady()
+
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network'))
+  let wrapper: VueWrapper | undefined
+  try {
+    wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+    await flushPromises()
+    expect(wrapper.find('.posts-masonry__item').text()).toBe('First query result')
+    await wrapper.findAll('.filter-tab')[1]?.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.author-card-stub').text()).toBe('first-author')
+    await wrapper.findAll('.filter-tab')[0]?.trigger('click')
+    await flushPromises()
+
+    await router.push('/search?q=second')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('second')
+    expect(wrapper.find('.posts-masonry__item').exists()).toBe(false)
+    expect(wrapper.find('.results-loading').exists()).toBe(true)
+    await wrapper.findAll('.filter-tab')[1]?.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.author-card-stub').exists()).toBe(false)
+    expect(wrapper.findAll('.author-skeleton')).toHaveLength(4)
+
+    secondSearch.resolve({
+      items: [{ id: 'second-post', title: 'Second query result' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    secondAuthorSearch.resolve({
+      items: [{ id: 'second-author' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+    expect(wrapper.get('.author-card-stub').text()).toBe('second-author')
+    await wrapper.findAll('.filter-tab')[0]?.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.posts-masonry__item').text()).toBe('Second query result')
+  } finally {
+    try {
+      wrapper?.unmount()
+    } finally {
+      fetch.mockRestore()
     }
   }
 })
