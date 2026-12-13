@@ -564,6 +564,150 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('keeps manual retry available when opening an empty author page with a missing cursor', async () => {
+    mocks.searchAuthors.mockResolvedValueOnce({ items: [], next_cursor: null, has_more: true })
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+      expect(state.hasMoreAuthors.value).toBe(true)
+      expect(state.authorsPaginationFailed.value).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  describe.each(['posts', 'authors'] as const)('%s cursor recovery', (tab) => {
+    function setupPagination() {
+      const { state, wrapper } = mountSearchState()
+      const posts = tab === 'posts'
+      return {
+        wrapper,
+        items: posts ? state.results : state.authors,
+        count: posts ? state.total : state.authorTotal,
+        failed: posts ? state.paginationFailed : state.authorsPaginationFailed,
+        hasMore: posts ? state.hasMore : state.hasMoreAuthors,
+        load: posts ? state.loadMore : state.loadMoreAuthors,
+        retry: posts ? state.loadMoreManually : state.loadMoreAuthorsManually,
+      }
+    }
+
+    const request = tab === 'posts' ? mocks.searchPosts : mocks.searchAuthors
+    it.each([null, '  '])(
+      'retries an unusable first cursor %j without losing results',
+      async (next) => {
+        request
+          .mockResolvedValueOnce({ items: [{ id: 'old' }], next_cursor: next, has_more: true })
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce({ items: [{ id: 'new' }], next_cursor: 'A', has_more: true })
+          .mockResolvedValueOnce({ items: [{ id: 'last' }], next_cursor: null, has_more: false })
+        const page = setupPagination()
+        try {
+          await flushAsync()
+          expect(page.failed.value).toBe(true)
+          expect(page.hasMore.value).toBe(true)
+          await page.load()
+          expect(request).toHaveBeenCalledTimes(1)
+          await page.retry()
+          expect(page.items.value.map(({ id }) => id)).toEqual(['old'])
+          expect(page.failed.value).toBe(true)
+          await page.retry()
+          expect(page.items.value.map(({ id }) => id)).toEqual(['new'])
+          expect(page.failed.value).toBe(false)
+          await page.load()
+          expect(page.items.value.map(({ id }) => id)).toEqual(['new', 'last'])
+          expect(page.hasMore.value).toBe(false)
+          expect(request.mock.calls.map(([params]) => params.cursor)).toEqual([
+            null,
+            null,
+            null,
+            'A',
+          ])
+        } finally {
+          page.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([null, '  ', 'A', 'B'])(
+      'retries the last good cursor after receiving %j',
+      async (next) => {
+        request
+          .mockResolvedValueOnce({ items: [{ id: 'first' }], next_cursor: 'A', has_more: true })
+          .mockResolvedValueOnce({ items: [{ id: 'second' }], next_cursor: 'B', has_more: true })
+          .mockResolvedValueOnce({ items: [{ id: 'invalid' }], next_cursor: next, has_more: true })
+          .mockResolvedValueOnce({ items: [{ id: 'last' }], next_cursor: null, has_more: false })
+        const page = setupPagination()
+        try {
+          await flushAsync()
+          await page.load()
+          await page.load()
+          expect(page.items.value.map(({ id }) => id)).toEqual(['first', 'second'])
+          expect(page.count.value).toBe(2)
+          expect(page.hasMore.value).toBe(true)
+          expect(page.failed.value).toBe(true)
+          await page.load()
+          expect(request).toHaveBeenCalledTimes(3)
+          await page.retry()
+          expect(request.mock.calls.map(([params]) => params.cursor)).toEqual([null, 'A', 'B', 'B'])
+          expect(page.items.value.map(({ id }) => id)).toEqual(['first', 'second', 'last'])
+          expect(page.hasMore.value).toBe(false)
+          expect(page.failed.value).toBe(false)
+        } finally {
+          page.wrapper.unmount()
+        }
+      }
+    )
+  })
+
+  it('tracks cursors independently per tab and query and counts distinct results', async () => {
+    authState.value = true
+    for (const request of [mocks.searchPosts, mocks.searchAuthors]) {
+      request
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }, { id: 'first' }],
+          next_cursor: 'A',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({ items: [{ id: 'new' }], next_cursor: 'A', has_more: true })
+        .mockResolvedValueOnce({
+          items: [{ id: 'new' }, { id: 'last' }],
+          next_cursor: 'A',
+          has_more: false,
+        })
+    }
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.total.value).toBe(1)
+      expect(state.authorTotal.value).toBe(1)
+      expect(mocks.recordSearch.mock.calls[0]?.[2]).toBe(1)
+      routeState.query = { q: 'another' }
+      await flushAsync()
+      expect(state.paginationFailed.value).toBe(false)
+      expect(state.authorsPaginationFailed.value).toBe(false)
+      await Promise.all([state.loadMore(), state.loadMoreAuthors()])
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        'A',
+      ])
+      expect(mocks.searchAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        'A',
+      ])
+      expect(state.results.value.map(({ id }) => id)).toEqual(['new', 'last'])
+      expect(state.authors.value.map(({ id }) => id)).toEqual(['new', 'last'])
+      expect(state.hasMore.value).toBe(false)
+      expect(state.hasMoreAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads more post search results with cursor pagination and closes hasMore when exhausted', async () => {
     mocks.searchPosts
       .mockResolvedValueOnce({

@@ -8,6 +8,7 @@ import {
   readPublicVisibilityHeaders,
 } from '@/api/publicVisibility'
 import { searchService } from '@/api/searchService'
+import type { CursorCollectionResponse } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
@@ -20,6 +21,7 @@ import {
 } from '@/services/authSessionScope'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
+import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
@@ -33,6 +35,39 @@ import {
   isAbortError,
   type SearchTabId,
 } from './searchPageModel'
+
+function createSearchPagination() {
+  const seen = new Set<string>()
+  const cursor = ref<string | null>(null)
+  const hasMore = ref(false)
+  const failed = ref(false)
+
+  function reset() {
+    seen.clear()
+    cursor.value = null
+    hasMore.value = false
+    failed.value = false
+  }
+
+  function advance(page: CursorCollectionResponse<unknown>) {
+    if (!page.has_more) {
+      reset()
+      return true
+    }
+
+    hasMore.value = true
+    const next = page.next_cursor
+    if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
+      failed.value = true
+      return false
+    }
+    seen.add(next)
+    cursor.value = next
+    return true
+  }
+
+  return { cursor, hasMore: computed(() => hasMore.value), failed, reset, advance }
+}
 
 export function useSearchPageState() {
   const route = useRoute()
@@ -56,10 +91,10 @@ export function useSearchPageState() {
   const searchStats = ref<HistoryStats | null>(null)
   const total = ref(0)
   const authorTotal = ref(0)
-  const nextCursor = ref<string | null>(null)
-  const authorNextCursor = ref<string | null>(null)
-  const hasMoreState = ref(false)
-  const hasMoreAuthorsState = ref(false)
+  const postPages = createSearchPagination()
+  const authorPages = createSearchPagination()
+  const { hasMore, failed: paginationFailed } = postPages
+  const { hasMore: hasMoreAuthors, failed: authorsPaginationFailed } = authorPages
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
   const authorPageSize = computed(() => Math.min(pageSize.value, 20))
@@ -73,8 +108,6 @@ export function useSearchPageState() {
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
   const authorError = ref<string | null>(null)
-  const paginationFailed = ref(false)
-  const authorsPaginationFailed = ref(false)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
@@ -95,8 +128,6 @@ export function useSearchPageState() {
   let disposed = false
   const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 
-  const hasMore = computed(() => hasMoreState.value)
-  const hasMoreAuthors = computed(() => hasMoreAuthorsState.value)
   const loadMoreTotal = computed(() =>
     hasMore.value ? results.value.length + Math.max(pageSize.value, 1) : results.value.length
   )
@@ -168,12 +199,8 @@ export function useSearchPageState() {
     authors.value = []
     total.value = 0
     authorTotal.value = 0
-    nextCursor.value = null
-    authorNextCursor.value = null
-    hasMoreState.value = false
-    hasMoreAuthorsState.value = false
-    paginationFailed.value = false
-    authorsPaginationFailed.value = false
+    postPages.reset()
+    authorPages.reset()
     error.value = null
     authorError.value = null
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
@@ -223,9 +250,7 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     error.value = null
-    paginationFailed.value = false
-    nextCursor.value = null
-    hasMoreState.value = false
+    postPages.reset()
 
     try {
       const res = await searchService.searchPosts(
@@ -245,18 +270,16 @@ export function useSearchPageState() {
         }
       )
       if (requestSignal.aborted || requestToken !== postsRequestToken) return
-      results.value = res.items
-      total.value = res.items.length
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
-      recordSearchHistory(res.items.length, 'posts')
+      results.value = mergeById([], res.items)
+      total.value = results.value.length
+      postPages.advance(res)
+      recordSearchHistory(total.value, 'posts')
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')
       results.value = []
       total.value = 0
-      nextCursor.value = null
-      hasMoreState.value = false
+      postPages.reset()
     } finally {
       if (requestToken === postsRequestToken) {
         isLoading.value = false
@@ -272,13 +295,14 @@ export function useSearchPageState() {
     const controller = new AbortController()
     postsLoadMoreController = controller
     const requestToken = postsRequestToken
+    const cursor = postPages.cursor.value
     isLoadingMore.value = true
 
     try {
       const res = await searchService.searchPosts(
         {
           q: query.value,
-          cursor: nextCursor.value,
+          cursor,
           limit: pageSize.value,
         },
         {
@@ -292,19 +316,9 @@ export function useSearchPageState() {
         }
       )
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
-      const seen = new Set(results.value.map((post) => post.id))
-      const merged = results.value.slice()
-
-      for (const post of res.items) {
-        if (seen.has(post.id)) continue
-        seen.add(post.id)
-        merged.push(post)
-      }
-
-      results.value = merged
-      total.value = merged.length
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      if (!postPages.advance(res)) return
+      results.value = mergeById(cursor === null ? [] : results.value, res.items)
+      total.value = results.value.length
     } catch (err) {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
@@ -337,9 +351,7 @@ export function useSearchPageState() {
     isLoadingAuthors.value = true
     isLoadingMoreAuthors.value = false
     authorError.value = null
-    authorsPaginationFailed.value = false
-    authorNextCursor.value = null
-    hasMoreAuthorsState.value = false
+    authorPages.reset()
 
     try {
       const res = await searchService.searchAuthors(
@@ -351,17 +363,15 @@ export function useSearchPageState() {
         { signal: requestSignal, skipErrorToast: true }
       )
       if (requestSignal.aborted || requestToken !== authorRequestToken) return
-      authors.value = res.items
-      authorTotal.value = res.items.length
-      authorNextCursor.value = res.next_cursor ?? null
-      hasMoreAuthorsState.value = Boolean(res.has_more && authorNextCursor.value)
+      authors.value = mergeById([], res.items)
+      authorTotal.value = authors.value.length
+      authorPages.advance(res)
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       authorError.value = t('common.error')
       authors.value = []
       authorTotal.value = 0
-      authorNextCursor.value = null
-      hasMoreAuthorsState.value = false
+      authorPages.reset()
     } finally {
       if (requestToken === authorRequestToken) {
         isLoadingAuthors.value = false
@@ -384,31 +394,23 @@ export function useSearchPageState() {
     const controller = new AbortController()
     authorsLoadMoreController = controller
     const requestToken = authorRequestToken
+    const cursor = authorPages.cursor.value
     isLoadingMoreAuthors.value = true
 
     try {
       const res = await searchService.searchAuthors(
         {
           q: query.value,
-          cursor: authorNextCursor.value,
+          cursor,
           limit: authorPageSize.value,
         },
         { signal: controller.signal, skipErrorToast: true }
       )
       if (controller.signal.aborted || requestToken !== authorRequestToken) return
 
-      const seen = new Set(authors.value.map((author) => author.id))
-      const merged = authors.value.slice()
-      for (const author of res.items) {
-        if (seen.has(author.id)) continue
-        seen.add(author.id)
-        merged.push(author)
-      }
-
-      authors.value = merged
-      authorTotal.value = merged.length
-      authorNextCursor.value = res.next_cursor ?? null
-      hasMoreAuthorsState.value = Boolean(res.has_more && authorNextCursor.value)
+      if (!authorPages.advance(res)) return
+      authors.value = mergeById(cursor === null ? [] : authors.value, res.items)
+      authorTotal.value = authors.value.length
     } catch (err) {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== authorRequestToken) {
         return
@@ -684,6 +686,7 @@ export function useSearchPageState() {
       isSearchPageActive.value &&
       tab === 'authors' &&
       !isLoadingAuthors.value &&
+      !hasMoreAuthors.value &&
       authors.value.length === 0 &&
       query.value
     ) {
