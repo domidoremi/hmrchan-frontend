@@ -1,5 +1,6 @@
 import { createJournalTestI18n } from './journalTestI18n'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
@@ -75,6 +76,35 @@ describe.each([
     expect(wrapper.text()).toContain('暂无讨论')
     wrapper.unmount()
   })
+})
+
+it('offers search adjustment and the full collection when the home feed is empty', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: ['/', '/explore', '/authors', '/schedule', '/community'].map((path) => ({
+      path,
+      component: { template: '<div />' },
+    })),
+  })
+  await router.push('/')
+  const wrapper = mount(ArchiveHome, {
+    attachTo: document.body,
+    props: props({ posts: 'ready', events: 'ready', discussions: 'ready' }),
+    global: {
+      plugins: [...global.plugins, router],
+      stubs: { ...global.stubs, RouterLink: false },
+    },
+  })
+  try {
+    await wrapper.get('.browse-state-action').trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('input[type="search"]').element)
+    expect(router.currentRoute.value.path).toBe('/')
+    await wrapper.get('.idol-feed-more a').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/explore')
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it('replaces the initial preview placeholder with the first available record', async () => {

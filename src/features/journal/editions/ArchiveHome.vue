@@ -21,7 +21,6 @@
         @retry="$emit('retry')"
         @more="$emit('more')"
         @adjust="searchInput?.focus()"
-        @explore="router.push('/explore')"
         @open="$emit('open', $event)"
         @save="(post, event) => $emit('save', post, event)"
       >
@@ -137,7 +136,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
@@ -191,7 +190,6 @@ watch(
   },
   { immediate: true }
 )
-const router = useRouter()
 const search = ref(props.query),
   searchInput = ref<HTMLInputElement>()
 const rememberFilterFocus = useBrowseFilterFocus(
