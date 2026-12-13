@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Comment } from '@/types'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 enableAutoUnmount(afterEach)
@@ -15,7 +16,6 @@ const state = vi.hoisted(() => ({
   fetchReplies: vi.fn().mockResolvedValue({ success: true }),
   copyToClipboard: vi.fn().mockResolvedValue(true),
   replyFormFocus: vi.fn(),
-  replyFormSetContent: vi.fn(),
   authStore: {
     user: {
       id: 'viewer-1',
@@ -98,13 +98,17 @@ vi.mock('../CommentForm.vue', () => ({
   default: {
     props: ['replyToUsername'],
     emits: ['cancel', 'submitted'],
+    data: () => ({ content: '' }),
     methods: {
       focus: state.replyFormFocus,
-      setContent: state.replyFormSetContent,
+      setContent(this: { content: string }, text: string) {
+        this.content = text
+      },
     },
     template: `
       <div class="comment-form-stub">
         <span class="reply-to-user">{{ replyToUsername }}</span>
+        <textarea v-model="content" />
         <button type="button" class="cancel-reply-btn" @click="$emit('cancel')">cancel</button>
         <button type="button" class="submit-reply-btn" @click="$emit('submitted')">submit</button>
       </div>
@@ -184,9 +188,10 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 
 import CommentCard from '../CommentCard.vue'
 
-function createComment(overrides: Record<string, unknown> = {}) {
+function createComment(overrides: Record<string, unknown> = {}): Comment {
   return {
     id: 'comment-1',
+    parent_id: null,
     content: 'Hello world',
     created_at: '2026-04-14T00:00:00Z',
     like_count: 2,
@@ -200,7 +205,7 @@ function createComment(overrides: Record<string, unknown> = {}) {
       id: 'author-1',
       username: 'alice',
       avatar_url: null,
-      level: 'member',
+      level: 'user',
     },
     ...overrides,
   }
@@ -214,7 +219,7 @@ function mountCommentCard({
   attachToBody = false,
 } = {}) {
   const wrapper = mount(CommentCard, {
-    attachTo: attachToBody ? document.body : undefined,
+    ...(attachToBody ? { attachTo: document.body } : {}),
     props: {
       comment,
       postId: 'post-1',
@@ -240,7 +245,11 @@ function mountCommentCard({
 
 function createReplies(count: number) {
   return Array.from({ length: count }, (_, index) =>
-    createComment({ id: `reply-${index + 1}`, content: `Reply ${index + 1}` })
+    createComment({
+      id: `reply-${index + 1}`,
+      parent_id: 'comment-1',
+      content: `Reply ${index + 1}`,
+    })
   )
 }
 
@@ -265,7 +274,6 @@ describe('CommentCard', () => {
     })
     state.copyToClipboard.mockReset().mockResolvedValue(true)
     state.replyFormFocus.mockReset()
-    state.replyFormSetContent.mockReset()
     state.toastStore.warning.mockReset()
     state.toastStore.error.mockReset()
     state.toastStore.success.mockReset()
@@ -307,21 +315,33 @@ describe('CommentCard', () => {
     expect(wrapper.find('.comment-gallery__image').attributes('src')).toBe('/full.png')
   })
 
-  it('opens the reply form, pre-fills mention for nested replies, and submits through the thread context', async () => {
+  it('prefills a nested reply only when opening the form and keeps the draft on refocus', async () => {
     const { wrapper, onReplySubmitted } = mountCommentCard({
-      comment: createComment(),
+      comment: createComment({ parent_id: 'root-1' }),
       props: {
         depth: 1,
         rootId: 'root-1',
       },
     })
 
-    await wrapper.findAll('.action-btn')[1]!.trigger('click')
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
+    await reply.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.comment-form-stub').exists()).toBe(true)
-    expect(state.replyFormSetContent).toHaveBeenCalledWith('@alice ')
-    expect(state.replyFormFocus).toHaveBeenCalled()
+    const draft = () => wrapper.get<HTMLTextAreaElement>('.comment-form-stub textarea')
+    expect(draft().element.value).toBe('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
+
+    await draft().setValue('My reply')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('My reply')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('.cancel-reply-btn').trigger('click')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('@alice ')
 
     await wrapper.find('.submit-reply-btn').trigger('click')
     await flushPromises()
@@ -701,7 +721,7 @@ describe('CommentCard', () => {
           id: 'reply-author-1',
           username: 'bob',
           avatar_url: null,
-          level: 'member',
+          level: 'user',
         },
       }),
       createComment({
@@ -711,7 +731,7 @@ describe('CommentCard', () => {
           id: 'reply-author-2',
           username: 'sam',
           avatar_url: null,
-          level: 'member',
+          level: 'user',
         },
       }),
     ]
@@ -779,12 +799,12 @@ describe('CommentCard', () => {
     expect(state.toastStore.warning).toHaveBeenCalledTimes(2)
 
     state.authStore.isAuthenticated = true
-    let resolveFetch: ((value: { success: boolean }) => void) | null = null
     state.fetchReplies.mockReset().mockImplementation(
       (_commentId: string, _postId: string, options: { signal: AbortSignal }) =>
         new Promise((resolve) => {
-          resolveFetch = resolve
-          options.signal.addEventListener('abort', () => resolve({ success: false }))
+          options.signal.addEventListener('abort', () => resolve({ success: false }), {
+            once: true,
+          })
         })
     )
 
@@ -794,7 +814,6 @@ describe('CommentCard', () => {
     await fetchWrapper.find('.show-replies-btn').trigger('click')
     const requestOptions = state.fetchReplies.mock.calls[0]?.[2] as { signal: AbortSignal }
     fetchWrapper.unmount()
-    resolveFetch?.({ success: false })
 
     expect(requestOptions.signal.aborted).toBe(true)
   })

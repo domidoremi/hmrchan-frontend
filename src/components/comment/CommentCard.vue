@@ -521,6 +521,11 @@ function handleReply() {
     return
   }
 
+  if (showReplyForm.value) {
+    replyFormRef.value?.focus()
+    return
+  }
+
   showReplyForm.value = true
   nextTick(() => {
     if (props.depth > 0 && replyFormRef.value) {
