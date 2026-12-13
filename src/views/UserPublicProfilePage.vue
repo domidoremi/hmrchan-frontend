@@ -162,6 +162,7 @@ const relation = ref<UserRelation | null>(null)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const actionType = ref<'follow' | 'block' | null>(null)
+const relationActionConfig = { skipErrorToast: true }
 let requestToken = 0
 let profileViewToken = 0
 let profileRequestController: AbortController | null = null
@@ -235,9 +236,9 @@ async function toggleFollow() {
   actionType.value = 'follow'
   try {
     if (wasFollowing) {
-      await userRelationsService.unfollowUser(targetId)
+      await userRelationsService.unfollowUser(targetId, relationActionConfig)
     } else {
-      await userRelationsService.followUser(targetId)
+      await userRelationsService.followUser(targetId, relationActionConfig)
     }
     if (!isCurrentView()) return
     toastStore.success(t(wasFollowing ? 'profile.unfollowSuccess' : 'profile.followSuccess'))
@@ -260,9 +261,9 @@ async function toggleBlock() {
   actionType.value = 'block'
   try {
     if (wasBlocking) {
-      await userRelationsService.unblockUser(targetId)
+      await userRelationsService.unblockUser(targetId, relationActionConfig)
     } else {
-      await userRelationsService.blockUser(targetId)
+      await userRelationsService.blockUser(targetId, relationActionConfig)
     }
     if (!isCurrentView()) return
     toastStore.success(t(wasBlocking ? 'profile.unblockSuccess' : 'profile.blockSuccess'))

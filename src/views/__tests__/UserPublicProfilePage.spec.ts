@@ -293,7 +293,10 @@ describe('UserPublicProfilePage', () => {
     await authFollowButton!.trigger('click')
     await flushPromises()
 
-    expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2')
+    expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2', {
+      skipErrorToast: true,
+    })
+    authWrapper.unmount()
   })
 
   it('resets a cached profile on id changes and ignores an earlier follow completion', async () => {
@@ -420,28 +423,35 @@ describe('UserPublicProfilePage', () => {
     wrapper.unmount()
   })
 
-  it('allows retry after a relation mutation fails', async () => {
-    state.userRelationsService.followUser
-      .mockRejectedValueOnce(new Error('Temporary failure'))
-      .mockResolvedValueOnce(undefined)
+  it.each([
+    { method: 'followUser', label: 'profile.followAction' },
+    { method: 'unfollowUser', label: 'profile.unfollowAction' },
+    { method: 'blockUser', label: 'profile.blockAction' },
+    { method: 'unblockUser', label: 'profile.unblockAction' },
+  ] as const)('owns $method error feedback and allows retry', async ({ method, label }) => {
+    state.userRelationsService.getRelation.mockResolvedValueOnce({
+      is_following: method === 'unfollowUser',
+      is_followed_by: false,
+      is_blocking: method === 'unblockUser',
+      is_blocked_by: false,
+    })
+    const mutation = state.userRelationsService[method]
+    mutation.mockRejectedValueOnce(new Error('Temporary failure')).mockResolvedValueOnce(undefined)
     const wrapper = mountPage()
     await flushPromises()
-    const followButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('profile.followAction'))!
-    const blockButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('profile.blockAction'))!
+    const buttons = wrapper.findAll('.action-list button')
+    const action = buttons.find((button) => button.text() === label)!
 
-    await followButton.trigger('click')
+    await action.trigger('click')
     await flushPromises()
+    expect(mutation).toHaveBeenCalledExactlyOnceWith('user-2', { skipErrorToast: true })
     expect(state.toastStore.error).toHaveBeenCalledOnce()
-    expect(followButton.attributes('disabled')).toBeUndefined()
-    expect(blockButton.attributes('disabled')).toBeUndefined()
+    expect(buttons).toHaveLength(2)
+    for (const button of buttons) expect(button.attributes('disabled')).toBeUndefined()
 
-    await followButton.trigger('click')
+    await action.trigger('click')
     await flushPromises()
-    expect(state.userRelationsService.followUser).toHaveBeenCalledTimes(2)
+    expect(mutation).toHaveBeenCalledTimes(2)
     expect(state.toastStore.success).toHaveBeenCalledOnce()
     wrapper.unmount()
   })

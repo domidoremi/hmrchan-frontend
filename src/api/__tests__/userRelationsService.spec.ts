@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  post: vi.fn(),
   delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    post: clientMocks.post,
     delete: clientMocks.delete,
   },
 }))
@@ -65,6 +67,22 @@ describe('userRelationsService', () => {
 
     expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/relations/summary', config)
   })
+
+  it.each([
+    { method: 'followUser', path: '/relations/follow/target-user' },
+    { method: 'blockUser', path: '/relations/block/target-user' },
+  ] as const)(
+    'forwards $method options without adding a request body',
+    async ({ method, path }) => {
+      const config = { skipErrorToast: true }
+
+      await userRelationsService[method]('target-user')
+      await userRelationsService[method]('target-user', config)
+
+      expect(clientMocks.post).toHaveBeenNthCalledWith(1, path, undefined, undefined)
+      expect(clientMocks.post).toHaveBeenNthCalledWith(2, path, undefined, config)
+    }
+  )
 
   it.each([
     { method: 'unfollowUser', path: '/relations/follow/target-user' },

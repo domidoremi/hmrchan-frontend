@@ -54,8 +54,8 @@ function buildCursorQuery(options: { limit?: number; cursor?: string | null } = 
 }
 
 export const userRelationsService = {
-  async followUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/follow/${userId}`)
+  async followUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/follow/${userId}`, undefined, config)
   },
 
   async unfollowUser(userId: string, config?: RequestConfig): Promise<void> {
@@ -82,8 +82,8 @@ export const userRelationsService = {
     )
   },
 
-  async blockUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/block/${userId}`)
+  async blockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/block/${userId}`, undefined, config)
   },
 
   async unblockUser(userId: string, config?: RequestConfig): Promise<void> {
