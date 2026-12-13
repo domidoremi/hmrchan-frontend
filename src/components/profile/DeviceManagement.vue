@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -42,16 +42,30 @@ const { revokingSessionIds, trustingSessionIds, revokeSession, toggleTrust, upda
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const savingSessionIds = ref(new Set<Device['id']>())
+const nameInputs = useTemplateRef<HTMLInputElement[]>('nameInputs')
+const editButtons = useTemplateRef<HTMLButtonElement[]>('editButtons')
 let editVersion = 0
 
 function startNameEditing(session: Device) {
-  editVersion += 1
+  const version = ++editVersion
   startEditing(session)
+  void nextTick(() => {
+    if (version === editVersion) nameInputs.value?.[0]?.focus()
+  })
 }
 
-function cancelNameEditing() {
-  editVersion += 1
+function cancelNameEditing(restoreLostFocus = false) {
+  const sessionId = editingSessionId.value
+  const restoreFocus =
+    restoreLostFocus || nameInputs.value?.[0]?.parentElement?.contains(document.activeElement)
+  const version = ++editVersion
   cancelEditing()
+  if (restoreFocus) {
+    void nextTick(() => {
+      if (version !== editVersion) return
+      editButtons.value?.find((button) => button.dataset['sessionId'] === sessionId)?.focus()
+    })
+  }
 }
 
 onBeforeUnmount(() => {
@@ -68,11 +82,12 @@ async function saveDeviceName(sessionId: Device['id']) {
   if (savingSessionIds.value.has(sessionId) || editingSessionId.value !== sessionId) return
 
   const requestVersion = editVersion
+  const hadEditorFocus = nameInputs.value?.[0]?.parentElement?.contains(document.activeElement)
   savingSessionIds.value.add(sessionId)
   try {
     const success = await updateDeviceName(sessionId, editingDeviceName.value)
     if (success && requestVersion === editVersion) {
-      cancelNameEditing()
+      cancelNameEditing(hadEditorFocus && document.activeElement === document.body)
     }
   } finally {
     savingSessionIds.value.delete(sessionId)
@@ -159,6 +174,7 @@ function getLocationText(session: Device): string {
           <div class="device-name-row">
             <div v-if="editingSessionId === session.id" class="device-name-edit">
               <input
+                ref="nameInputs"
                 v-model="editingDeviceName"
                 type="text"
                 class="device-name-input"
@@ -181,7 +197,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.cancel')"
-                @click="cancelNameEditing"
+                @click="cancelNameEditing()"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="X" size="sm" />
               </button>
@@ -198,6 +214,8 @@ function getLocationText(session: Device): string {
                 </span>
               </h3>
               <button
+                ref="editButtons"
+                :data-session-id="session.id"
                 type="button"
                 class="btn-edit"
                 :aria-label="t('common.edit')"

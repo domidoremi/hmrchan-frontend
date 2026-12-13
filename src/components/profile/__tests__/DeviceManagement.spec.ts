@@ -350,8 +350,9 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
   })
 
-  function renderNameEditor() {
+  function renderNameEditor(attachToDocument = false) {
     return mount(DeviceManagement, {
+      ...(attachToDocument ? { attachTo: document.body } : {}),
       props: {
         sessions: [
           { id: 'first', is_current: true, is_trusted: false, device_name: 'First' },
@@ -360,6 +361,66 @@ describe('DeviceManagement', () => {
       },
     })
   }
+
+  it('moves keyboard focus into the device name editor and back after Escape', async () => {
+    const wrapper = renderNameEditor(true)
+    const edit = wrapper.get<HTMLButtonElement>('.btn-edit')
+    edit.element.focus()
+    await edit.trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    expect(document.activeElement).toBe(input.element)
+
+    await input.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.device-card .btn-edit').element)
+  })
+
+  it.each(['common.cancel', 'common.save'])(
+    'restores keyboard focus to the device edit button after %s',
+    async (label) => {
+      const wrapper = renderNameEditor(true)
+      await wrapper.get('.btn-edit').trigger('click')
+      const action = wrapper.get<HTMLButtonElement>(`[aria-label="${label}"]`)
+      action.element.focus()
+      await action.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.device-name-input').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.get('.device-card .btn-edit').element)
+    }
+  )
+
+  it('does not move focus back when a save finishes after focus left the editor', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor(true)
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('[aria-label="common.save"]').trigger('click')
+    const otherEdit = wrapper.get<HTMLButtonElement>('.device-card:nth-child(2) .btn-edit')
+    otherEdit.element.focus()
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    expect(document.activeElement).toBe(otherEdit.element)
+  })
+
+  it('restores focus after saving refreshes the device list through its loading state', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    const wrapper = renderNameEditor(true)
+    await wrapper.get('.btn-edit').trigger('click')
+    const save = wrapper.get<HTMLButtonElement>('[aria-label="common.save"]')
+    save.element.focus()
+    await save.trigger('click')
+    await wrapper.setProps({ isLoading: true })
+    expect(document.activeElement).toBe(document.body)
+    await wrapper.setProps({ isLoading: false })
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.device-card .btn-edit').element)
+  })
 
   it.each([
     { key: 'Enter', isComposing: true },
