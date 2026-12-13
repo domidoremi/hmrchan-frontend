@@ -22,6 +22,7 @@ export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>>
 export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const auth = useAuthStore(),
+    savedEvents = new Map<string, JournalEvent>(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
@@ -60,9 +61,32 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     reminders.value = readReminders()
     refreshLocalizedControls()
   }
-  function cacheEvents(items: JournalEvent[]) {
-    for (const item of items) recentEvents.set(item.id, item)
+  function trimRecentEvents() {
     while (recentEvents.size > 300) recentEvents.delete(recentEvents.keys().next().value!)
+  }
+  watch(
+    reminders,
+    (selected) => {
+      for (const [id, item] of savedEvents) {
+        if (selected.has(id)) continue
+        savedEvents.delete(id)
+        recentEvents.set(id, item)
+      }
+      for (const [id, item] of recentEvents) {
+        if (!selected.has(id)) continue
+        recentEvents.delete(id)
+        savedEvents.set(id, item)
+      }
+      trimRecentEvents()
+    },
+    { flush: 'sync' }
+  )
+  function cacheEvents(items: JournalEvent[]) {
+    for (const item of items) {
+      const cache = reminders.value.has(item.id) ? savedEvents : recentEvents
+      cache.set(item.id, item)
+    }
+    trimRecentEvents()
   }
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
     const snapshot = new Map(items.map((item) => [item.id, item]))
@@ -73,7 +97,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     })
   }
   function findEvent(id: string) {
-    return pageEvents?.get(id) ?? recentEvents.get(id)
+    return pageEvents?.get(id) ?? savedEvents.get(id) ?? recentEvents.get(id)
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
     return item.allDay

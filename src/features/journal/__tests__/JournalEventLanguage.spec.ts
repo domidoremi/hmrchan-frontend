@@ -166,6 +166,34 @@ describe('event dialog language', () => {
     expect(document.querySelector('#dialog-title')?.textContent).toBe(chosen.title)
   })
 
+  it('keeps all saved events accessible across months beyond the recent-event limit', async () => {
+    const earlier = monthEvents('July', 300)
+    events.remember(earlier)
+    events.remember([])
+    const ids = [...earlier.map((event) => event.id), id]
+    values = JSON.stringify(ids)
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    const rows = document.querySelectorAll<HTMLButtonElement>('.search-result')
+    expect(rows).toHaveLength(ids.length)
+    expect(Array.from(rows, (row) => row.dataset['event'])).toEqual(ids)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: ids.length })
+    )
+    rows[0]!.click()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(earlier[0]!.title)
+    const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    reminder.click()
+    expect(reminder.getAttribute('aria-pressed')).toBe('false')
+    reminder.click()
+    expect(reminder.getAttribute('aria-pressed')).toBe('true')
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    expect(document.querySelectorAll('.search-result')).toHaveLength(ids.length)
+    expect(mocks.getById).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+  })
+
   it.each([
     ['current', '2026-06-30T15:00:00Z', '2026-07-01'],
     ['stale', '2026-06-30T14:00:00Z', '2026-06-30'],
