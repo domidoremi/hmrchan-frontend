@@ -183,6 +183,8 @@ const actionLabel = computed(() => {
 function abortRelationsRequest() {
   relationsController?.abort()
   relationsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function abortRelationsSummary() {
@@ -195,7 +197,6 @@ async function fetchRelations(reset = true): Promise<boolean> {
     abortRelationsRequest()
     abortRelationsSummary()
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoading.value || isLoadingMore.value) return false
     isLoadingMore.value = true
@@ -306,6 +307,9 @@ async function handleRelationAction(target: UserListItem) {
     users.value = users.value.filter((item) => item.id !== target.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
+    }
+    if (users.value.length === 0 && hasMore.value) {
+      void fetchRelations(true)
     }
     toastStore.success(
       t(mode === 'following' ? 'profile.unfollowSuccess' : 'profile.unblockSuccess')

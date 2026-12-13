@@ -336,6 +336,7 @@ describe('ProfileRelationsTab', () => {
     await flushPromises()
     expect(pageSignal?.aborted).toBe(true)
     expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeUndefined()
 
     pendingPage.resolve(secondPage)
     await flushPromises()
@@ -361,6 +362,68 @@ describe('ProfileRelationsTab', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
   }
+
+  it('reloads the remaining blocked users when the last visible user is unblocked', async () => {
+    const remaining = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getBlockedUsers
+      .mockResolvedValueOnce({ ...list('target-user'), has_more: true, next_cursor: 'page-2' })
+      .mockReturnValueOnce(remaining.promise)
+      .mockResolvedValueOnce(list('remaining-user'))
+    state.getSummary.mockResolvedValueOnce({ blocked: 2 }).mockResolvedValueOnce({ blocked: 1 })
+    state.unblockUser.mockResolvedValue(undefined)
+    const wrapper = mountRelations('blocked')
+    await flushPromises()
+
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.relations-skeleton').exists()).toBe(true)
+    expect(state.getBlockedUsers.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: null })
+
+    remaining.reject(new Error('Refresh unavailable'))
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('remaining-user')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(state.unblockUser).toHaveBeenCalledOnce()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unblockSuccess')
+  })
+
+  it('keeps the cursor when unfollowing interrupts a page-size refresh', async () => {
+    const refresh = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    const next = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    state.getFollowing
+      .mockResolvedValueOnce({
+        items: [...list('target-user').items, ...list('first-user').items],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      .mockReturnValueOnce(refresh.promise)
+      .mockReturnValueOnce(next.promise)
+    state.getSummary.mockResolvedValue({ following: 3 })
+    state.unfollowUser.mockResolvedValue(undefined)
+    const wrapper = mountRelations()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await flushPromises()
+    expect(state.getFollowing.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(state.getFollowing.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'page-2' })
+
+    refresh.resolve(list('target-user'))
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    next.resolve(list('next-user'))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('target-user')
+    expect(wrapper.text()).toContain('first-user')
+    expect(wrapper.text()).toContain('next-user')
+  })
 
   it('shows an initial loading error and retries the current mode', async () => {
     state.getBlockedUsers
