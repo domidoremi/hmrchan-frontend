@@ -617,7 +617,13 @@ export function useSearchPageState() {
   })
 
   let lastRequestContext:
-    | { pageSize: number; discoverPageSize: number; sessionEpoch: number; authenticated: boolean }
+    | {
+        pageSize: number
+        authorPageSize: number
+        discoverPageSize: number
+        sessionEpoch: number
+        authenticated: boolean
+      }
     | undefined
 
   function refreshPageRequests() {
@@ -628,6 +634,7 @@ export function useSearchPageState() {
     const previous = lastRequestContext
     const current = {
       pageSize: pageSize.value,
+      authorPageSize: authorPageSize.value,
       discoverPageSize: discoverPageSize.value,
       sessionEpoch: sessionEpoch.value,
       authenticated: isAuthenticated.value,
@@ -648,7 +655,7 @@ export function useSearchPageState() {
       if (reloadResults || pageSizeChanged) void search()
       else if (pendingSearchRecordCount !== null)
         recordSearchHistory(pendingSearchRecordCount, 'posts')
-      if (reloadResults || (pageSizeChanged && activeTab.value === 'authors')) void searchAuthors()
+      if (reloadResults || current.authorPageSize !== previous?.authorPageSize) void searchAuthors()
       return
     }
 

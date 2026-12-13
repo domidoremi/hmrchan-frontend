@@ -393,6 +393,86 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('refreshes author pagination when the page size changes on the posts tab', async () => {
+    const oldPage = deferred<{
+      items: Array<{ id: string }>
+      next_cursor: string | null
+      has_more: boolean
+    }>()
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'old-author' }],
+        next_cursor: 'old-cursor',
+        has_more: true,
+      })
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValueOnce({
+        items: [{ id: 'current-author' }],
+        next_cursor: 'current-cursor',
+        has_more: true,
+      })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      state.activeTab.value = 'authors'
+      await nextTick()
+      const pagination = state.loadMoreAuthors()
+      const signal = mocks.searchAuthors.mock.calls[1]?.[1].signal as AbortSignal
+      state.activeTab.value = 'posts'
+      await nextTick()
+
+      pageSizeState.value = 10
+      await flushAsync()
+
+      expect(signal.aborted).toBe(true)
+      expect(mocks.searchAuthors).toHaveBeenNthCalledWith(
+        3,
+        { q: 'editorial', limit: 10, cursor: null },
+        expect.anything()
+      )
+      expect(state.isLoadingMoreAuthors.value).toBe(false)
+      expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+
+      oldPage.resolve({ items: [{ id: 'stale-next-author' }], next_cursor: null, has_more: false })
+      await pagination
+      state.activeTab.value = 'authors'
+      await flushAsync()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+      expect(state.hasMoreAuthors.value).toBe(true)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(3)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a pending author search when a new page size has the same capped limit', async () => {
+    const request = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchAuthors.mockReturnValueOnce(request.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      const signal = mocks.searchAuthors.mock.calls[0]?.[1].signal as AbortSignal
+
+      pageSizeState.value = 50
+      await flushAsync()
+
+      expect(signal.aborted).toBe(false)
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+      expect(state.isLoadingAuthors.value).toBe(true)
+
+      request.resolve({ items: [{ id: 'author-result' }] })
+      await flushAsync()
+      expect(state.authors.value.map((author) => author.id)).toEqual(['author-result'])
+      expect(state.isLoadingAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['query', 'page size'] as const)(
     'replaces a pending author request when the %s changes',
     async (condition) => {
@@ -939,10 +1019,7 @@ describe('useSearchPageState', () => {
       expect.objectContaining({ q: 'editorial', limit: 30 }),
       expect.anything()
     )
-    expect(mocks.searchAuthors).toHaveBeenCalledWith(
-      expect.objectContaining({ q: 'editorial', limit: 20 }),
-      expect.anything()
-    )
+    expect(mocks.searchAuthors).not.toHaveBeenCalled()
 
     wrapper.unmount()
 
