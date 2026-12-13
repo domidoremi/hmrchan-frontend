@@ -67,11 +67,6 @@ vi.mock('@/stores', () => ({
   }),
 }))
 
-vi.mock('@/api/publicVisibility', () => ({
-  DEFAULT_PUBLIC_VISIBILITY_SCOPE: { tier: 'guest', limit: null },
-  readPublicVisibilityHeaders: () => ({ tier: 'guest', limit: null }),
-}))
-
 vi.mock('@/api/searchService', () => ({
   searchService: {
     searchPosts: (...args: unknown[]) => mocks.searchPosts(...args),
@@ -362,6 +357,56 @@ describe('useSearchPageState', () => {
         expect(state.results.value.map((post) => post.id)).toEqual(['one', 'two', 'three'])
         expect(state.loadMoreError.value).toBeNull()
         expect(state.hasMore.value).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['first page', 'next page'])(
+    'ignores late %s visibility headers after a new query',
+    async (page) => {
+      const pending = Promise.withResolvers<unknown>()
+      if (page === 'next page') {
+        mocks.searchPosts.mockResolvedValueOnce({
+          items: [{ id: 'one' }],
+          next_cursor: 'cursor-2',
+          has_more: true,
+        })
+      }
+      mocks.searchPosts
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce(async (_, config) => {
+          config.onResponseHeaders(
+            new Headers({ 'X-Content-Tier': 'guest', 'X-Content-Limit': '1' })
+          )
+          return { items: [{ id: 'current' }], has_more: false }
+        })
+      let state!: ReturnType<typeof useSearchPageState>
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            state = useSearchPageState()
+            return () => h('div')
+          },
+        })
+      )
+      try {
+        await flushAsync()
+        const loading = page === 'next page' ? state.loadMore() : undefined
+        const staleConfig = mocks.searchPosts.mock.lastCall?.[1]
+        routeState.query = { q: 'current' }
+        await flushAsync()
+        expect(state.mayHaveMoreResults.value).toBe(true)
+
+        staleConfig.onResponseHeaders(
+          new Headers({ 'X-Content-Tier': 'guest', 'X-Content-Limit': '50' })
+        )
+        pending.resolve({ items: [{ id: 'old' }], has_more: false })
+        await loading
+        await flushAsync()
+        expect(state.results.value.map((post) => post.id)).toEqual(['current'])
+        expect(state.mayHaveMoreResults.value).toBe(true)
       } finally {
         wrapper.unmount()
       }

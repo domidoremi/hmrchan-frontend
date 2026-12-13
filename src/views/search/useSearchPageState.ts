@@ -178,6 +178,7 @@ export function useSearchPageState() {
     nextCursor.value = null
     seenCursors.clear()
 
+    let visibility = DEFAULT_PUBLIC_VISIBILITY_SCOPE
     try {
       const res = await searchService.searchPosts(
         {
@@ -188,12 +189,13 @@ export function useSearchPageState() {
         {
           ...(requestSignal ? { signal: requestSignal } : undefined),
           onResponseHeaders: (headers) => {
-            searchVisibility.value = readPublicVisibilityHeaders(headers)
+            visibility = readPublicVisibilityHeaders(headers)
           },
         }
       )
       if (requestSignal?.aborted || requestToken !== postsRequestToken) return
       const next = readFeedCursor(res)
+      searchVisibility.value = visibility
       results.value = res.items
       total.value = res.items.length
       nextCursor.value = next
@@ -224,6 +226,7 @@ export function useSearchPageState() {
     isLoadingMore.value = true
     loadMoreError.value = null
 
+    let visibility = searchVisibility.value
     try {
       const res = await searchService.searchPosts(
         {
@@ -234,12 +237,13 @@ export function useSearchPageState() {
         {
           signal: controller.signal,
           onResponseHeaders: (headers) => {
-            searchVisibility.value = readPublicVisibilityHeaders(headers)
+            visibility = readPublicVisibilityHeaders(headers)
           },
         }
       )
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
       const next = readFeedCursor(res, seenCursors)
+      searchVisibility.value = visibility
       results.value = mergeById(results.value, res.items)
       total.value = results.value.length
       nextCursor.value = next
