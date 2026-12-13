@@ -57,7 +57,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'VerificationDialog' })
 
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -78,6 +78,13 @@ const password = ref('')
 const showPassword = ref(false)
 const isSubmitting = ref(false)
 const errorMessage = ref('')
+let verificationController: AbortController | null = null
+
+function cancelVerificationSubmission() {
+  verificationController?.abort()
+  verificationController = null
+  isSubmitting.value = false
+}
 
 const isOpen = computed(() => verificationDialogState.isOpen.value)
 const currentRequest = computed(() => verificationDialogState.currentRequest.value)
@@ -120,27 +127,24 @@ const dialogDescription = computed(() => {
 })
 
 watch(
-  isOpen,
-  (open) => {
-    if (open) {
-      password.value = ''
-      showPassword.value = false
-      errorMessage.value = ''
-      return
-    }
-
+  [isOpen, currentRequest],
+  () => {
+    cancelVerificationSubmission()
     password.value = ''
     showPassword.value = false
-    isSubmitting.value = false
     errorMessage.value = ''
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
+
+onBeforeUnmount(cancelVerificationSubmission)
 
 async function submitVerification() {
   const request = currentRequest.value
-  if (!request || isSubmitting.value || !password.value.trim()) return
+  if (!isOpen.value || !request || isSubmitting.value || !password.value.trim()) return
 
+  const controller = new AbortController()
+  verificationController = controller
   isSubmitting.value = true
   errorMessage.value = ''
 
@@ -149,8 +153,9 @@ async function submitVerification() {
       password.value.trim(),
       request.action as VerificationAction,
       request.resourceId,
-      { skipErrorToast: true }
+      { signal: controller.signal, skipErrorToast: true }
     )
+    if (controller.signal.aborted) return
 
     const verificationToken = response.verification_token?.trim()
     if (!verificationToken || response.verified === false) {
@@ -171,6 +176,7 @@ async function submitVerification() {
         : { currentDeviceTrusted: response.current_device_trusted }),
     })
   } catch (error) {
+    if (controller.signal.aborted) return
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
         dispatchSessionRejected()
@@ -182,7 +188,10 @@ async function submitVerification() {
       errorMessage.value = error instanceof ApiError ? error.message : t('common.error')
     }
   } finally {
-    isSubmitting.value = false
+    if (verificationController === controller) {
+      verificationController = null
+      isSubmitting.value = false
+    }
   }
 }
 
