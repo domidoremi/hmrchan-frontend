@@ -396,7 +396,7 @@ watch(
   opacity: 1;
 }
 
-.favorite-card:focus-visible .remove-btn {
+.favorite-card:focus-within .remove-btn {
   opacity: 1;
 }
 
