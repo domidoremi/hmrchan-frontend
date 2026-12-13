@@ -55,7 +55,7 @@
             />
           </div>
 
-          <StateIndicator v-if="authors.length === 0" variant="empty" />
+          <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" />
 
           <LoadMoreSection
             v-if="hasMore"
@@ -221,6 +221,11 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   } catch (err) {
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
+    if (!reset) {
+      paginationFailed.value = true
+      return false
+    }
+
     if (isServiceUnavailableError(err) && authors.value.length === 0) {
       const cachedSnapshot = await getPublicSnapshot<{
         items: AuthorListItem[]
@@ -249,10 +254,6 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       } else {
         error.value = t('common.error')
       }
-    }
-
-    if (!reset) {
-      paginationFailed.value = true
     }
 
     return false

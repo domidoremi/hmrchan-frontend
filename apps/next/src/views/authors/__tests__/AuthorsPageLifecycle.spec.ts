@@ -141,6 +141,33 @@ describe('Author directory request lifecycle', () => {
     )
   })
 
+  it.each(['Next page failed', 'Service Unavailable'])(
+    'retries the same cursor after an empty first page and a failed append (%s)',
+    async (message) => {
+      mocks.listAuthors
+        .mockResolvedValueOnce(page([], 'A'))
+        .mockRejectedValueOnce(new Error(message))
+        .mockResolvedValueOnce(page([author('next')]))
+      const { wrapper } = render()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(mocks.getPublicSnapshot).not.toHaveBeenCalled()
+      expect(mocks.getFallbackAuthors).not.toHaveBeenCalled()
+      expect(wrapper.find('.state-indicator').exists()).toBe(false)
+      expect(wrapper.get('.load-more-btn').text()).toBe('common.retry')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'A', limit: 24 },
+        expect.anything()
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['next'])
+    }
+  )
+
   describe('cached first page', () => {
     beforeEach(() => {
       mocks.getList.mockResolvedValue({

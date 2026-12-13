@@ -78,10 +78,22 @@ describe('Author directory pagination', () => {
       .mockResolvedValueOnce(page([author('first'), author('first', 'duplicate'), author('last')]))
     const wrapper = render()
     await flushPromises()
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
     await wrapper.get('.load-more-btn').trigger('click')
     await flushPromises()
 
     expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
+  it('shows the empty state only when there are no more pages', async () => {
+    listAuthors.mockResolvedValueOnce(page([], 'A')).mockResolvedValueOnce(page([]))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
   })
 

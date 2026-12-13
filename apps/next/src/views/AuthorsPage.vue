@@ -55,7 +55,7 @@
             />
           </div>
 
-          <StateIndicator v-if="authors.length === 0" variant="empty" />
+          <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" />
 
           <LoadMoreSection
             v-if="hasMore"
