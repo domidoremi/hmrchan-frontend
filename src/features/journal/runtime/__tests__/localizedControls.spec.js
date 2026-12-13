@@ -88,6 +88,29 @@ describe('runtime language callbacks', () => {
     expect(search).toHaveBeenCalledOnce()
     document.removeEventListener('journalsearch', search)
   })
+  it.each([
+    { reason: 'composition', options: { isComposing: true }, prevented: false },
+    { reason: 'IME processing', options: { keyCode: 229 }, prevented: false },
+    { reason: 'key repeat', options: { repeat: true }, prevented: true },
+    { reason: 'a handled shortcut', options: {}, handled: true, prevented: true },
+  ])('does not reopen global search during $reason', ({ handled, options, prevented }) => {
+    const search = vi.fn()
+    document.addEventListener('journalsearch', search)
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        cancelable: true,
+        ...options,
+      })
+      if (handled) event.preventDefault()
+      document.dispatchEvent(event)
+      expect(search).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(prevented)
+    } finally {
+      document.removeEventListener('journalsearch', search)
+    }
+  })
   it('refreshes a return label without replacing fields, changing focus, or reopening the dialog', () => {
     const search = {
       key: 'search',

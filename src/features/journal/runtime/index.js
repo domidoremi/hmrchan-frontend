@@ -216,8 +216,10 @@ export function createJournalRuntime(navigate, options = {}) {
       window.scrollTo({ top: 0, behavior: motion === 'full' ? 'smooth' : 'instant' })
   })
   listen(document, 'keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
+      if (event.repeat) return
       const search = document.querySelector('.next-searchbar input')
       if (search && !document.querySelector('dialog[open]')) {
         search.focus({ preventScroll: true })
