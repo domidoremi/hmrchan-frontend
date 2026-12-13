@@ -83,6 +83,41 @@ afterEach(() => {
 })
 
 describe('journal favorites store synchronization', () => {
+  it.each([10, 50])(
+    'restarts an empty initial request when the page size changes to %s',
+    async (pageSize) => {
+      const initial = heldPage()
+      const replacement = heldPage()
+      mocks.list.mockReturnValueOnce(initial.promise).mockReturnValueOnce(replacement.promise)
+      const data = start()
+      await nextTick()
+      expect(mocks.list).toHaveBeenCalledTimes(1)
+
+      const initialRequest = mocks.list.mock.calls[0]!
+      useSettingsStore().applyPreferences({ posts_per_page: pageSize })
+      await flushPromises()
+
+      expect(mocks.list).toHaveBeenCalledTimes(2)
+      expect(initialRequest[1].signal?.aborted).toBe(true)
+      expect(mocks.list).toHaveBeenLastCalledWith(
+        { limit: pageSize, cursor: null },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+
+      replacement.complete(favoritePage(pageSize, 'replacement-next'))
+      await flushPromises()
+      expect(data.posts.value).toHaveLength(pageSize)
+      expect(data.hasMore.value).toBe(true)
+
+      initial.complete(favoritePage(20, 'stale-next'))
+      await flushPromises()
+      expect(data.posts.value).toHaveLength(pageSize)
+      expect(data.hasMore.value).toBe(true)
+      expect(data.resourceStates.value.posts).toBe('ready')
+      expect(data.loading.value).toBe(false)
+    }
+  )
+
   it.each([
     { before: favoritePage(15), after: favoritePage(10, 'next-ten'), pageSize: 10 },
     { before: favoritePage(20, 'next-twenty'), after: favoritePage(25), pageSize: 50 },
