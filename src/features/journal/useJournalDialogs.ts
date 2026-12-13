@@ -213,6 +213,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
     input.addEventListener('input', () => {
+      if (input.value === query) return
       query = input.value
       clearTimeout(timer)
       timer = setTimeout(() => void search(query), 250)

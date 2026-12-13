@@ -177,6 +177,31 @@ function holdSearch() {
 }
 
 describe('search result focus handoff', () => {
+  it('keeps the edited search running when returning from a previous result', async () => {
+    dialogs.openSearch('previous query')
+    await flushPromises()
+    const pending = holdSearch()
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    await flushPromises()
+    expect(dialog.classList.contains('detail-dialog')).toBe(true)
+
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    const restored = document.querySelector<HTMLInputElement>('#global-search')!
+    expect(restored.value).toBe('edited query')
+    expect(mocks.searchPosts.mock.calls[1]?.[0].q).toBe('edited query')
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Edited query result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Edited query result')
+  })
+
   it('keeps an immediate retry for an edited query active past the debounce delay', async () => {
     const { input, retry } = await failedSearch()
     const pending = holdSearch()
