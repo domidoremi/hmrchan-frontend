@@ -72,6 +72,26 @@ it('keeps the IDs of two concurrent uploads when the second finishes first', asy
   ).toEqual(['second', 'first'])
 })
 
+it('validates each batch file against previously accepted files', async () => {
+  const first = png('first')
+  const second = png('second')
+  Object.defineProperty(first, 'size', { value: 30 * 1024 * 1024 })
+  Object.defineProperty(second, 'size', { value: 25 * 1024 * 1024 })
+  const validateFn = vi.fn((file: File, queuedItems: UploadQueueItem[]) => {
+    const totalSize = queuedItems.reduce((sum, item) => sum + item.size, file.size)
+    return totalSize > 50 * 1024 * 1024 ? 'Total size exceeded' : null
+  })
+  const app = mountUploader()
+  await app.wrapper.setProps({ validateFn })
+
+  await app.select(first, second)
+
+  expect(validateFn).toHaveBeenCalledTimes(2)
+  expect(validateFn.mock.calls[1]?.[1].map((item) => item.file.name)).toEqual(['first.png'])
+  expect(app.queue().map((item) => item.file.name)).toEqual(['first.png'])
+  expect(app.wrapper.emitted('error')).toEqual([['Total size exceeded']])
+})
+
 it('retries a failed file and ignores a late completion for a canceled file', async () => {
   const late = Promise.withResolvers<{ id: string }>()
   const upload = vi
