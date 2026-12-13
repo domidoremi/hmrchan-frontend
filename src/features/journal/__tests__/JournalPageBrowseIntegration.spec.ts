@@ -204,7 +204,10 @@ async function renderPage(
       provide: {
         [journalKey as symbol]: shallowRef(null),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
-        [journalEventsKey as symbol]: { remember: vi.fn() },
+        [journalEventsKey as symbol]: {
+          remember: vi.fn(),
+          reminders: shallowRef(new Set<string>()),
+        },
       },
       stubs: {
         JournalIcon: true,

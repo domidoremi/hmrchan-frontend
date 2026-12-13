@@ -97,7 +97,10 @@ async function openSchedule() {
       provide: {
         [journalKey as symbol]: shallowRef(null),
         [journalDialogsKey as symbol]: { remember: vi.fn() },
-        [journalEventsKey as symbol]: { remember: vi.fn() },
+        [journalEventsKey as symbol]: {
+          remember: vi.fn(),
+          reminders: shallowRef(new Set<string>()),
+        },
       },
     },
   })

@@ -33,6 +33,10 @@ vi.mock('../runtime/motion.js', () => ({
 }))
 
 const id = '019ab001-0000-7000-8000-000000000001'
+const reminderKey = 'momichan-journal:reminders:owner'
+function storageChanged(key: string | null = reminderKey, storageArea = localStorage) {
+  window.dispatchEvent(new StorageEvent('storage', { key, storageArea }))
+}
 const item = (): JournalEvent => ({
   id,
   title: '作者原活動「夏」',
@@ -251,6 +255,90 @@ describe('event dialog language', () => {
       i18n.global.t('journal.actions.reminded')
     )
     expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('syncs the current account reminder in place on storage updates and clear', async () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    const bell = button.querySelector('svg')!.innerHTML
+    button.focus()
+    values = JSON.stringify([id])
+    storageChanged('momichan-journal:reminders:other')
+    storageChanged(reminderKey, sessionStorage)
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    storageChanged()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.querySelector('svg')!.innerHTML).not.toBe(bell)
+    expect(button.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.removeReminderNamed', { title: item().title })
+    )
+    expect(button.textContent).toBe(i18n.global.t('journal.actions.reminded'))
+    expect(events.reminders.value.has(id)).toBe(true)
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    values = '[]'
+    storageChanged(null)
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.textContent).toBe(i18n.global.t('journal.actions.remind'))
+    expect(button.querySelector('svg')!.innerHTML).toBe(bell)
+    expect(events.reminders.value.has(id)).toBe(false)
+    expect(document.activeElement).toBe(button)
+    expect(runtime.UI.openDialog).toHaveBeenCalledOnce()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'honors the visible action before a storage event arrives (saved %s)',
+    (saved) => {
+      values = JSON.stringify(saved ? [id] : [])
+      openEvent()
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      const updated = saved ? ['other'] : ['other', id]
+      values = JSON.stringify(updated)
+      button.click()
+      expect(JSON.parse(values)).toEqual(updated)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(button.getAttribute('aria-pressed')).toBe(String(!saved))
+      expect(events.reminders.value).toEqual(new Set(updated))
+    }
+  )
+
+  it('cancels an outdated saved-events load when another tab changes the list', async () => {
+    const first = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify([id])
+    mocks.getById.mockReturnValueOnce(first.promise)
+    document.dispatchEvent(new Event('journalnotifications'))
+    const signal = mocks.getById.mock.calls[0]![1].signal as AbortSignal
+    const second = { ...item(), id: 'second', title: 'Other event' }
+    events.remember([second])
+    values = JSON.stringify([second.id])
+    storageChanged()
+    expect(signal.aborted).toBe(true)
+    first.resolve(detailItem())
+    await flushPromises()
+    expect(document.querySelector('.search-result')!.textContent).toContain(second.title)
+    expect(document.querySelector('.notification-summary')!.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
+  it('switches reminder storage on account change and stops listening on unmount', () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    values = JSON.stringify([id])
+    mocks.auth.user.id = 'another-owner'
+    expect(localStorage.getItem).toHaveBeenLastCalledWith(
+      'momichan-journal:reminders:another-owner'
+    )
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    values = '[]'
+    storageChanged()
+    expect(events.reminders.value.has(id)).toBe(true)
+    wrapper.unmount()
+    storageChanged('momichan-journal:reminders:another-owner')
+    expect(events.reminders.value.has(id)).toBe(true)
   })
 
   it('keeps a pending saved-events request alive without rebuilding its dialog on locale change', async () => {
