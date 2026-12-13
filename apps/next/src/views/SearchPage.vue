@@ -78,12 +78,12 @@
             <StateIndicator v-if="error" variant="error" :description="error" @action="search" />
 
             <StateIndicator
-              v-else-if="results.length === 0"
+              v-else-if="results.length === 0 && !hasMore"
               variant="empty"
               :description="$t('search.noResults', { query })"
             />
 
-            <template v-else>
+            <template v-else-if="results.length > 0">
               <div class="posts-masonry">
                 <div
                   v-for="(post, index) in results"
@@ -97,7 +97,7 @@
             </template>
 
             <LoadMoreSection
-              v-if="results.length > 0"
+              v-if="results.length > 0 || hasMore"
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
@@ -135,12 +135,12 @@
             />
 
             <StateIndicator
-              v-else-if="authors.length === 0"
+              v-else-if="authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
 
-            <div v-else class="authors-grid">
+            <div v-else-if="authors.length > 0" class="authors-grid">
               <AuthorCard
                 v-for="author in authors"
                 :key="author.id"
@@ -152,7 +152,7 @@
             </div>
 
             <LoadMoreSection
-              v-if="authors.length > 0 && !isLoadingAuthors"
+              v-if="(authors.length > 0 || hasMoreAuthors) && !isLoadingAuthors"
               :count="authors.length"
               :has-more="hasMoreAuthors"
               :loading="isLoadingMoreAuthors"

@@ -255,6 +255,48 @@ function searchRequests() {
   return get.mock.calls.map(([endpoint]) => new URL(endpoint, 'https://fixture.invalid'))
 }
 
+it.each(['posts', 'authors'])(
+  'continues an empty first page of %s until results or the end',
+  async (tab) => {
+    get.mockReset()
+    const empty = { items: [], has_more: false, next_cursor: null }
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== `/search/${tab}` || searchParams.get('q') === 'empty') return empty
+      if (!searchParams.has('cursor'))
+        return { items: [], has_more: true, next_cursor: 'next-page' }
+      return { ...empty, items: [{ id: 'found', username: 'found', title: 'found' }] }
+    })
+    const { wrapper, router } = await mountCachedSearch('/search?q=editorial')
+    try {
+      await flushPromises()
+      if (tab === 'authors') {
+        await wrapper.findAll('.filter-tab')[1]?.trigger('click')
+        await flushPromises()
+      }
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(
+        searchRequests()
+          .filter((request) => request.pathname === `/search/${tab}`)
+          .map((request) => request.searchParams.get('cursor'))
+      ).toEqual([null, 'next-page'])
+      expect(
+        wrapper.get(tab === 'posts' ? '.posts-masonry__item' : '.author-card-fixture').text()
+      ).toBe('found')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+
+      await router.push('/search?q=empty')
+      await flushPromises()
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  }
+)
+
 it.each(['/other', '/other?q=unrelated'])(
   'retains search results and the next cursor after visiting %s',
   async (otherPath) => {
