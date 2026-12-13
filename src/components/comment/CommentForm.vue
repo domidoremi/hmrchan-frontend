@@ -217,10 +217,27 @@ function invalidateSubmission() {
   isSubmitting.value = false
 }
 
-const stopSessionSubscription = subscribeAuthSessionScope(invalidateSubmission)
-watch([() => props.postId, () => props.replyTo, isAuthenticated], invalidateSubmission, {
+function invalidateSessionState() {
+  invalidateSubmission()
+  if (attachmentItems.value.length === 0 && !showUploader.value) return
+  uploaderRef.value?.clear()
+  attachmentItems.value = []
+  showUploader.value = false
+}
+
+const stopSessionSubscription = subscribeAuthSessionScope(invalidateSessionState)
+watch([() => props.postId, () => props.replyTo], invalidateSubmission, {
   flush: 'sync',
 })
+watch(
+  isAuthenticated,
+  (authenticated, previousAuthenticated) => {
+    if (authenticated !== previousAuthenticated) invalidateSessionState()
+  },
+  {
+    flush: 'sync',
+  }
+)
 onBeforeUnmount(() => {
   stopSessionSubscription()
   invalidateSubmission()

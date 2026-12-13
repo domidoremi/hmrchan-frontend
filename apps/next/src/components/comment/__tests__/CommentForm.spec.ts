@@ -596,8 +596,27 @@ describe('CommentForm', () => {
 
       expect(state.toastStore.success).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
-      expect(state.uploaderClear).not.toHaveBeenCalled()
+      expect(state.uploaderClear).toHaveBeenCalledTimes(end === 'unmount' ? 0 : 1)
       expect(wrapper.emitted('submitted')).toBeUndefined()
+    })
+  })
+
+  it('clears queued attachments when the authenticated session changes', async () => {
+    state.addComment.mockResolvedValue({ success: true })
+    const wrapper = mountCommentForm()
+    await wrapper.get('.toolbar-media-btn').trigger('click')
+    await wrapper.get('.uploader-success-btn').trigger('click')
+    await wrapper.get('textarea').setValue('new account comment')
+
+    transitionAuthSessionScope('replacement-fixture')
+    await nextTick()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(state.uploaderClear).toHaveBeenCalledOnce()
+    expect(state.addComment).toHaveBeenCalledWith('post-1', {
+      content: 'new account comment',
+      image_ids: [],
     })
   })
 
