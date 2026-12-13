@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   searchPosts: vi.fn(),
   likePost: vi.fn(),
   unlikePost: vi.fn(),
+  savedFeedback: vi.fn(),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
@@ -86,7 +87,7 @@ function start() {
         document.querySelector('#dialog-content')!.innerHTML = content
       },
     },
-    Experience: { savedFeedback: vi.fn() },
+    Experience: { savedFeedback: mocks.savedFeedback },
   } as unknown as JournalRuntime
   wrapper = mount(
     defineComponent({
@@ -275,6 +276,7 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     await dialogs.openPost(post('Refreshed detail'))
     expect(oldButton.isConnected).toBe(false)
+    expect(document.querySelector('[data-dialog-save]')!.hasAttribute('aria-busy')).toBe(false)
     finishLike({ post_id: id, is_liked: true, community_like_count: 1 })
     await flushPromises()
     const button = document.querySelector<HTMLElement>('[data-dialog-like]')!
@@ -495,6 +497,45 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
+  })
+  it('keeps favorite progress and feedback on the refreshed detail control', async () => {
+    const detail = Promise.withResolvers<JournalPost>()
+    const save = Promise.withResolvers<{ success: boolean }>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    mocks.favorites.addFavorite.mockReturnValueOnce(save.promise)
+    const opening = dialogs.openPost(post())
+    const original = document.querySelector<HTMLElement>('[data-dialog-save]')!
+    original.click()
+    await flushPromises()
+    expect(original.getAttribute('aria-busy')).toBe('true')
+    detail.resolve(post('Loaded detail'))
+    await opening
+    const current = document.querySelector<HTMLElement>('[data-dialog-save]')!
+    expect(current).not.toBe(original)
+    expect(current.getAttribute('aria-busy')).toBe('true')
+    current.click()
+    save.resolve({ success: true })
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledTimes(1)
+    expect(current.hasAttribute('aria-busy')).toBe(false)
+    expect(current.getAttribute('aria-pressed')).toBe('true')
+    expect(mocks.savedFeedback).toHaveBeenCalledWith(current, id, true)
+  })
+  it('clears favorite progress in the gallery after a failed save', async () => {
+    await dialogs.openPost(post())
+    const save = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.addFavorite.mockReturnValueOnce(save.promise)
+    document.querySelector<HTMLElement>('[data-dialog-save]')!.click()
+    await flushPromises()
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const current = document.querySelector<HTMLElement>('.gallery-toolbar [data-dialog-save]')!
+    expect(current.getAttribute('aria-busy')).toBe('true')
+    save.resolve({ success: false })
+    await flushPromises()
+    expect(current.hasAttribute('aria-busy')).toBe(false)
+    expect(current.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.savedFeedback).not.toHaveBeenCalled()
   })
   it.each(['unmount', 'sign back in'])(
     'discards a late favorite check after %s',
