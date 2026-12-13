@@ -115,6 +115,7 @@ import ControlButton from '@/components/appearance/ControlButton.vue'
 let suggestionController: AbortController | null = null
 let suggestionRequestToken = 0
 let skippedSuggestionKeyword: string | null = null
+let searchSubmissionToken = 0
 
 function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException) return error.name === 'AbortError'
@@ -256,6 +257,7 @@ function handleBlur(event: FocusEvent) {
 }
 
 function handleClose() {
+  searchSubmissionToken += 1
   abortSuggestionRequest()
   query.value = ''
   suggestions.value = []
@@ -267,6 +269,7 @@ function handleClose() {
 }
 
 function clearQuery() {
+  searchSubmissionToken += 1
   abortSuggestionRequest()
   query.value = ''
   suggestions.value = []
@@ -313,6 +316,7 @@ async function fetchSuggestions(q: string) {
 }
 
 function handleInput() {
+  searchSubmissionToken += 1
   selectedIndex.value = -1
   suggestionKeyword.value = query.value
   if (!query.value.trim()) {
@@ -330,11 +334,13 @@ async function handleSearch() {
   const term = query.value.trim()
   if (!term) return
 
+  const requestToken = ++searchSubmissionToken
   abortSuggestionRequest()
   saveHistory(term)
 
   // Create a navigable history entry when user confirms (Enter)
   await router.push({ name: 'search', query: { q: term } })
+  if (requestToken !== searchSubmissionToken || query.value.trim() !== term) return
   handleClose()
 }
 

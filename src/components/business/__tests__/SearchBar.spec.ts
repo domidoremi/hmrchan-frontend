@@ -167,6 +167,66 @@ describe('SearchBar', () => {
     }
   })
 
+  it('preserves edits made while a submitted search is navigating', async () => {
+    const navigation = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(navigation.promise)
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('first query')
+      await input.trigger('keydown', { key: 'Enter' })
+
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'first query' },
+      })
+
+      await input.setValue('new query')
+      navigation.resolve()
+      await navigation.promise
+      await nextTick()
+
+      expect(input.element.value).toBe('new query')
+      expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(getSuggestions).toHaveBeenCalledExactlyOnceWith(
+        'new query',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('waits for the latest submission of the same query before closing', async () => {
+    const older = Promise.withResolvers<void>()
+    const latest = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise)
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('same query')
+      await input.trigger('keydown', { key: 'Enter' })
+      await input.trigger('keydown', { key: 'Enter' })
+
+      older.resolve()
+      await older.promise
+      await nextTick()
+      expect(input.element.value).toBe('same query')
+      expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+
+      latest.resolve()
+      await latest.promise
+      await nextTick()
+      expect(input.element.value).toBe('')
+      expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('clears the selected suggestion when the query is edited', async () => {
     const wrapper = renderSearchBar()
     try {
