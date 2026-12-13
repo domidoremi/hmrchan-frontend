@@ -10,6 +10,7 @@
       ><article
         v-if="post"
         :key="followingScroll ? 'scroll' : post.id"
+        v-favorite-card="post.id"
         class="preview-face post-card"
         :data-post="post.id"
       >
@@ -107,11 +108,13 @@ import { useI18n } from 'vue-i18n'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
+import { useFavoriteCard } from '../context'
 import { journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const { locale, t } = useI18n({ useScope: 'global' })
+const vFavoriteCard = useFavoriteCard()
 const props = defineProps<{
   post?: JournalPost | undefined
   saved: boolean

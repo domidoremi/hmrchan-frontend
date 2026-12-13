@@ -691,6 +691,74 @@ describe('JournalPage account checks', () => {
   )
 })
 
+describe('JournalPage visible favorites', () => {
+  const first = '019ab001-0000-7000-8000-000000000001'
+  const second = '019ab001-0000-7000-8000-000000000002'
+  const third = '019ab001-0000-7000-8000-000000000003'
+
+  beforeEach(() => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockImplementation(async (id: string) => id !== first)
+  })
+
+  it.each(['editorial', 'archive'] as const)(
+    'checks cards when %s finishes loading after the posts',
+    async (edition) => {
+      mocks.route.query = { view: 'grid' }
+      const data = controlledData()
+      data.posts.value = [post(second)]
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, '/explore', data)
+      expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(second)
+      expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+    }
+  )
+
+  it('checks newly selected previews and only the remaining unseen gallery cards', async () => {
+    const data = controlledData()
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    data.posts.value = [post(first), post(second), post(third)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(first)
+    await wrapper.get(`.archive-result-row[data-select-post="${second}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.preview-face').attributes('data-post')).toBe(second)
+    expect(wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')).toBe('true')
+    expect(mocks.favorites.getFavoriteStatus.mock.calls).toEqual([[first], [second]])
+    await wrapper.get('.next-view-toggle button').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.findAll('.post-save').map((button) => button.attributes('aria-pressed'))
+    ).toEqual(['false', 'true', 'true'])
+    expect(mocks.favorites.getFavoriteStatus.mock.calls).toEqual([[first], [second], [third]])
+  })
+
+  it('rechecks mounted cards on a session reset and ignores a late check from the old session', async () => {
+    const old = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(old.promise)
+    const data = controlledData()
+    data.posts.value = [post(second)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(second)
+    resetPrivateSessionState()
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+    old.resolve(false)
+    await flushPromises()
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+
+    data.posts.value = []
+    await nextTick()
+    resetPrivateSessionState()
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it('shares a visible card’s favorite check with dialogs before a post opens', async () => {
     const id = '019ab001-0000-7000-8000-000000000001'

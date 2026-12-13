@@ -83,6 +83,7 @@
 import {
   computed,
   inject,
+  provide,
   getCurrentInstance,
   createVNode,
   render,
@@ -108,7 +109,7 @@ import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { useJournalData } from './useJournalData'
-import { useJournal } from './context'
+import { favoriteCardKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
@@ -305,6 +306,8 @@ const savedPosts = computed(
     )
 )
 const pendingSaves = new Set<string>()
+const saveCards = new Map<Element, string>()
+const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
 const checkingSaves = new Set<string>()
 const operations = useJournalOperationScope(
@@ -313,8 +316,7 @@ const operations = useJournalOperationScope(
     pendingSaves.clear()
     checkingSaves.clear()
     confirmedSaves.value.clear()
-    saveObserver?.disconnect()
-    saveObserver = undefined
+    saveSession.value++
   }
 )
 const { reminders } = eventDialogs
@@ -481,25 +483,33 @@ function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
   confirmedSaves.value.set(value.id, value.saved)
 }
+provide(favoriteCardKey, {
+  mounted(card, { value }) {
+    saveCards.set(card, value)
+    saveObserver?.observe(card)
+  },
+  updated(card, { value, oldValue }) {
+    if (value === oldValue) return
+    saveCards.set(card, value)
+    saveObserver?.unobserve(card)
+    saveObserver?.observe(card)
+  },
+  beforeUnmount(card) {
+    saveCards.delete(card)
+    saveObserver?.unobserve(card)
+  },
+})
 watch(
-  [visiblePosts, () => auth.user?.id],
-  async (_value, _previous, onCleanup) => {
-    const currentSession = operations.capture()
-    let currentWatch = true
-    onCleanup(() => {
-      currentWatch = false
-    })
-    saveObserver?.disconnect()
-    saveObserver = undefined
+  [saveSession, () => auth.isAuthenticated, fixture],
+  (_value, _previous, onCleanup) => {
     if (!auth.isAuthenticated || fixture.value) return
-    await nextTick()
-    if (!currentSession() || !currentWatch) return
+    const currentSession = operations.capture()
     const observer = createVisibilityObserver(
       (entries) => {
         if (!currentSession() || saveObserver !== observer) return
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
-          const id = (entry.target as HTMLElement).dataset['post']
+          const id = saveCards.get(entry.target)
           observer.unobserve(entry.target)
           if (!id || !isUuidV7String(id) || confirmedSaves.value.has(id) || checkingSaves.has(id))
             continue
@@ -517,9 +527,13 @@ watch(
       { rootMargin: '100px' }
     )
     saveObserver = observer
-    root.value?.querySelectorAll('.post-card').forEach((card) => observer.observe(card))
+    onCleanup(() => {
+      observer.disconnect()
+      saveObserver = undefined
+    })
+    for (const card of saveCards.keys()) observer.observe(card)
   },
-  { immediate: true }
+  { immediate: true, flush: 'post' }
 )
 watch(events, (items, _, onCleanup) => eventDialogs.remember(items, onCleanup), {
   immediate: true,
@@ -539,7 +553,6 @@ onMounted(() => {
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
-  saveObserver?.disconnect()
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)

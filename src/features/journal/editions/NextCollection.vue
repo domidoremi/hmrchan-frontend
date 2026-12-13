@@ -142,6 +142,7 @@
       <article
         v-for="post in posts"
         :key="post.id"
+        v-favorite-card="post.id"
         class="post-card next-gallery-card"
         data-reveal
         :class="{ 'next-gallery-text': !post.image }"
@@ -335,7 +336,7 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey } from '../context'
+import { journalKey, useFavoriteCard } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { sourceGroups } from '../presentation'
@@ -396,6 +397,7 @@ const emit = defineEmits<{
 const { locale, t } = useI18n({ useScope: 'global' })
 const headingId = useId()
 const runtime = inject(journalKey, shallowRef(null))
+const vFavoriteCard = useFavoriteCard()
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
