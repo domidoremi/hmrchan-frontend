@@ -666,14 +666,23 @@ describe('ProfileNotificationsTab pagination', () => {
     document.body.append(filter)
     try {
       filter.focus()
-      getInbox.mockResolvedValueOnce({ items: [message('filtered')], has_more: false })
-      store.setCategory('system')
+      const filterPage = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(filterPage.promise)
+      store.setCategory('security')
       await flushPromises()
       expect(getInbox.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
-      expect(getInbox.mock.calls[2]?.[0]).toMatchObject({ category: 'system', cursor: null })
+      expect(getInbox.mock.calls[2]?.[0]).toMatchObject({ category: 'security', cursor: null })
       expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+      expect(wrapper.findAll('article')).toHaveLength(0)
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
 
       previousPage.resolve({ items: [message('stale')], has_more: false })
+      await flushPromises()
+      expect(wrapper.findAll('article')).toHaveLength(0)
+      filterPage.resolve({
+        items: [{ ...message('filtered'), category: 'security' }],
+        has_more: false,
+      })
       await flushPromises()
       expect(wrapper.findAll('article')).toHaveLength(1)
       expect(wrapper.get('article').text()).toContain('Notification filtered')

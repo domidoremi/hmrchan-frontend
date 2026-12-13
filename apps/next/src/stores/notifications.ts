@@ -472,12 +472,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function setStatus(nextStatus: InboxStatus) {
     if (status.value === nextStatus) return
     status.value = nextStatus
+    items.value = items.value.filter(matchesCurrentFilters)
     void fetchNotifications(true)
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
     if (category.value === nextCategory) return
     category.value = nextCategory
+    items.value = items.value.filter(matchesCurrentFilters)
     void fetchNotifications(true)
   }
 

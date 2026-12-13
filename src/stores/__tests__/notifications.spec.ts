@@ -189,6 +189,44 @@ describe('useNotificationsStore', () => {
     expect(store.hasMore).toBe(false)
   })
 
+  it('immediately removes rows that do not match the selected filters', async () => {
+    const unreadInteraction = createMessage('unread-interaction')
+    const readInteraction = createMessage('read-interaction', {
+      is_read: true,
+      read_at: '2026-03-30T01:00:00Z',
+    })
+    const unreadSecurity = createMessage('unread-security', { category: 'security' })
+    const unreadSystem = createMessage('unread-system', { category: 'system' })
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+      items: [unreadInteraction, readInteraction, unreadSecurity, unreadSystem],
+      has_more: false,
+    })
+    const statusRefresh = Promise.withResolvers<InboxListResponse>()
+    const categoryRefresh = Promise.withResolvers<InboxListResponse>()
+    vi.mocked(inboxService.getInbox)
+      .mockReturnValueOnce(statusRefresh.promise)
+      .mockReturnValueOnce(categoryRefresh.promise)
+
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    expect(store.items).toHaveLength(4)
+
+    store.setStatus('unread')
+    expect(store.items).toEqual([unreadSystem, unreadSecurity, unreadInteraction])
+    statusRefresh.resolve({
+      items: [unreadInteraction, unreadSecurity, unreadSystem],
+      has_more: false,
+    })
+    await flushPromises()
+
+    store.setCategory('security')
+    expect(store.items).toEqual([unreadSecurity])
+    categoryRefresh.resolve({ items: [unreadSecurity], has_more: false })
+    await flushPromises()
+
+    expect(store.items).toEqual([unreadSecurity])
+  })
+
   it.each([
     { status: 'all', newerAggregate: false },
     { status: 'unread', newerAggregate: false },
