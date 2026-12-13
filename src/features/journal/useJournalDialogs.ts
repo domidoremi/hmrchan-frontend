@@ -133,6 +133,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     ui().hydrate(container)
   }
   async function search(query: string) {
+    clearTimeout(timer)
     searchRequest?.abort()
     const controller = new AbortController()
     searchRequest = controller

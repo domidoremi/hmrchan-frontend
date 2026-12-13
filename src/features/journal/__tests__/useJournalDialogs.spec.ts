@@ -318,6 +318,27 @@ describe('journal dialog requests and real media', () => {
       vi.useRealTimers()
     }
   })
+  it('does not restart a manual retry when the input debounce expires', async () => {
+    const retry = Promise.withResolvers<unknown>()
+    mocks.searchPosts.mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(retry.promise)
+    dialogs.openSearch('old')
+    await flushPromises()
+    vi.useFakeTimers()
+    try {
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'new'
+      input.dispatchEvent(new Event('input'))
+      document.querySelector<HTMLButtonElement>('[data-search-retry]')!.click()
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['old', 'new'])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+      retry.resolve({ items: [post('Retry result')], has_more: false })
+      await flushPromises()
+      expect(document.querySelector('#search-results')!.textContent).toContain('Retry result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('keeps the newer search when an old request finishes later', async () => {
     let finish!: (value: unknown) => void
     mocks.searchPosts
