@@ -64,15 +64,6 @@ vi.mock('@/utils/date', () => ({
   formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
 }))
 
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    props: ['total'],
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-section-stub" :data-total="total ?? \'none\'" @click="$emit(\'load-more\')" />',
-  },
-}))
-
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     props: ['variant', 'description'],
@@ -128,6 +119,68 @@ describe('ProfileCommentsTab', () => {
   function comment(id: string, content = id) {
     return { id, content, created_at: '2026-04-14T00:00:00.000Z', like_count: 0, reply_count: 0 }
   }
+
+  function page(ids: string[], cursor: string | null = null) {
+    return { items: ids.map((id) => comment(id)), has_more: cursor !== null, next_cursor: cursor }
+  }
+
+  it('retries the first page from the error state when no comments have loaded', async () => {
+    state.getMyComments
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(page(['first']))
+    state.getSummary.mockResolvedValue({ comments: 1 })
+    const wrapper = mountComments()
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: null })
+    expect(wrapper.get('.card-body').text()).toBe('first')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('retains visible comments and retries the failed page with the previous cursor', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyComments
+      .mockResolvedValueOnce(page(['first'], 'next'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockReturnValueOnce(retry.promise)
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    const wrapper = mountComments()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('first')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    expect(state.getMyComments.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'next' })
+    retry.resolve(page(['second']))
+    await flushPromises()
+    expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['first', 'second'])
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('retains the cursor after a failed page size change', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page(['first'], 'next'))
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+      .mockResolvedValueOnce(page(['second']))
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    const wrapper = mountComments()
+    await flushPromises()
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.get('.card-body').text()).toBe('first')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'next' })
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+  })
 
   it('renders refreshed comment text even when the metadata is unchanged', async () => {
     state.getMyComments
@@ -217,10 +270,6 @@ describe('ProfileCommentsTab', () => {
 
     await flushPromises()
 
-    expect(state.getMyComments).toHaveBeenCalledWith(
-      { limit: 20, cursor: null },
-      expect.objectContaining({ skipErrorToast: true, signal: expect.any(AbortSignal) })
-    )
     expect(wrapper.text()).toContain('First saved comment')
     expect(wrapper.text()).toContain('relative:2026-04-14T00:00:00.000Z')
     expect(wrapper.text()).toContain('Post title')
@@ -236,28 +285,22 @@ describe('ProfileCommentsTab', () => {
 
     expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('comment-1', { skipErrorToast: true })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(state.getMyComments).toHaveBeenCalledExactlyOnceWith(
+      { limit: 20, cursor: null },
+      expect.objectContaining({ skipErrorToast: true, signal: expect.any(AbortSignal) })
+    )
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.deleteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('does not restore a deleted comment count from an older summary request', async () => {
-    state.getMyComments.mockResolvedValue({
-      items: [
-        {
-          id: 'comment-1',
-          content: 'Comment being deleted',
-          likes_count: 0,
-          replies_count: 0,
-          created_at: '2026-04-14T00:00:00.000Z',
-          post_id: 'post-1',
-          post_title: 'Post title',
-        },
-      ],
-      has_more: true,
-      next_cursor: 'cursor-2',
-    })
+    state.getMyComments
+      .mockResolvedValueOnce(page(['removed'], 'cursor-2'))
+      .mockResolvedValueOnce(page(['remaining'], 'cursor-3'))
     const pendingSummary = Promise.withResolvers<{ comments: number }>()
-    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.getSummary
+      .mockReturnValueOnce(pendingSummary.promise)
+      .mockResolvedValueOnce({ comments: 4 })
     state.apiDelete.mockResolvedValue(undefined)
 
     const wrapper = mountComments()
@@ -270,60 +313,76 @@ describe('ProfileCommentsTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
     expect(summarySignal?.aborted).toBe(true)
-    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('none')
+    expect(wrapper.get('.progress-value').text()).toBe('25%')
 
     pendingSummary.resolve({ comments: 1 })
     await flushPromises()
 
-    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('none')
-    wrapper.unmount()
+    expect(wrapper.get('.progress-value').text()).toBe('25%')
   })
 
-  it('does not restore a deleted comment from a pending page load', async () => {
-    const deletedComment = {
-      id: 'comment-3',
-      content: 'Comment deleted during pagination',
-      likes_count: 0,
-      replies_count: 0,
-      created_at: '2026-04-14T08:00:00.000Z',
-      post_id: 'post-pending-page',
-      post_title: 'Pending page post',
-    }
-    const pendingPage = Promise.withResolvers<{
-      items: Array<typeof deletedComment>
-      has_more: boolean
-      next_cursor: string | null
-    }>()
-    state.getMyComments.mockResolvedValueOnce({
-      items: [deletedComment],
-      has_more: true,
-      next_cursor: 'next-page',
-    })
-    state.getMyComments.mockReturnValueOnce(pendingPage.promise)
-    state.getSummary.mockResolvedValue({ comments: 2 })
+  it('resumes pagination without waiting for the cancelled page after deletion', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyComments
+      .mockResolvedValueOnce(page(['removed', 'kept'], 'next-page'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page(['another']))
+    state.getSummary.mockResolvedValue({ comments: 3 })
     state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mountComments()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await wrapper.get('.delete-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('kept')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'next-page' })
+    pending.reject(new Error('Cancelled page'))
+    await flushPromises()
+    expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['kept', 'another'])
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
 
+  it('reloads remaining comments without restoring a deleted comment from a pending page', async () => {
+    const pendingPage = Promise.withResolvers<ReturnType<typeof page>>()
+    const remaining = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyComments
+      .mockResolvedValueOnce(page(['removed'], 'next-page'))
+      .mockReturnValueOnce(pendingPage.promise)
+      .mockReturnValueOnce(remaining.promise)
+    state.getSummary.mockResolvedValueOnce({ comments: 2 }).mockResolvedValueOnce({ comments: 1 })
+    state.apiDelete.mockResolvedValue(undefined)
     const wrapper = mountComments()
 
     await flushPromises()
-    await wrapper.get('.load-more-section-stub').trigger('click')
-    await vi.waitFor(() => expect(state.getMyComments).toHaveBeenCalledTimes(2))
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(state.getMyComments).toHaveBeenCalledTimes(2)
 
     await wrapper.get('.delete-btn').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.skeleton-timeline').exists()).toBe(true)
+    expect(state.getMyComments.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: null })
 
     const pendingPageSignal = state.getMyComments.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
 
-    pendingPage.resolve({ items: [deletedComment], has_more: false, next_cursor: null })
+    pendingPage.resolve(page(['removed']))
     await flushPromises()
 
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(pendingPageSignal?.aborted).toBe(true)
+    expect(wrapper.find('.skeleton-timeline').exists()).toBe(true)
+    remaining.resolve(page(['remaining']))
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('remaining')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
     expect(state.toastStore.error).not.toHaveBeenCalled()
-    wrapper.unmount()
   })
 
   it('dedupes load-more results and reports delete failures through a single error path', async () => {
@@ -374,7 +433,7 @@ describe('ProfileCommentsTab', () => {
     const wrapper = mountComments()
 
     await flushPromises()
-    await wrapper.get('.load-more-section-stub').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
     await flushPromises()
 
     const items = wrapper.findAll('.timeline-item')

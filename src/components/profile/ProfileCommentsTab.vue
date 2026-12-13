@@ -1,6 +1,11 @@
 <template>
   <div class="comments-tab" data-testid="profile-comments-tab">
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchComments" />
+    <StateIndicator
+      v-if="error && comments.length === 0"
+      variant="error"
+      :description="error"
+      @action="fetchComments"
+    />
 
     <div v-else-if="isLoading && comments.length === 0" class="skeleton-timeline">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -82,6 +87,7 @@
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="error"
         @load-more="loadMore"
       />
     </template>
@@ -165,6 +171,8 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 function abortCommentsRequest() {
   commentsController?.abort()
   commentsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function abortCommentsSummary() {
@@ -177,7 +185,6 @@ async function fetchComments(reset = true): Promise<boolean> {
   if (reset) {
     abortCommentsRequest()
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
@@ -215,9 +222,7 @@ async function fetchComments(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
-    if (comments.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (requestToken === commentsRequestToken) {
@@ -302,6 +307,9 @@ async function confirmDelete() {
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
+    }
+    if (comments.value.length === 0 && hasMore.value) {
+      void fetchComments(true)
     }
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
