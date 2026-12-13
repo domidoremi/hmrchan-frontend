@@ -132,6 +132,7 @@ let historyController: AbortController | null = null
 let historyRequestToken = 0
 let historySummaryController: AbortController | null = null
 let historySummaryRequestToken = 0
+let isUnmounted = false
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -288,6 +289,8 @@ function clearHistory() {
 async function confirmClearHistory() {
   try {
     await historyService.clearBrowsingHistory()
+    if (isUnmounted) return
+
     abortHistoryRequest()
     abortHistorySummary()
     isLoading.value = false
@@ -299,6 +302,8 @@ async function confirmClearHistory() {
     hasMoreState.value = false
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
+    if (isUnmounted) return
+
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   }
 }
@@ -323,6 +328,7 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   abortHistoryRequest()
   abortHistorySummary()
 })

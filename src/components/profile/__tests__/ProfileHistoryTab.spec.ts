@@ -287,4 +287,32 @@ describe('ProfileHistoryTab', () => {
     expect(pageSignal?.aborted).toBe(true)
     wrapper.unmount()
   })
+
+  it.each(['resolve', 'reject'] as const)(
+    'suppresses history-clear feedback when the request %ss after unmount',
+    async (completion) => {
+      const pendingClear = Promise.withResolvers<void>()
+      state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
+
+      const wrapper = mount(ProfileHistoryTab, {
+        global: {
+          mocks: {
+            $t: (key: string) => key,
+          },
+        },
+      })
+
+      await flushPromises()
+      await wrapper.get('.button-stub').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      wrapper.unmount()
+
+      if (completion === 'resolve') pendingClear.resolve()
+      else pendingClear.reject(new Error('Clear failed after leaving'))
+      await flushPromises()
+
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 })
