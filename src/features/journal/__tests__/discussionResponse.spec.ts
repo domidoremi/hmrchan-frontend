@@ -114,6 +114,19 @@ describe('Journal discussion response contract', () => {
     expect(wrapper.find('.journal-state').exists()).toBe(false)
   })
 
+  it('carries the list closure state into the discussion dialog model', async () => {
+    mocks.get.mockResolvedValueOnce({
+      items: [{ ...rawDiscussion('closed'), is_closed: true }, rawDiscussion('open')],
+      has_more: false,
+    })
+    const { data } = await mountCommunity()
+
+    expect(data.discussions.value).toMatchObject([
+      { id: 'closed', closed: true },
+      { id: 'open', closed: false },
+    ])
+  })
+
   it('keeps a valid empty discussion page ready without a retry', async () => {
     mocks.get.mockResolvedValueOnce(page([]))
     const { wrapper, data } = await mountCommunity()

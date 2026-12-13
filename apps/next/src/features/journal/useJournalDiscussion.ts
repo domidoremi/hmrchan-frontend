@@ -34,8 +34,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       cursor: string | null = null
     let pending: 'reply' | 'page' | null = null
     let completedContent: string | null = null
-    let closed = false,
-      renderedVersion = version
+    let renderedVersion = version
     const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
     const syncPending = () => {
       if (!isCurrent()) return
@@ -50,7 +49,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       items
         .map(
           (comment) =>
-            `<div class="comment-entry" tabindex="-1"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
+            `<div id="journal-comment-${esc(comment.id)}" class="comment-entry" tabindex="-1"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
     const appendPage = (start: number) => {
@@ -70,8 +69,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       else if (!cursor) end?.focus()
     }
     const render = () => {
+      const { closed } = discussion
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button><p class="dialog-copy discussion-end" role="status" tabindex="-1" ${cursors.size && !cursor ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button id="journal-comments-more" class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button><p id="journal-comments-end" class="dialog-copy discussion-end" role="status" tabindex="-1" ${cursors.size && !cursor ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
         'discussion-dialog',
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
@@ -95,7 +95,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent() || (currentSession && !currentSession())) return
+            if (!isCurrent() || discussion.closed || (currentSession && !currentSession())) return
             if (!auth.isAuthenticated) {
               ui.closeDialog(true)
               await router.push({ path: '/login', query: { redirect: route.fullPath } })
@@ -170,24 +170,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     render()
     if (!isUuidV7String(item.id)) return
-    void Promise.all([
-      discussionService.get(item.id, { signal: lifetime.signal, skipErrorToast: true }),
-      discussionService.getComments(
-        item.id,
-        { limit: 20 },
-        { signal: lifetime.signal, skipErrorToast: true }
-      ),
-    ])
-      .then(([full, response]) => {
+    const config = { signal: lifetime.signal, skipErrorToast: true }
+    void discussionService
+      .get(item.id, config)
+      .then((full) => {
         if (lifetime.signal.aborted) return
-        const next = readFeedCursor(response, cursors)
         discussion = discussionModel(full)
-        closed = Boolean(full.is_closed)
-        const loaded = new Map(response.items.map((comment) => [comment.id, comment]))
-        for (const comment of comments) loaded.set(comment.id, comment)
-        comments = [...loaded.values()]
-        if (next) cursors.add(next)
-        cursor = next
         if (!isCurrent()) return
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
         const value = field?.value || '',
@@ -206,6 +194,25 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       })
       .catch(() => {
         if (isCurrent()) ui.toast(t('journal.toast.discussionFailed'))
+      })
+    void discussionService
+      .getComments(item.id, { limit: 20 }, config)
+      .then((page) => {
+        if (lifetime.signal.aborted) return
+        const next = readFeedCursor(page, cursors)
+        const loaded = new Map(page.items.map((comment) => [comment.id, comment]))
+        for (const comment of comments) loaded.set(comment.id, comment)
+        comments = [...loaded.values()]
+        if (next) cursors.add(next)
+        cursor = next
+        if (!isCurrent()) return
+        const target = document.querySelector('#journal-comments')
+        if (target) target.innerHTML = rows()
+        const more = document.querySelector<HTMLElement>('[data-more-comments]')
+        if (more) more.hidden = !cursor
+      })
+      .catch(() => {
+        if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
       })
   }
   function refreshLocalizedControls() {

@@ -29,7 +29,12 @@ vi.mock('@/api/discussionService', () => ({
     addComment: mocks.addComment,
   },
 }))
-vi.mock('../models', () => ({ discussionModel: (item: JournalDiscussion) => item }))
+vi.mock('../models', () => ({
+  discussionModel: ({ is_closed, ...item }: JournalDiscussion & { is_closed: boolean }) => ({
+    ...item,
+    closed: is_closed,
+  }),
+}))
 vi.mock('@/utils/modernAPIs', () => ({
   createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
 }))
@@ -346,6 +351,88 @@ describe('discussion dialog loading', () => {
       expect.soft(current.button.disabled).toBe(false)
       expect.soft(runtime.UI.toast).not.toHaveBeenCalled()
       expect(mocks.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('uses the list closure until fresh details confirm that replies are open again', async () => {
+    const finishDetails = delayDetails()
+    discussion.open({ ...item(), closed: true })
+    expect.soft(document.querySelector('#comment-form')).toBeNull()
+    expect
+      .soft(document.querySelector('.discussion-closed')?.textContent)
+      .toBe(i18n.global.t('journal.community.closed'))
+
+    finishDetails()
+    await flushPromises()
+    expect(document.querySelector('.discussion-closed')).toBeNull()
+    expect(document.querySelector('#comment-form input')).not.toBeNull()
+  })
+
+  it('keeps replies and the known closure when only the detail request fails', async () => {
+    mocks.get.mockRejectedValueOnce(new Error('Details unavailable'))
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], has_more: true, next_cursor: 'more' })
+    discussion.open({ ...item(), closed: true })
+    await flushPromises()
+
+    expect.soft(document.querySelector('#comment-form')).toBeNull()
+    expect.soft(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(false)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.toast.discussionFailed')
+    )
+  })
+
+  it.each(['offline', 'invalid cursor'])(
+    'applies a closure during account restoration even when replies are delayed and then %s',
+    async (failure) => {
+      const account = Promise.withResolvers<void>()
+      const page = Promise.withResolvers<unknown>()
+      mocks.ensureAccount.mockReturnValueOnce(account.promise)
+      mocks.get.mockResolvedValueOnce({ ...item('Now closed'), is_closed: true })
+      mocks.getComments.mockReturnValueOnce(page.promise)
+      discussion.open(item())
+      submitReply()
+      await flushPromises()
+
+      expect.soft(document.querySelector('#dialog-title')?.textContent).toBe('Now closed')
+      expect.soft(document.querySelector('#comment-form')).toBeNull()
+      account.resolve()
+      await flushPromises()
+      expect.soft(mocks.addComment).not.toHaveBeenCalled()
+
+      if (failure === 'offline') page.reject(new Error('Offline'))
+      else page.resolve({ items: [reply], has_more: true, next_cursor: null })
+      await flushPromises()
+      expect(document.querySelector('#comment-form')).toBeNull()
+      expect(document.querySelector('#journal-comments p')).toBeNull()
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('comment.error.fetchRepliesFailed')
+      )
+    }
+  )
+
+  it.each(['[data-more-comments]', '.comment-entry', '.discussion-end'])(
+    'retains focus on %s when details arrive after comments',
+    async (selector) => {
+      const finishDetails = delayDetails()
+      discussion.open(item())
+      await flushPromises()
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      more.focus()
+      if (selector !== '[data-more-comments]') {
+        mocks.getComments.mockResolvedValueOnce({
+          items: selector === '.comment-entry' ? [reply] : [],
+          has_more: false,
+          next_cursor: null,
+        })
+        more.click()
+        await flushPromises()
+      }
+      expect(document.activeElement).toBe(document.querySelector(selector))
+      finishDetails()
+      await flushPromises()
+      expect(document.querySelector('#dialog-title')?.textContent).toBe('Loaded discussion')
+      expect(document.activeElement).toBe(document.querySelector(selector))
     }
   )
 
