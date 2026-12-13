@@ -205,4 +205,17 @@ describe('discussionService', () => {
       verificationAction: 'delete_content',
     })
   })
+
+  it('forwards report cancellation and keeps errors owned by the reporting form', async () => {
+    const signal = new AbortController().signal
+    await discussionService.reportComment('comment-1', 'spam', 'duplicate', {
+      signal,
+      skipErrorToast: false,
+    })
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/comments/comment-1/report',
+      { reason: 'spam', description: 'duplicate' },
+      { signal, skipErrorToast: true }
+    )
+  })
 })

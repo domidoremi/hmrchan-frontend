@@ -190,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -261,6 +261,29 @@ const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>(
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
+let reportController: AbortController | null = null
+
+function cancelReportSubmission() {
+  reportController?.abort()
+  reportController = null
+  isSubmittingReport.value = false
+}
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) cancelReportSubmission()
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  [() => props.comment.id, () => props.discussionId, () => user.value?.id, isAuthenticated],
+  () => {
+    showReportDialog.value = false
+  },
+  { flush: 'sync' }
+)
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
@@ -473,30 +496,39 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!reportReason.value) return
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const controller = new AbortController()
+  reportController = controller
   isSubmittingReport.value = true
   try {
     await discussionService.reportComment(
       String(props.comment.id),
       reportReason.value,
-      reportDescription.value
+      reportDescription.value,
+      { signal: controller.signal }
     )
+    if (controller.signal.aborted) return
     toastStore.success(t('comment.reportSubmitted'))
     showReportDialog.value = false
     reportDescription.value = ''
   } catch (err) {
+    if (controller.signal.aborted) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.reportFailed'))
     }
   } finally {
-    isSubmittingReport.value = false
+    if (reportController === controller) {
+      reportController = null
+      isSubmittingReport.value = false
+    }
   }
 }
 
 onUnmounted(() => {
   abortFetchReplies()
+  cancelReportSubmission()
 })
 </script>
 
