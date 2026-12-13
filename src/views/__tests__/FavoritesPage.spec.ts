@@ -384,7 +384,7 @@ describe('FavoritesPage', () => {
   })
 
   it('waits for auth bootstrap before loading protected favorites data', async () => {
-    mount(FavoritesPage, {
+    const wrapper = mount(FavoritesPage, {
       global: globalConfig,
     })
 
@@ -395,6 +395,8 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
     expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
     expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+    expect(wrapper.find('.posts-grid').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
 
     testState.resolveFreshAuthz()
     await flushPromises()
@@ -402,6 +404,10 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(1)
     expect(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
+    expect(wrapper.find('.posts-grid').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'StateIndicator' }).attributes('description')).toBe(
+      'favorites.empty'
+    )
   })
 
   it('restarts the protected favorites bootstrap when the authenticated owner changes', async () => {
@@ -418,6 +424,8 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.$reset).toHaveBeenCalledOnce()
     expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.posts-grid').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
 
     testState.resolveFreshAuthz()
     await flushPromises()

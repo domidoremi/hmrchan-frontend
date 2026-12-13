@@ -31,7 +31,10 @@
           @action="() => fetchFavorites(true)"
         />
 
-        <div v-else-if="isLoading && favorites.length === 0" class="posts-grid">
+        <div
+          v-else-if="(isBootstrapping || isLoading) && favorites.length === 0"
+          class="posts-grid"
+        >
           <div v-for="i in 6" :key="i" class="post-card page-list-card">
             <Skeleton variant="image" width="100%" />
             <div class="post-content">
@@ -571,16 +574,22 @@ watch([selectedFolder, selectedTag], () => {
 })
 
 watch(
-  isAuthenticated,
-  async (authenticated) => {
-    if (!authenticated) {
+  () => ({ authenticated: isAuthenticated.value, ownerId: authStore.user?.id ?? null }),
+  async (current, previous) => {
+    if (!current.authenticated) {
       isLogoutInvalidated.value = true
       resetFavoriteEditorState()
       invalidateFavoritesBootstrap()
       return
     }
 
+    if (previous?.authenticated && current.ownerId !== previous.ownerId) {
+      resetFavoriteEditorState()
+      invalidateFavoritesBootstrap()
+    }
+
     isLogoutInvalidated.value = false
+    if (!isPageActive.value) return
     await bootstrapFavoritesPage(true)
   },
   { immediate: true }

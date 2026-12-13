@@ -31,7 +31,10 @@
           @action="() => fetchFavorites(true)"
         />
 
-        <div v-else-if="isLoading && favorites.length === 0" class="posts-grid">
+        <div
+          v-else-if="(isBootstrapping || isLoading) && favorites.length === 0"
+          class="posts-grid"
+        >
           <div v-for="i in 6" :key="i" class="post-card page-list-card">
             <Skeleton variant="image" width="100%" />
             <div class="post-content">
