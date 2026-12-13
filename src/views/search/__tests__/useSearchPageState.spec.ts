@@ -328,6 +328,46 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it.each(['cursor-2', 'cursor-3', '  ', null])(
+    'rejects an invalid next cursor (%s) before merging and retries the current page',
+    async (invalidCursor) => {
+      mocks.searchPosts
+        .mockResolvedValueOnce({ items: [{ id: 'one' }], next_cursor: 'cursor-2', has_more: true })
+        .mockResolvedValueOnce({ items: [{ id: 'two' }], next_cursor: 'cursor-3', has_more: true })
+        .mockResolvedValueOnce({
+          items: [{ id: 'invalid' }],
+          next_cursor: invalidCursor,
+          has_more: true,
+        })
+        .mockResolvedValueOnce({ items: [{ id: 'three' }], next_cursor: null, has_more: false })
+
+      let state!: ReturnType<typeof useSearchPageState>
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            state = useSearchPageState()
+            return () => h('div')
+          },
+        })
+      )
+      try {
+        await flushAsync()
+        await state.loadMore()
+        await state.loadMore()
+        expect(state.results.value.map((post) => post.id)).toEqual(['one', 'two'])
+        expect(state.total.value).toBe(2)
+        expect(state.loadMoreError.value).toBe('common.error')
+        await state.loadMore()
+        expect(mocks.searchPosts.mock.calls[3]?.[0].cursor).toBe('cursor-3')
+        expect(state.results.value.map((post) => post.id)).toEqual(['one', 'two', 'three'])
+        expect(state.loadMoreError.value).toBeNull()
+        expect(state.hasMore.value).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('does not repeat a completed empty author search when opening its tab', async () => {
     let state!: ReturnType<typeof useSearchPageState>
     const wrapper = mount(

@@ -14,6 +14,7 @@ import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
@@ -47,7 +48,7 @@ export function useSearchPageState() {
   const total = ref(0)
   const authorTotal = ref(0)
   const nextCursor = ref<string | null>(null)
-  const hasMoreState = ref(false)
+  const seenCursors = new Set<string>()
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
   const authorPageSize = computed(() => Math.min(pageSize.value, 20))
@@ -76,7 +77,7 @@ export function useSearchPageState() {
   let historyController: AbortController | null = null
   let lastRecordedSearchKey = ''
 
-  const hasMore = computed(() => hasMoreState.value)
+  const hasMore = computed(() => nextCursor.value !== null)
   const loadMoreTotal = computed(() =>
     hasMore.value ? results.value.length + Math.max(pageSize.value, 1) : results.value.length
   )
@@ -175,7 +176,7 @@ export function useSearchPageState() {
     error.value = null
     loadMoreError.value = null
     nextCursor.value = null
-    hasMoreState.value = false
+    seenCursors.clear()
 
     try {
       const res = await searchService.searchPosts(
@@ -192,18 +193,17 @@ export function useSearchPageState() {
         }
       )
       if (requestSignal?.aborted || requestToken !== postsRequestToken) return
+      const next = readFeedCursor(res)
       results.value = res.items
       total.value = res.items.length
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      nextCursor.value = next
+      if (next) seenCursors.add(next)
       recordSearchHistory(res.items.length)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')
       results.value = []
       total.value = 0
-      nextCursor.value = null
-      hasMoreState.value = false
     } finally {
       if (requestToken === postsRequestToken) {
         isLoading.value = false
@@ -239,19 +239,12 @@ export function useSearchPageState() {
         }
       )
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
-      const seen = new Set(results.value.map((post) => post.id))
-      const merged = results.value.slice()
-
-      for (const post of res.items) {
-        if (seen.has(post.id)) continue
-        seen.add(post.id)
-        merged.push(post)
-      }
-
-      results.value = merged
-      total.value = merged.length
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      const next = readFeedCursor(res, seenCursors)
+      results.value = mergeById(results.value, res.items)
+      total.value = results.value.length
+      nextCursor.value = next
+      if (next) seenCursors.add(next)
+      else seenCursors.clear()
     } catch (err) {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
@@ -453,7 +446,7 @@ export function useSearchPageState() {
       total.value = 0
       authorTotal.value = 0
       nextCursor.value = null
-      hasMoreState.value = false
+      seenCursors.clear()
       activeTab.value = 'posts'
       void fetchDiscoverPosts(controller.signal)
       void fetchSearchInsights()
