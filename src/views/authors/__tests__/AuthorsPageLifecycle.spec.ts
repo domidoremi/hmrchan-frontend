@@ -168,6 +168,48 @@ describe('Author directory request lifecycle', () => {
     }
   )
 
+  it.each(['list', 'snapshot'] as const)(
+    'restarts a cached %s with an unusable cursor and saves only the recovered first page',
+    async (source) => {
+      const old = page([author('old')], '   ')
+      if (source === 'list') {
+        mocks.getList.mockResolvedValue({
+          cache_key: 'authors',
+          cached_at: Date.now(),
+          data: old.items,
+          total: 1,
+          meta: { has_more: true, next_cursor: null },
+        })
+      } else mocks.getPublicSnapshot.mockResolvedValueOnce(old)
+      const recovered = page([author('current')], 'A')
+      mocks.listAuthors
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockResolvedValueOnce(page([author('invalid')], '  '))
+        .mockResolvedValueOnce(recovered)
+      const { wrapper } = render()
+      await flushPromises()
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(visibleAuthors(wrapper)).toEqual(['old'])
+        expect(mocks.setList).not.toHaveBeenCalled()
+        expect(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+        const retry = wrapper.get('.load-more-btn')
+        expect(retry.text()).toBe('common.retry')
+        await retry.trigger('click')
+        await flushPromises()
+      }
+
+      const params = { cursor: null, limit: 24 }
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(params, expect.anything())
+      expect(visibleAuthors(wrapper)).toEqual(['current'])
+      expect(mocks.setList).toHaveBeenCalledWith(params, recovered.items, 1, undefined, {
+        next_cursor: 'A',
+        has_more: true,
+      })
+      expect(mocks.setPublicSnapshot).toHaveBeenCalledWith('authors/list', params, recovered)
+    }
+  )
+
   describe('cached first page', () => {
     beforeEach(() => {
       mocks.getList.mockResolvedValue({

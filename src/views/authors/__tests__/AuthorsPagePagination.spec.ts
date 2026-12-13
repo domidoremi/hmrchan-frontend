@@ -150,6 +150,56 @@ describe('Author directory pagination', () => {
     expect(listAuthors).toHaveBeenCalledTimes(2)
   })
 
+  it.each([null, '', '   '])(
+    'keeps the first cards and retries from the start when the initial cursor is %j',
+    async (nextCursor) => {
+      listAuthors
+        .mockResolvedValueOnce({ items: [author('old')], next_cursor: nextCursor, has_more: true })
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockResolvedValueOnce(page([author('new')], 'A'))
+        .mockResolvedValueOnce(page([author('last')]))
+      const wrapper = render()
+      await flushPromises()
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(visibleAuthors(wrapper)).toEqual(['old'])
+        expect(intersections.size).toBe(0)
+        const retry = wrapper.get('.load-more-btn')
+        expect(retry.text()).toBe('common.retry')
+        await retry.trigger('click')
+        await flushPromises()
+      }
+
+      expect(visibleAuthors(wrapper)).toEqual(['new'])
+      expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
+      expect(intersections.has(wrapper.get('.scroll-sentinel').element)).toBe(true)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        null,
+        'A',
+      ])
+      expect(visibleAuthors(wrapper)).toEqual(['new', 'last'])
+    }
+  )
+
+  it('offers manual retry instead of an empty state when the first cursor is missing', async () => {
+    listAuthors
+      .mockResolvedValueOnce({ items: [], has_more: true })
+      .mockResolvedValueOnce(page([author('first')]))
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator').exists()).toBe(false)
+    expect(intersections.size).toBe(0)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(visibleAuthors(wrapper)).toEqual(['first'])
+  })
+
   it.each([null, '   ', 'second-cursor', 'first-cursor'])(
     'retains the last good page on an invalid continuation cursor (%j)',
     async (nextCursor) => {

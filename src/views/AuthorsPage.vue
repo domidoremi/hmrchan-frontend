@@ -62,7 +62,9 @@
             :count="authors.length"
             :has-more="hasMore"
             :loading="isLoadingMore"
-            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+            :error-message="
+              paginationFailed && !isLoadingMore ? t('journal.browse.moreRetryHint') : null
+            "
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -112,12 +114,11 @@ const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
 const nextCursor = ref<string | null>(null)
-const hasMoreState = ref(false)
 const seenCursors = new Set<string>()
 const pageSize = 24
 const isPageActive = ref(true)
 
-const hasMore = computed(() => hasMoreState.value)
+const hasMore = computed(() => nextCursor.value !== null || paginationFailed.value)
 const heroBadgeLabel = computed(() =>
   authors.value.length > 0 ? String(authors.value.length) : ''
 )
@@ -143,6 +144,23 @@ function prefetchAuthorDetailPage() {
   import('@/views/AuthorDetailPage.vue').catch(() => {})
 }
 
+function applyPageCursor(cursor: unknown, more: unknown, firstPage: boolean) {
+  if (firstPage) {
+    seenCursors.clear()
+    nextCursor.value = null
+  }
+  const state = extractAuthorsCursorState({
+    next_cursor: typeof cursor === 'string' && cursor.trim() ? cursor : null,
+    has_more: Boolean(more),
+  })
+  paginationFailed.value = Boolean(more) && (!state.nextCursor || seenCursors.has(state.nextCursor))
+  if (paginationFailed.value) return false
+
+  nextCursor.value = state.hasMore ? state.nextCursor : null
+  if (nextCursor.value) seenCursors.add(nextCursor.value)
+  return true
+}
+
 async function fetchAuthors(reset = true): Promise<boolean> {
   const hadData = authors.value.length > 0
 
@@ -153,7 +171,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       authors.value = []
     }
     nextCursor.value = null
-    hasMoreState.value = false
+    paginationFailed.value = false
     seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
@@ -161,12 +179,12 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   }
 
   error.value = null
-  paginationFailed.value = false
 
   const params = buildAuthorsListParams({
     cursor: reset ? null : nextCursor.value,
     pageSize,
   })
+  const firstPage = params.cursor === null
   const controller = new AbortController()
   fetchAuthorsController = controller
   const requestToken = ++fetchAuthorsToken
@@ -177,12 +195,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       if (cached) {
         authors.value = mergeUniqueAuthorsById([], cached.data as AuthorListItem[])
-        nextCursor.value =
-          typeof cached.meta?.['next_cursor'] === 'string' || cached.meta?.['next_cursor'] === null
-            ? (cached.meta['next_cursor'] as string | null)
-            : null
-        hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value)
-        if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
+        applyPageCursor(cached.meta?.['next_cursor'], cached.meta?.['has_more'], true)
       }
     }
 
@@ -192,23 +205,13 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     })
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
-    const cursorState = extractAuthorsCursorState(res)
-    if (
-      !reset &&
-      res.has_more &&
-      (!cursorState.nextCursor?.trim() || seenCursors.has(cursorState.nextCursor))
-    ) {
-      paginationFailed.value = true
-      return false
-    }
+    const validCursor = applyPageCursor(res.next_cursor, res.has_more, firstPage)
+    if (!validCursor && !reset) return false
     const pageItems = mergeUniqueAuthorsById([], res.items)
-    if (reset) seenCursors.clear()
-    authors.value = reset ? pageItems : mergeUniqueAuthorsById(authors.value, pageItems)
-    nextCursor.value = cursorState.nextCursor
-    hasMoreState.value = cursorState.hasMore
-    if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
+    authors.value = firstPage ? pageItems : mergeUniqueAuthorsById(authors.value, pageItems)
     dataSource.value = 'live'
-    if (reset) {
+    if (!validCursor) return false
+    if (firstPage) {
       await authorCache.setList(params, pageItems, pageItems.length, undefined, {
         next_cursor: res.next_cursor ?? null,
         has_more: Boolean(res.has_more),
@@ -235,14 +238,8 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
-      const cursorState = extractAuthorsCursorState({
-        next_cursor: fallbackResult.next_cursor ?? null,
-        has_more: Boolean(fallbackResult.has_more),
-      })
+      applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more, true)
       authors.value = mergeUniqueAuthorsById([], fallbackResult.items)
-      nextCursor.value = cursorState.nextCursor
-      hasMoreState.value = cursorState.hasMore
-      if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
       error.value = null
       return true
