@@ -496,6 +496,30 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it.each(['unmount', 'sign back in'])(
+    'discards a late favorite check after %s',
+    async (change) => {
+      const check = Promise.withResolvers<boolean>()
+      mocks.favorites.checkFavorited.mockReturnValueOnce(check.promise)
+      const opening = dialogs.openPost(post())
+      await flushPromises()
+      expect(mocks.favorites.checkFavorited).toHaveBeenCalledWith(id)
+      const updated = vi.fn()
+      document.addEventListener('journalfavoritechange', updated)
+      try {
+        if (change === 'unmount') wrapper.unmount()
+        else {
+          mocks.auth.user.id = undefined
+          mocks.auth.user.id = 'first'
+        }
+        check.resolve(true)
+        await opening
+        expect(updated).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('journalfavoritechange', updated)
+      }
+    }
+  )
   it('does not mutate a favorite after the account changes during its check', async () => {
     await dialogs.openPost(post())
     let finish!: (value: boolean) => void

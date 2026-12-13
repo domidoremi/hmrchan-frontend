@@ -286,9 +286,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (loading.showGallery) showGallery(full, response.media_files)
       else renderPost(full)
       if (auth.isAuthenticated) {
-        const user = auth.user?.id,
-          value = await favorites.checkFavorited(post.id)
-        if (user === auth.user?.id) confirm(post.id, value)
+        const currentSession = operations.capture()
+        const value = await favorites.checkFavorited(post.id)
+        if (currentSession()) confirm(post.id, value)
       }
     } catch {
       if (request !== generation) return
