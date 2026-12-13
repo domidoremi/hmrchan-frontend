@@ -296,13 +296,14 @@ async function fetchAuthor() {
     liveAuthorId = ''
 
     if (isServiceUnavailableError(err)) {
+      controller.abort()
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
         next_cursor?: string | null
         has_more?: boolean
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
-      if (signal.aborted) return
+      if (authorController !== controller) return
 
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author

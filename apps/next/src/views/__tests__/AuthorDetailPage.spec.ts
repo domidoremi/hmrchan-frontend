@@ -79,6 +79,41 @@ beforeEach(() => {
     })
 })
 
+it.each(['author', 'posts'] as const)(
+  'cancels the other request while reading a snapshot after %s fails',
+  async (failed) => {
+    const saved = {
+      author: { id: 'author-one', username: 'saved', display_name: 'Saved author' },
+      posts: [{ id: 'saved-post', title: 'Saved post' }],
+      has_more: false,
+    }
+    const snapshot = Promise.withResolvers<typeof saved>()
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(snapshot.promise)
+    const pending = Promise.withResolvers<void>()
+    mocks.posts.mockReset()
+    mocks[failed].mockRejectedValueOnce(new Error('Service Unavailable'))
+    mocks[failed === 'author' ? 'posts' : 'author'].mockReturnValueOnce(pending.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(getPublicSnapshot).toHaveBeenCalledWith('author/detail', { id: 'author-one' })
+      const signal =
+        failed === 'author'
+          ? mocks.posts.mock.lastCall?.[2]?.signal
+          : mocks.author.mock.lastCall?.[1]?.signal
+      expect(signal?.aborted).toBe(true)
+
+      snapshot.resolve(saved)
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Saved author')
+      expect(wrapper.get('.test-post').text()).toBe('Saved post')
+    } finally {
+      pending.resolve()
+      wrapper.unmount()
+    }
+  }
+)
+
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
   const older = {
     author: { id: 'author-one', username: 'first', display_name: 'First author', bio: 'Old bio' },
