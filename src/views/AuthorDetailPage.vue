@@ -216,6 +216,11 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
   isLoading.value = true
   error.value = null
   postsError.value = ''
+  if (author.value?.id !== targetAuthorId) {
+    author.value = null
+    posts.value = []
+    dataSource.value = 'live'
+  }
   hasMorePosts.value = false
   postsCursor.value = null
 

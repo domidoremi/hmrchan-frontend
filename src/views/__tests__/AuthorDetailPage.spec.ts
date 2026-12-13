@@ -5,7 +5,12 @@ import { getPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
-const mocks = vi.hoisted(() => ({ author: vi.fn(), posts: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  author: vi.fn(),
+  posts: vi.fn(),
+  fallbackAuthor: vi.fn(),
+  fallbackPosts: vi.fn(),
+}))
 const route = reactive({
   name: 'author-detail',
   params: { id: 'author-one' },
@@ -28,6 +33,10 @@ vi.mock('@/utils/cache', () => ({
   authorCache: { getAuthor: vi.fn(), setAuthor: vi.fn() },
   getPublicSnapshot: vi.fn(),
   setPublicSnapshot: vi.fn(),
+}))
+vi.mock('@/fallbacks/authorsFallback', () => ({
+  getFallbackAuthorById: mocks.fallbackAuthor,
+  getFallbackAuthorPosts: mocks.fallbackPosts,
 }))
 vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
 const setup = () =>
@@ -63,6 +72,40 @@ beforeEach(() => {
     next_cursor: 'cursor-two',
     has_more: true,
   })
+  mocks.fallbackAuthor.mockReset().mockReturnValue(null)
+  mocks.fallbackPosts.mockReset().mockReturnValue({ items: [], next_cursor: null, has_more: false })
+})
+
+it('clears a fallback author when a reused route switches to an unavailable author', async () => {
+  const fallbackAuthor = {
+    id: 'author-one',
+    username: 'cached-reader',
+    display_name: 'Cached author',
+    bio: 'Offline author details',
+    post_count: 1,
+  }
+  mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+  mocks.fallbackAuthor.mockImplementation((id: string) =>
+    id === 'author-one' ? fallbackAuthor : null
+  )
+
+  const wrapper = setup()
+
+  try {
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Cached author')
+
+    route.params.id = 'author-two'
+    route.path = '/author/author-two'
+    mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+    await flushPromises()
+
+    expect(wrapper.find('h1').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Cached author')
+    expect(wrapper.find('state-indicator-stub').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
