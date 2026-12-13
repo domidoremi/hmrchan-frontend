@@ -103,7 +103,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
@@ -167,7 +167,9 @@ const historyItems = ref<HistoryItem[]>([])
 const searchHistory = computed(() => historyItems.value.map((item) => item.term))
 
 const showDropdown = computed(
-  () => isFocused.value && (query.value || searchHistory.value.length > 0)
+  () =>
+    isFocused.value &&
+    (query.value ? isLoading.value || suggestions.value.length > 0 : searchHistory.value.length > 0)
 )
 const displayedHistory = computed(() => (query.value ? [] : searchHistory.value.slice(0, 5)))
 const selectableCount = computed(() =>
@@ -338,9 +340,16 @@ async function handleSearch() {
   abortSuggestionRequest()
   saveHistory(term)
 
-  // Create a navigable history entry when user confirms (Enter)
-  await router.push({ name: 'search', query: { q: term } })
+  const failure = await router.push({ name: 'search', query: { q: term } })
   if (requestToken !== searchSubmissionToken || query.value.trim() !== term) return
+  if (
+    isNavigationFailure(failure, NavigationFailureType.aborted | NavigationFailureType.cancelled)
+  ) {
+    isLoading.value = false
+    suggestions.value = []
+    selectedIndex.value = -1
+    return
+  }
   handleClose()
 }
 

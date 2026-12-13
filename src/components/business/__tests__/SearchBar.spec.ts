@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { nextTick } from 'vue'
 import SearchBar from '../SearchBar.vue'
 
@@ -14,7 +15,8 @@ const searchBarSource = readFileSync(
   'utf8'
 )
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push }),
   useRoute: () => route,
 }))
@@ -198,6 +200,49 @@ describe('SearchBar', () => {
       wrapper.unmount()
     }
   })
+
+  it.each(['aborted', 'cancelled'])(
+    'preserves an %s search until retry succeeds',
+    async (reason) => {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/search', name: 'search', component: SearchBar }],
+      })
+      await router.push('/search')
+      const guard = Promise.withResolvers<boolean>()
+      const removeGuard = router.beforeEach(() => guard.promise)
+      push.mockImplementation(router.push)
+      const wrapper = renderSearchBar()
+      try {
+        const input = wrapper.get<HTMLInputElement>('input')
+        await input.trigger('focus')
+        await input.setValue('editorial')
+        await input.trigger('keydown', { key: 'Enter' })
+        await flushPromises()
+        removeGuard()
+        if (reason === 'cancelled') await router.push('/search')
+        guard.resolve(reason === 'cancelled')
+        await flushPromises()
+
+        expect(router.currentRoute.value.fullPath).toBe('/search')
+        expect(input.element.value).toBe('editorial')
+        expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+
+        await input.trigger('keydown', { key: 'Enter' })
+        await flushPromises()
+        expect(router.currentRoute.value.query.q).toBe('editorial')
+        expect(input.element.value).toBe('')
+
+        await input.trigger('focus')
+        await input.setValue('editorial')
+        await input.trigger('keydown', { key: 'Enter' })
+        await flushPromises()
+        expect(input.element.value).toBe('')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('waits for the latest submission of the same query before closing', async () => {
     const older = Promise.withResolvers<void>()
