@@ -67,6 +67,7 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
+  let settledAuthorQuery: string | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
@@ -265,6 +266,8 @@ export function useSearchPageState() {
   async function searchAuthors(signal?: AbortSignal) {
     if (!query.value) return
 
+    const searchQuery = query.value
+    settledAuthorQuery = null
     abortAuthorsSearchRequest()
     const controller = signal ? null : new AbortController()
     if (controller) {
@@ -278,7 +281,7 @@ export function useSearchPageState() {
     try {
       const res = await searchService.searchAuthors(
         {
-          q: query.value,
+          q: searchQuery,
           limit: authorPageSize.value,
           cursor: null,
         },
@@ -287,11 +290,13 @@ export function useSearchPageState() {
       if (requestSignal?.aborted || requestToken !== authorRequestToken) return
       authors.value = res.items
       authorTotal.value = res.items.length
+      settledAuthorQuery = searchQuery
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       authorError.value = t('common.error')
       authors.value = []
       authorTotal.value = 0
+      settledAuthorQuery = searchQuery
     } finally {
       if (requestToken === authorRequestToken) {
         isLoadingAuthors.value = false
@@ -450,7 +455,13 @@ export function useSearchPageState() {
   watch(activeTab, (tab) => {
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
-    if (tab === 'authors' && authors.value.length === 0 && query.value) {
+    if (
+      tab === 'authors' &&
+      authors.value.length === 0 &&
+      query.value &&
+      !isLoadingAuthors.value &&
+      settledAuthorQuery !== query.value
+    ) {
       void searchAuthors(controller.signal)
     }
   })

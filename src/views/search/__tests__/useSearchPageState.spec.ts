@@ -278,6 +278,60 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('does not repeat a completed empty author search when opening its tab', async () => {
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      expect(state.authors.value).toEqual([])
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+      state.activeTab.value = 'authors'
+      await flushAsync()
+
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a settled author error on tab changes but allows an explicit retry', async () => {
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('authors failed'))
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      expect(state.authorError.value).toBe('common.error')
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+      await state.searchAuthors()
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+      expect(state.authorError.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
     mocks.isAuthenticated.value = true
     mocks.searchPosts.mockResolvedValue({
