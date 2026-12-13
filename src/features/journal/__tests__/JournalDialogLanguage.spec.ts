@@ -349,6 +349,9 @@ describe('imperative dialog language changes', () => {
     const row = document.querySelector<HTMLButtonElement>('.search-result')!
     const time = row.querySelector<HTMLElement>('[data-post-time]')!
     row.focus()
+    dialogs.remember(
+      Array.from({ length: 120 }, (_, index) => ({ ...post(), id: `other-${index}` }))
+    )
     await language('ja')
     expect(document.querySelector('.search-result')).toBe(row)
     expect(row.querySelector('[data-post-time]')).toBe(time)
@@ -357,5 +360,9 @@ describe('imperative dialog language changes', () => {
     expect(row.textContent).toContain(current.title)
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
     expect(current.time).toBe('旧系统时间')
+    row.click()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(current.title)
   })
 })

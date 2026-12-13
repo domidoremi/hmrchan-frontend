@@ -65,6 +65,11 @@ const post = (title = 'A photo'): JournalPost => ({
   tags: ['photo'],
 })
 let wrapper: VueWrapper, dialogs: ReturnType<typeof useJournalDialogs>
+function fillPostCache(offset = 0) {
+  dialogs.remember(
+    Array.from({ length: 120 }, (_, index) => ({ ...post(), id: `other-${index + offset}` }))
+  )
+}
 const escape = (value: unknown) =>
   String(value)
     .replace(/&/g, '&amp;')
@@ -204,6 +209,19 @@ describe('journal dialog requests and real media', () => {
     )
     expect(mocks.getPost).toHaveBeenCalledOnce()
     expect(mocks.favorites.checkFavorited).toHaveBeenCalledWith(id)
+  })
+  it('keeps detail and gallery navigation working when the feed replaces cached posts', async () => {
+    await dialogs.openPost(post())
+    fillPostCache()
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/one/stream')
+
+    fillPostCache(120)
+    document.querySelector<HTMLElement>('[data-dialog-post]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.detail-photo')).not.toBeNull()
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
   })
   it('shows the preview if the requested gallery shares a failed refresh', async () => {
     mocks.getPost.mockRejectedValueOnce(new Error('Offline'))
@@ -421,6 +439,21 @@ describe('journal dialog requests and real media', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('opens a cached search result after its post leaves the feed cache', async () => {
+    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Cached result')], has_more: false })
+    dialogs.openSearch('cached')
+    await flushPromises()
+    await dialogs.openPost({ ...post(), id: 'another' })
+    fillPostCache()
+    dialogs.openSearch('cached')
+    const result = document.querySelector<HTMLButtonElement>('.search-result')!
+    expect(result.textContent).toContain('Cached result')
+    result.click()
+    await flushPromises()
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('A photo')
   })
   it('removes obsolete search buttons as soon as the query changes', async () => {
     mocks.searchPosts

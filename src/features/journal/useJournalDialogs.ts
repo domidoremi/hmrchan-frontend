@@ -41,6 +41,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
   const posts = new Map<string, JournalPost>()
+  // The feed can evict or replace posts while their dialog controls are still visible.
+  const dialogPosts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
   const pending = new Map<string, 'save' | 'like'>(),
     liked = new Map<string, { active: boolean; count: number | undefined }>()
@@ -52,6 +54,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       liked.clear()
       confirmed.clear()
       for (const post of posts.values()) delete post.liked
+      for (const post of dialogPosts.values()) delete post.liked
       refreshSaves()
       for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
         button.setAttribute('aria-pressed', 'false')
@@ -110,6 +113,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     for (const item of items) posts.set(item.id, item)
     while (posts.size > 120) posts.delete(posts.keys().next().value!)
   }
+  function findPost(id: string) {
+    return dialogPosts.get(id) ?? posts.get(id)
+  }
   function detail(id: string) {
     return postService.getPost(id, config())
   }
@@ -125,7 +131,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const container = document.querySelector('#search-results')
     if (!container) return
     searchState = { kind: 'results', query, count: data.items.length, more: data.more }
-    container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>${resultRows(data.items.slice(0, 6)) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+    const visible = data.items.slice(0, 6)
+    dialogPosts.clear()
+    for (const post of visible) dialogPosts.set(post.id, post)
+    container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>${resultRows(visible) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
     ui().hydrate(container)
   }
   function cancelSearch() {
@@ -199,6 +208,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const scheduleSearch = (event: Event) => {
       cancelSearch()
       if (searchState.kind === 'results' && searchState.query !== input.value) {
+        dialogPosts.clear()
         document.querySelector('#search-results')?.replaceChildren()
       }
       if (event instanceof InputEvent && event.isComposing) return
@@ -233,7 +243,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       else button.removeAttribute('aria-busy')
       button.classList.toggle('saved', value)
       button.setAttribute('aria-pressed', String(value))
-      const title = posts.get(id)?.title
+      const title = findPost(id)?.title
       button.setAttribute(
         'aria-label',
         title === undefined
@@ -262,6 +272,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         render: () => renderPost(posts.get(post.id) || post),
       }
     )
+    dialogPosts.set(post.id, post)
     hydratePortraits()
   }
   async function openPost(post: JournalPost) {
@@ -317,6 +328,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         },
       }
     )
+    dialogPosts.set(post.id, post)
     const img = document.querySelector<HTMLImageElement>('.gallery-image')
     img?.addEventListener(
       'error',
@@ -448,14 +460,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const currentSession = await account()
     if (!currentSession?.() || pending.has(id)) return
     pending.set(id, 'like')
-    const wasLiked = liked.get(id)?.active ?? posts.get(id)?.liked ?? false
+    const wasLiked = liked.get(id)?.active ?? findPost(id)?.liked ?? false
     try {
       const response = await (wasLiked
         ? postService.unlikePost(id, config())
         : postService.likePost(id, config()))
       if (!currentSession()) return
       liked.set(id, { active: response.is_liked, count: response.community_like_count })
-      const post = posts.get(id)
+      const post = findPost(id)
       if (post) {
         post.liked = response.is_liked
         post.communityLikes = response.community_like_count
@@ -485,6 +497,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         'author-dialog',
         { key: viewKey, labelKey: 'search.type.author', render }
       )
+      for (const post of items) dialogPosts.set(post.id, post)
       hydratePortraits(id ? new Set([id]) : undefined)
     }
     render()
@@ -529,11 +542,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     if (!button) return
     const data = button.dataset
     if (data['dialogPost']) {
-      const post = posts.get(data['dialogPost'])
+      const post = findPost(data['dialogPost'])
       if (post) void openPost(post)
     }
     if (data['dialogGallery']) {
-      const post = posts.get(data['dialogGallery'])
+      const post = findPost(data['dialogGallery'])
       if (post) void openGallery(post)
     }
     if (data['dialogSave']) void toggleSave(data['dialogSave'])
@@ -581,7 +594,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       text('[data-search-retry]', t('common.retry'))
     }
     for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
-      const post = posts.get(node.dataset['postTime']!)
+      const post = findPost(node.dataset['postTime']!)
       if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
     }
     refreshSaves()
@@ -632,7 +645,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
-    document.addEventListener('dialogwillchange', changed, { signal: lifetime.signal })
+    document.addEventListener(
+      'dialogwillchange',
+      () => {
+        dialogPosts.clear()
+        changed()
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'journalsearch',
       (event) => openSearch((event as CustomEvent<string>).detail || ''),
