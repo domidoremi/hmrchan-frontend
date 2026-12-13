@@ -112,4 +112,21 @@ describe('journal images', () => {
     expect(wrapper.find('[role="img"]').exists()).toBe(false)
     wrapper.unmount()
   })
+  it('ignores late errors from a replaced preview and still handles errors on the current image', async () => {
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/first.webp', alt: 'First post' },
+    })
+    const previous = wrapper.get('img')
+    await wrapper.setProps({ src: '/second.webp', alt: 'Second post' })
+    await previous.trigger('error')
+    expect(wrapper.get('img').attributes()).toMatchObject({
+      src: '/second.webp',
+      alt: 'Second post',
+    })
+    expect(wrapper.find('[role="img"]').exists()).toBe(false)
+    await wrapper.get('img').trigger('error')
+    expect(wrapper.get('[role="img"]').attributes('aria-label')).toBe('Second post')
+    wrapper.unmount()
+  })
 })

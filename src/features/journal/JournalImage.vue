@@ -66,7 +66,8 @@ function checkResolution() {
     props.fit === 'contain' ? Math.min(widthScale, heightScale) : Math.max(widthScale, heightScale)
   if (scale * (window.devicePixelRatio || 1) > 1.05) upgraded.value = true
 }
-function handleError() {
+function handleError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   if (upgraded.value) {
     originalFailed.value = true
     upgraded.value = false
