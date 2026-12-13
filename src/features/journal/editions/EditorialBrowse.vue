@@ -18,7 +18,7 @@
       </div>
     </header>
     <div class="editorial-browse-toolbar" data-reveal>
-      <form class="explore-search" @submit.prevent="$emit('change', 'q', search)">
+      <form class="explore-search" @submit.prevent="$emit('change', 'q', search.trim())">
         <JournalIcon name="search" /><input
           id="explore-input"
           ref="searchInput"

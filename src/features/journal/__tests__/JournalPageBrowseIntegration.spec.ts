@@ -163,6 +163,13 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
   data.loading.value = false
 }
 
+function reflectQueryChanges() {
+  mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+    mocks.route.query = location.query
+    return Promise.resolve()
+  })
+}
+
 async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
   mocks.edition = edition
   mocks.route.path = path
@@ -482,11 +489,29 @@ afterEach(() => {
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.each(routes)('preserves searches matching filter defaults on %s', async (path) => {
+    reflectQueryChanges()
+    mocks.route.query = { view: 'list', sort: 'popular' }
+    const data = controlledData()
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, path, data)
+    const input = wrapper.get('#explore-input')
+    const form = wrapper.get('form:has(#explore-input)')
+    for (const term of ['all', 'week', '全部', 'latest']) {
+      await input.setValue(term)
+      await form.trigger('submit')
+      expect(mocks.route.query).toEqual({ view: 'list', sort: 'popular', q: term })
+    }
+
+    await wrapper.get('select:has(option[value="latest"])').setValue('latest')
+    expect(mocks.route.query).toEqual({ view: 'list', q: 'latest' })
+    await input.setValue('   ')
+    await form.trigger('submit')
+    expect(mocks.route.query).toEqual({ view: 'list' })
+  })
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
-    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
-      mocks.route.query = location.query
-      return Promise.resolve()
-    })
+    reflectQueryChanges()
     const data = controlledData()
     data.posts.value = [
       { ...post('first'), likes: 20 },
@@ -523,10 +548,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   it.runIf(edition === 'archive')(
     'keeps an explicit list URL and returns to the photograph gallery',
     async () => {
-      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
-        mocks.route.query = location.query
-        return Promise.resolve()
-      })
+      reflectQueryChanges()
       const data = controlledData()
       finishRequest(data, 'ready')
       const { wrapper } = await renderPage(edition, '/', data)
