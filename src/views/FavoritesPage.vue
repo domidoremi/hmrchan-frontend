@@ -770,7 +770,7 @@ onUnmounted(() => {
   opacity: 1;
 }
 
-.favorite-card:focus-visible .favorite-card-actions {
+.favorite-card:focus-within .favorite-card-actions {
   opacity: 1;
 }
 
