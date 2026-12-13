@@ -2,6 +2,13 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive, ref, shallowRef, type AsyncComponentLoader, type Ref } from 'vue'
 import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  NavigationFailureType,
+  type Router,
+} from 'vue-router'
+import {
   discussionService,
   type Discussion,
   type DiscussionListResponse,
@@ -43,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   usedPages: [] as string[],
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
+  useRealRouter: false,
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
   favorites: { items: [] as { post_id: string }[] },
 }))
@@ -52,11 +60,14 @@ vi.mock('@/config/designEdition', () => ({
     return mocks.edition
   },
 }))
-vi.mock('vue-router', async () => ({
-  ...(await vi.importActual<typeof import('vue-router')>('vue-router')),
-  useRoute: () => mocks.route,
-  useRouter: () => mocks.router,
-}))
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return {
+    ...actual,
+    useRoute: () => (mocks.useRealRouter ? actual.useRoute() : mocks.route),
+    useRouter: () => (mocks.useRealRouter ? actual.useRouter() : mocks.router),
+  }
+})
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
@@ -174,8 +185,14 @@ function reflectQueryChanges() {
   )
 }
 
-async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
+async function renderPage(
+  edition: Edition,
+  path: string,
+  data: ControlledData | null,
+  router?: Router
+) {
   mocks.edition = edition
+  mocks.useRealRouter = Boolean(router)
   mocks.route.path = path
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
@@ -183,7 +200,7 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
-      plugins: [i18n],
+      plugins: [i18n, ...(router ? [router] : [])],
       provide: {
         [journalKey as symbol]: shallowRef(null),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
@@ -213,6 +230,19 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
   })
   await flushPromises()
   return { wrapper, i18n }
+}
+
+async function renderRoutedBrowse(edition: Edition, path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path, component: { template: '<div />' } }],
+  })
+  await router.push({ path, query: { view: 'list' } })
+  const data = controlledData()
+  data.posts.value = [post('first')]
+  finishRequest(data, 'ready')
+  const { wrapper } = await renderPage(edition, path, data, router)
+  return { router, wrapper }
 }
 
 function expectCount(
@@ -262,6 +292,7 @@ beforeEach(() => {
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
+  mocks.useRealRouter = false
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
   mocks.favorites.items = []
@@ -574,35 +605,48 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   )
 
   it.each(routes)('merges rapid filter changes before navigation settles on %s', async (path) => {
-    const data = controlledData()
-    data.posts.value = [post('first')]
-    finishRequest(data, 'ready')
-    mocks.route.query = { view: 'list' }
+    const { router, wrapper } = await renderRoutedBrowse(edition, path)
     const navigations = [deferred(), deferred()]
-    const locations: Array<{ path: string; query: Record<string, string>; hash?: string }> = []
-    mocks.router.replace.mockImplementation(
-      (location: { path: string; query: Record<string, string>; hash?: string }) => {
-        locations.push(location)
-        return navigations[locations.length - 1]!.promise
+    const guardEntered = vi.fn()
+    const cancelled = vi.fn()
+    router.beforeEach((to) => {
+      if (!to.query['type']) {
+        guardEntered(to.query['sort'] ? 'sort' : 'platform')
+        return navigations[to.query['sort'] ? 1 : 0]!.promise
       }
-    )
-    const { wrapper } = await renderPage(edition, path, data)
-
+    })
+    router.afterEach((to, _from, failure) => {
+      if (isNavigationFailure(failure, NavigationFailureType.cancelled)) cancelled(to.query)
+    })
     const sourceFilter =
       edition === 'archive'
         ? '.next-collection-filters .chips .chip'
         : '.browse-filter-row .chips .chip'
-    await wrapper.findAll(sourceFilter)[1]!.trigger('click')
-    await wrapper.get('select:has(option[value="popular"])').setValue('popular')
 
-    expect(locations).toHaveLength(2)
-    expect(locations[1]).toEqual({
-      path,
-      query: { view: 'list', platform: 'official', sort: 'popular' },
-    })
-    navigations[0]!.complete()
-    navigations[1]!.complete()
-    await flushPromises()
+    try {
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('platform'))
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('sort'))
+      navigations[0]!.complete()
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce())
+      expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+      await wrapper.get('select:has(option[value="文字"])').setValue('文字')
+      await vi.waitFor(() => expect(router.currentRoute.value.query['type']).toBe('文字'))
+
+      expect(router.currentRoute.value.query).toEqual({
+        view: 'list',
+        platform: 'official',
+        sort: 'popular',
+        type: '文字',
+      })
+      navigations[1]!.complete()
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(2))
+      expect(router.currentRoute.value.query['sort']).toBe('popular')
+    } finally {
+      navigations.forEach((navigation) => navigation.complete())
+      await flushPromises()
+    }
   })
 
   it.each(routes)(
@@ -638,6 +682,66 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       navigations[0]!.complete()
       navigations[1]!.complete()
       await flushPromises()
+    }
+  )
+
+  it.each(routes)(
+    'keeps an external query navigation when an earlier filter is still waiting on %s',
+    async (path) => {
+      const { router, wrapper } = await renderRoutedBrowse(edition, path)
+      const navigation = deferred()
+      const guardEntered = vi.fn()
+      router.beforeEach((to) => {
+        if (to.query['platform'] === 'official' && !guardEntered.mock.calls.length) {
+          guardEntered()
+          return navigation.promise
+        }
+      })
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      try {
+        await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+        await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledOnce())
+        await router.push({ path, query: { view: 'list', q: 'external' } })
+        await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+        await vi.waitFor(() => expect(router.currentRoute.value.query['sort']).toBe('popular'))
+
+        expect(router.currentRoute.value.query).toEqual({
+          view: 'list',
+          q: 'external',
+          sort: 'popular',
+        })
+      } finally {
+        navigation.complete()
+        await flushPromises()
+      }
+    }
+  )
+
+  it.each(routes)(
+    'does not carry an aborted filter into the next navigation on %s',
+    async (path) => {
+      const { router, wrapper } = await renderRoutedBrowse(edition, path)
+      const aborted = vi.fn()
+      router.beforeEach((to) => to.query['platform'] !== 'official')
+      router.afterEach((_to, _from, failure) => {
+        if (isNavigationFailure(failure, NavigationFailureType.aborted)) aborted()
+      })
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce())
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await vi.waitFor(() => expect(router.currentRoute.value.query['sort']).toBe('popular'))
+      expect(router.currentRoute.value.query).toEqual({ view: 'list', sort: 'popular' })
     }
   )
 
