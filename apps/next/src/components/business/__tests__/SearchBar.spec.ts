@@ -3,11 +3,11 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import SearchBar from '../SearchBar.vue'
 
 const push = vi.fn()
-const route = { query: {} as Record<string, unknown> }
+const route = reactive({ query: {} as Record<string, unknown> })
 const getSuggestions = vi.fn()
 const searchBarSource = readFileSync(
   resolve(process.cwd(), 'src/components/business/SearchBar.vue'),
@@ -374,6 +374,78 @@ describe('SearchBar keyboard options', () => {
     expect(input.attributes('aria-activedescendant')).toBeUndefined()
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
   })
+
+  it('resumes a suggestion skipped while blurred only once on refocus', async () => {
+    const pending = Promise.withResolvers<typeof options>()
+    getSuggestions.mockReturnValueOnce(pending.promise)
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('nor')
+    input.element.blur()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(getSuggestions).not.toHaveBeenCalled()
+
+    input.element.focus()
+    await nextTick()
+    expect(getSuggestions).toHaveBeenCalledExactlyOnceWith('nor', expect.anything())
+    input.element.blur()
+    await vi.advanceTimersByTimeAsync(200)
+    input.element.focus()
+    await nextTick()
+    pending.resolve(options)
+    await flushPromises()
+
+    input.element.blur()
+    await vi.advanceTimersByTimeAsync(200)
+    input.element.focus()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(getSuggestions).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+    expect(wrapper.get('.item-text').text()).toBe(options[0]!.label)
+  })
+
+  it('keeps the remaining debounce on refocus even when the previous text is restored', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.setValue('nort')
+    await input.setValue('nor')
+    input.element.blur()
+    await vi.advanceTimersByTimeAsync(200)
+    input.element.focus()
+    await vi.advanceTimersByTimeAsync(99)
+    expect(getSuggestions).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(['nor', 'nor'])
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+  })
+
+  it.each(['skipped', 'in flight', 'completed'])(
+    'discards %s suggestions when navigation replaces the blurred query',
+    async (state) => {
+      const pending = Promise.withResolvers<typeof options>()
+      if (state === 'in flight') getSuggestions.mockReturnValueOnce(pending.promise)
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('nor')
+      if (state !== 'skipped') await vi.advanceTimersByTimeAsync(300)
+      input.element.blur()
+      await vi.advanceTimersByTimeAsync(300)
+
+      route.query = { q: 'another search' }
+      await nextTick()
+      input.element.focus()
+      pending.resolve(options)
+      await vi.advanceTimersByTimeAsync(300)
+
+      expect(input.element.value).toBe('another search')
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+      expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+      expect(getSuggestions).toHaveBeenCalledTimes(state === 'skipped' ? 0 : 1)
+    }
+  )
 
   it('finishes loading when a completed query is edited and restored before the debounce', async () => {
     const wrapper = mountBar()

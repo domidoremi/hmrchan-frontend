@@ -165,16 +165,14 @@ watch(
   },
   { flush: 'sync' }
 )
-const suggestionInput = ref({ keyword: '' })
+const suggestionRevision = ref(0)
 const isFocused = ref(false)
 const isExpanded = ref(false)
 const isLoading = ref(false)
 const suggestions = ref<SearchSuggestion[]>([])
 const selectedIndex = ref(-1)
-const { debounced: debouncedSuggestionInput, cancel: cancelSuggestionDebounce } = useDebouncedRef(
-  suggestionInput,
-  300
-)
+const { debounced: debouncedSuggestionRevision, cancel: cancelSuggestionDebounce } =
+  useDebouncedRef(suggestionRevision, 300)
 
 const HISTORY_KEY = 'search_history'
 const MAX_HISTORY = 10
@@ -278,46 +276,32 @@ function handleBlur() {
   }, 200)
 }
 
-function handleClose(event?: KeyboardEvent) {
-  if (event?.isComposing || event?.keyCode === 229) return
+function resetSuggestions() {
   abortSuggestionRequest()
-  query.value = ''
-  suggestionInput.value = { keyword: '' }
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
+}
+
+function handleClose(event?: KeyboardEvent) {
+  if (event?.isComposing || event?.keyCode === 229) return
+  resetSuggestions()
+  query.value = ''
   isFocused.value = false
   isExpanded.value = false
   inputRef.value?.blur()
 }
 
 function clearQuery() {
-  abortSuggestionRequest()
+  resetSuggestions()
   query.value = ''
-  suggestionInput.value = { keyword: '' }
-  suggestions.value = []
-  selectedIndex.value = -1
-  isLoading.value = false
   inputRef.value?.focus()
 }
 
-async function fetchSuggestions(q: string) {
-  const normalizedQuery = q.trim()
-  if (!normalizedQuery) {
-    if (suggestionController) {
-      suggestionController.abort()
-      suggestionController = null
-    }
-    suggestions.value = []
-    isLoading.value = false
-    return
-  }
-
-  if (suggestionController) suggestionController.abort()
+async function fetchSuggestions(normalizedQuery: string) {
   const controller = new AbortController()
   suggestionController = controller
   const requestToken = ++suggestionRequestToken
-  isLoading.value = true
   try {
     const result = await searchService.getSuggestions(normalizedQuery, {
       limit: 10,
@@ -339,16 +323,14 @@ async function fetchSuggestions(q: string) {
 }
 
 function handleInput() {
-  selectedIndex.value = -1
-  suggestionInput.value = { keyword: query.value }
   if (!query.value.trim()) {
-    abortSuggestionRequest()
-    suggestions.value = []
-    isLoading.value = false
+    resetSuggestions()
     return
   }
 
   abortActiveSuggestionRequest()
+  selectedIndex.value = -1
+  suggestionRevision.value += 1
   isLoading.value = true
 }
 
@@ -357,7 +339,7 @@ async function handleSearch() {
   if (!term) return
 
   const revision = ++searchRevision
-  abortSuggestionRequest()
+  resetSuggestions()
   saveHistory(term)
 
   // Create a navigable history entry when user confirms (Enter)
@@ -438,9 +420,9 @@ function getSuggestionLabel(type: string) {
   }
 }
 
-watch(debouncedSuggestionInput, ({ keyword }) => {
-  if (!isFocused.value) return
-  void fetchSuggestions(keyword)
+watch([debouncedSuggestionRevision, isFocused], ([revision, focused]) => {
+  if (!focused || revision !== suggestionRevision.value) return
+  if (isLoading.value && !suggestionController) void fetchSuggestions(query.value.trim())
 })
 
 onUnmounted(() => {
@@ -465,7 +447,8 @@ watch(
   (q) => {
     const next = typeof q === 'string' ? q : ''
     // Avoid fighting user typing.
-    if (isFocused.value) return
+    if (isFocused.value || next === query.value) return
+    resetSuggestions()
     query.value = next
   }
 )
