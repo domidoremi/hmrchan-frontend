@@ -562,7 +562,8 @@ onUnmounted(() => {
     background var(--duration-fast) var(--ease-smooth);
 }
 
-.timeline-card:hover .unfav-btn {
+.timeline-card:hover .unfav-btn,
+.timeline-card:focus-within .unfav-btn {
   opacity: 1;
 }
 

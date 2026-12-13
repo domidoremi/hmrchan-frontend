@@ -526,7 +526,8 @@ onUnmounted(() => {
     transform var(--duration-fast) var(--ease-bounce-soft);
 }
 
-.timeline-card:hover .delete-btn {
+.timeline-card:hover .delete-btn,
+.timeline-card:focus-within .delete-btn {
   opacity: 1;
 }
 

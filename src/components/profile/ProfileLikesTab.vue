@@ -563,7 +563,8 @@ onUnmounted(() => {
     transform var(--duration-fast) var(--ease-bounce-soft);
 }
 
-.timeline-card:hover .unlike-btn {
+.timeline-card:hover .unlike-btn,
+.timeline-card:focus-within .unlike-btn {
   opacity: 1;
 }
 
