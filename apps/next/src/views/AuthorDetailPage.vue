@@ -226,6 +226,13 @@ async function loadMorePosts() {
   }
 }
 
+function applyFirstPageCursor(cursor: string | null | undefined, hasMore: boolean | undefined) {
+  postsCursor.value = cursor ?? null
+  hasMorePosts.value = Boolean(hasMore && cursor?.trim())
+  needsPostsRefresh.value = typeof hasMore !== 'boolean' || (hasMore && !hasMorePosts.value)
+  if (hasMorePosts.value && cursor) seenPostCursors.add(cursor)
+}
+
 async function fetchAuthor() {
   const targetAuthorId = authorId.value
   if (!targetAuthorId) return
@@ -265,9 +272,7 @@ async function fetchAuthor() {
 
     author.value = authorRes
     posts.value = postsRes.items
-    postsCursor.value = postsRes.next_cursor ?? null
-    hasMorePosts.value = Boolean(postsRes.has_more && postsCursor.value?.trim())
-    if (hasMorePosts.value && postsCursor.value) seenPostCursors.add(postsCursor.value)
+    applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
     liveAuthorId = targetAuthorId
     syncAuthorMeta(targetAuthorId, authorRes)
 
@@ -299,12 +304,7 @@ async function fetchAuthor() {
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
         posts.value = cachedSnapshot.posts
-        postsCursor.value = cachedSnapshot.next_cursor ?? null
-        hasMorePosts.value = Boolean(cachedSnapshot.has_more && postsCursor.value?.trim())
-        needsPostsRefresh.value =
-          typeof cachedSnapshot.has_more !== 'boolean' ||
-          (cachedSnapshot.has_more && !hasMorePosts.value)
-        if (hasMorePosts.value && postsCursor.value) seenPostCursors.add(postsCursor.value)
+        applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)
         dataSource.value = 'cached'
         error.value = null
         syncAuthorMeta(targetAuthorId, cachedSnapshot.author)

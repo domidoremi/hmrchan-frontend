@@ -230,6 +230,63 @@ describe('author detail pagination', () => {
     }
   })
 
+  it.each([null, '  '])('retries a live first page with an unusable cursor %j', async (cursor) => {
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-one', title: 'First item' }],
+        next_cursor: cursor,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-two', title: 'Recovered item' }],
+        next_cursor: 'recovered-cursor',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: null, limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.get('.test-post').text()).toBe('Recovered item')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.loadMore')
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'recovered-cursor', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a completed live first page terminal', async () => {
+    mocks.posts.mockReset().mockResolvedValueOnce({
+      items: [{ id: 'post-one', title: 'First item' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a completed saved page terminal', async () => {
     mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
