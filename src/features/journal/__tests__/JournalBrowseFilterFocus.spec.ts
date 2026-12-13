@@ -1,7 +1,6 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive, shallowRef, type Component } from 'vue'
-import { routerKey } from 'vue-router'
 import EditorialBrowse from '../editions/EditorialBrowse.vue'
 import ArchiveBrowse from '../editions/ArchiveBrowse.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
@@ -75,7 +74,6 @@ function mountBrowse(component: Component) {
       plugins: [createJournalTestI18n('en')],
       provide: {
         [journalKey as symbol]: shallowRef(null),
-        [routerKey as symbol]: { push: vi.fn() },
       },
       stubs: {
         JournalIcon: true,
@@ -102,6 +100,27 @@ describe.each([
   ['archive', ArchiveBrowse, '.archive-querybar > .text-button', '#explore-input'],
   ['next home', ArchiveHome, '.next-filter-selects > .text-button', '.next-searchbar input'],
 ] as const)('%s filter reset focus', (_edition, component, resetSelector, inputSelector) => {
+  it('returns focus to search when resetting an empty result removes the focused action', async () => {
+    const { wrapper, data, reset } = mountBrowse(component)
+    data.query = 'unmatched'
+    data.posts = []
+    await nextTick()
+    const input = wrapper.get<HTMLInputElement>(inputSelector).element
+    input.scrollIntoView = vi.fn()
+    const button = wrapper.get<HTMLButtonElement>('.browse-state-actions .button-outline').element
+    button.focus()
+    button.click()
+    expect(reset).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(button)
+
+    data.query = ''
+    data.sort = 'latest'
+    data.posts = [record]
+    await nextTick()
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(input)
+  })
+
   it('offers reset for sorting alone and returns focus only after the reset is applied', async () => {
     const { wrapper, data, reset } = mountBrowse(component)
     const input = wrapper.get<HTMLInputElement>(inputSelector)
