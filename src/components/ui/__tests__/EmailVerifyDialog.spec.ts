@@ -19,23 +19,29 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 let wrapper: VueWrapper | undefined
 
-async function renderCodeStep() {
+function renderDialog(props: Partial<InstanceType<typeof EmailVerifyDialog>['$props']> = {}) {
   wrapper = mount(EmailVerifyDialog, {
     props: {
       isOpen: false,
       action: 'change_email',
       email: 'reader@example.test',
       verificationToken: 'fixture-token',
+      ...props,
     },
     global: {
       mocks: { $t: (key: string) => key },
       stubs: { Dialog: { template: '<section><slot /></section>' } },
     },
   })
-  await wrapper.setProps({ isOpen: true })
-  await wrapper.get('.verify-content button').trigger('click')
-  await flushPromises()
   return wrapper
+}
+
+async function renderCodeStep() {
+  const dialog = renderDialog()
+  await dialog.setProps({ isOpen: true })
+  await dialog.get('.verify-content button').trigger('click')
+  await flushPromises()
+  return dialog
 }
 
 async function fillCode(dialog: VueWrapper, code: string) {
@@ -58,6 +64,17 @@ afterEach(() => {
 })
 
 describe('EmailVerifyDialog code state', () => {
+  it('automatically sends once when initially mounted open with autoSend enabled', async () => {
+    const dialog = renderDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+
+    expect(mocks.sendEmailCode).toHaveBeenCalledExactlyOnceWith(
+      { action: 'change_email', verification_token: 'fixture-token' },
+      { signal: expect.any(AbortSignal) }
+    )
+    expect(dialog.findComponent(EmailCodeInput).exists()).toBe(true)
+  })
+
   it.each(['typing', 'autofill'])(
     'automatically verifies the completed model value from %s',
     async (method) => {
@@ -160,5 +177,90 @@ describe('EmailVerifyDialog code state', () => {
     expect(dialog.get<HTMLInputElement>('.code-digit').element.disabled).toBe(false)
     expect(dialog.get<HTMLButtonElement>('.resend-btn').element.disabled).toBe(false)
     expect(mocks.error).toHaveBeenCalledWith('emailCode.sendFailed')
+  })
+
+  it.each([
+    { action: 'change_password' as const },
+    { email: 'updated@example.test' },
+    { targetEmail: 'target@example.test' },
+    { verificationToken: 'replacement-token' },
+    { password: 'replacement-credential' },
+    { newPassword: 'replacement-new-credential' },
+  ])('cancels the old send request when verification context changes to %o', async (props) => {
+    const pending = Promise.withResolvers<{ message: string }>()
+    mocks.sendEmailCode.mockReturnValueOnce(pending.promise)
+    const dialog = renderDialog({ isOpen: true })
+    await dialog.get('.verify-content button').trigger('click')
+    const signal = mocks.sendEmailCode.mock.calls[0]?.[1]?.signal as AbortSignal
+
+    await dialog.setProps(props)
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ message: 'sent' })
+    await flushPromises()
+
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(dialog.findComponent(EmailCodeInput).exists()).toBe(false)
+    expect(dialog.get<HTMLButtonElement>('.verify-content button').element.disabled).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'ignores the old verification %s after the action changes',
+    async (outcome) => {
+      const previous = Promise.withResolvers<{ message: string }>()
+      const current = Promise.withResolvers<{ message: string }>()
+      mocks.verifyEmailCode
+        .mockReturnValueOnce(previous.promise)
+        .mockReturnValueOnce(current.promise)
+      const dialog = await renderCodeStep()
+      await fillCode(dialog, '123456')
+      const signal = mocks.verifyEmailCode.mock.calls[0]?.[1]?.signal as AbortSignal
+
+      await dialog.setProps({ action: 'change_password', verificationToken: 'new-token' })
+      expect(signal.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+      await dialog.get('.verify-content button').trigger('click')
+      await flushPromises()
+      await fillCode(dialog, '654321')
+      expect(mocks.verifyEmailCode).toHaveBeenCalledTimes(2)
+      if (outcome === 'success') previous.resolve({ message: 'stale' })
+      else previous.reject(new Error('stale failure'))
+      await flushPromises()
+
+      expect(dialog.emitted('verified')).toBeUndefined()
+      expect(dialog.find('.verify-error').exists()).toBe(false)
+      expect(dialog.get<HTMLButtonElement>('.verify-content > button').element.disabled).toBe(true)
+      expect(mocks.verifyEmailCode).toHaveBeenLastCalledWith(
+        {
+          action: 'change_password',
+          verification_code: '654321',
+          verification_token: 'new-token',
+        },
+        { signal: expect.any(AbortSignal) }
+      )
+      current.resolve({ message: 'current' })
+      await flushPromises()
+      expect(dialog.emitted('verified')).toEqual([['current']])
+    }
+  )
+
+  it('cancels an in-flight send when the dialog closes and keeps a reopened send pending', async () => {
+    const previous = Promise.withResolvers<{ message: string }>()
+    const current = Promise.withResolvers<{ message: string }>()
+    mocks.sendEmailCode.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const dialog = renderDialog({ isOpen: true })
+    await dialog.get('.verify-content button').trigger('click')
+    const signal = mocks.sendEmailCode.mock.calls[0]?.[1]?.signal as AbortSignal
+    await dialog.setProps({ isOpen: false })
+    expect(signal.aborted).toBe(true)
+    await dialog.setProps({ isOpen: true })
+    await dialog.get('.verify-content button').trigger('click')
+
+    previous.reject(new Error('stale failure'))
+    await flushPromises()
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(dialog.get<HTMLButtonElement>('.verify-content button').element.disabled).toBe(true)
+    current.resolve({ message: 'sent' })
+    await flushPromises()
+    expect(dialog.findComponent(EmailCodeInput).exists()).toBe(true)
   })
 })

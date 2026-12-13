@@ -184,7 +184,7 @@ function resetState() {
 }
 
 async function sendCode() {
-  if (isSending.value || isVerifying.value || resendCooldown.value > 0) return
+  if (!props.isOpen || isSending.value || isVerifying.value || resendCooldown.value > 0) return
 
   abortSendCodeRequest()
   const controller = new AbortController()
@@ -235,7 +235,7 @@ async function sendCode() {
 }
 
 async function verifyCode() {
-  if (!codeReady.value || isVerifying.value || isSending.value) return
+  if (!props.isOpen || !codeReady.value || isVerifying.value || isSending.value) return
 
   abortVerifyCodeRequest()
   const controller = new AbortController()
@@ -293,26 +293,22 @@ function handleClose() {
   }
 }
 
-// Reset state when dialog opens/closes
+// Reset when the dialog or the verification context changes.
 watch(
-  () => props.isOpen,
-  (open) => {
-    if (open) {
-      resetState()
-      if (props.autoSend) {
-        void sendCode()
-      }
-      return
-    }
-    abortAllRequests()
-    isSending.value = false
-    isVerifying.value = false
-
-    if (cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }
+  [
+    () => props.isOpen,
+    () => props.action,
+    () => props.email,
+    () => props.targetEmail,
+    () => props.password,
+    () => props.verificationToken,
+    () => props.newPassword,
+  ],
+  ([open]) => {
+    resetState()
+    if (open && props.autoSend) void sendCode()
+  },
+  { immediate: true }
 )
 
 onUnmounted(() => {
