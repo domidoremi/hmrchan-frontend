@@ -138,7 +138,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     ui().hydrate(container)
   }
-  async function search(query: string) {
+  async function search(rawQuery: string) {
+    const query = rawQuery.trim()
     clearTimeout(timer)
     searchRequest?.abort()
     const controller = new AbortController()
@@ -146,7 +147,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const valid = () =>
       !controller.signal.aborted &&
       active('search-dialog') &&
-      (document.querySelector<HTMLInputElement>('#global-search')?.value ?? '') === query
+      document.querySelector<HTMLInputElement>('#global-search')?.value.trim() === query
     const cached = searches.get(query)
     if (cached) {
       const items = cached.items.slice(0, 6).map((item) => posts.get(item.id) ?? item)
@@ -177,9 +178,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
               .includes(query.toLowerCase())
           )
       } else {
-        const response = query.trim()
+        const response = query
           ? await searchService.searchPosts(
-              { q: query.trim(), limit: 6 },
+              { q: query, limit: 6 },
               { ...config(), signal: controller.signal }
             )
           : await postService.listPosts({ limit: 6 }, { ...config(), signal: controller.signal })
@@ -211,8 +212,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
     input.addEventListener('input', () => {
-      if (input.value === query) return
+      const previous = query
       query = input.value
+      if (query.trim() === previous.trim()) return
       clearTimeout(timer)
       timer = setTimeout(() => void search(query), 250)
     })

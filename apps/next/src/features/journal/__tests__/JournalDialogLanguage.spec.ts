@@ -323,6 +323,46 @@ describe('search result focus handoff', () => {
 })
 
 describe('cached search results', () => {
+  it('shows recent posts for blank input and shares the empty search cache', async () => {
+    dialogs.openSearch(' 　')
+    await flushPromises()
+    expect(document.querySelector('.results-count')?.textContent).toBe(
+      i18n.global.t('journal.search.recent')
+    )
+    await language('ja')
+    expect(document.querySelector('.results-count')?.textContent).toBe(
+      i18n.global.t('journal.search.recent')
+    )
+    dialogs.openSearch()
+    await flushPromises()
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+  })
+
+  it('preserves input spacing and shares pending and cached results for the same search', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = holdSearch()
+    dialogs.openSearch('  summer sky')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = ' summer sky  '
+    input.setSelectionRange(2, 5)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts.mock.calls[0]?.[0].q).toBe('summer sky')
+    expect(mocks.searchPosts.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Summer result')], has_more: false })
+    await flushPromises()
+    expect(input.value).toBe(' summer sky  ')
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+    expect(document.querySelector('.search-result')?.textContent).toContain('Summer result')
+    dialogs.openSearch('summer sky')
+    await flushPromises()
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Summer result')
+  })
+
   it.each([
     { state: 'all results have been evicted', pageCount: 120, selected: [0] },
     { state: 'some results remain in the article cache', pageCount: 117, selected: [3, 0] },
