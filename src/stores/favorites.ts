@@ -10,6 +10,7 @@ import {
 } from '@/api/favoriteService'
 import type { RequestConfig } from '@/api/client'
 import { normalizeFavoritesSummaryCount } from '@/api/summaryCounts'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
@@ -39,7 +40,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
       max: 100,
     })
   )
-  const hasMoreState = ref(false)
+  const seenCursors = new Set<string>()
+  const hasMore = computed(() => nextCursor.value !== null)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -55,8 +57,6 @@ export const useFavoritesStore = defineStore('favorites', () => {
   let fetchFoldersToken = 0
   let fetchTagsController: AbortController | null = null
   let fetchTagsToken = 0
-
-  const hasMore = computed(() => hasMoreState.value)
 
   function abortFetchFavorites() {
     fetchFavoritesController?.abort()
@@ -115,16 +115,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
-      if (reset) {
-        items.value = res.items
-      } else {
-        const existingIds = new Set(items.value.map((f) => f.id))
-        const newItems = res.items.filter((f) => !existingIds.has(f.id))
-        items.value = [...items.value, ...newItems]
-      }
-
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      const next = readFeedCursor(res, reset ? undefined : seenCursors)
+      items.value = mergeById(reset ? [] : items.value, res.items)
+      if (reset || !next) seenCursors.clear()
+      if (next) seenCursors.add(next)
+      nextCursor.value = next
       if (reset) {
         void refreshSummary()
       }
@@ -375,7 +370,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     tags.value = []
     total.value = null
     nextCursor.value = null
-    hasMoreState.value = false
+    seenCursors.clear()
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()

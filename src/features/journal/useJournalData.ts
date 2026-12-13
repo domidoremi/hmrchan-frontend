@@ -5,6 +5,7 @@ import { searchService } from '@/api/searchService'
 import { discussionService } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
@@ -35,29 +36,6 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
   }
   cursors.add(next)
   return next
-}
-
-function readFeedCursor(
-  page: { has_more: boolean; next_cursor?: string | null },
-  seen: ReadonlySet<string>
-) {
-  if (!page.has_more) return null
-  const next = page.next_cursor
-  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
-    throw new Error('Invalid Journal feed cursor')
-  }
-  return next
-}
-
-function mergeById<T extends { id: string }>(existing: T[], incoming: T[]) {
-  const seen = new Set(existing.map(({ id }) => id))
-  const newItems: T[] = []
-  for (const item of incoming) {
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    newItems.push(item)
-  }
-  return newItems.length ? [...existing, ...newItems] : existing
 }
 
 export function useJournalData(page: Ref<string>) {

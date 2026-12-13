@@ -29,6 +29,64 @@ describe('favorites store', () => {
     }
   })
 
+  it.each([null, ' ', 'page-2+/='])(
+    'preserves the last valid cursor for retry when the next cursor is unusable (%j)',
+    async (next_cursor) => {
+      const store = useFavoritesStore()
+      const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+      const second = { ...first, id: postId(20), post_id: postId(2) }
+      const third = { ...first, id: postId(30), post_id: postId(3) }
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'page-2+/=' })
+        .mockResolvedValueOnce({ items: [second], has_more: true, next_cursor: 'page-3' })
+        .mockResolvedValueOnce({ items: [third], has_more: true, next_cursor })
+        .mockResolvedValueOnce({ items: [third], has_more: false })
+      favoriteServiceMocks.getSummary.mockResolvedValue({ total: 3 })
+
+      expect(await store.fetchFavorites(true)).toBe(true)
+      expect(await store.loadMore()).toBe(true)
+      expect(await store.loadMore()).toBe(false)
+      expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(store.items).toEqual([first, second])
+      expect(store.hasMore).toBe(true)
+      expect(await store.loadMore()).toBe(true)
+      expect(favoriteServiceMocks.list.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        'page-2+/=',
+        'page-3',
+        'page-3',
+      ])
+      expect(store.items).toEqual([first, second, third])
+      expect(store.error).toBeNull()
+      expect(store.hasMore).toBe(false)
+    }
+  )
+
+  it('keeps the first copy of overlapping favorites and accepts reused cursors on refresh', async () => {
+    const store = useFavoritesStore()
+    const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+    const second = { ...first, id: postId(20), post_id: postId(2) }
+    const newer = { ...first, notes: 'Updated' }
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [first, newer], has_more: true, next_cursor: 'page-2' })
+      .mockResolvedValueOnce({
+        items: [newer, second, second],
+        has_more: true,
+        next_cursor: 'page-3',
+      })
+      .mockResolvedValueOnce({ items: [newer], has_more: true, next_cursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [second], has_more: true, next_cursor: 'page-3' })
+    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 3 })
+
+    await store.fetchFavorites(true)
+    expect(store.items).toEqual([first])
+    await store.loadMore()
+    expect(store.items).toEqual([first, second])
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(store.items).toEqual([newer, second])
+  })
+
   it('bounds checked post cache and evicts the oldest entries', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
