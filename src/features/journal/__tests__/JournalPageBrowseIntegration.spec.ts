@@ -328,18 +328,81 @@ beforeEach(() => {
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', (edition) => {
   afterEach(() => vi.restoreAllMocks())
 
-  it.each([0, 1])('waits for a successful retry before showing %i events', async (count) => {
-    mocks.route.query = { month: '2026-11', day: '14' }
-    const event: ScheduleResponse = {
-      id: 'calendar-event',
+  function scheduleEvent(date: string): ScheduleResponse {
+    return {
+      id: `event-${date}`,
       title: 'Evening concert',
       category: 'live',
-      display_day: '2026-11-14',
-      start_date: '2026-11-14T11:00:00Z',
+      display_day: date,
+      start_date: `${date}T11:00:00Z`,
       is_all_day: false,
       is_published: true,
-      created_at: '2026-11-01T00:00:00Z',
+      created_at: `${date}T00:00:00Z`,
     }
+  }
+
+  it.each([
+    ['2026-02', '01', '1'],
+    ['2026-02', '1', '1'],
+    ['2024-02', '29', '29'],
+    ['2026-02', '29', null],
+    ['2026-02', '0', null],
+    ['2026-02', '1e0', null],
+  ] as const)(
+    'matches the selected date to events for %s and day=%s',
+    async (month, day, selected) => {
+      mocks.route.query = { month, day, calendar: 'month' }
+      const last = month === '2024-02' ? '29' : '28'
+      const items = [scheduleEvent(`${month}-01`), scheduleEvent(`${month}-${last}`)]
+      vi.spyOn(scheduleService, 'list').mockResolvedValueOnce({
+        calendar_month: month,
+        items,
+        has_more: false,
+        next_cursor: null,
+      })
+      const { wrapper } = await renderPage(edition, '/schedule', null)
+      const pressed = wrapper.findAll('[data-day][aria-pressed="true"]')
+      expect(pressed.map((button) => button.attributes('data-day'))).toEqual(
+        selected ? [selected] : []
+      )
+      const allDates =
+        edition === 'archive'
+          ? '.archive-calendar-toolbar > button:last-child'
+          : '.schedule-page-tools > button:first-child'
+      expect(wrapper.get(allDates).attributes('aria-pressed')).toBe(String(selected === null))
+      const events = wrapper
+        .findAll('[data-event]')
+        .map((button) => button.attributes('data-event'))
+      expect(events).toEqual(
+        selected ? [`event-${month}-${selected.padStart(2, '0')}`] : items.map((item) => item.id)
+      )
+    }
+  )
+
+  it('drops the selected day when switching months and preserves schedule preferences', async () => {
+    const preferences = {
+      saved: '1',
+      calendar: 'month',
+      ...(edition === 'archive' ? { view: 'list' } : {}),
+    }
+    mocks.route.query = { month: '2026-12', day: '31', ...preferences }
+    vi.spyOn(scheduleService, 'list').mockResolvedValueOnce({
+      calendar_month: '2026-12',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    await wrapper.get('.journal-month-next').trigger('click')
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+      path: '/schedule',
+      query: { ...preferences, month: '2027-01' },
+    })
+  })
+
+  it.each([0, 1])('waits for a successful retry before showing %i events', async (count) => {
+    mocks.route.query = { month: '2026-11', day: '14' }
+    const event = scheduleEvent('2026-11-14')
     const retry = Promise.withResolvers<ScheduleListResponse>()
     const list = vi
       .spyOn(scheduleService, 'list')

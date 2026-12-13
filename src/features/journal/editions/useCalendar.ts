@@ -17,16 +17,22 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const year = computed(() => Number(props.month.slice(0, 4)))
   const number = computed(() => Number(props.month.slice(5)))
   const days = computed(() => new Date(year.value, number.value, 0).getDate())
+  const activeDay = computed(() => {
+    if (!/^\d{1,2}$/.test(props.selectedDay)) return null
+    const day = Number(props.selectedDay)
+    return day >= 1 && day <= days.value ? day : null
+  })
   const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
   const countsKnown = computed(() => !props.loading && !props.error)
   const currentEvents = computed(() =>
     props.events.filter((item) => !props.savedOnly || props.reminders.has(item.id))
   )
-  const visible = computed(() =>
-    currentEvents.value.filter(
-      (item) => props.selectedDay === 'all' || item.day === Number(props.selectedDay)
-    )
-  )
+  const visible = computed(() => {
+    const day = activeDay.value
+    return day === null
+      ? currentEvents.value
+      : currentEvents.value.filter((item) => item.day === day)
+  })
   const groups = computed(() =>
     [...new Set(visible.value.map((item) => item.day))]
       .sort((a, b) => a - b)
@@ -62,6 +68,7 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     year,
     number,
     days,
+    activeDay,
     offset,
     countsKnown,
     visible,

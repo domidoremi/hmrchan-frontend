@@ -36,7 +36,11 @@
         <JournalIcon name="bookmark" />{{
           t(savedOnly ? 'journal.nav.savedSchedule' : 'journal.calendar.allEvents')
         }}</button
-      ><button class="text-button" @click="$emit('change', 'day', 'all')">
+      ><button
+        class="text-button"
+        :aria-pressed="activeDay === null"
+        @click="$emit('change', 'day', 'all')"
+      >
         {{ t('journal.calendar.allDates') }}
       </button>
     </div>
@@ -51,9 +55,9 @@
               v-for="day in days"
               :key="day"
               class="archive-month-day"
-              :class="{ selected: selectedDay === String(day), today: isToday(day) }"
+              :class="{ selected: activeDay === day, today: isToday(day) }"
               :data-day="day"
-              :aria-pressed="selectedDay === String(day)"
+              :aria-pressed="activeDay === day"
               :aria-current="isToday(day) ? 'date' : undefined"
               :aria-labelledby="`calendar-${month}-${day}-number calendar-${month}-${day}-events calendar-${month}-${day}-context`"
               @click="$emit('change', 'day', String(day))"
@@ -81,9 +85,9 @@
         <div class="panel-heading">
           <h2 id="calendar-events-heading" aria-live="polite">
             {{
-              selectedDay === 'all'
+              activeDay === null
                 ? t('journal.home.monthEvents', { month: monthName })
-                : number + ' / ' + selectedDay
+                : number + ' / ' + activeDay
             }}
           </h2>
           <span class="meta-count">{{ countsKnown ? visible.length : '—' }}</span>
@@ -135,6 +139,7 @@ const {
   year,
   number,
   days,
+  activeDay,
   offset,
   countsKnown,
   visible,

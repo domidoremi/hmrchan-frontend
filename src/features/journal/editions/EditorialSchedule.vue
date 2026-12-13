@@ -42,7 +42,8 @@
         <div class="schedule-page-tools">
           <button
             class="text-button"
-            :class="{ active: selectedDay === 'all' }"
+            :class="{ active: activeDay === null }"
+            :aria-pressed="activeDay === null"
             @click="$emit('change', 'day', 'all')"
           >
             {{ t('journal.calendar.allEvents') }}
@@ -66,8 +67,8 @@
             v-for="day in days"
             :key="day"
             :data-day="day"
-            :class="{ active: selectedDay === String(day), today: isToday(day) }"
-            :aria-pressed="selectedDay === String(day)"
+            :class="{ active: activeDay === day, today: isToday(day) }"
+            :aria-pressed="activeDay === day"
             :aria-label="dayLabel(day)"
             @click="$emit('change', 'day', String(day))"
           >
@@ -112,7 +113,7 @@
             <JournalIcon name="calendar" />
             <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
             <button
-              v-if="countsKnown && selectedDay !== 'all'"
+              v-if="countsKnown && activeDay !== null"
               class="text-button"
               @click="$emit('change', 'day', 'all')"
             >
@@ -137,6 +138,7 @@ const {
   year,
   number,
   days,
+  activeDay,
   countsKnown,
   visible,
   groups,
