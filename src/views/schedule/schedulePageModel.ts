@@ -399,10 +399,15 @@ export function resolveScheduleDateJumpValue({
 }
 
 export function parseScheduleDateJumpValue(value: string | null | undefined): Date | null {
-  if (!value) return null
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
 
   const parsed = new Date(`${value}T00:00:00`)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number]
+  return parsed.getFullYear() === year &&
+    parsed.getMonth() === month - 1 &&
+    parsed.getDate() === day
+    ? parsed
+    : null
 }
 
 export function resolveScheduleAgendaJumpTargetDate({

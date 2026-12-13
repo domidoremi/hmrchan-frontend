@@ -360,6 +360,7 @@ describe('schedulePageModel', () => {
     expect(parseScheduleDateJumpValue('')).toBeNull()
     expect(parseScheduleDateJumpValue(undefined)).toBeNull()
     expect(parseScheduleDateJumpValue('not-a-date')).toBeNull()
+    expect(parseScheduleDateJumpValue('2026-02-31')).toBeNull()
   })
 
   it('resolves agenda jump target dates with invalid-event protection', () => {
