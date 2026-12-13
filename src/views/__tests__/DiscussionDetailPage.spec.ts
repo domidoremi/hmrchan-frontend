@@ -1,7 +1,10 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { discussionService } from '@/api'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   pushSpy: vi.fn(),
@@ -56,6 +59,7 @@ vi.mock('pinia', () => ({
 
 vi.mock('@/stores', () => {
   state.authStore = reactive(state.authStore)
+  state.route = reactive(state.route)
   state.discussionStore = reactive(state.discussionStore)
   const discussionStore = Object.assign(reactive(state.discussionStore), {
     fetchDiscussion: state.fetchDiscussion,
@@ -117,7 +121,12 @@ vi.mock('@/components/community/ReferencedPostPreview.vue', () => ({
   default: { template: '<div class="referenced-post-preview-stub" />' },
 }))
 vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: { template: '<div class="confirm-dialog-stub" />' },
+  default: {
+    props: ['isOpen', 'loading'],
+    emits: ['confirm', 'update:isOpen'],
+    template:
+      '<div v-if="isOpen" class="confirm-dialog-stub"><button type="button" class="confirm-delete" :disabled="loading" @click="$emit(\'confirm\')">Confirm</button></div>',
+  },
 }))
 
 const DiscussionCommentListHarness = defineComponent({
@@ -218,6 +227,9 @@ describe('DiscussionDetailPage', () => {
     state.authStore.ensureAuthInitialized.mockReset().mockResolvedValue(undefined)
     state.fetchDiscussion.mockReset()
     state.updateDiscussionLocally.mockReset()
+    vi.mocked(discussionService.delete).mockReset().mockResolvedValue(undefined)
+    state.route.params.id = 'discussion-1'
+    state.authStore.user.id = 'viewer-1'
   })
 
   it('loads the discussion after session restoration clears private state', async () => {
@@ -422,5 +434,154 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.find('.discussion-feedback--success').exists()).toBe(false)
     expect(wrapper.find('.discussion-thread-state').text()).toContain('error')
     expect(errorHandler).not.toHaveBeenCalled()
+  })
+
+  async function renderDeletableDiscussion() {
+    state.fetchDiscussion.mockImplementation(async (id: string) => {
+      state.discussionStore.currentDiscussion = {
+        id,
+        title: id,
+        content: 'Discussion body',
+        created_at: '2026-04-14T00:00:00Z',
+        comments_count: 0,
+        view_count: 1,
+        tags: [],
+        category: 'general',
+        author: { id: 'viewer-1', username: 'viewer' },
+      }
+    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('.action-danger').trigger('click')
+    return wrapper
+  }
+
+  it('deletes the current discussion once and returns to the community', async () => {
+    const pending = Promise.withResolvers<void>()
+    vi.mocked(discussionService.delete).mockReturnValueOnce(pending.promise)
+    const wrapper = await renderDeletableDiscussion()
+    try {
+      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get('.confirm-delete').trigger('click')
+      expect(discussionService.delete).toHaveBeenCalledExactlyOnceWith('discussion-1', {
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+
+      pending.resolve()
+      await flushPromises()
+      expect(state.toastStore.success).toHaveBeenCalledWith('community.deleteSuccess')
+      expect(state.replaceSpy).toHaveBeenCalledWith('/community')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['route', 'user'] as const)(
+    'ignores deletion feedback after a %s change',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      let requestSignal: AbortSignal | null | undefined
+      vi.mocked(discussionService.delete).mockImplementationOnce(async (_id, config) => {
+        requestSignal = config?.signal
+        await pending.promise
+      })
+      const wrapper = await renderDeletableDiscussion()
+      try {
+        await wrapper.get('.confirm-delete').trigger('click')
+        if (change === 'route') state.route.params.id = 'discussion-2'
+        else state.authStore.user.id = 'viewer-2'
+        await flushPromises()
+        expect(requestSignal?.aborted).toBe(true)
+        expect(wrapper.find('.confirm-delete').exists()).toBe(false)
+
+        pending.resolve()
+        await flushPromises()
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(state.replaceSpy).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('ignores deletion completion after the page unmounts', async () => {
+    const pending = Promise.withResolvers<void>()
+    let requestSignal: AbortSignal | null | undefined
+    vi.mocked(discussionService.delete).mockImplementationOnce(async (_id, config) => {
+      requestSignal = config?.signal
+      await pending.promise
+    })
+    const wrapper = await renderDeletableDiscussion()
+    try {
+      await wrapper.get('.confirm-delete').trigger('click')
+      wrapper.unmount()
+      expect(requestSignal?.aborted).toBe(true)
+      pending.resolve()
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a newer deletion pending when an older request completes', async () => {
+    const oldRequest = Promise.withResolvers<void>()
+    const currentRequest = Promise.withResolvers<void>()
+    vi.mocked(discussionService.delete)
+      .mockReturnValueOnce(oldRequest.promise)
+      .mockReturnValueOnce(currentRequest.promise)
+    const wrapper = await renderDeletableDiscussion()
+    try {
+      await wrapper.get('.confirm-delete').trigger('click')
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-delete').trigger('click')
+      oldRequest.resolve()
+      await flushPromises()
+      expect(wrapper.get<HTMLButtonElement>('.confirm-delete').element.disabled).toBe(true)
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+      currentRequest.resolve()
+      await flushPromises()
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+      expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('ignores an old deletion failure after a route change', async () => {
+    const pending = Promise.withResolvers<void>()
+    vi.mocked(discussionService.delete).mockReturnValueOnce(pending.promise)
+    const wrapper = await renderDeletableDiscussion()
+    try {
+      await wrapper.get('.confirm-delete').trigger('click')
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+      pending.reject(new Error('Request failed'))
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reports a current deletion failure and unlocks retry', async () => {
+    vi.mocked(discussionService.delete).mockRejectedValueOnce(new Error('Request failed'))
+    const wrapper = await renderDeletableDiscussion()
+    try {
+      await wrapper.get('.confirm-delete').trigger('click')
+      await flushPromises()
+      expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
+      expect(wrapper.get<HTMLButtonElement>('.confirm-delete').element.disabled).toBe(false)
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

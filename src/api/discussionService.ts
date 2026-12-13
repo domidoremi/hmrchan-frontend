@@ -247,8 +247,9 @@ export const discussionService = {
     return normalizeDiscussion(response)
   },
 
-  async delete(discussionId: string): Promise<void> {
+  async delete(discussionId: string, config?: RequestConfig): Promise<void> {
     await apiClient.delete(`/discussions/${discussionId}`, {
+      ...config,
       verificationAction: 'delete_content',
     })
   },

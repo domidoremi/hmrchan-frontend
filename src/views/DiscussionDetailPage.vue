@@ -112,7 +112,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup } from 'vue'
+import { ref, computed, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -145,6 +145,7 @@ const error = ref<string | null>(null)
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 let fetchDiscussionToken = 0
+let deleteDiscussionController: AbortController | null = null
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
@@ -213,21 +214,41 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?:
 
 async function handleDeleteDiscussion() {
   if (!discussion.value || isDeleting.value) return
+  const controller = new AbortController()
+  deleteDiscussionController = controller
   isDeleting.value = true
   try {
-    await discussionService.delete(discussion.value.id)
+    await discussionService.delete(discussion.value.id, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
+    if (controller.signal.aborted) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDeleting.value = false
+    if (deleteDiscussionController === controller) {
+      deleteDiscussionController = null
+      isDeleting.value = false
+    }
   }
 }
+
+function cancelDiscussionDeletion() {
+  deleteDiscussionController?.abort()
+  deleteDiscussionController = null
+  isDeleting.value = false
+  showDeleteDialog.value = false
+}
+
+watch([discussionId, () => user.value?.id], cancelDiscussionDeletion, { flush: 'sync' })
+onBeforeUnmount(cancelDiscussionDeletion)
 
 watch(
   [discussionId, () => user.value?.id],

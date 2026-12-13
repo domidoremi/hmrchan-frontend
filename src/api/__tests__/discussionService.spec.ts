@@ -196,4 +196,13 @@ describe('discussionService', () => {
       config
     )
   })
+
+  it('forwards deletion cancellation while retaining content verification', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.delete('discussion-1', config)
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/discussion-1', {
+      ...config,
+      verificationAction: 'delete_content',
+    })
+  })
 })
