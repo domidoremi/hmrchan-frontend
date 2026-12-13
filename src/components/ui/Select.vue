@@ -4,8 +4,8 @@
     :class="selectClass"
     :value="model"
     :disabled="disabled"
-    :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
+    :aria-invalid="error ? 'true' : ariaInvalid"
     @change="handleChange"
   >
     <slot />
@@ -13,7 +13,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId } from 'vue'
+import { computed, useAttrs, useId, type AriaAttributes } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiSelect' })
 
@@ -38,13 +38,13 @@ const attrs = useAttrs()
 const generatedId = useId()
 const selectId = computed(() => (attrs['id'] as string | undefined) ?? generatedId)
 
-const ariaInvalid = computed(() => attrs['aria-invalid'] === 'true')
+const ariaInvalid = computed(() => attrs['aria-invalid'] as AriaAttributes['aria-invalid'])
 
 const selectClass = computed(() => [
   'ui-select',
   `ui-select--${props.size}`,
   {
-    'ui-select--error': props.error || ariaInvalid.value,
+    'ui-select--error': props.error || ariaInvalid.value === true || ariaInvalid.value === 'true',
     'ui-select--disabled': props.disabled,
   },
 ])

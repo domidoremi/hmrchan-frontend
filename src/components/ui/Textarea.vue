@@ -6,13 +6,13 @@
     :class="textareaClass"
     :disabled="disabled"
     :readonly="readonly"
-    :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
+    :aria-invalid="error ? 'true' : ariaInvalid"
   />
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId, useTemplateRef } from 'vue'
+import { computed, useAttrs, useId, useTemplateRef, type AriaAttributes } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiTextarea' })
 
@@ -38,13 +38,13 @@ const attrs = useAttrs()
 const generatedId = useId()
 const textareaId = computed(() => (attrs['id'] as string | undefined) ?? generatedId)
 
-const ariaInvalid = computed(() => attrs['aria-invalid'] === 'true')
+const ariaInvalid = computed(() => attrs['aria-invalid'] as AriaAttributes['aria-invalid'])
 
 const textareaClass = computed(() => [
   'ui-textarea',
   `ui-textarea--${props.size}`,
   {
-    'ui-textarea--error': props.error || ariaInvalid.value,
+    'ui-textarea--error': props.error || ariaInvalid.value === true || ariaInvalid.value === 'true',
     'ui-textarea--disabled': props.disabled,
     'ui-textarea--readonly': props.readonly,
   },

@@ -6,13 +6,13 @@
     :type="type"
     :disabled="disabled"
     :readonly="readonly"
-    :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
+    :aria-invalid="error ? 'true' : ariaInvalid"
   />
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId } from 'vue'
+import { computed, useAttrs, useId, type AriaAttributes } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiInput' })
 
@@ -38,13 +38,13 @@ const attrs = useAttrs()
 const generatedId = useId()
 const inputId = computed(() => (attrs['id'] as string | undefined) ?? generatedId)
 
-const ariaInvalid = computed(() => attrs['aria-invalid'] === 'true')
+const ariaInvalid = computed(() => attrs['aria-invalid'] as AriaAttributes['aria-invalid'])
 
 const inputClass = computed(() => [
   'ui-input',
   `ui-input--${props.size}`,
   {
-    'ui-input--error': props.error || ariaInvalid.value,
+    'ui-input--error': props.error || ariaInvalid.value === true || ariaInvalid.value === 'true',
     'ui-input--disabled': props.disabled,
     'ui-input--readonly': props.readonly,
   },
