@@ -13,6 +13,7 @@ import {
   type Discussion,
   type DiscussionListResponse,
 } from '@/api/discussionService'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
@@ -51,7 +52,13 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
   useRealRouter: false,
-  auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
+  auth: {
+    user: undefined as { id: string } | undefined,
+    isAuthenticated: false,
+    isInitialized: true,
+  },
+  ensureAccount: vi.fn(),
+  ui: { openDialog: vi.fn(), toast: vi.fn() },
   favorites: {
     items: [] as { post_id: string }[],
     getFavoriteStatus: vi.fn(),
@@ -80,7 +87,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: () => ({ settings: { appearancePreset: 'material-expressive' } }),
 }))
-vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
+vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
   createVisibilityObserver: (
@@ -109,9 +116,6 @@ vi.mock('../useJournalEvents', () => ({ journalEventsKey: Symbol('test-journal-e
 vi.mock('../useJournalDiscussion', () => ({
   useJournalDiscussion: () => ({ open: vi.fn() }),
 }))
-vi.mock('../useJournalOperationScope', () => ({
-  useJournalOperationScope: () => ({ capture: () => () => true }),
-}))
 vi.mock('../asyncView', async () => {
   const { defineAsyncComponent } = await import('vue')
   return {
@@ -122,6 +126,11 @@ vi.mock('../asyncView', async () => {
 })
 
 const wrappers: VueWrapper[] = []
+function unmountPage(wrapper: VueWrapper) {
+  wrapper.unmount()
+  wrappers.splice(wrappers.indexOf(wrapper), 1)
+}
+
 const routes = [
   ['/explore', 'explore'],
   ['/profile/favorites', 'favorites'],
@@ -211,7 +220,9 @@ async function renderPage(
     global: {
       plugins: [i18n, ...(router ? [router] : [])],
       provide: {
-        [journalKey as symbol]: shallowRef(null),
+        [journalKey as symbol]: shallowRef(
+          path === '/community' ? { UI: mocks.ui, mount: vi.fn() } : null
+        ),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: {
           remember: vi.fn(),
@@ -305,8 +316,10 @@ beforeEach(() => {
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
   mocks.useRealRouter = false
-  mocks.auth.user = undefined
-  mocks.auth.isAuthenticated = false
+  mocks.auth = reactive({ user: undefined, isAuthenticated: false, isInitialized: true })
+  mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.ui.openDialog.mockClear()
+  mocks.ui.toast.mockClear()
   mocks.favorites.items = []
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
@@ -338,6 +351,48 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  it.each(['switch accounts', 'leave', 'late failure'])(
+    'ignores a pending compose request after %s',
+    async (change) => {
+      vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+      mocks.auth.user = { id: 'reader' }
+      mocks.auth.isAuthenticated = true
+      const loading = Promise.withResolvers<void>()
+      mocks.ensureAccount.mockReturnValueOnce(loading.promise)
+      const { wrapper } = await renderPage(edition, '/community', null)
+      await wrapper.get('header button').trigger('click')
+      expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+      if (change === 'switch accounts') mocks.auth.user = { id: 'another' }
+      else unmountPage(wrapper)
+      if (change === 'late failure') loading.reject(new Error('Offline'))
+      else loading.resolve()
+      await flushPromises()
+      expect(mocks.ui.openDialog).not.toHaveBeenCalled()
+      expect(mocks.ui.toast).not.toHaveBeenCalled()
+      expect(mocks.router.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the composer available after an initial account check fails', async () => {
+    vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+    mocks.auth.isInitialized = false
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(mocks.router.push).not.toHaveBeenCalled()
+    expect(mocks.ui.toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.connectFailed'),
+      undefined,
+      { type: 'error' }
+    )
+    mocks.auth.isInitialized = true
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(mocks.ui.openDialog).toHaveBeenCalledOnce()
+  })
 
   it('waits for the final page before declaring a filtered discussion list empty', async () => {
     mocks.route.query['category'] = '提问'
@@ -547,8 +602,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const { wrapper } = await renderPage(edition, '/community', null)
     await wrapper.get('.load-more button').trigger('click')
     expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
-    wrapper.unmount()
-    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    unmountPage(wrapper)
     expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
 
     const { wrapper: fresh } = await renderPage(edition, '/community', null)
@@ -570,6 +624,71 @@ afterEach(() => {
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')
   document.body.innerHTML = ''
+})
+
+describe('JournalPage account checks', () => {
+  const id = '019ab001-0000-7000-8000-000000000001'
+
+  async function startSave() {
+    const loading = Promise.withResolvers<void>()
+    mocks.ensureAccount.mockReturnValueOnce(loading.promise)
+    const data = controlledData()
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    await wrapper.get('.post-save').trigger('click')
+    expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+    return { loading, wrapper }
+  }
+
+  it.each(['switch accounts', 'sign back in', 'session reset', 'navigate', 'unmount'])(
+    'discards a pending save after %s',
+    async (change) => {
+      mocks.auth.user = { id: 'reader' }
+      mocks.auth.isAuthenticated = true
+      const { loading, wrapper } = await startSave()
+      if (change === 'switch accounts') mocks.auth.user = { id: 'another' }
+      else if (change === 'sign back in') {
+        mocks.auth.user = undefined
+        mocks.auth.user = { id: 'reader' }
+      } else if (change === 'session reset') resetPrivateSessionState()
+      else if (change === 'navigate') mocks.route.path = '/profile/favorites'
+      else unmountPage(wrapper)
+      loading.resolve()
+      await flushPromises()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+      expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+      expect(mocks.router.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('retains a save across initial account restoration', async () => {
+    mocks.auth.isInitialized = false
+    const { loading } = await startSave()
+    resetPrivateSessionState()
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isInitialized = true
+    mocks.auth.isAuthenticated = true
+    loading.resolve()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])(
+    'redirects a confirmed guest only while the page is mounted (%s)',
+    async (active) => {
+      mocks.auth.isInitialized = false
+      const { loading, wrapper } = await startSave()
+      if (!active) unmountPage(wrapper)
+      resetPrivateSessionState()
+      mocks.auth.isInitialized = true
+      loading.resolve()
+      await flushPromises()
+      expect(mocks.router.push).toHaveBeenCalledTimes(active ? 1 : 0)
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {

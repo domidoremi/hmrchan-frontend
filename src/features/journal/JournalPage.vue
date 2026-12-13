@@ -339,15 +339,27 @@ function resetFilters() {
   })
 }
 async function requireAccount() {
+  const path = route.path
+  // The first session check may restore a user or confirm a guest.
+  const restoring = !auth.isInitialized && !auth.user?.id
+  const current = restoring ? () => Boolean(root.value) : operations.capture()
+  const active = () => route.path === path && current()
+  const unavailable = () =>
+    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
   try {
     await ensureAuthStoreLoaded({ initialize: true })
   } catch {
-    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-    return false
+    if (active()) unavailable()
+    return
   }
-  if (auth.isAuthenticated) return true
+  if (!active()) return
+  if (auth.isAuthenticated) return operations.capture()
+  if (!auth.isInitialized) {
+    unavailable()
+    return
+  }
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
-  return false
+  return undefined
 }
 async function save(post: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(post.id)) {
@@ -361,8 +373,8 @@ async function save(post: JournalPost, event: MouseEvent) {
         ? event.target.closest('button')
         : null
   const requested = button?.getAttribute('aria-pressed') !== 'true'
-  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
-  const currentSession = operations.capture()
+  const currentSession = await requireAccount()
+  if (!currentSession?.() || pendingSaves.has(post.id)) return
   pendingSaves.add(post.id)
   try {
     const wasSaved = await favorites.getFavoriteStatus(post.id)
@@ -443,7 +455,10 @@ function documentClick(event: MouseEvent) {
   handleClick(event)
 }
 async function compose() {
-  if ((!fixture.value && !(await requireAccount())) || !runtime.value) return
+  if (!fixture.value) {
+    const currentSession = await requireAccount()
+    if (!currentSession?.()) return
+  }
   renderComposer()
 }
 function renderComposer() {
