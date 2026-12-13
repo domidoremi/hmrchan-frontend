@@ -224,6 +224,39 @@ const queryDefaults: Readonly<Record<string, string>> = {
   day: 'all',
   calendar: 'week',
 }
+let pendingQueryUpdate: { path: string; hash: string; query: LocationQueryRaw } | undefined
+watch(
+  () => [route.path, route.hash],
+  () => {
+    pendingQueryUpdate = undefined
+  },
+  { flush: 'sync' }
+)
+function replaceQuery(update: (query: LocationQueryRaw) => void) {
+  const path = route.path
+  const hash = route.hash
+  const previous = pendingQueryUpdate
+  const base = previous?.path === path && previous.hash === hash ? previous.query : route.query
+  const query: LocationQueryRaw = { ...base }
+  update(query)
+  const pending = { path, hash, query }
+  pendingQueryUpdate = pending
+  void Promise.resolve(
+    router.replace({
+      path,
+      query,
+      ...(hash ? { hash } : {}),
+    })
+  ).then(
+    () => {
+      if (pendingQueryUpdate === pending) pendingQueryUpdate = undefined
+    },
+    (error: unknown) => {
+      if (pendingQueryUpdate === pending) pendingQueryUpdate = undefined
+      throw error
+    }
+  )
+}
 function param(key: string) {
   const value = route.query[key]
   return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
@@ -306,23 +339,15 @@ watch(
   { immediate: true }
 )
 function change(key: string, value: string) {
-  const next: LocationQueryRaw = { ...route.query }
-  if (!value || value === queryDefaults[key]) delete next[key]
-  else next[key] = value
-  if (key === 'month') delete next['day']
-  void router.replace({
-    path: route.path,
-    query: next,
-    ...(route.hash ? { hash: route.hash } : {}),
+  replaceQuery((query) => {
+    if (!value || value === queryDefaults[key]) delete query[key]
+    else query[key] = value
+    if (key === 'month') delete query['day']
   })
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...route.query }
-  for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void router.replace({
-    path: route.path,
-    query: next,
-    ...(route.hash ? { hash: route.hash } : {}),
+  replaceQuery((query) => {
+    for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete query[key]
   })
 }
 async function requireAccount() {

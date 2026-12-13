@@ -573,6 +573,74 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   )
 
+  it.each(routes)('merges rapid filter changes before navigation settles on %s', async (path) => {
+    const data = controlledData()
+    data.posts.value = [post('first')]
+    finishRequest(data, 'ready')
+    mocks.route.query = { view: 'list' }
+    const navigations = [deferred(), deferred()]
+    const locations: Array<{ path: string; query: Record<string, string>; hash?: string }> = []
+    mocks.router.replace.mockImplementation(
+      (location: { path: string; query: Record<string, string>; hash?: string }) => {
+        locations.push(location)
+        return navigations[locations.length - 1]!.promise
+      }
+    )
+    const { wrapper } = await renderPage(edition, path, data)
+
+    const sourceFilter =
+      edition === 'archive'
+        ? '.next-collection-filters .chips .chip'
+        : '.browse-filter-row .chips .chip'
+    await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+    await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+
+    expect(locations).toHaveLength(2)
+    expect(locations[1]).toEqual({
+      path,
+      query: { view: 'list', platform: 'official', sort: 'popular' },
+    })
+    navigations[0]!.complete()
+    navigations[1]!.complete()
+    await flushPromises()
+  })
+
+  it.each(routes)(
+    'starts a fresh filter update after the route hash changes on %s',
+    async (path) => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      finishRequest(data, 'ready')
+      mocks.route.query = { view: 'list' }
+      const navigations = [deferred(), deferred()]
+      const locations: Array<{ path: string; query: Record<string, string>; hash?: string }> = []
+      mocks.router.replace.mockImplementation(
+        (location: { path: string; query: Record<string, string>; hash?: string }) => {
+          locations.push(location)
+          return navigations[locations.length - 1]!.promise
+        }
+      )
+      const { wrapper } = await renderPage(edition, path, data)
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      mocks.route.hash = '#section'
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+
+      expect(locations[1]).toEqual({
+        path,
+        query: { view: 'list', sort: 'popular' },
+        hash: '#section',
+      })
+      navigations[0]!.complete()
+      navigations[1]!.complete()
+      await flushPromises()
+    }
+  )
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     reflectQueryChanges()
     const data = controlledData()
