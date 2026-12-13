@@ -94,6 +94,26 @@ describe('journal live data', () => {
     expect(data.posts.value).toBe(cards)
   })
 
+  it('does not reload explore posts when the schedule month changes', async () => {
+    const pendingPosts = heldPage()
+    mocks.posts.mockReturnValueOnce(pendingPosts.promise)
+
+    const data = start('explore')
+    const signal = mocks.posts.mock.calls[0]![1].signal
+
+    mocks.route.query['month'] = '2026-07'
+    await nextTick()
+
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(signal.aborted).toBe(false)
+    expect(data.resourceStates.value.posts).toBe('loading')
+
+    pendingPosts.complete({ items: [{ id: 'explore-post' }], has_more: false, next_cursor: null })
+    await flushPromises()
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['explore-post'])
+  })
+
   it('discards an old-service probe and loads the complete bounded leap-year month', async () => {
     mocks.route.query['month'] = '2028-02'
     mocks.schedules

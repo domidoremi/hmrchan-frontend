@@ -306,7 +306,7 @@ export function useJournalData(page: Ref<string>) {
     [
       page,
       () => (['home', 'explore'].includes(page.value) ? query.value : ''),
-      month,
+      () => (page.value === 'home' || page.value === 'schedule' ? month.value : ''),
       fixture,
       () => (page.value === 'favorites' ? auth.user?.id : undefined),
     ],
