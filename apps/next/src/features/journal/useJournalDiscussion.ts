@@ -46,16 +46,32 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       more.setAttribute('aria-busy', String(pending === 'page'))
       updateMoreLabel(more)
     }
-    const rows = () =>
-      comments
+    const rows = (items = comments) =>
+      items
         .map(
           (comment) =>
-            `<div class="comment-entry"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
+            `<div class="comment-entry" tabindex="-1"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
+    const appendPage = (start: number) => {
+      if (!isCurrent()) return
+      const target = document.querySelector('#journal-comments')
+      if (comments.length > start)
+        target?.insertAdjacentHTML('beforeend', rows(comments.slice(start)))
+      const more = document.querySelector<HTMLElement>('[data-more-comments]')
+      const end = document.querySelector<HTMLElement>('.discussion-end')
+      if (end) end.hidden = Boolean(cursor)
+      if (!more) return
+      const focused = more === document.activeElement
+      more.hidden = !cursor
+      if (!focused) return
+      const first = target?.children.item(start)
+      if (first instanceof HTMLElement) first.focus()
+      else if (!cursor) end?.focus()
+    }
     const render = () => {
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button><p class="dialog-copy discussion-end" role="status" tabindex="-1" ${cursors.size && !cursor ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
         'discussion-dialog',
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
@@ -132,6 +148,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           .then((response) => {
             if (lifetime.signal.aborted) return
             const next = readFeedCursor(response, cursors)
+            const start = comments.length
             const seen = new Set(comments.map((comment) => comment.id))
             for (const comment of response.items) {
               if (seen.has(comment.id)) continue
@@ -140,11 +157,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             if (next) cursors.add(next)
             cursor = next
-            if (!isCurrent()) return
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
-            const more = document.querySelector<HTMLElement>('[data-more-comments]')
-            if (more) more.hidden = !cursor
+            appendPage(start)
           })
           .catch(() => {
             if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
@@ -202,6 +215,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (category) category.textContent = journalCategoryLabel(category.dataset['category']!, t)
     const more = root.querySelector('[data-more-comments]')
     if (more) updateMoreLabel(more)
+    const end = root.querySelector('.discussion-end')
+    if (end) end.textContent = t('common.noMoreItems')
     const closed = root.querySelector('.discussion-closed')
     if (closed) closed.textContent = t('journal.community.closed')
     const input = root.querySelector<HTMLInputElement>('#comment-form input')

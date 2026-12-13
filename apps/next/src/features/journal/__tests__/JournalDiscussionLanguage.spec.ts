@@ -71,7 +71,9 @@ beforeEach(() => {
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.addComment.mockReset()
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
-  mocks.getComments.mockResolvedValue({ items: [], has_more: true, next_cursor: 'next-page' })
+  mocks.getComments
+    .mockReset()
+    .mockResolvedValue({ items: [], has_more: true, next_cursor: 'next-page' })
   host = prepareJournalDialogHost()
   i18n = createJournalTestI18n('en')
   runtime = createJournalRuntime(vi.fn(), {
@@ -521,6 +523,7 @@ describe('discussion dialog loading', () => {
         )
       ).toEqual([first.content, next.content])
       expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(true)
+      expect(document.querySelector<HTMLElement>('.discussion-end')?.hidden).toBe(false)
       expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(
         false
       )
@@ -569,9 +572,67 @@ describe('discussion dialog loading', () => {
     more.click()
     await flushPromises()
     expect(more.hidden).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('.comment-entry'))
     expect(submit.disabled).toBe(false)
     expect(input.value).toBe('Draft reply')
   })
+
+  it('focuses the first new reply and then the localized end message on a duplicate-only page', async () => {
+    const next = { ...reply, id: 'next', content: 'Next reply' }
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [reply], has_more: true, next_cursor: 'a' })
+      .mockResolvedValueOnce({ items: [reply, next], has_more: true, next_cursor: 'b' })
+      .mockResolvedValueOnce({ items: [next], has_more: true, next_cursor: 'c' })
+      .mockResolvedValueOnce({ items: [next], has_more: false, next_cursor: null })
+    discussion.open(item())
+    await flushPromises()
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    const first = document.querySelector('.comment-entry')
+    more.focus()
+    more.click()
+    await flushPromises()
+    expect(document.querySelector('.comment-entry')).toBe(first)
+    expect(document.activeElement?.querySelector('p')?.textContent).toBe(next.content)
+    expect(more.hidden).toBe(false)
+
+    more.focus()
+    more.click()
+    await flushPromises()
+    expect(document.activeElement).toBe(more)
+    expect(more.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('.discussion-end')?.hidden).toBe(true)
+    more.click()
+    await flushPromises()
+    expect(more.hidden).toBe(true)
+    expect(document.querySelectorAll('.comment-entry')).toHaveLength(2)
+    const end = document.querySelector('.discussion-dialog [role="status"]')!
+    expect(document.activeElement).toBe(end)
+    expect(end.hasAttribute('hidden')).toBe(false)
+    expect(end.textContent).toBe(i18n.global.t('common.noMoreItems'))
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(document.activeElement).toBe(end)
+    expect(end.textContent).toBe(i18n.global.t('common.noMoreItems'))
+  })
+
+  it.each(['#comment-form input', '[data-close]'])(
+    'keeps focus on %s when a page arrives',
+    async (selector) => {
+      discussion.open(item())
+      await flushPromises()
+      const page = Promise.withResolvers<unknown>()
+      mocks.getComments.mockReturnValueOnce(page.promise)
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      more.focus()
+      more.click()
+      const destination = document.querySelector<HTMLElement>(selector)!
+      destination.focus()
+      page.resolve({ items: [reply], has_more: false, next_cursor: null })
+      await flushPromises()
+      expect(document.querySelector('.comment-entry p')?.textContent).toBe(reply.content)
+      expect(document.activeElement).toBe(destination)
+    }
+  )
 
   it('re-enables reply submission after returning to a failed comment page', async () => {
     let failPage!: (cause: Error) => void
@@ -812,6 +873,7 @@ describe('discussion dialog loading', () => {
 
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
     expect(more.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('.discussion-end')?.hidden).toBe(true)
     more.click()
     expect(mocks.getComments).toHaveBeenCalledOnce()
     expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)

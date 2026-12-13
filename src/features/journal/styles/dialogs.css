@@ -363,6 +363,11 @@ body.site-body.app-dialog-open {
   border-top: 1px solid var(--line);
   font-size: 11px;
 }
+.site-body #app-dialog .comment-entry:focus-visible,
+.site-body #app-dialog .discussion-end:focus-visible {
+  outline: 0.125rem solid var(--accent);
+  outline-offset: 0.3125rem;
+}
 .site-body #app-dialog .comment-entry b {
   font-size: 11px;
   font-weight: 500;
