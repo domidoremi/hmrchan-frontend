@@ -29,7 +29,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   let notificationEvents: { owner: string; items: Map<string, JournalEvent> } | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
-  let version = 0
+  let notificationLoad: AbortController | undefined
+  function cancelNotificationLoad() {
+    notificationLoad?.abort()
+    notificationLoad = undefined
+  }
   const ui = () => runtime.value!.UI
   let notificationState = { loading: false, failed: false, count: 0 }
   function notificationSummary() {
@@ -136,17 +140,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
     const missing = ids.filter((id) => !snapshot.has(id))
     render(Boolean(missing.length))
-    const request = version
+    if (!missing.length) return
+    notificationLoad = new AbortController()
+    const { signal } = notificationLoad
     let failed = false
     for (let index = 0; index < missing.length; index += 3) {
       const loaded = await Promise.allSettled(
         missing
           .slice(index, index + 3)
-          .map((id) =>
-            scheduleService.getById(id, { signal: lifetime.signal, skipErrorToast: true })
-          )
+          .map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
       )
-      if (owner !== key.value || request !== version || lifetime.signal.aborted) return
+      if (signal.aborted || owner !== key.value) return
       for (const value of loaded) {
         if (value.status === 'fulfilled') {
           const event = value.value
@@ -157,7 +161,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         } else failed = true
       }
     }
-    if (missing.length && request === version) render(false, failed)
+    notificationLoad = undefined
+    render(false, failed)
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
@@ -219,12 +224,14 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
   watch(key, () => {
-    version++
+    cancelNotificationLoad()
     if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
     else refreshLocalizedControls()
   })
   onMounted(() => {
-    document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
+    document.addEventListener('dialogwillchange', cancelNotificationLoad, {
+      signal: lifetime.signal,
+    })
     window.addEventListener(
       'storage',
       (event) => {
@@ -268,7 +275,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { signal: lifetime.signal }
     )
   })
-  onBeforeUnmount(() => lifetime.abort())
+  onBeforeUnmount(() => {
+    cancelNotificationLoad()
+    lifetime.abort()
+  })
   const controller = { remember }
   provide(journalEventsKey, controller)
   return controller

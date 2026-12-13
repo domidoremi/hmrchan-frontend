@@ -446,6 +446,41 @@ describe('event dialog language', () => {
     )
   })
 
+  it.each(['close', 'replace', 'owner', 'unmount'] as const)(
+    'cancels a saved-events load when its dialog context changes through %s',
+    async (change) => {
+      values = JSON.stringify([id, `${id}-2`, `${id}-3`, `${id}-4`])
+      let finish!: (value: ScheduleResponse) => void
+      mocks.getById.mockReturnValueOnce(
+        new Promise<ScheduleResponse>((resolve) => {
+          finish = resolve
+        })
+      )
+      document.dispatchEvent(new Event('journalnotifications'))
+      const signals = mocks.getById.mock.calls.map(([, config]) => config.signal as AbortSignal)
+      expect(signals).toHaveLength(3)
+      expect(signals.every((signal) => !signal.aborted)).toBe(true)
+
+      if (change === 'close') runtime.UI.closeDialog(true)
+      else if (change === 'replace') openEvent({ ...item(), id: `${id}-other` })
+      else if (change === 'owner') {
+        values = '[]'
+        mocks.auth.user = { id: 'another-owner' }
+        await nextTick()
+      } else wrapper.unmount()
+
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      const content = document.querySelector('#dialog-content')!.innerHTML
+      finish(detailItem())
+      await flushPromises()
+      expect(mocks.getById).toHaveBeenCalledTimes(3)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+    }
+  )
+
   it('retains the owner guard when language changes during a saved-events load', async () => {
     values = JSON.stringify([id])
     let finish!: (value: unknown) => void
@@ -778,6 +813,7 @@ describe('event dialog language', () => {
     window.dispatchEvent(
       new StorageEvent('storage', { key: null, storageArea: localStorage, newValue: null })
     )
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(true)
     expect(document.querySelector('.notification-summary')?.textContent).toBe(
       i18n.global.t('journal.states.noEvents')
     )
