@@ -168,6 +168,8 @@ const displayTotal = computed(() => total.value ?? (items.value.length || undefi
 function abortCommentFavoritesRequest() {
   commentFavoritesController?.abort()
   commentFavoritesController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function abortCommentFavoritesSummary() {
@@ -308,6 +310,9 @@ async function confirmUnfavorite() {
     items.value = items.value.filter((c) => c.id !== item.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
+    }
+    if (items.value.length === 0 && hasMore.value) {
+      void fetchFavorites(true)
     }
     toastStore.success(t('profile.unfavoriteSuccess'))
   } catch (err) {

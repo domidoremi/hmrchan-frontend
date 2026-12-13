@@ -302,6 +302,7 @@ describe('ProfileCommentFavoritesTab', () => {
       skipErrorToast: true,
     })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(state.getMyCommentFavorites).toHaveBeenCalledOnce()
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfavoriteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
@@ -373,7 +374,38 @@ describe('ProfileCommentFavoritesTab', () => {
     wrapper.unmount()
   })
 
-  it('does not restore an unfavorited comment from a pending page load', async () => {
+  it('resumes pagination immediately when other comments remain after removal', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce({
+        ...page('removed', 'next-page'),
+        items: [...page('removed').items, ...page('kept').items],
+      })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page('another'))
+    state.getSummary.mockResolvedValue({ commentFavorites: 3 })
+    state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mountFavorites()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('kept')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls[2]?.[0]).toEqual({
+      limit: 20,
+      cursor: 'next-page',
+    })
+    pending.reject(new Error('Aborted page'))
+    await flushPromises()
+    expect(wrapper.findAll('.card-text').map((card) => card.text())).toEqual(['kept', 'another'])
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('reloads remaining favorites without restoring the removed comment from a pending page', async () => {
     const favoritedComment = {
       id: 'fav-comment-4',
       created_at: '2026-04-14T08:00:00.000Z',
@@ -393,8 +425,13 @@ describe('ProfileCommentFavoritesTab', () => {
       has_more: true,
       next_cursor: 'next-page',
     })
-    state.getMyCommentFavorites.mockReturnValueOnce(pendingPage.promise)
-    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    const remaining = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyCommentFavorites
+      .mockReturnValueOnce(pendingPage.promise)
+      .mockReturnValueOnce(remaining.promise)
+    state.getSummary
+      .mockResolvedValueOnce({ commentFavorites: 2 })
+      .mockResolvedValueOnce({ commentFavorites: 1 })
     state.apiDelete.mockResolvedValue(undefined)
 
     const wrapper = mountFavorites(false)
@@ -407,6 +444,9 @@ describe('ProfileCommentFavoritesTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.loading-skeleton').exists()).toBe(true)
+    expect(state.getMyCommentFavorites.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: null })
 
     const pendingPageSignal = state.getMyCommentFavorites.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
@@ -416,6 +456,11 @@ describe('ProfileCommentFavoritesTab', () => {
 
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(pendingPageSignal?.aborted).toBe(true)
+    expect(wrapper.find('.loading-skeleton').exists()).toBe(true)
+    remaining.resolve(page('remaining'))
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('remaining')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
     expect(state.toastStore.error).not.toHaveBeenCalled()
     wrapper.unmount()
   })
