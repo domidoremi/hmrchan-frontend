@@ -310,12 +310,20 @@ function change(key: string, value: string) {
   if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void router.replace({ path: route.path, query: next })
+  void router.replace({
+    path: route.path,
+    query: next,
+    ...(route.hash ? { hash: route.hash } : {}),
+  })
 }
 function resetFilters() {
   const next: LocationQueryRaw = { ...route.query }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void router.replace({ path: route.path, query: next })
+  void router.replace({
+    path: route.path,
+    query: next,
+    ...(route.hash ? { hash: route.hash } : {}),
+  })
 }
 async function requireAccount() {
   try {

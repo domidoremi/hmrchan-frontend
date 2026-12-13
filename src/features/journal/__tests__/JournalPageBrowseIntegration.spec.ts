@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   edition: 'editorial' as Edition,
   route: {
     path: '/explore',
+    hash: '',
     params: {} as Record<string, string>,
     query: {} as Record<string, string>,
   },
@@ -164,10 +165,13 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
 }
 
 function reflectQueryChanges() {
-  mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
-    mocks.route.query = location.query
-    return Promise.resolve()
-  })
+  mocks.router.replace.mockImplementation(
+    (location: { query: Record<string, string>; hash?: string }) => {
+      mocks.route.query = location.query
+      mocks.route.hash = location.hash ?? ''
+      return Promise.resolve()
+    }
+  )
 }
 
 async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
@@ -254,7 +258,7 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 beforeEach(() => {
   mocks.data = null
   mocks.usedPages.length = 0
-  mocks.route = reactive({ path: '/explore', params: {}, query: {} })
+  mocks.route = reactive({ path: '/explore', hash: '', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
@@ -538,6 +542,36 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     await form.trigger('submit')
     expect(mocks.route.query).toEqual({ view: 'list' })
   })
+
+  it.each(routes)(
+    'preserves the current hash when browse filters change or reset on %s',
+    async (path) => {
+      reflectQueryChanges()
+      mocks.route.query = { view: 'list' }
+      mocks.route.hash = '#latest'
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, path, data)
+
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      expect(mocks.router.replace).toHaveBeenLastCalledWith({
+        path,
+        query: { view: 'list', sort: 'popular' },
+        hash: '#latest',
+      })
+      expect(mocks.route.hash).toBe('#latest')
+
+      await wrapper
+        .get('.browse-filter-row .text-button, .next-filter-selects .text-button')
+        .trigger('click')
+      expect(mocks.router.replace).toHaveBeenLastCalledWith({
+        path,
+        query: { view: 'list' },
+        hash: '#latest',
+      })
+      expect(mocks.route.hash).toBe('#latest')
+    }
+  )
 
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     reflectQueryChanges()
