@@ -21,6 +21,7 @@
     "scripts/lib/local-preview-csrf.ts",
     "scripts/lib/local-preview-upstream.ts",
     "scripts/lib/screenshot-mock.ts",
+    "scripts/test-accessibility.ts",
     "scripts/test-performance.ts",
     "env.d.ts"
   ],

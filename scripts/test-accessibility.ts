@@ -2,7 +2,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import lighthouse from 'lighthouse'
+import lighthouse, { desktopConfig, type Result } from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
 import { applyLocalAuditEnvToProcess, createLocalAuditEnv } from './lib/audit-env.js'
 import { withBuildArtifactLock } from './lib/build-artifact-lock.js'
@@ -40,15 +40,6 @@ const ROUTES = [
   '/this-route-does-not-exist',
 ]
 
-interface LighthouseRunnerResult {
-  report: string | string[]
-  lhr: {
-    finalDisplayedUrl?: string
-    categories: Record<string, { score: number | null }>
-    audits: Record<string, { score: number | null; title: string; scoreDisplayMode: string }>
-  }
-}
-
 const AUDIT_ENV = {
   ...createLocalAuditEnv(process.env, {
     includeContractFallback: true,
@@ -59,9 +50,7 @@ const AUDIT_ENV = {
   VITE_DISABLE_PREVIEW_PROXY: process.env['VITE_DISABLE_PREVIEW_PROXY'] ?? 'true',
 }
 
-function getFailingAudits(
-  audits: LighthouseRunnerResult['lhr']['audits']
-): Array<{ id: string; title: string }> {
+function getFailingAudits(audits: Result['audits']): Array<{ id: string; title: string }> {
   return Object.entries(audits)
     .filter(([, audit]) => {
       if (audit.scoreDisplayMode === 'notApplicable') return false
@@ -75,13 +64,16 @@ async function runAccessibilityAudit(
   name: string,
   chromePort: number
 ): Promise<number> {
-  const result = (await lighthouse(url, {
-    port: chromePort,
-    logLevel: 'error',
-    output: ['json'],
-    onlyCategories: ['accessibility'],
-    preset: 'desktop',
-  })) as LighthouseRunnerResult | undefined
+  const result = await lighthouse(
+    url,
+    {
+      port: chromePort,
+      logLevel: 'error',
+      output: ['json'],
+      onlyCategories: ['accessibility'],
+    },
+    desktopConfig
+  )
 
   if (!result) {
     throw new Error(`Lighthouse returned empty result for ${name}`)
@@ -90,7 +82,7 @@ async function runAccessibilityAudit(
   const reportJson = Array.isArray(result.report) ? result.report[0] : result.report
   writeFileSync(join(REPORT_DIR, `${name}.json`), reportJson ?? '{}')
 
-  const score = Math.round((result.lhr.categories.accessibility?.score ?? 0) * 100)
+  const score = Math.round((result.lhr.categories['accessibility']?.score ?? 0) * 100)
   const failing = getFailingAudits(result.lhr.audits)
 
   console.log(`\n[${name}] accessibility: ${score}/100`)

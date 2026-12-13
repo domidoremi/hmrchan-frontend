@@ -32,7 +32,9 @@ const stubs = {
       } }
     }`,
   lighthouse: `
-    export default async function audit() {
+    export const desktopConfig = { settings: { formFactor: 'desktop' } }
+    export default async function audit(_url, flags, config) {
+      if (config !== desktopConfig || 'preset' in flags) throw new Error('Expected desktop config')
       if (process.env.FAIL_AT === 'audit') throw new Error('fixture-audit')
       return { report: '{}', lhr: { categories: { accessibility: { score: 1 } }, audits: {} } }
     }`,

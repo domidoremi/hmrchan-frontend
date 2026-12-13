@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import lighthouse from 'lighthouse'
+import lighthouse, { desktopConfig } from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
 
 import { resolveChromePath } from './lib/lighthouse-chrome.js'
@@ -428,14 +428,16 @@ function createAnalysis(summary) {
 }
 
 async function runSingleAudit(url, profile, chromePort) {
-  const preset = profile === 'mobile' ? 'perf' : 'desktop'
-  return lighthouse(url, {
-    port: chromePort,
-    logLevel: 'error',
-    output: ['html', 'json'],
-    onlyCategories: ['performance', 'accessibility', 'best-practices', 'seo'],
-    preset,
-  })
+  return lighthouse(
+    url,
+    {
+      port: chromePort,
+      logLevel: 'error',
+      output: ['html', 'json'],
+      onlyCategories: ['performance', 'accessibility', 'best-practices', 'seo'],
+    },
+    profile === 'desktop' ? desktopConfig : undefined
+  )
 }
 
 async function runAuditWithRetry(url, profile, outputDir) {

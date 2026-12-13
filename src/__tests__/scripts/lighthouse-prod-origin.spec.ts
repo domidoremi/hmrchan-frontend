@@ -75,7 +75,10 @@ for (const operation of ['mkdir', 'writeFile']) {
 for (const operation of ['existsSync', 'readFileSync']) {
   const original = fs[operation]
   fs[operation] = (file, ...args) => {
-    if (String(file).endsWith('fixture-manifest.json')) return deny(operation)()
+    if (String(file).endsWith('fixture-manifest.json')) {
+      if (runnerMode === 'profiles' && operation === 'readFileSync') return '/'
+      return deny(operation)()
+    }
     return original(file, ...args)
   }
 }
@@ -83,9 +86,18 @@ syncBuiltinESMExports()
 
 const stubs = {
   './lib/audit-env.js': 'export function applyLocalAuditEnvToProcess() {}',
-  lighthouse: 'export default globalThis.launchFixtureBrowser',
+  lighthouse: 'export const desktopConfig = {}; export default globalThis.launchFixtureBrowser',
   'chrome-launcher': 'export const launch = globalThis.launchFixtureBrowser',
   puppeteer: 'export default { launch: globalThis.launchFunctionalFixtureBrowser }',
+}
+if (runnerMode === 'profiles') {
+  fs.rmSync = noOp
+  globalThis.launchFixtureBrowser = async () => ({ port: 9222, kill: noOp })
+  globalThis.auditFixture = async (_url, flags, config) => {
+    console.log('Audit profile: ' + (config?.settings.formFactor ?? 'mobile'))
+    return { report: ['', JSON.stringify({ categories: { performance: { score: 1 } }, audits: {} })] }
+  }
+  stubs.lighthouse = 'export const desktopConfig = { settings: { formFactor: "desktop" } }; export default globalThis.auditFixture'
 }
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -119,7 +131,29 @@ function runOfflineCli(file: string, flags: readonly string[], env: NodeJS.Proce
   )
 }
 
-describe('production Lighthouse CLI base URL', () => {
+describe('production Lighthouse CLI', () => {
+  it('uses the mobile default and the desktop configuration for the two profiles', () => {
+    const result = runOfflineCli(
+      'scripts/lighthouse-prod-audit.mjs',
+      [
+        '--profile',
+        'both',
+        '--base',
+        'https://audit.invalid',
+        '--urls-file',
+        'fixture-manifest.json',
+      ],
+      { OFFLINE_RUNNER_MODE: 'profiles' }
+    )
+
+    expect(result.error).toBeUndefined()
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout.match(/Audit profile: \w+/g)).toEqual([
+      'Audit profile: mobile',
+      'Audit profile: desktop',
+    ])
+  })
+
   const modes = [
     ['single', 'scripts/lighthouse-prod-audit.mjs', ['--profile', 'mobile']],
     ['orchestrate', 'scripts/lighthouse-prod-audit.mjs', ['--orchestrate']],
