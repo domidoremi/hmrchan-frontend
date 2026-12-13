@@ -122,19 +122,15 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && /abort/i.test(error.message)
 }
 
-function abortActiveSuggestionRequest() {
+function abortSuggestionRequest() {
+  suggestionKeyword.value = ''
+  flushSuggestionDebounce()
   skippedSuggestionKeyword = null
   if (suggestionController) {
     suggestionController.abort()
     suggestionController = null
   }
   suggestionRequestToken += 1
-}
-
-function abortSuggestionRequest() {
-  suggestionKeyword.value = ''
-  flushSuggestionDebounce()
-  abortActiveSuggestionRequest()
 }
 
 const router = useRouter()
@@ -320,15 +316,15 @@ async function fetchSuggestions(q: string) {
 function handleInput() {
   searchSubmissionToken += 1
   selectedIndex.value = -1
-  suggestionKeyword.value = query.value
+  // Reset the published keyword so undoing an edit can request the same term again.
+  abortSuggestionRequest()
   if (!query.value.trim()) {
-    abortSuggestionRequest()
     suggestions.value = []
     isLoading.value = false
     return
   }
 
-  abortActiveSuggestionRequest()
+  suggestionKeyword.value = query.value
   isLoading.value = true
 }
 

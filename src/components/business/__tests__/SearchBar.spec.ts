@@ -422,6 +422,32 @@ describe('SearchBar', () => {
     }
   )
 
+  it('recovers suggestions when an edit is undone within the debounce delay', async () => {
+    const first = Promise.withResolvers<unknown>()
+    getSuggestions.mockReturnValueOnce(first.promise)
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(300)
+      await input.setValue('edit')
+      await vi.advanceTimersByTimeAsync(100)
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(299)
+      expect(getSuggestions).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+      expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(['edi', 'edi'])
+      first.resolve([{ text: 'obsolete', type: 'post' }])
+      await flushPromises()
+      expect(wrapper.get('.dropdown-item .item-text').text()).toBe('editorial')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the suggestion list open when focus returns before the blur delay', async () => {
     const wrapper = renderSearchBar(['previous search'])
     try {
