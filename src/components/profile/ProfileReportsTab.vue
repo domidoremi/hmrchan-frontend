@@ -73,9 +73,9 @@
         :count="reports.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
+        :loading="isLoading"
         :error-message="error"
-        @load-more="loadMore"
+        @load-more="fetchReports(false)"
       />
     </template>
   </div>
@@ -87,6 +87,7 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, reportService, type ReportItem, type ReportTargetType } from '@/api'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -102,10 +103,10 @@ withDefaults(
 import Skeleton from '@/components/ui/Skeleton.vue'
 
 const { t, te } = useI18n()
+const toastStore = useToastStore()
 
 const reports = ref<ReportItem[]>([])
 const isLoading = ref(false)
-const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -114,8 +115,7 @@ let reportsController: AbortController | null = null
 let summaryController: AbortController | null = null
 let reportsRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
+const hasMore = computed(() => Boolean(nextCursor.value))
 const displayTotal = computed(() => total.value ?? (reports.value.length || undefined))
 
 function abortReportsRequest() {
@@ -128,17 +128,14 @@ function abortReportsSummary() {
   summaryController = null
 }
 
-async function fetchReports(reset = true): Promise<boolean> {
+async function fetchReports(reset = true) {
   if (reset) {
     abortReportsRequest()
-    abortReportsSummary()
-    isLoading.value = true
-    nextCursor.value = null
-  } else {
-    if (isLoading.value || isLoadingMore.value) return false
-    isLoadingMore.value = true
+  } else if (isLoading.value || !hasMore.value) {
+    return
   }
 
+  isLoading.value = true
   error.value = null
   const controller = new AbortController()
   reportsController = controller
@@ -156,7 +153,7 @@ async function fetchReports(reset = true): Promise<boolean> {
       }
     )
     const nextItems = Array.isArray(response.items) ? response.items : []
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return false
+    if (controller.signal.aborted || requestToken !== reportsRequestToken) return
 
     if (reset) {
       reports.value = nextItems
@@ -164,20 +161,21 @@ async function fetchReports(reset = true): Promise<boolean> {
       const existingIds = new Set(reports.value.map((report) => report.id))
       reports.value.push(...nextItems.filter((report) => !existingIds.has(report.id)))
     }
-    nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = Boolean(response.has_more && response.next_cursor)
+    nextCursor.value = response.has_more ? (response.next_cursor ?? null) : null
     if (reset) {
       void refreshReportsSummary()
     }
-    return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return false
-    error.value = err instanceof ApiError ? err.message : t('common.error')
-    return false
+    if (controller.signal.aborted || requestToken !== reportsRequestToken) return
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (reset && reports.value.length > 0) {
+      toastStore.error(message)
+    } else {
+      error.value = message
+    }
   } finally {
     if (requestToken === reportsRequestToken) {
       isLoading.value = false
-      isLoadingMore.value = false
       if (reportsController === controller) {
         reportsController = null
       }
@@ -185,12 +183,9 @@ async function fetchReports(reset = true): Promise<boolean> {
   }
 }
 
-async function loadMore() {
-  if (!hasMore.value || isLoading.value || isLoadingMore.value) return
-  await fetchReports(false)
-}
-
 async function refreshReportsSummary() {
+  abortReportsSummary()
+  total.value = null
   const controller = new AbortController()
   summaryController = controller
   try {
@@ -202,7 +197,7 @@ async function refreshReportsSummary() {
     total.value = normalizeReportsSummaryCount(summary)
   } catch {
     if (controller.signal.aborted) return
-    total.value = reports.value.length > 0 ? reports.value.length : null
+    total.value = null
   } finally {
     if (summaryController === controller) {
       summaryController = null

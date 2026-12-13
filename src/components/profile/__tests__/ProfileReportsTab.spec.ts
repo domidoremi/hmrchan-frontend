@@ -1,14 +1,15 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RequestConfig } from '@/api/client'
+import type { reportService } from '@/api/reportService'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
-  getMyReports: vi.fn(),
-  getSummary: vi.fn<(config?: RequestConfig) => Promise<Record<string, unknown>>>(),
+  getMyReports: vi.fn<typeof reportService.getMyReports>(),
+  getSummary: vi.fn<typeof reportService.getSummary>(),
+  toastError: vi.fn(),
 }))
 
 const pageSize = ref(20)
@@ -32,10 +33,10 @@ vi.mock('@/api', () => {
   }
 })
 
-vi.mock('@/api/summaryCounts', () => ({
-  normalizeReportsSummaryCount: vi.fn(
-    (value: { reports?: number | null }) => value.reports ?? null
-  ),
+vi.mock('@/api/summaryCounts', { spy: true })
+
+vi.mock('@/stores', () => ({
+  useToastStore: () => ({ error: state.toastError }),
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
@@ -64,10 +65,27 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 import ProfileReportsTab from '../ProfileReportsTab.vue'
 
 describe('ProfileReportsTab', () => {
+  function reportPage(id: string, cursor: string | null = null) {
+    return {
+      items: [
+        {
+          id,
+          target_type: 'comment' as const,
+          target_id: 'comment-1',
+          reason: 'spam',
+          created_at: '2026-04-14T07:00:00.000Z',
+        },
+      ],
+      has_more: cursor !== null,
+      next_cursor: cursor,
+    }
+  }
+
   beforeEach(() => {
     pageSize.value = 20
     state.getMyReports.mockReset()
     state.getSummary.mockReset()
+    state.toastError.mockClear()
     vi.mocked(normalizeReportsSummaryCount).mockClear()
   })
 
@@ -88,7 +106,7 @@ describe('ProfileReportsTab', () => {
       has_more: false,
       next_cursor: null,
     })
-    state.getSummary.mockResolvedValue({ reports: 7 })
+    state.getSummary.mockResolvedValue({ reports_count: 7 })
 
     const wrapper = mount(ProfileReportsTab, {
       props: {
@@ -118,7 +136,7 @@ describe('ProfileReportsTab', () => {
       has_more: false,
       next_cursor: null,
     })
-    state.getSummary.mockResolvedValue({ reports: 0 })
+    state.getSummary.mockResolvedValue({ reports_count: 0 })
 
     const wrapper = mount(ProfileReportsTab, {
       props: {
@@ -142,26 +160,11 @@ describe('ProfileReportsTab', () => {
   })
 
   it('keeps reports and the failed cursor available for a visible pagination retry', async () => {
-    const firstReport = {
-      id: 'report-1',
-      target_type: 'comment',
-      target_id: 'comment-1',
-      reason: 'spam',
-      created_at: '2026-04-14T07:00:00.000Z',
-    }
     state.getMyReports
-      .mockResolvedValueOnce({
-        items: [firstReport],
-        has_more: true,
-        next_cursor: 'page-2',
-      })
+      .mockResolvedValueOnce(reportPage('report-1', 'page-2'))
       .mockRejectedValueOnce(new Error('Page unavailable'))
-      .mockResolvedValueOnce({
-        items: [{ ...firstReport, id: 'report-2' }],
-        has_more: false,
-        next_cursor: null,
-      })
-    state.getSummary.mockResolvedValue({ reports: 2 })
+      .mockResolvedValueOnce(reportPage('report-2'))
+    state.getSummary.mockResolvedValue({ reports_count: 2 })
     const wrapper = mount(ProfileReportsTab, {
       global: { mocks: { $t: (key: string) => key } },
     })
@@ -174,6 +177,7 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
     expect(wrapper.get('[role="status"]').text()).toBe('common.error')
     expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.toastError).not.toHaveBeenCalled()
     expect(state.getMyReports.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
 
     await wrapper.get('.load-more-btn').trigger('click')
@@ -184,24 +188,71 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('continues from the previous cursor when refreshing the page size fails', async () => {
+    const refresh = Promise.withResolvers<ReturnType<typeof reportPage>>()
+    const summary = Promise.withResolvers<Record<string, unknown>>()
+    state.getMyReports
+      .mockResolvedValueOnce(reportPage('report-1', 'page-2'))
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce(reportPage('report-2'))
+    state.getSummary.mockReturnValueOnce(summary.promise)
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    refresh.reject(new Error('Refresh failed'))
+    summary.resolve({ reports_count: 2 })
+    await flushPromises()
+    expect(state.toastError).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(wrapper.get('.report-card').text()).toContain('#report-1')
+    expect(wrapper.get('.item-count').text()).toBe('2')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.loadMore')
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyReports.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'page-2' })
+    expect(wrapper.findAll('.report-card')).toHaveLength(2)
+  })
+
+  it('uses the current list length while a new summary is pending or unavailable', async () => {
+    const summary = Promise.withResolvers<Record<string, unknown>>()
+    state.getMyReports
+      .mockResolvedValueOnce(reportPage('old'))
+      .mockResolvedValueOnce(reportPage('new', 'page-2'))
+      .mockResolvedValueOnce(reportPage('next'))
+    state.getSummary
+      .mockResolvedValueOnce({ reports_count: 8 })
+      .mockReturnValueOnce(summary.promise)
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.get('.item-count').text()).toBe('8')
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.report-card').text()).toContain('#new')
+    expect(wrapper.get('.item-count').text()).toBe('1')
+    expect(wrapper.find('.progress-value').exists()).toBe(false)
+    summary.reject(new Error('Summary unavailable'))
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.item-count').text()).toBe('2')
+  })
+
   it.each(['resolve', 'reject'] as const)(
     'keeps the newer summary when an obsolete request later %ss',
     async (completion) => {
       const older = Promise.withResolvers<Record<string, unknown>>()
-      state.getMyReports.mockResolvedValue({
-        items: [
-          {
-            id: 'report-1',
-            target_type: 'comment',
-            target_id: 'comment-1',
-            reason: 'spam',
-            created_at: '2026-04-14T07:00:00.000Z',
-          },
-        ],
-        has_more: false,
-        next_cursor: null,
-      })
-      state.getSummary.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ reports: 8 })
+      state.getMyReports.mockResolvedValue(reportPage('report-1'))
+      state.getSummary
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({ reports_count: 8 })
       const wrapper = mount(ProfileReportsTab, {
         global: { mocks: { $t: (key: string) => key } },
       })
@@ -215,7 +266,7 @@ describe('ProfileReportsTab', () => {
       expect(olderSignal?.aborted).toBe(true)
       expect(wrapper.get('.item-count').text()).toBe('8')
 
-      if (completion === 'resolve') older.resolve({ reports: 99 })
+      if (completion === 'resolve') older.resolve({ reports_count: 99 })
       else older.reject(new Error('Old summary failed'))
       await flushPromises()
       expect(wrapper.get('.item-count').text()).toBe('8')
@@ -235,7 +286,7 @@ describe('ProfileReportsTab', () => {
     wrapper.unmount()
 
     expect(signal?.aborted).toBe(true)
-    pending.resolve({ reports: 99 })
+    pending.resolve({ reports_count: 99 })
     await flushPromises()
     expect(state.getSummary).toHaveBeenCalledOnce()
     expect(normalizeReportsSummaryCount).not.toHaveBeenCalled()
