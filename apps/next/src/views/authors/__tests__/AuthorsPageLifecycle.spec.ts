@@ -372,6 +372,38 @@ describe('Author directory request lifecycle', () => {
     expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
   })
 
+  it('allows pagination to resume after leaving while the next page is pending', async () => {
+    const pendingNextPage = Promise.withResolvers<Page>()
+    const current = page([author('current')], 'current-cursor')
+    const next = page([author('next')])
+    mocks.listAuthors
+      .mockResolvedValueOnce(current)
+      .mockReturnValueOnce(pendingNextPage.promise)
+      .mockResolvedValueOnce(next)
+    const { wrapper, leave, reopen } = render()
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+
+    await leave()
+    await reopen()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: 'current-cursor', limit: 24 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
+    pendingNextPage.resolve(page([author('stale')], 'old-cursor'))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it.each(['cached', 'fallback'] as const)(
     'keeps the current %s cursor and source when an earlier empty live page finishes caching',
     async (source) => {

@@ -133,6 +133,8 @@ const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 function abortFetchAuthors() {
   fetchAuthorsController?.abort()
   fetchAuthorsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function prefetchAuthorDetailPage() {
