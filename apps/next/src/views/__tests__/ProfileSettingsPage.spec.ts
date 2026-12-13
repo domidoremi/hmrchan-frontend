@@ -1193,6 +1193,35 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
   })
 
+  it('does not reload profile data while a save is pending', async () => {
+    const updateRequest = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(updateRequest.promise)
+
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    await wrapper.get('#full_name').setValue('Saved Domi')
+    await wrapper.find('textarea').setValue('Saved bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+
+    updateRequest.resolve({
+      ...baseProfile,
+      full_name: 'Saved Domi',
+      bio: 'Saved bio',
+    })
+    await flushPromises()
+
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Saved Domi')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('Saved bio')
+    wrapper.unmount()
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)

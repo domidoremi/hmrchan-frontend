@@ -706,7 +706,7 @@ function clearAccountSettingsState() {
 async function fetchProfile() {
   const userId = authStore.user?.id
   const generation = settingsSessionGeneration
-  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+  if (isSaving.value || !userId || !isCurrentSettingsSession(userId, generation)) return
 
   profileFetchController?.abort()
   const controller = new AbortController()
