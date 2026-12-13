@@ -276,9 +276,15 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     await dialogs.openPost(post('Refreshed detail'))
     expect(oldButton.isConnected).toBe(false)
+    const save = document.querySelector<HTMLElement>('[data-dialog-save]')!
+    expect(save.getAttribute('aria-disabled')).toBe('true')
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-busy')).toBe('true')
     finishLike({ post_id: id, is_liked: true, community_like_count: 1 })
     await flushPromises()
     const button = document.querySelector<HTMLElement>('[data-dialog-like]')!
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.textContent).toBe('1')
   })
@@ -651,6 +657,37 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it('keeps a new save busy when a previous session finishes saving the same post', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>()
+    const second = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.addFavorite
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    await dialogs.openPost(post())
+    const save = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    save.click()
+    await flushPromises()
+    expect(save.getAttribute('aria-busy')).toBe('true')
+    resetPrivateSessionState()
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
+
+    save.click()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledTimes(2)
+    first.resolve({ success: true })
+    await flushPromises()
+    expect(save.getAttribute('aria-busy')).toBe('true')
+    expect(save.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.toast).not.toHaveBeenCalled()
+
+    second.resolve({ success: false })
+    await flushPromises()
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
+    expect(mocks.toast).toHaveBeenCalledOnce()
+  })
+
   it('does not mutate a favorite after the account changes during its check', async () => {
     await dialogs.openPost(post())
     let finish!: (value: boolean) => void

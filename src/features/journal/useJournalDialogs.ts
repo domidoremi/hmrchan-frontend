@@ -31,6 +31,8 @@ import type { JournalRuntime } from './runtime'
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
   Symbol('journal-dialogs')
 
+type PostAction = 'save' | 'like'
+
 export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const route = useRoute(),
@@ -42,18 +44,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   )
   const posts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
-  const pending = new Set<string>(),
+  const pending = new Map<string, PostAction>(),
     liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, boolean>()
   const operations = useJournalOperationScope(
     () => auth.user?.id,
     () => {
-      for (const button of document.querySelectorAll<HTMLElement>(
-        '[data-dialog-save][aria-busy]'
-      )) {
-        if (pending.has(button.dataset['dialogSave'] ?? '')) button.removeAttribute('aria-busy')
-      }
       pending.clear()
+      refreshPendingActions()
       liked.clear()
       confirmed.clear()
       for (const post of posts.values()) delete post.liked
@@ -234,6 +232,21 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   function saveButton(post: JournalPost, dark = true) {
     return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${saved(post.id) ? 'saved' : ''}" data-dialog-save="${esc(post.id)}" aria-pressed="${saved(post.id)}" aria-label="${esc(t(saved(post.id) ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(saved(post.id) ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
   }
+  function refreshPendingActions() {
+    for (const button of document.querySelectorAll<HTMLElement>(
+      '#app-dialog [data-dialog-save], #app-dialog [data-dialog-like]'
+    )) {
+      const saveId = button.dataset['dialogSave']
+      const action = pending.get(saveId ?? button.dataset['dialogLike'] ?? '')
+      button.ariaDisabled = action ? 'true' : null
+      button.ariaBusy = action === (saveId ? 'save' : 'like') ? 'true' : null
+    }
+  }
+  function setPendingAction(id: string, action: PostAction | null) {
+    if (action) pending.set(id, action)
+    else pending.delete(id)
+    refreshPendingActions()
+  }
   function refreshSaves() {
     for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-save]')) {
       const value = saved(button.dataset['dialogSave']!)
@@ -268,6 +281,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         render: () => renderPost(posts.get(post.id) || post),
       }
     )
+    refreshPendingActions()
     const image = document.querySelector<HTMLImageElement>('.detail-photo')
     if (image && post.image) {
       const thumbnail = new URL(post.image, location.href).href
@@ -329,6 +343,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         },
       }
     )
+    refreshPendingActions()
     const img = document.querySelector<HTMLImageElement>('.gallery-image')
     img?.addEventListener(
       'error',
@@ -394,12 +409,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     await router.push({ path: '/login', query: { redirect: route.fullPath } })
     return null
   }
-  async function toggleSave(id: string, button: HTMLElement) {
+  async function toggleSave(id: string) {
     if (!isUuidV7String(id) || pending.has(id)) return
     const currentSession = await account()
     if (!currentSession?.() || pending.has(id)) return
-    pending.add(id)
-    button.setAttribute('aria-busy', 'true')
+    setPendingAction(id, 'save')
     try {
       const previous = await favorites.checkFavorited(id)
       if (!currentSession()) return
@@ -414,7 +428,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         return
       }
       confirm(id, !previous)
-      runtime.value?.Experience.savedFeedback(button, id, !previous)
+      const button = document.querySelector(`#app-dialog[open] [data-dialog-save="${id}"]`)
+      if (button) runtime.value?.Experience.savedFeedback(button, id, !previous)
       ui().toast(
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
@@ -422,7 +437,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           run: async () => {
             if (!currentSession()) return
             if (pending.has(id)) throw new Error('journal-action-busy')
-            pending.add(id)
+            setPendingAction(id, 'save')
             try {
               const result = previous
                 ? original
@@ -437,24 +452,21 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
               if (!result.success) throw new Error('journal-action-failed')
               confirm(id, previous)
             } finally {
-              if (currentSession()) pending.delete(id)
+              if (currentSession()) setPendingAction(id, null)
             }
           },
         },
         { type: 'success' }
       )
     } finally {
-      if (currentSession()) {
-        pending.delete(id)
-        button.removeAttribute('aria-busy')
-      }
+      if (currentSession()) setPendingAction(id, null)
     }
   }
   async function toggleLike(id: string) {
     if (!isUuidV7String(id) || pending.has(id)) return
     const currentSession = await account()
     if (!currentSession?.() || pending.has(id)) return
-    pending.add(id)
+    setPendingAction(id, 'like')
     const wasLiked = liked.get(id)?.active ?? posts.get(id)?.liked ?? false
     try {
       const response = await (wasLiked
@@ -476,7 +488,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     } catch {
       if (currentSession()) ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
     } finally {
-      if (currentSession()) pending.delete(id)
+      if (currentSession()) setPendingAction(id, null)
     }
   }
   async function openAuthor(id: string, name: string) {
@@ -546,7 +558,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       const post = posts.get(data['dialogGallery'])
       if (post) void openGallery(post)
     }
-    if (data['dialogSave']) void toggleSave(data['dialogSave'], button)
+    if (data['dialogSave']) void toggleSave(data['dialogSave'])
     if (data['dialogLike']) void toggleLike(data['dialogLike'])
     if (data['authorQuery'] || data['authorId'])
       void openAuthor(data['authorId'] || '', data['authorQuery'] || '')

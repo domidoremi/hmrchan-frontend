@@ -552,6 +552,41 @@ describe('imperative dialog language changes', () => {
     expect(mocks.searchPosts.mock.calls[1]![0].q).toBe('作者の検索')
   })
 
+  it('keeps a pending save on the current detail and gallery controls until it finishes', async () => {
+    const detail = Promise.withResolvers<JournalPost>()
+    const save = Promise.withResolvers<{ success: boolean }>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    mocks.favorites.addFavorite.mockReturnValueOnce(save.promise)
+    const feedback = vi.spyOn(runtime.Experience, 'savedFeedback')
+    const saveButton = () => document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    const opening = dialogs.openPost(post('Preview'))
+    const original = saveButton()
+    original.click()
+    await flushPromises()
+    expect(original.getAttribute('aria-busy')).toBe('true')
+
+    detail.resolve({ ...post('Loaded detail'), likes: 2 })
+    await opening
+    expect(saveButton()).not.toBe(original)
+    expect(saveButton().getAttribute('aria-busy')).toBe('true')
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-disabled')).toBe('true')
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const galleryButton = saveButton()
+    expect(dialog.classList.contains('journal-real-gallery')).toBe(true)
+    expect(galleryButton.getAttribute('aria-busy')).toBe('true')
+    galleryButton.click()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+
+    save.resolve({ success: true })
+    await flushPromises()
+    expect(galleryButton.hasAttribute('aria-busy')).toBe(false)
+    expect(galleryButton.hasAttribute('aria-disabled')).toBe(false)
+    expect(galleryButton.getAttribute('aria-pressed')).toBe('true')
+    expect(feedback).toHaveBeenCalledExactlyOnceWith(galleryButton, id, true)
+  })
+
   it('preserves safe named favorite controls through locale, pending saves and Undo', async () => {
     const title = '<img id="injected-title" src=x onerror=alert(1)> 作者原題'
     mocks.getPost.mockResolvedValueOnce(post(title))
@@ -599,6 +634,7 @@ describe('imperative dialog language changes', () => {
     expect(vi.mocked(runtime.UI.toast).mock.calls).toHaveLength(announcements)
     const undoing = action.run()
     expect(undoing).toBeInstanceOf(Promise)
+    expect(button.getAttribute('aria-busy')).toBe('true')
     await undoing
     await flushPromises()
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
@@ -606,6 +642,7 @@ describe('imperative dialog language changes', () => {
       journalFavoriteFeedback
     )
     expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.hasAttribute('aria-busy')).toBe(false)
   })
 
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {
