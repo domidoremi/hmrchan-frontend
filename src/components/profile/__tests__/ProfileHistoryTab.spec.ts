@@ -59,23 +59,8 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: state.cachePreview,
 }))
 
-vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
-  default: {
-    props: ['count'],
-    template:
-      '<div class="profile-tab-header-stub" :data-count="count ?? \'none\'"><slot name="actions" /></div>',
-  },
-}))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
-}))
-vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: {
-    props: ['isOpen'],
-    emits: ['update:isOpen', 'confirm'],
-    template:
-      '<div class="confirm-dialog-stub" :data-open="String(isOpen)"><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-  },
 }))
 vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
   default: {
@@ -99,7 +84,7 @@ describe('ProfileHistoryTab', () => {
   function mountHistory(showHeader = true) {
     return mount(ProfileHistoryTab, {
       props: { showHeader },
-      global: { mocks: { $t: (key: string) => key } },
+      global: { mocks: { $t: (key: string) => key }, stubs: { teleport: true } },
     })
   }
 
@@ -268,6 +253,56 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.findAll('.history-card')).toHaveLength(2)
   })
 
+  it('lets the routed page clear history only after confirmation without duplicating its title', async () => {
+    const wrapper = mountHistory(false)
+    expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.find('h2').exists()).toBe(false)
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
+    const clear = wrapper.get('.profile-tab-header__actions button')
+    expect(clear.text()).toBe('profile.clearHistory')
+    await clear.trigger('click')
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('profile.confirmClearHistory')
+    await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    await clear.trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+    expect(state.clearBrowsingHistory).toHaveBeenCalledExactlyOnceWith({ skipErrorToast: true })
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.historyCleared')
+    expect(wrapper.get('.state-indicator--empty').text()).toContain('profile.noHistory')
+    expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+  })
+
+  it('blocks repeated clear requests and keeps the list available for retry on failure', async () => {
+    const pendingClear = Promise.withResolvers<void>()
+    state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
+    const wrapper = mountHistory()
+    await flushPromises()
+    expect(wrapper.get('h2').text()).toBe('profile.tabs.history')
+    expect(wrapper.get('.profile-tab-header__count').text()).toBe('2')
+    const clear = wrapper.get('.profile-tab-header__actions button')
+    await clear.trigger('click')
+    const confirm = wrapper.get('[role="alertdialog"] button:last-child')
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    expect(state.clearBrowsingHistory).toHaveBeenCalledOnce()
+    expect(clear.attributes('aria-busy')).toBe('true')
+    expect(clear.attributes('disabled')).toBeDefined()
+    await clear.trigger('click')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    pendingClear.reject(new Error('Clear failed'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(clear.attributes('disabled')).toBeUndefined()
+    await clear.trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.history-card')).toHaveLength(0)
+  })
+
   it('does not restore the old total when a pending summary finishes after history was cleared', async () => {
     const pendingStats = Promise.withResolvers<{ history: number }>()
     state.getStats.mockReturnValueOnce(pendingStats.promise)
@@ -278,14 +313,14 @@ describe('ProfileHistoryTab', () => {
     await flushPromises()
     const summarySignal = state.getStats.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
 
-    await wrapper.get('.profile-tab-header-stub button').trigger('click')
-    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await wrapper.get('.profile-tab-header__actions button').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
     await flushPromises()
     pendingStats.resolve({ history: 2 })
     await flushPromises()
 
     expect(state.clearBrowsingHistory).toHaveBeenCalledOnce()
-    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('0')
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
     expect(summarySignal?.aborted).toBe(true)
     wrapper.unmount()
   })
@@ -304,14 +339,14 @@ describe('ProfileHistoryTab', () => {
     const pageSignal = state.getBrowsingHistory.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
 
-    await wrapper.get('.profile-tab-header-stub button').trigger('click')
-    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await wrapper.get('.profile-tab-header__actions button').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
     await flushPromises()
     pendingPage.resolve(page(2))
     await flushPromises()
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
-    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('0')
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
     expect(pageSignal?.aborted).toBe(true)
     wrapper.unmount()
   })
@@ -325,8 +360,8 @@ describe('ProfileHistoryTab', () => {
       const wrapper = mountHistory()
 
       await flushPromises()
-      await wrapper.get('.profile-tab-header-stub button').trigger('click')
-      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await wrapper.get('.profile-tab-header__actions button').trigger('click')
+      await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
       wrapper.unmount()
 
       if (completion === 'resolve') pendingClear.resolve()

@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    delete: clientMocks.delete,
   },
 }))
 
@@ -38,6 +40,14 @@ describe('historyService', () => {
       '/history/browsing?limit=18&cursor=history-cursor-1&content_type=post&include_preview=true',
       { skipErrorToast: true }
     )
+  })
+
+  it('lets the caller handle errors when clearing only browsing history', async () => {
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/history/browsing', {
+      skipErrorToast: true,
+    })
   })
 
   it('builds cursor-based profile history queries', async () => {

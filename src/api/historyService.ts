@@ -214,8 +214,8 @@ export const historyService = {
     return apiClient.delete(`/history/browsing/${historyId}`)
   },
 
-  async clearBrowsingHistory(): Promise<void> {
-    return apiClient.delete('/history/browsing')
+  async clearBrowsingHistory(config?: Pick<RequestConfig, 'skipErrorToast'>): Promise<void> {
+    return apiClient.delete('/history/browsing', config)
   },
 
   async clearAllHistory(): Promise<void> {

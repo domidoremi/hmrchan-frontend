@@ -1,9 +1,20 @@
 <template>
   <div class="history-tab" data-testid="profile-history-tab">
-    <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.history')" :count="displayTotal">
+    <ProfileTabHeader
+      v-if="showHeader || history.length > 0"
+      :title="$t('profile.tabs.history')"
+      :count="displayTotal"
+      :actions-only="!showHeader"
+    >
       <template #actions>
-        <Button v-if="history.length > 0" variant="ghost" size="sm" @click="clearHistory">
-          <Trash2 :size="14" />
+        <Button
+          v-if="history.length > 0"
+          variant="ghost"
+          size="sm"
+          :loading="isClearing"
+          @click="showClearDialog = true"
+        >
+          <Trash2 class="clear-history-icon" aria-hidden="true" />
           {{ $t('profile.clearHistory') }}
         </Button>
       </template>
@@ -133,6 +144,7 @@ const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
+const isClearing = ref(false)
 let historyController: AbortController | null = null
 let historyRequestToken = 0
 let historySummaryController: AbortController | null = null
@@ -277,13 +289,11 @@ async function refreshHistorySummary() {
   }
 }
 
-function clearHistory() {
-  showClearDialog.value = true
-}
-
 async function confirmClearHistory() {
+  if (isClearing.value || history.value.length === 0) return
+  isClearing.value = true
   try {
-    await historyService.clearBrowsingHistory()
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
     if (isUnmounted) return
 
     abortHistoryRequest()
@@ -298,6 +308,8 @@ async function confirmClearHistory() {
     if (isUnmounted) return
 
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+  } finally {
+    isClearing.value = false
   }
 }
 
@@ -330,6 +342,11 @@ onUnmounted(() => {
 <style scoped>
 .history-tab {
   min-height: 20rem;
+}
+
+.clear-history-icon {
+  inline-size: 1em;
+  block-size: 1em;
 }
 
 /* ===== Skeleton ===== */
