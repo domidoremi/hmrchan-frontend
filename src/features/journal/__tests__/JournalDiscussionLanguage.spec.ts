@@ -48,6 +48,9 @@ vi.mock('../runtime/motion.js', () => ({
 }))
 
 const id = '019ab001-0000-7000-8000-000000000001'
+const reply = (id: string) => ({ id, user: { username: '作者' }, created_at: '', content: id })
+const replyTexts = () =>
+  Array.from(document.querySelectorAll('#journal-comments p'), (p) => p.textContent)
 const item = (title = '作者原討論「夏」'): JournalDiscussion => ({
   id,
   title,
@@ -69,7 +72,9 @@ beforeEach(() => {
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
-  mocks.getComments.mockResolvedValue({ items: [], next_cursor: 'next-page' })
+  mocks.getComments
+    .mockReset()
+    .mockResolvedValue({ items: [], has_more: true, next_cursor: 'next-page' })
   host = prepareJournalDialogHost()
   i18n = createJournalTestI18n('en')
   runtime = createJournalRuntime(vi.fn(), {
@@ -223,6 +228,8 @@ describe('discussion dialog language', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
     expect(submit.disabled).toBe(true)
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    expect(more.disabled).toBe(true)
     i18n.global.locale.value = 'ja'
     await nextTick()
     expect(form.querySelector('input')).toBe(input)
@@ -240,6 +247,7 @@ describe('discussion dialog language', () => {
     })
     await flushPromises()
     expect(submit.disabled).toBe(false)
+    expect(more.disabled).toBe(false)
     expect(input.value).toBe('')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('作者原回复 <&>')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('原作者 <&>')
@@ -373,6 +381,102 @@ describe('discussion dialog language', () => {
     await flushPromises()
     expect(document.querySelector('#dialog-title')?.textContent).toBe('另一个讨论')
     expect(document.querySelector('#journal-comments')?.textContent).not.toContain('待取消回复')
+  })
+
+  it('merges overlapping replies once and stops on a terminal page with a stale cursor', async () => {
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [reply('a'), reply('a')], has_more: true, next_cursor: 'p2' })
+      .mockResolvedValueOnce({
+        items: [reply('a'), reply('sent'), reply('b'), reply('b')],
+        has_more: false,
+        next_cursor: 'stale',
+      })
+    discussion.open(item())
+    await flushPromises()
+    expect(replyTexts()).toEqual(['a'])
+
+    mocks.addComment.mockResolvedValueOnce(reply('sent'))
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    form.querySelector('input')!.value = 'sent'
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(replyTexts()).toEqual(['a', 'sent'])
+
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    more.click()
+    await flushPromises()
+    expect(replyTexts()).toEqual(['a', 'sent', 'b'])
+    expect(more.hidden).toBe(true)
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects a cursor cycle without appending its rows and retries the last valid cursor', async () => {
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [reply('a')], has_more: true, next_cursor: 'p2' })
+      .mockResolvedValueOnce({ items: [reply('b')], has_more: true, next_cursor: 'p3' })
+      .mockResolvedValueOnce({ items: [reply('invalid')], has_more: true, next_cursor: 'p2' })
+      .mockResolvedValueOnce({ items: [reply('c')], has_more: false })
+    discussion.open(item())
+    await flushPromises()
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    more.click()
+    await flushPromises()
+    more.click()
+    await flushPromises()
+    expect(replyTexts()).toEqual(['a', 'b'])
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.fetchRepliesFailed'))
+    expect(more.hidden).toBe(false)
+
+    more.click()
+    await flushPromises()
+    expect(mocks.getComments.mock.calls.slice(1).map((call) => call[1].cursor)).toEqual([
+      'p2',
+      'p3',
+      'p3',
+    ])
+    expect(replyTexts()).toEqual(['a', 'b', 'c'])
+    expect(more.hidden).toBe(true)
+  })
+
+  it('allows an invalid initial cursor to be retried without showing an incomplete page', async () => {
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [reply('invalid')], has_more: true, next_cursor: '  ' })
+      .mockResolvedValueOnce({ items: [reply('valid')], has_more: false, next_cursor: 'stale' })
+    discussion.open(item())
+    await flushPromises()
+    expect(replyTexts()).toEqual([])
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(true)
+    document.querySelector<HTMLButtonElement>('[data-discussion-retry]')!.click()
+    await flushPromises()
+    expect(replyTexts()).toEqual(['valid'])
+    expect(document.querySelector<HTMLButtonElement>('[data-more-comments]')!.hidden).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+  })
+
+  it('shows when reply pagination blocks submission and restores both controls on failure', async () => {
+    const page = Promise.withResolvers<unknown>()
+    discussion.open(item())
+    await flushPromises()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = form.querySelector('input')!
+    input.value = '草稿'
+    more.click()
+    expect(more.disabled).toBe(true)
+    expect(form.querySelector('button')!.disabled).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(mocks.ensureAccount).not.toHaveBeenCalled()
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(more.textContent).toBe(i18n.global.t('common.loading'))
+    page.reject(new Error('offline'))
+    await flushPromises()
+    expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
+    expect(more.disabled).toBe(false)
+    expect(form.querySelector('button')!.disabled).toBe(false)
+    expect(input.value).toBe('草稿')
   })
 
   it('aborts reply pagination when a different dialog replaces the discussion', async () => {
