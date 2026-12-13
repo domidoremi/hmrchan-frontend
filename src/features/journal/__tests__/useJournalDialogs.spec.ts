@@ -318,6 +318,41 @@ describe('journal dialog requests and real media', () => {
       vi.useRealTimers()
     }
   })
+  it('removes obsolete search buttons as soon as the query changes', async () => {
+    mocks.searchPosts
+      .mockResolvedValueOnce({ items: [post('Old result')], has_more: false })
+      .mockResolvedValueOnce({ items: [post('New result')], has_more: false })
+    dialogs.openSearch('old')
+    await flushPromises()
+    expect(document.querySelector('.search-result')!.textContent).toContain('Old result')
+    vi.useFakeTimers()
+    try {
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'new'
+      input.dispatchEvent(new Event('input'))
+      expect(document.querySelector('.search-result')).toBeNull()
+      expect(mocks.searchPosts).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(document.querySelector('.search-result')!.textContent).toContain('New result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('aborts a pending search before the next debounce starts', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.searchPosts.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch('old')
+    const signal = mocks.searchPosts.mock.calls[0]![1].signal as AbortSignal
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'new'
+    input.dispatchEvent(new Event('input'))
+    expect(signal.aborted).toBe(true)
+    input.value = 'old'
+    input.dispatchEvent(new Event('input'))
+    pending.resolve({ items: [post('Stale result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')).toBeNull()
+  })
   it('does not restart a manual retry when the input debounce expires', async () => {
     const retry = Promise.withResolvers<unknown>()
     mocks.searchPosts.mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(retry.promise)

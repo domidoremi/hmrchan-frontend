@@ -132,9 +132,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>${resultRows(data.items.slice(0, 6)) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
     ui().hydrate(container)
   }
-  async function search(query: string) {
+  function cancelSearch() {
     clearTimeout(timer)
     searchRequest?.abort()
+  }
+  async function search(query: string) {
+    cancelSearch()
     const controller = new AbortController()
     searchRequest = controller
     const valid = () =>
@@ -198,7 +201,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
     const scheduleSearch = (event: Event) => {
-      clearTimeout(timer)
+      cancelSearch()
+      if (searchState.kind === 'results' && searchState.query !== input.value) {
+        document.querySelector('#search-results')?.replaceChildren()
+      }
       if (event instanceof InputEvent && event.isComposing) return
       query = input.value
       timer = setTimeout(() => void search(query), 250)
@@ -604,8 +610,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   const changed = () => {
     generation++
-    clearTimeout(timer)
-    searchRequest?.abort()
+    cancelSearch()
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
