@@ -37,7 +37,7 @@ const page = (items: AuthorListItem[], cursor?: string): Page => ({
   has_more: cursor !== undefined,
 })
 
-let intersections: Map<Element, IntersectionObserverCallback>
+let intersections: Map<Element, () => void>
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -48,7 +48,12 @@ beforeEach(() => {
     class {
       constructor(private callback: IntersectionObserverCallback) {}
       observe(element: Element) {
-        intersections.set(element, this.callback)
+        intersections.set(element, () =>
+          this.callback(
+            [{ target: element, isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver
+          )
+        )
       }
       unobserve(element: Element) {
         intersections.delete(element)
@@ -65,13 +70,6 @@ const render = () => mount(AuthorsPage, { global: { mocks: { $t: (key: string) =
 
 const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
   wrapper.findAll('.authors-grid article').map((card) => card.text())
-
-function intersect(target: Element) {
-  intersections.get(target)?.(
-    [{ target, isIntersecting: true } as IntersectionObserverEntry],
-    {} as IntersectionObserver
-  )
-}
 
 describe('Author directory pagination', () => {
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
@@ -116,10 +114,13 @@ describe('Author directory pagination', () => {
     await flushPromises()
 
     const sentinel = wrapper.get('.scroll-sentinel').element
-    intersect(sentinel)
+    const intersect = intersections.get(sentinel)
+    if (!intersect) throw new Error('Expected the author list sentinel to be observed')
+    intersect()
     await flushPromises()
     expect(listAuthors).toHaveBeenCalledTimes(2)
-    intersect(sentinel)
+    expect(intersections.has(sentinel)).toBe(false)
+    intersect()
     await flushPromises()
     expect(listAuthors).toHaveBeenCalledTimes(2)
   })
