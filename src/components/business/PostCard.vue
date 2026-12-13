@@ -986,7 +986,7 @@ function handleClick() {
   color: var(--color-gray-200);
 }
 
-post-meta {
+.post-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
