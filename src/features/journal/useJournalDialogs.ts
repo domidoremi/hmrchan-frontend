@@ -338,6 +338,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
     const request = generation
     if (isUuidV7String(post.id)) {
+      pendingDetail = { id: post.id, showGallery: true }
       try {
         const response = await detail(post.id)
         if (request !== generation) return

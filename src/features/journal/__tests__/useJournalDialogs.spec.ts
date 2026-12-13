@@ -212,6 +212,30 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/preview.webp')
     expect(mocks.getPost).toHaveBeenCalledOnce()
   })
+  it('shares a gallery refresh across repeated clicks only until the dialog changes', async () => {
+    await dialogs.openPost(post())
+    const first = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(first.promise)
+    const photo = document.querySelector<HTMLElement>('[data-dialog-gallery]')!
+    photo.click()
+    photo.click()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+    dialogs.openSearch()
+    await dialogs.openPost(post())
+    const next = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(next.promise)
+    const reopened = document.querySelector<HTMLElement>('[data-dialog-gallery]')!
+    reopened.click()
+    first.resolve(post('Old photo'))
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')).toBeNull()
+    reopened.click()
+    expect(mocks.getPost).toHaveBeenCalledTimes(4)
+    next.resolve({ ...post(), image: '/new.webp' })
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/new.webp')
+  })
   it('discards a queued gallery opening when the dialog changes', async () => {
     const detail = Promise.withResolvers<unknown>()
     mocks.getPost.mockReturnValueOnce(detail.promise)
