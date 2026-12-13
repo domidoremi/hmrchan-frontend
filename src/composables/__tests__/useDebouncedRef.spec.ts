@@ -91,6 +91,27 @@ describe('useDebouncedRef', () => {
     scope.stop()
   })
 
+  it('cancels a source update immediately before the debounce delay elapses', async () => {
+    const source = ref('base')
+    let controls!: ReturnType<typeof useDebouncedRef<string>>
+    const scope = effectScope()
+
+    scope.run(() => {
+      controls = useDebouncedRef(source, 300)
+    })
+
+    source.value = 'pending'
+    controls.cancel()
+
+    await flushTimers()
+    vi.advanceTimersByTime(300)
+    await flushTimers()
+
+    expect(controls.debounced.value).toBe('base')
+
+    scope.stop()
+  })
+
   it('flushes the latest source value immediately', async () => {
     const source = ref('initial')
     let controls!: ReturnType<typeof useDebouncedRef<string>>
