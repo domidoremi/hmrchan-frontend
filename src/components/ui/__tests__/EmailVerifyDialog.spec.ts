@@ -114,6 +114,34 @@ describe('EmailVerifyDialog code state', () => {
     expect(mocks.verifyEmailCode).toHaveBeenCalledTimes(2)
   })
 
+  it('announces the verification error and links every digit until the next attempt', async () => {
+    const retry = Promise.withResolvers<{ message: string }>()
+    mocks.verifyEmailCode
+      .mockRejectedValueOnce(new Error('Verification failed'))
+      .mockReturnValueOnce(retry.promise)
+    const dialog = await renderCodeStep()
+    await fillCode(dialog, '123456')
+
+    const alert = dialog.get('[role="alert"]')
+    const errorId = alert.attributes('id')
+    expect(errorId).toBeTruthy()
+    expect(alert.text()).toBe('emailCode.verifyFailed')
+    expect(
+      dialog.findAll('.code-digit').map((digit) => digit.attributes('aria-describedby'))
+    ).toEqual(Array(6).fill(errorId))
+    expect(dialog.findAll('.code-digit').map((digit) => digit.attributes('aria-invalid'))).toEqual(
+      Array(6).fill('true')
+    )
+
+    await dialog.get('.verify-content > button').trigger('click')
+    expect(dialog.find('[role="alert"]').exists()).toBe(false)
+    expect(
+      dialog.findAll('.code-digit').map((digit) => digit.attributes('aria-describedby'))
+    ).toEqual(Array(6).fill(undefined))
+    retry.resolve({ message: 'verified' })
+    await flushPromises()
+  })
+
   it('blocks resending while a verification request is pending even after the cooldown', async () => {
     const pending = Promise.withResolvers<{ message: string }>()
     mocks.verifyEmailCode.mockReturnValue(pending.promise)

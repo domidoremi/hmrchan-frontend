@@ -25,6 +25,19 @@ afterEach(() => {
 })
 
 describe('EmailCodeInput', () => {
+  it('associates the current description with every digit and removes stale references', async () => {
+    const input = render()
+    await input.setProps({ describedBy: 'verification-error' })
+    expect(input.findAll('input').map((digit) => digit.attributes('aria-describedby'))).toEqual(
+      Array(6).fill('verification-error')
+    )
+
+    await input.setProps({ describedBy: undefined })
+    expect(input.findAll('input').map((digit) => digit.attributes('aria-describedby'))).toEqual(
+      Array(6).fill(undefined)
+    )
+  })
+
   it('clears an invalid replacement from both the visible digit and the form value', async () => {
     const input = render('123456')
     const digit = input.findAll('input')[2]!
