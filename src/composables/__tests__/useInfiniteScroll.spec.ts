@@ -306,6 +306,22 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
   })
 
+  it('disabled observer is disconnected when its scope unmounts', async () => {
+    const enabled = ref(true)
+    const wrapper = mountHost(vi.fn(), enabled)
+
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    enabled.value = false
+    await nextTick()
+    expect(observer.disconnect).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+  })
+
   it('sentinel 变更时应复用 observer 并忽略旧节点回调', async () => {
     const loadMore = vi.fn()
     const { wrapper, useSecondarySentinel } = mountSwitchingSentinelHost(loadMore, true)

@@ -162,7 +162,7 @@ export function useInfiniteScroll(
   }
 
   function stopObserving() {
-    if (!isObserving.value || !observerState.observer) return
+    if (!observerState.observer) return
 
     observerState.observer.disconnect()
     observerState.observer = null
