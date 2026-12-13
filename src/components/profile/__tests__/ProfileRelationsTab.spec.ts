@@ -303,6 +303,50 @@ describe('ProfileRelationsTab', () => {
     wrapper.unmount()
   })
 
+  it('ignores an in-flight following page after unfollow removes a listed user', async () => {
+    const pendingPage = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
+    const firstPage = {
+      ...list('target-user'),
+      items: [
+        { id: 'target-user', username: 'target-user', created_at: '2026-04-14T10:00:00.000Z' },
+        { id: 'first-user', username: 'first-user', created_at: '2026-04-14T10:00:00.000Z' },
+      ],
+      has_more: true,
+      next_cursor: 'page-2',
+    }
+    const secondPage = {
+      ...list('target-user'),
+      items: [
+        { id: 'target-user', username: 'target-user', created_at: '2026-04-14T10:00:00.000Z' },
+        { id: 'second-user', username: 'second-user', created_at: '2026-04-14T10:00:00.000Z' },
+      ],
+    }
+    state.getFollowing.mockResolvedValueOnce(firstPage).mockReturnValueOnce(pendingPage.promise)
+    state.getSummary.mockResolvedValue({ following: 2 })
+    state.unfollowUser.mockResolvedValue(undefined)
+
+    const wrapper = mountRelations()
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    const pageSignal = state.getFollowing.mock.calls[1]?.[1]?.signal
+
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await flushPromises()
+    expect(pageSignal?.aborted).toBe(true)
+    expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+
+    pendingPage.resolve(secondPage)
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('target-user')
+    expect(wrapper.text()).toContain('first-user')
+    expect(wrapper.text()).not.toContain('second-user')
+    expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('1')
+    wrapper.unmount()
+  })
+
   function list(username: string): CursorCollectionResponse<UserListItem> {
     return {
       items: [{ id: username, username, created_at: '2026-04-14T10:00:00.000Z' }],

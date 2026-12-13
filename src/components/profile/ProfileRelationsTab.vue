@@ -301,6 +301,7 @@ async function handleRelationAction(target: UserListItem) {
       await userRelationsService.unblockUser(target.id, config)
     }
     if (!isCurrentView()) return
+    abortRelationsRequest()
     abortRelationsSummary()
     users.value = users.value.filter((item) => item.id !== target.id)
     if (typeof total.value === 'number') {
