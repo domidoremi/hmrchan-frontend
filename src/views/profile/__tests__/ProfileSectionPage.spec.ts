@@ -1,7 +1,14 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProfileSectionPage from '../ProfileSectionPage.vue'
 import { profileSections } from '@/config/profileSections'
+
+enableAutoUnmount(afterEach)
+
+const authStore = reactive<{ user: { id: string } | null }>({ user: null })
+
+vi.mock('@/stores', () => ({ useAuthStore: () => authStore }))
 
 const routedSections = profileSections.filter((section) =>
   [
@@ -71,11 +78,44 @@ vi.mock('@/components/profile/ProfileReportsTab.vue', () => ({
 vi.mock('@/components/profile/ProfileRelationsTab.vue', () => ({
   default: {
     props: ['mode', 'showHeader'],
-    template: '<div class="profile-relations-tab-stub">relations:{{ mode }}:{{ showHeader }}</div>',
+    setup: () => ({ loadedFor: authStore.user?.id }),
+    template:
+      '<div class="profile-relations-tab-stub" :data-owner="loadedFor">relations:{{ mode }}:{{ showHeader }}</div>',
   },
 }))
 
 describe('ProfileSectionPage', () => {
+  beforeEach(() => {
+    authStore.user = { id: 'viewer-1' }
+  })
+
+  it('keeps the same list during profile refresh and reloads it for a new account', async () => {
+    const wrapper = mount(ProfileSectionPage, { props: { sectionId: 'following' } })
+    const list = wrapper.get('.profile-relations-tab-stub')
+    expect(list.attributes('data-owner')).toBe('viewer-1')
+
+    authStore.user = { id: 'viewer-1' }
+    await nextTick()
+    expect(wrapper.get('.profile-relations-tab-stub').element).toBe(list.element)
+
+    authStore.user = { id: 'viewer-2' }
+    await nextTick()
+    expect(wrapper.get('.profile-relations-tab-stub').attributes('data-owner')).toBe('viewer-2')
+  })
+
+  it('unmounts private content on logout and waits for the next account', async () => {
+    const wrapper = mount(ProfileSectionPage, { props: { sectionId: 'history' } })
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(true)
+
+    authStore.user = null
+    await nextTick()
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(false)
+
+    authStore.user = { id: 'viewer-2' }
+    await nextTick()
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(true)
+  })
+
   it.each(
     routedSections.map((section) => [section.id, section.labelKey, section.hintKey] as const)
   )('maps %s to the expected header and body component', (sectionId, labelKey, hintKey) => {

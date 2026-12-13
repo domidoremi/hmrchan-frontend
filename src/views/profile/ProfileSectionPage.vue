@@ -6,7 +6,12 @@
   >
     <ProfileSubPageHeader :title="title" :hint="hint" />
     <div data-testid="profile-section-content">
-      <component :is="resolvedComponent" v-bind="resolvedProps" />
+      <component
+        :is="resolvedComponent"
+        v-if="authStore.user?.id"
+        :key="authStore.user.id"
+        v-bind="resolvedProps"
+      />
     </div>
   </section>
 </template>
@@ -15,6 +20,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { profileSectionMap, type ProfileSectionId } from '@/config/profileSections'
+import { useAuthStore } from '@/stores'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import ProfileCommentFavoritesTab from '@/components/profile/ProfileCommentFavoritesTab.vue'
 import ProfileCommentsTab from '@/components/profile/ProfileCommentsTab.vue'
@@ -42,6 +48,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const authStore = useAuthStore()
 
 const section = computed(() => profileSectionMap[props.sectionId])
 const title = computed(() => t(section.value.labelKey))
