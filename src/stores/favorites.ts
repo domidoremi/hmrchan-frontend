@@ -46,7 +46,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const error = ref<string | null>(null)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
-  const pendingPostChecks = new Map<string, Promise<boolean>>()
+  const pendingPostChecks = new Map<string, Promise<boolean | undefined>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -201,7 +201,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function checkFavorited(postId: string): Promise<boolean> {
+  async function getFavoriteStatus(postId: string): Promise<boolean | undefined> {
     const cached = checkedPosts.value.get(postId)
     if (cached !== undefined) return cached
     const pendingCheck = pendingPostChecks.get(postId)
@@ -212,14 +212,14 @@ export const useFavoritesStore = defineStore('favorites', () => {
       .then(async () => {
         try {
           const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
-          if (sessionVersion !== restoreSessionVersion) return false
+          if (sessionVersion !== restoreSessionVersion) return undefined
           if (pendingPostChecks.get(postId) !== request) {
-            return checkedPosts.value.get(postId) ?? false
+            return checkedPosts.value.get(postId)
           }
           rememberCheckedPost(postId, res.is_favorited)
           return res.is_favorited
         } catch {
-          return false
+          return undefined
         }
       })
       .finally(() => {
@@ -229,6 +229,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
     pendingPostChecks.set(postId, request)
     return request
+  }
+
+  async function checkFavorited(postId: string): Promise<boolean> {
+    return (await getFavoriteStatus(postId)) ?? false
   }
 
   async function addFavorite(
@@ -403,6 +407,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchFolders,
     fetchTags,
     checkFavorited,
+    getFavoriteStatus,
     addFavorite,
     restoreFavorite,
     removeFavorite,

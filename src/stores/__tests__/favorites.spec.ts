@@ -87,6 +87,22 @@ describe('favorites store', () => {
     expect(store.items).toEqual([newer, second])
   })
 
+  it('distinguishes a failed favorite check from a confirmed absence and retries the failure', async () => {
+    const store = useFavoritesStore()
+    favoriteServiceMocks.check
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ is_favorited: false })
+
+    const status = store.getFavoriteStatus(postId(1))
+    const fallback = store.checkFavorited(postId(1))
+    expect(await status).toBeUndefined()
+    expect(await fallback).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+    expect(await store.getFavoriteStatus(postId(1))).toBe(false)
+    expect(await store.getFavoriteStatus(postId(1))).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+  })
+
   it('bounds checked post cache and evicts the oldest entries', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
