@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { useInfiniteScroll } from '../useInfiniteScroll'
+
+enableAutoUnmount(afterEach)
 
 class MockIntersectionObserver {
   static instances: MockIntersectionObserver[] = []
@@ -320,6 +322,86 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
 
     expect(observer.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it.each(['enabled', 'sentinel', 'manual'] as const)(
+    'does not resume cached observation after an inactive %s change until activation',
+    async (change) => {
+      const visible = ref(true)
+      const enabled = ref(true)
+      const sentinel = ref<HTMLElement | null>(null)
+      const secondary = ref(false)
+      const loadMore = vi.fn().mockResolvedValue(false)
+      let controls!: ReturnType<typeof useInfiniteScroll>
+      const list = defineComponent({
+        setup() {
+          controls = useInfiniteScroll(sentinel, loadMore, { enabled })
+          return () => h('div', { key: String(secondary.value), ref: sentinel })
+        },
+      })
+      const otherPage = defineComponent({ render: () => h('p', 'Other page') })
+      const wrapper = mount(
+        defineComponent({
+          setup: () => () => h(KeepAlive, () => h(visible.value ? list : otherPage)),
+        })
+      )
+      await nextTick()
+      const observer = MockIntersectionObserver.instances[0]!
+      const oldTarget = sentinel.value!
+
+      visible.value = false
+      await nextTick()
+      expect(observer.disconnect).toHaveBeenCalledOnce()
+      if (change === 'enabled') {
+        enabled.value = false
+        await nextTick()
+        enabled.value = true
+      } else if (change === 'sentinel') {
+        secondary.value = true
+      } else {
+        controls.startObserving()
+      }
+      await nextTick()
+
+      expect(MockIntersectionObserver.instances).toHaveLength(1)
+      expect(controls.isObserving.value).toBe(false)
+      observer.trigger({ target: oldTarget, isIntersecting: true })
+      await Promise.resolve()
+      expect(loadMore).not.toHaveBeenCalled()
+
+      visible.value = true
+      await nextTick()
+      const resumed = MockIntersectionObserver.instances[1]!
+      expect(resumed.observe).toHaveBeenCalledExactlyOnceWith(sentinel.value)
+      expect(controls.isObserving.value).toBe(true)
+      resumed.trigger({ target: sentinel.value!, isIntersecting: true })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledOnce()
+
+      enabled.value = false
+      await nextTick()
+      expect(controls.isObserving.value).toBe(false)
+      wrapper.unmount()
+    }
+  )
+
+  it('does not recreate an observer through retained controls after disposal', async () => {
+    const sentinel = document.createElement('div')
+    let controls!: ReturnType<typeof useInfiniteScroll>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          controls = useInfiniteScroll(() => sentinel, vi.fn())
+          return () => h('div')
+        },
+      })
+    )
+    await nextTick()
+    wrapper.unmount()
+    controls.startObserving()
+
+    expect(MockIntersectionObserver.instances).toHaveLength(1)
+    expect(controls.isObserving.value).toBe(false)
   })
 
   it('sentinel 变更时应复用 observer 并忽略旧节点回调', async () => {

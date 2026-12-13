@@ -38,6 +38,8 @@ export function useInfiniteScroll(
     isTriggering: false,
   })
   const isObserving = ref(false)
+  let isActive = true
+  let disposed = false
 
   function getSentinel() {
     return toValue(sentinelRef)
@@ -74,6 +76,7 @@ export function useInfiniteScroll(
   }
 
   function observeSentinel(forceReobserve = false) {
+    if (disposed || !isActive) return false
     const sentinel = getSentinel()
     if (!sentinel || !getEnabled()) {
       pauseObserving(!sentinel)
@@ -202,7 +205,6 @@ export function useInfiniteScroll(
     )
   })
 
-  let disposed = false
   function dispose() {
     if (disposed) return
     disposed = true
@@ -221,12 +223,14 @@ export function useInfiniteScroll(
   })
 
   onActivated(() => {
+    isActive = true
     if (getEnabled() && getSentinel() && !isObserving.value) {
       startObserving()
     }
   })
 
   onDeactivated(() => {
+    isActive = false
     stopObserving()
   })
 
