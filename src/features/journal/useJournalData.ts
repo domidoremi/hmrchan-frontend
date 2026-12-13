@@ -222,7 +222,7 @@ export function useJournalData(page: Ref<string>) {
               next = nextCursor
               if (!next) break
             } while (true)
-            events.value = collected
+            events.value = mergeById([], collected)
           })
         )
       if (page.value === 'community' || (page.value === 'home' && !more))

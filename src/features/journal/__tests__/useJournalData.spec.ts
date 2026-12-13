@@ -214,6 +214,24 @@ describe('journal live data', () => {
     }
   )
 
+  it('deduplicates schedule records that overlap cursor pages', async () => {
+    mocks.route.query['month'] = '2026-07'
+    mocks.schedules
+      .mockResolvedValueOnce(projectedPage('2026-07', 'shared', '2026-07-10', 'second'))
+      .mockResolvedValueOnce({
+        ...projectedPage('2026-07', 'next', '2026-07-11'),
+        items: [
+          { id: 'shared', display_day: '2026-07-10' },
+          { id: 'next', display_day: '2026-07-11' },
+        ],
+      })
+
+    const data = start('schedule')
+    await flushPromises()
+
+    expect(data.events.value.map(({ id }) => id)).toEqual(['shared', 'next'])
+  })
+
   it('accepts a projected empty month without a legacy request', async () => {
     mocks.route.query['month'] = '2026-07'
     mocks.schedules.mockResolvedValueOnce({ calendar_month: '2026-07', items: [], has_more: false })
