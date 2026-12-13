@@ -364,7 +364,7 @@ async function handleMessageClick(message: InboxMessage) {
   if (!target) return
 
   if (!message.is_read) {
-    await notifStore.markAsRead(message.id)
+    void notifStore.markAsRead(message.id)
   }
 
   if (target.kind === 'internal') {

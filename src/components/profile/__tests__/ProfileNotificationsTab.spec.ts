@@ -7,6 +7,7 @@ import type {
   InboxListResponse,
   InboxMessage,
   InboxMessageActionResponse,
+  InboxSummary,
 } from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
@@ -25,6 +26,7 @@ vi.mock('@/api/inboxService', () => ({
 }))
 
 const getInbox = vi.mocked(inboxService.getInbox)
+const getInboxSummary = vi.mocked(inboxService.getInboxSummary)
 const markInboxRead = vi.mocked(inboxService.markInboxRead)
 const archiveInboxMessage = vi.mocked(inboxService.archiveInboxMessage)
 const cursor = 'next?offset=+1&key=two'
@@ -64,7 +66,10 @@ async function renderTab(
   else await store.fetchNotifications(true)
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [
+      { path: '/', component: { template: '<div />' } },
+      { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+    ],
   })
   await router.push('/')
   const wrapper = mount(ProfileNotificationsTab, {
@@ -74,7 +79,7 @@ async function renderTab(
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store }
+  return { wrapper, store, router }
 }
 
 async function renderStreamingTab() {
@@ -100,12 +105,42 @@ async function renderStreamingTab() {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   getInbox.mockReset()
+  getInboxSummary.mockReset()
   markInboxRead.mockReset()
   archiveInboxMessage.mockReset()
   vi.mocked(consumeInboxStream).mockReset()
 })
 
 describe('ProfileNotificationsTab', () => {
+  it('navigates without waiting for a mark-as-read summary refresh', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const summary: InboxSummary = {
+      total: { count: 0, is_capped: false },
+      categories: {
+        interaction: { count: 0, is_capped: false },
+        security: { count: 0, is_capped: false },
+        system: { count: 0, is_capped: false },
+      },
+    }
+    const pendingSummary = Promise.withResolvers<InboxSummary>()
+    getInboxSummary.mockReturnValueOnce(pendingSummary.promise)
+    markInboxRead.mockResolvedValueOnce({
+      message: { ...unread, is_read: true, read_at: unread.updated_at },
+      summary,
+    })
+
+    const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+
+    expect(markInboxRead).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+
+    pendingSummary.resolve(summary)
+    await flushPromises()
+    store.$dispose()
+  })
+
   it.each(['read', 'archive'] as const)(
     'keeps each %s action loading until its own request settles',
     async (action) => {
