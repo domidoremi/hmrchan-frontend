@@ -239,8 +239,11 @@ describe('journal dialog requests and real media', () => {
     photo.click()
     photo.click()
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
+    const signal = mocks.getPost.mock.calls[1]![1].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
 
     dialogs.openSearch()
+    expect(signal.aborted).toBe(true)
     await dialogs.openPost(post())
     const next = Promise.withResolvers<JournalPost>()
     mocks.getPost.mockReturnValueOnce(next.promise)

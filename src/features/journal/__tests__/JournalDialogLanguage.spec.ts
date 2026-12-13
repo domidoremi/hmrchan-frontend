@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   getPost: vi.fn(),
   listPosts: vi.fn(),
   searchPosts: vi.fn(),
+  searchAuthors: vi.fn(),
   getAuthor: vi.fn(),
   listAuthorPosts: vi.fn(),
 }))
@@ -35,7 +36,9 @@ vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAc
 vi.mock('@/api/postService', () => ({
   postService: { getPost: mocks.getPost, listPosts: mocks.listPosts },
 }))
-vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.searchPosts } }))
+vi.mock('@/api/searchService', () => ({
+  searchService: { searchPosts: mocks.searchPosts, searchAuthors: mocks.searchAuthors },
+}))
 vi.mock('@/api/authorService', () => ({
   authorService: { getAuthor: mocks.getAuthor, listAuthorPosts: mocks.listAuthorPosts },
 }))
@@ -289,6 +292,73 @@ describe('imperative dialog language changes', () => {
     expect(nextZoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomOut'))
     nextZoom.click()
     expect(nextZoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomIn'))
+  })
+
+  it('resumes an interrupted detail on back and keeps the loaded result on later returns', async () => {
+    const first = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(first.promise)
+    const opening = dialogs.openPost(post('Preview'))
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    await dialogs.openAuthor(id, '作者原名')
+    expect(signal.aborted).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    first.resolve(post('Stale detail'))
+    await opening
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+    mocks.listAuthorPosts.mockResolvedValueOnce({ items: [{ ...post(), text: 'Excerpt' }] })
+    await dialogs.openAuthor(id, '作者原名')
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(dialog.querySelector('.dialog-copy')?.textContent).toBe(post().text)
+  })
+
+  it('cancels the author lookup on close before loading a profile', async () => {
+    const lookup = Promise.withResolvers<unknown>()
+    mocks.searchAuthors.mockReturnValueOnce(lookup.promise)
+    const opening = dialogs.openAuthor('', '作者原名')
+    const signal = mocks.searchAuthors.mock.calls[0]![1].signal as AbortSignal
+    runtime.UI.closeDialog(true)
+    expect(signal.aborted).toBe(true)
+    lookup.resolve({ items: [{ id, name: '作者原名' }] })
+    await opening
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('returns from a queued gallery to the loaded post without another detail request', async () => {
+    const opening = dialogs.openPost(post('Preview'))
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await opening
+    expect(dialog.querySelector('.gallery-image')).not.toBeNull()
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it('restarts both interrupted author reads on back and ignores the previous results', async () => {
+    const profile = Promise.withResolvers<unknown>()
+    const recent = Promise.withResolvers<unknown>()
+    mocks.getAuthor.mockReturnValueOnce(profile.promise)
+    mocks.listAuthorPosts.mockReturnValueOnce(recent.promise)
+    const opening = dialogs.openAuthor(id, '作者原名')
+    const profileSignal = mocks.getAuthor.mock.calls[0]![1].signal as AbortSignal
+    const postsSignal = mocks.listAuthorPosts.mock.calls[0]![2].signal as AbortSignal
+    await dialogs.openPost(post())
+    expect(profileSignal.aborted).toBe(true)
+    expect(postsSignal.aborted).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    profile.resolve({ id, display_name: 'Stale author' })
+    recent.resolve({ items: [post('Stale post')] })
+    await opening
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe('作者原名')
+    expect(dialog.querySelector('.search-result')?.textContent).toContain(post().title)
+    expect(mocks.getAuthor).toHaveBeenCalledTimes(2)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
   })
 
   it('localizes author statistics without replacing author data or starting new requests', async () => {
