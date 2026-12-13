@@ -59,8 +59,8 @@
       v-else-if="page === 'schedule'"
       :events="events"
       :month="month"
-      :selected-day="param('day', 'all')"
-      :view="param('calendar', 'week')"
+      :selected-day="param('day')"
+      :view="param('calendar')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
       :loading="loading"
@@ -70,7 +70,7 @@
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
-      :category="param('category', '全部')"
+      :category="param('category')"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
@@ -223,15 +223,25 @@ async function loadCommunityMore() {
     return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
-const param = (key: string, fallback = '') =>
-  typeof route.query[key] === 'string' ? (route.query[key] as string) : fallback
+const queryDefaults: Readonly<Record<string, string>> = {
+  platform: 'all',
+  sort: 'latest',
+  type: '全部',
+  category: '全部',
+  day: 'all',
+  calendar: 'week',
+}
+function param(key: string) {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
+}
 const query = computed(() => param('q')),
-  platform = computed(() => param('platform', 'all')),
-  sort = computed(() => param('sort', 'latest'))
+  platform = computed(() => param('platform')),
+  sort = computed(() => param('sort'))
 const defaultLayout = computed(
   () => getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
 )
-const contentType = computed(() => param('type', '全部')),
+const contentType = computed(() => param('type')),
   layout = computed(() =>
     ['grid', 'list', 'wall'].includes(param('view')) ? param('view') : defaultLayout.value
   )
@@ -253,7 +263,7 @@ const visiblePosts = computed(() => {
 const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
-      (param('category', '全部') === '全部' || item.category === param('category')) &&
+      (param('category') === '全部' || item.category === param('category')) &&
       (!query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
@@ -302,9 +312,10 @@ watch(
   },
   { immediate: true }
 )
-function change(key: string, value: string) {
+function change(key: string, input: string) {
   const next: LocationQueryRaw = { ...route.query }
-  if (!value || ['all', 'latest', '全部', 'week'].includes(value)) delete next[key]
+  const value = key === 'q' ? input.trim() : input
+  if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
   void router.replace({ path: route.path, query: next })

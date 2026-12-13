@@ -586,6 +586,50 @@ describe.each(['editorial', 'archive'] as const)(
 )
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.each([
+    ['/explore', 'week', 1],
+    ['/explore', 'all', 1],
+    ['/explore', 'latest', 1],
+    ['/profile/favorites', '全部', 1],
+    ['/explore', '   ', 4],
+  ] as const)(
+    'submits %s search text "%s" independently of filter defaults',
+    async (path, text, count) => {
+      const filters = { platform: 'official', sort: 'popular', view: 'list' }
+      mocks.route.query = { ...filters, q: 'previous' }
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.fixture.value = path === '/explore'
+      data.posts.value = ['week', 'all', 'latest', '全部'].map(post)
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+      expectCount(wrapper, edition, i18n, 0)
+      await wrapper.get('input[type="search"]').setValue(text)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        path,
+        query: text.trim() ? { ...filters, q: text } : filters,
+      })
+      expectCount(wrapper, edition, i18n, count)
+    }
+  )
+
+  it.runIf(edition === 'archive')('keeps a home search for the default sort name', async () => {
+    const data = controlledData()
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/', data)
+    await wrapper.get('input[type="search"]').setValue(' latest ')
+    await wrapper.get('form[role="search"]').trigger('submit')
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+      path: '/',
+      query: { q: 'latest' },
+    })
+  })
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
       mocks.route.query = location.query
@@ -641,6 +685,9 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(
       wrapper.getComponent(edition === 'archive' ? ArchiveHome : EditorialHome).props('allPosts')
     ).toEqual(data.posts.value)
+    mocks.route.query['q'] = 'latest'
+    await sort.setValue('latest')
+    expect(mocks.router.replace).toHaveBeenLastCalledWith({ path: '/', query: { q: 'latest' } })
   })
   it.runIf(edition === 'archive')(
     'keeps an explicit gallery URL and returns to the default index',

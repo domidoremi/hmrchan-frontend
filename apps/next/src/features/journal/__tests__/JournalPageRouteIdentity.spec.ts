@@ -117,6 +117,24 @@ describe.each(['editorial', 'archive'] as const)('%s matched Journal identity', 
     await vi.waitFor(() => expect(wrapper.find(`.${edition}-${view}`).exists()).toBe(true))
   })
 
+  it('round-trips a search for 全部 and clears only the search parameter', async () => {
+    mocks.edition = edition
+    const { router, wrapper } = await renderAt('/explore?sort=popular&q=previous')
+    await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
+    await wrapper.get('#explore-input').setValue(' 全部 ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.resolve(router.currentRoute.value.fullPath).query).toEqual({
+      sort: 'popular',
+      q: '全部',
+    })
+
+    await wrapper.get('#explore-input').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/explore?sort=popular')
+  })
+
   it('changes page identity on the same instance while preserving query and params', async () => {
     mocks.edition = edition
     const { router, wrapper } = await renderAt('/Schedule/?month=2026-07&day=20')
