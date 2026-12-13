@@ -163,4 +163,29 @@ describe('profile post preview adapters', () => {
       target: '/post/post-video?mediaId=623e4567-e89b-12d3-a456-426614174000',
     })
   })
+
+  it('falls back to top-level history media fields when nested values are blank', () => {
+    const record = buildHistoryPostPreview({
+      id: '11',
+      content_type: 'post',
+      content_uuid: 'post-image-fallback',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: '723e4567-e89b-12d3-a456-426614174000',
+      post_media_type: 'image',
+      post_stream_url:
+        'https://momichan.com/api/v1/media/723e4567-e89b-12d3-a456-426614174000/stream',
+      content_preview: {
+        media_id: ' ',
+        media_type: '  ',
+        stream_url: '',
+        thumbnail_url: ' ',
+      },
+    })
+
+    expect(record.preview).toMatchObject({
+      mediaId: '723e4567-e89b-12d3-a456-426614174000',
+      thumbnailUrl: expect.stringContaining('/media/723e4567-e89b-12d3-a456-426614174000/stream'),
+      target: '/post/post-image-fallback?mediaId=723e4567-e89b-12d3-a456-426614174000',
+    })
+  })
 })
