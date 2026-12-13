@@ -6,14 +6,15 @@ import { getPublicSnapshot } from '@/utils/cache'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import AuthorsPage from '@/views/AuthorsPage.vue'
 
-const { listAuthors, getSnapshot, isUnavailable } = vi.hoisted(() => ({
+const { listAuthors, getAuthorsCache, getSnapshot, isUnavailable } = vi.hoisted(() => ({
   listAuthors: vi.fn(),
+  getAuthorsCache: vi.fn(),
   getSnapshot: vi.fn(),
   isUnavailable: vi.fn(),
 }))
 vi.mock('@/api', () => ({ authorService: { listAuthors }, ApiError: Error }))
 vi.mock('@/utils/cache', () => ({
-  authorCache: { getList: async () => null, setList: async () => undefined },
+  authorCache: { getList: getAuthorsCache, setList: async () => undefined },
   getPublicSnapshot: getSnapshot,
   setPublicSnapshot: async () => undefined,
 }))
@@ -54,6 +55,7 @@ let intersectionObserver: IntersectionObserver | null
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   listAuthors.mockReset().mockRejectedValue(new Error('Unexpected author page request'))
+  getAuthorsCache.mockReset().mockResolvedValue(null)
   getSnapshot.mockReset().mockResolvedValue(null)
   vi.mocked(isServiceUnavailableError).mockReset().mockReturnValue(false)
   intersections = new Map()
@@ -91,6 +93,23 @@ function intersect(target: Element) {
 }
 
 describe('Author directory pagination', () => {
+  it('reads the initial author cache only once on KeepAlive activation', async () => {
+    const isActive = ref(true)
+    const host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, {
+          default: () => (isActive.value ? h(AuthorsPage) : null),
+        }),
+    })
+    const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
+
+    await flushPromises()
+
+    expect(getAuthorsCache).toHaveBeenCalledOnce()
+    expect(listAuthors).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
     const staleSnapshot = Promise.withResolvers<Page>()
     const freshAuthors = page([author('fresh')])

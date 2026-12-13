@@ -126,8 +126,11 @@ let fetchAuthorsToken = 0
 const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 
 function abortFetchAuthors() {
+  fetchAuthorsToken++
   fetchAuthorsController?.abort()
   fetchAuthorsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function prefetchAuthorDetailPage() {
@@ -293,7 +296,7 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
-  if (authors.value.length === 0) {
+  if (authors.value.length === 0 && !isLoading.value) {
     void fetchAuthors()
   }
 })
