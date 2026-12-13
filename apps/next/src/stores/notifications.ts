@@ -663,7 +663,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       hasInitialized.value = true
       void openStreamConnection()
     } else {
-      streamState.value = 'idle'
+      streamState.value = 'degraded'
+      streamError.value = 'notification.error.streamDegraded'
     }
 
     return notificationsOk && summaryOk

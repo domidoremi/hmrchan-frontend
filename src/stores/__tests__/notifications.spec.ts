@@ -1135,6 +1135,36 @@ describe('useNotificationsStore', () => {
     }
   })
 
+  it.each(['notifications', 'summary'] as const)(
+    'allows retry after initial %s loading fails',
+    async (failedRequest) => {
+      if (failedRequest === 'notifications') {
+        vi.mocked(inboxService.getInbox).mockRejectedValueOnce(new Error('List unavailable'))
+      } else {
+        vi.mocked(inboxService.getInboxSummary).mockRejectedValueOnce(
+          new Error('Summary unavailable')
+        )
+      }
+
+      const store = useNotificationsStore()
+      try {
+        await expect(store.initialize()).resolves.toBe(false)
+        expect(store.streamState).toBe('degraded')
+        expect(store.streamError).toBe('notification.error.streamDegraded')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const ready = mockLiveInbox()
+        await expect(store.retryStream()).resolves.toBe(true)
+        await ready
+
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it('keeps the reset stream idle when an earlier retry fails late', async () => {
     const list = Promise.withResolvers<InboxListResponse>()
     const summary = Promise.withResolvers<InboxSummary>()
