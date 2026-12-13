@@ -115,12 +115,13 @@ describe('SearchBar', () => {
     wrapper.unmount()
   })
 
-  function renderSearchBar(history: string[] = []) {
+  function renderSearchBar(history: string[] = [], attachToDocument = false) {
     localStorage.setItem(
       'search_history',
       JSON.stringify(history.map((term) => ({ term, timestamp: Date.now() })))
     )
     return mount(SearchBar, {
+      ...(attachToDocument ? { attachTo: document.body } : {}),
       global: {
         plugins: [i18n],
         stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
@@ -326,6 +327,56 @@ describe('SearchBar', () => {
       await input.trigger('focus')
       await vi.advanceTimersByTimeAsync(200)
       expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    {
+      selector: '.dropdown-item',
+      navigation: [[{ name: 'search', query: { q: 'previous search' } }]],
+      remainingHistory: ['previous search'],
+    },
+    { selector: '.clear-history-btn', navigation: [], remainingHistory: [] },
+  ])(
+    'keeps search history open while keyboard focus moves to $selector',
+    async ({ selector, navigation, remainingHistory }) => {
+      const wrapper = renderSearchBar(['previous search'], true)
+      try {
+        wrapper.get<HTMLInputElement>('input').element.focus()
+        await nextTick()
+        const control = wrapper.get<HTMLButtonElement>(selector)
+        control.element.focus()
+        await vi.advanceTimersByTimeAsync(300)
+
+        expect(document.activeElement).toBe(control.element)
+        expect(wrapper.find('.search-dropdown').exists()).toBe(true)
+        await control.trigger('click')
+        expect(push.mock.calls).toEqual(navigation)
+        await wrapper.get('input').trigger('focus')
+        expect(wrapper.findAll('.dropdown-item .item-text').map((item) => item.text())).toEqual(
+          remainingHistory
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('closes search history when focus leaves a history button', async () => {
+    const wrapper = renderSearchBar(['previous search'], true)
+    try {
+      wrapper.get<HTMLInputElement>('input').element.focus()
+      await nextTick()
+      const control = wrapper.get<HTMLButtonElement>('.dropdown-item')
+      control.element.focus()
+      await nextTick()
+      control.element.blur()
+      await vi.advanceTimersByTimeAsync(200)
+
+      expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      expect(push).not.toHaveBeenCalled()
     } finally {
       wrapper.unmount()
     }

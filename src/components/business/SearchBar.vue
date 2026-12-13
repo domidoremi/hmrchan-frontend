@@ -1,5 +1,10 @@
 <template>
-  <div class="search-bar" :class="{ focused: isFocused, expanded: isExpanded }">
+  <div
+    class="search-bar"
+    :class="{ focused: isFocused, expanded: isExpanded }"
+    @focus.capture="handleFocus"
+    @blur.capture="handleBlur"
+  >
     <div class="search-input-wrapper">
       <AnimatedIcon name="search" :fallback-icon="Search" size="md" class="search-icon" />
       <input
@@ -9,8 +14,6 @@
         class="search-input"
         :aria-label="$t('common.search')"
         :placeholder="$t('search.placeholder')"
-        @focus="handleFocus"
-        @blur="handleBlur"
         @input="handleInput"
         @keydown="handleKeydown"
       />
@@ -237,7 +240,14 @@ function handleFocus() {
   }
 }
 
-function handleBlur() {
+function handleBlur(event: FocusEvent) {
+  if (
+    event.relatedTarget instanceof Node &&
+    event.currentTarget instanceof Node &&
+    event.currentTarget.contains(event.relatedTarget)
+  ) {
+    return
+  }
   if (blurTimer) clearTimeout(blurTimer)
   blurTimer = setTimeout(() => {
     blurTimer = null
