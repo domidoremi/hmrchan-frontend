@@ -167,20 +167,26 @@ async function main() {
     console.log(`Need Improve(<100): ${fail}`)
   } catch (error) {
     console.error('❌ Accessibility audit failed:', error)
-    process.exit(1)
+    process.exitCode = 1
   } finally {
     if (chrome) {
       try {
         await chrome.kill()
-      } catch {
-        // ignore
+      } catch (error) {
+        console.error('❌ Failed to stop Lighthouse Chrome:', error)
+        process.exitCode = 1
       }
     }
     if (previewServer) {
       console.log('\n🛑 Stopping preview server...')
-      await previewServer.stop()
+      try {
+        await previewServer.stop()
+      } catch (error) {
+        console.error('❌ Failed to stop the preview server:', error)
+        process.exitCode = 1
+      }
     }
   }
 }
 
-main()
+await main()
