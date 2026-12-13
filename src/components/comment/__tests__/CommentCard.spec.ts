@@ -430,6 +430,9 @@ describe('CommentCard', () => {
     await wrapper.find('.menu-btn').trigger('click')
     await wrapper.findAll('.menu-item')[2]!.trigger('click')
     expect(wrapper.find('.dialog-stub').exists()).toBe(true)
+    const labels = wrapper.findAll<HTMLLabelElement>('.report-label')
+    expect(labels[0]!.element.control).toBe(wrapper.get('select').element)
+    expect(labels[1]!.element.control).toBe(wrapper.get('textarea').element)
 
     await wrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()

@@ -205,16 +205,25 @@
 
     <Dialog v-model:isOpen="showReportDialog" :title="t('comment.reportTitle')" size="sm">
       <div class="report-form">
-        <label class="report-label">{{ t('comment.reportReasonLabel') }}</label>
-        <Select v-model="reportReason" size="sm" :aria-label="t('comment.reportReasonLabel')">
+        <label :for="`${reportFormId}-reason`" class="report-label">{{
+          t('comment.reportReasonLabel')
+        }}</label>
+        <Select :id="`${reportFormId}-reason`" v-model="reportReason" size="sm">
           <option value="spam">{{ t('comment.reportReason.spam') }}</option>
           <option value="harassment">{{ t('comment.reportReason.harassment') }}</option>
           <option value="inappropriate">{{ t('comment.reportReason.inappropriate') }}</option>
           <option value="other">{{ t('comment.reportReason.other') }}</option>
         </Select>
 
-        <label class="report-label">{{ t('comment.reportDescriptionLabel') }}</label>
-        <Textarea v-model="reportDescription" size="sm" :maxlength="200" />
+        <label :for="`${reportFormId}-description`" class="report-label">{{
+          t('comment.reportDescriptionLabel')
+        }}</label>
+        <Textarea
+          :id="`${reportFormId}-description`"
+          v-model="reportDescription"
+          size="sm"
+          :maxlength="200"
+        />
       </div>
 
       <template #footer>
@@ -308,6 +317,7 @@ const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
 const showReportDialog = ref(false)
+const reportFormId = `comment-report-${useId()}`
 const isSubmittingReport = ref(false)
 const reportReason = ref('spam')
 const reportDescription = ref('')
