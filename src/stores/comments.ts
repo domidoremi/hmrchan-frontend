@@ -18,6 +18,7 @@ interface FirstPageRead {
   postId: string
   signal: AbortSignal | undefined
   confirmedRootIds: Set<string>
+  confirmedReplyIds: Set<string>
   deletedIds: Set<string>
 }
 
@@ -127,19 +128,43 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
+  function reconcileReplyPreview(parent: Comment, current: Comment, confirmedIds: Set<string>) {
+    const preview = parent.replies ?? []
+    const seen = new Set(preview.map(({ id }) => id))
+    const missing = current.replies?.filter(({ id }) => confirmedIds.has(id) && !seen.has(id))
+    if (!missing?.length) return
+
+    // The total may already include a reply that falls outside the preview.
+    parent.replies = [...preview, ...missing]
+    const count = Math.max(
+      getCommentReplyCount(parent),
+      getCommentReplyCount(current),
+      parent.replies.length
+    )
+    parent.reply_count = count
+    parent.replies_count = count
+  }
+
   function reconcileFirstPage(data: Comment[], read: FirstPageRead): Comment[] {
     const seen = new Set(read.deletedIds)
     const serverItems: Comment[] = []
+    const current = getCommentsByPostId(read.postId)
     for (const item of data) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
       serverItems.push(normalizeCommentTree(item))
     }
 
+    for (const id of read.deletedIds) removeComment(serverItems, id)
+    if (read.confirmedReplyIds.size) {
+      for (const parent of serverItems) {
+        const cached = current.find(({ id }) => id === parent.id)
+        if (cached) reconcileReplyPreview(parent, cached, read.confirmedReplyIds)
+      }
+    }
+
     // Carry only creates acknowledged while this page was in flight, not the old page's other rows.
-    const confirmed = getCommentsByPostId(read.postId).filter(
-      ({ id }) => read.confirmedRootIds.has(id) && !seen.has(id)
-    )
+    const confirmed = current.filter(({ id }) => read.confirmedRootIds.has(id) && !seen.has(id))
     return [...confirmed, ...serverItems]
   }
 
@@ -215,6 +240,7 @@ export const useCommentsStore = defineStore('comments', () => {
       postId,
       signal,
       confirmedRootIds: new Set(),
+      confirmedReplyIds: new Set(),
       deletedIds: new Set(),
     }
     firstPageRead = read
@@ -487,6 +513,7 @@ export const useCommentsStore = defineStore('comments', () => {
       const postComments = comments.value.get(postId) || []
       if (formData.parent_id) {
         const parentIdStr = String(formData.parent_id)
+        activeFirstPageRead(postId)?.confirmedReplyIds.add(normalizedNewComment.id)
         const updateReplies = (commentList: Comment[]): Comment[] => {
           return commentList.map((comment) => {
             if (String(comment.id) === parentIdStr) {

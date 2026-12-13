@@ -197,6 +197,92 @@ describe('comments store', () => {
     }
   )
 
+  it.each([
+    { scenario: 'omits the new reply', echoed: false, deleted: false },
+    { scenario: 'includes the new reply', echoed: true, deleted: false },
+    { scenario: 'includes the since-deleted reply', echoed: true, deleted: true },
+  ])('reconciles a late sort result that $scenario', async ({ echoed, deleted }) => {
+    const store = useCommentsStore()
+    const root = commentFixture('root', 'Parent')
+    const submitted = commentFixture('reply', 'Just submitted', { parent_id: root.id })
+    const serverReply = { ...submitted, like_count: 2 }
+    const page = Promise.withResolvers<CommentListResponse>()
+    const submission = Promise.withResolvers<Comment>()
+    apiMocks.get
+      .mockResolvedValueOnce({ items: [root], has_more: false })
+      .mockReturnValueOnce(page.promise)
+    apiMocks.post.mockReturnValueOnce(submission.promise)
+    await store.fetchComments('post-1')
+    const sending = store.addComment('post-1', { content: submitted.content, parent_id: root.id })
+    const sorting = store.fetchComments('post-1', 'popular')
+    submission.resolve(submitted)
+    await expect(sending).resolves.toMatchObject({ success: true })
+    expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([submitted])
+    if (deleted) await store.deleteComment('post-1', submitted.id)
+
+    page.resolve({
+      items: [
+        {
+          ...root,
+          like_count: 3,
+          replies: echoed ? [serverReply] : [],
+          reply_count: echoed ? 1 : 0,
+        },
+      ],
+      has_more: false,
+    })
+    await expect(sorting).resolves.toMatchObject({ success: true })
+    const expected = deleted ? [] : [echoed ? serverReply : submitted]
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([
+      {
+        id: root.id,
+        like_count: 3,
+        reply_count: expected.length,
+        replies_count: expected.length,
+        replies: expected,
+      },
+    ])
+  })
+
+  it.each([2, 3])(
+    'keeps the new reply after a partial preview reporting %i replies',
+    async (total) => {
+      const store = useCommentsStore()
+      const root = commentFixture('root', 'Parent', { reply_count: 2 })
+      const preview = commentFixture('first', 'First reply', { parent_id: root.id })
+      const missing = commentFixture('second', 'Older reply', { parent_id: root.id })
+      const submitted = commentFixture('third', 'Just submitted', { parent_id: root.id })
+      const page = Promise.withResolvers<CommentListResponse>()
+      apiMocks.get
+        .mockResolvedValueOnce({
+          items: [{ ...root, replies: [preview, missing] }],
+          has_more: false,
+        })
+        .mockReturnValueOnce(page.promise)
+        .mockResolvedValueOnce({ items: [preview, missing, submitted], has_more: false })
+      apiMocks.post.mockResolvedValueOnce(submitted)
+      await store.fetchComments('post-1')
+      const sorting = store.fetchComments('post-1', 'oldest')
+      await store.addComment('post-1', { content: submitted.content, parent_id: root.id })
+      page.resolve({
+        items: [{ ...root, replies: [preview], reply_count: total }],
+        has_more: false,
+      })
+      await sorting
+      expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+        replies: [preview, submitted],
+        reply_count: 3,
+        replies_count: 3,
+      })
+      await store.fetchReplies(root.id, 'post-1')
+      expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([
+        preview,
+        missing,
+        submitted,
+      ])
+    }
+  )
+
   it('keeps the first-page position and richer row when a root POST confirms later', async () => {
     const store = useCommentsStore()
     const root = commentFixture('confirmed-root', 'Just submitted')
