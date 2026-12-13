@@ -7,7 +7,7 @@ import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true },
+  auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true, isInitialized: true },
   favorites: {
     items: [] as { post_id: string }[],
     checkFavorited: vi.fn(),
@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   likePost: vi.fn(),
   unlikePost: vi.fn(),
   savedFeedback: vi.fn(),
+  loadAuth: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
@@ -30,7 +31,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 vi.mock('@/services/authSurface', () => ({
-  ensureAuthStoreLoaded: vi.fn().mockResolvedValue(undefined),
+  ensureAuthStoreLoaded: mocks.loadAuth,
 }))
 vi.mock('@/api/postService', () => ({
   postService: {
@@ -103,7 +104,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
   HTMLElement.prototype.scrollIntoView = vi.fn()
-  mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
+  mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true, isInitialized: true })
   mocks.favorites.items = []
   mocks.favorites.checkFavorited.mockResolvedValue(false)
   mocks.listPosts.mockResolvedValue({ items: [post()], has_more: false })
@@ -339,6 +340,45 @@ describe('journal dialog requests and real media', () => {
     expect(button.textContent).toBe('4')
   })
 
+  it.each(['unmount', 'switch accounts', 'sign back in'])(
+    'discards dialog actions when the account check outlives the session after %s',
+    async (change) => {
+      await dialogs.openPost(post())
+      const loading = Promise.withResolvers<void>()
+      mocks.loadAuth.mockReturnValueOnce(loading.promise).mockReturnValueOnce(loading.promise)
+      mocks.favorites.checkFavorited.mockClear()
+      mocks.likePost.mockResolvedValue({ is_liked: true, community_like_count: 1 })
+      document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+      document.querySelector<HTMLElement>('[data-dialog-save]')!.click()
+      expect(mocks.loadAuth).toHaveBeenCalledTimes(2)
+      if (change === 'unmount') wrapper.unmount()
+      else if (change === 'switch accounts') mocks.auth.user.id = 'second'
+      else {
+        mocks.auth.user.id = undefined
+        mocks.auth.user.id = 'first'
+      }
+      loading.resolve()
+      await flushPromises()
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    }
+  )
+  it('allows a click to finish after initial account restoration', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    await dialogs.openPost(post())
+    const loading = Promise.withResolvers<void>()
+    mocks.loadAuth.mockReturnValueOnce(loading.promise)
+    mocks.likePost.mockResolvedValueOnce({ is_liked: true, community_like_count: 1 })
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    mocks.auth.user.id = 'first'
+    mocks.auth.isAuthenticated = true
+    mocks.auth.isInitialized = true
+    loading.resolve()
+    await flushPromises()
+    expect(mocks.likePost).toHaveBeenCalledOnce()
+  })
   it('sends one mutation when repeated clicks await the same account check', async () => {
     let finishLike!: (value: unknown) => void
     mocks.likePost.mockReturnValueOnce(

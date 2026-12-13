@@ -370,16 +370,20 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     renderGallery(0)
   }
   async function account() {
+    // An initial guest check may restore a session. Existing sessions must stay current.
+    const restoring = !auth.isInitialized && !auth.user?.id
+    const current = restoring ? () => !lifetime.signal.aborted : operations.capture()
     try {
       await ensureAuthStoreLoaded({ initialize: true })
     } catch {
-      ui().toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-      return false
+      if (current()) ui().toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
+      return
     }
-    if (auth.isAuthenticated) return true
+    if (!current()) return
+    if (auth.isAuthenticated) return operations.capture()
     ui().closeDialog(true)
     await router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return false
+    return undefined
   }
   function setSaving(id: string, saving: boolean) {
     if (saving) pending.set(id, 'save')
@@ -387,8 +391,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     refreshSaves()
   }
   async function toggleSave(id: string) {
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
-    const currentSession = operations.capture()
+    if (!isUuidV7String(id) || pending.has(id)) return
+    const currentSession = await account()
+    if (!currentSession?.() || pending.has(id)) return
     setSaving(id, true)
     try {
       const previous = await favorites.checkFavorited(id)
@@ -439,9 +444,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   async function toggleLike(id: string) {
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
+    if (!isUuidV7String(id) || pending.has(id)) return
+    const currentSession = await account()
+    if (!currentSession?.() || pending.has(id)) return
     pending.set(id, 'like')
-    const currentSession = operations.capture()
     const wasLiked = liked.get(id)?.active ?? posts.get(id)?.liked ?? false
     try {
       const response = await (wasLiked
