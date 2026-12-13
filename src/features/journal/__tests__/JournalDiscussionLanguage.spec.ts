@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDiscussion } from '../useJournalDiscussion'
 import type { JournalDiscussion } from '../models'
@@ -8,8 +9,9 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'owner' }, isAuthenticated: true },
+  auth: { user: { id: 'owner' as string | undefined }, isAuthenticated: true, isInitialized: true },
   ensureAccount: vi.fn(),
+  push: vi.fn(),
   get: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ fullPath: '/community' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/discussionService', () => ({
@@ -64,7 +66,7 @@ let i18n: ReturnType<typeof createJournalTestI18n>
 let host: ReturnType<typeof prepareJournalDialogHost>
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
+  mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
   mocks.getComments.mockResolvedValue({ items: [], next_cursor: 'next-page' })
@@ -187,6 +189,83 @@ describe('discussion dialog language', () => {
     expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
     expect(document.querySelector('#comment-form')).toBeNull()
     expect(mocks.get).toHaveBeenCalledOnce()
+  })
+
+  it.each(['replace', 'guest', 'session reset', 'unmount'])(
+    'discards an obsolete reply while checking the account after %s',
+    async (change) => {
+      if (change === 'guest') {
+        mocks.auth.user.id = undefined
+        mocks.auth.isAuthenticated = false
+      }
+      discussion.open(item())
+      await flushPromises()
+      const check = Promise.withResolvers<void>()
+      mocks.ensureAccount.mockReturnValueOnce(check.promise)
+      const form = document.querySelector<HTMLFormElement>('#comment-form')!
+      form.querySelector('input')!.value = '旧回复'
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+
+      if (change === 'unmount') wrapper.unmount()
+      else if (change === 'session reset') resetPrivateSessionState()
+      else runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog')
+      const wasOpen = host.dialog.open
+      check.resolve()
+      await flushPromises()
+
+      expect(mocks.addComment).not.toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(host.dialog.open).toBe(wasOpen)
+    }
+  )
+
+  it('still redirects a guest submitting from the current dialog', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    form.querySelector('input')!.value = '回复'
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
+      path: '/login',
+      query: { redirect: '/community' },
+    })
+    expect(host.dialog.open).toBe(false)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('allows initial account restoration but ignores a reply after a later session reset', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    discussion.open(item())
+    await flushPromises()
+    const check = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<unknown>()
+    mocks.ensureAccount.mockReturnValueOnce(check.promise)
+    mocks.addComment.mockReturnValueOnce(reply.promise)
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = form.querySelector('input')!
+    input.value = '保留草稿'
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    mocks.auth.user.id = 'owner'
+    mocks.auth.isAuthenticated = true
+    mocks.auth.isInitialized = true
+    check.resolve()
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+
+    resetPrivateSessionState()
+    reply.resolve({ user: { username: '作者' }, created_at: '', content: '保留草稿' })
+    await flushPromises()
+    expect(document.querySelector('#journal-comments')!.textContent).toBe('')
+    expect(input.value).toBe('保留草稿')
+    expect(form.querySelector('button')!.disabled).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
   })
 
   it('aborts a pending reply submission when a different discussion replaces the dialog', async () => {

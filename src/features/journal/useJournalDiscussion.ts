@@ -8,6 +8,7 @@ import { isUuidV7String } from '@/types/publicId'
 import { journalCategoryLabel } from './controlLabels'
 import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalRuntime } from './runtime'
+import { useJournalOperationScope } from './useJournalOperationScope'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
@@ -15,6 +16,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     router = useRouter(),
     route = useRoute()
   const lifetime = new AbortController()
+  const operations = useJournalOperationScope(() => auth.user?.id)
   let dialogController: AbortController | null = null
   let version = 0
   function open(item: JournalDiscussion) {
@@ -48,24 +50,28 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const input = form.elements.namedItem('comment') as HTMLInputElement
         const button = form.querySelector('button')!
         const content = input.value.trim()
-        if (!content || pending || !isUuidV7String(item.id)) return
+        if (!content || pending || controller.signal.aborted || !isUuidV7String(item.id)) return
         pending = true
         button.disabled = true
         void (async () => {
+          const restoring = !auth.isInitialized && !auth.user?.id
+          let currentSession = restoring ? undefined : operations.capture()
+          const active = () => !controller.signal.aborted && (currentSession?.() ?? true)
           try {
             await ensureAuthStoreLoaded({ initialize: true })
+            if (!active()) return
             if (!auth.isAuthenticated) {
               ui.closeDialog(true)
               await router.push({ path: '/login', query: { redirect: route.fullPath } })
               return
             }
-            const user = auth.user?.id
+            currentSession ??= operations.capture()
             const response = await discussionService.addComment(
               item.id,
               { content },
               { signal: controller.signal, skipErrorToast: true }
             )
-            if (user !== auth.user?.id || current !== version) return
+            if (!active()) return
             comments.push(response)
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
@@ -73,7 +79,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             input.focus({ preventScroll: true })
             ui.toast(t('comment.submitSuccess'))
           } catch {
-            if (current === version) ui.toast(t('comment.error.addFailed'))
+            if (active()) ui.toast(t('comment.error.addFailed'))
           } finally {
             pending = false
             button.disabled = false
