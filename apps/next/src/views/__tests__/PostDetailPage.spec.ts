@@ -25,7 +25,8 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
-    loadCachedPostMock: vi.fn(),
+    loadCachedPostMock:
+      vi.fn<(id: string, config?: { signal?: AbortSignal }) => Promise<unknown>>(),
     getPostEntityMock: vi.fn(),
     applyPageMetaMock: vi.fn(),
     getFallbackPostDetailMock: vi.fn(),
@@ -509,7 +510,9 @@ describe('PostDetailPage', () => {
         wrapper = mountDetailPage({ errorHandler })
         await flushPromises()
 
-        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(basePost.id, undefined)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(basePost.id, {
+          signal: expect.any(AbortSignal),
+        })
         expect(wrapper.find('.post-title').text()).toContain(basePost.title)
         expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
 
@@ -603,7 +606,11 @@ describe('PostDetailPage', () => {
 
       try {
         await flushPromises()
-        expect(mocks.loadCachedPostMock).toHaveBeenCalledExactlyOnceWith(basePost.id, undefined)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledExactlyOnceWith(basePost.id, {
+          signal: expect.any(AbortSignal),
+        })
+        const signal = mocks.loadCachedPostMock.mock.calls[0]?.[1]?.signal
+        expect(signal?.aborted).toBe(false)
         const detail = wrapper.findComponent(PostDetailPage).vm as unknown as {
           post: PostDetailResponse | null
           $: { isDeactivated: boolean; scope: { active: boolean } }
@@ -617,6 +624,7 @@ describe('PostDetailPage', () => {
 
         expect(detail.$.isDeactivated).toBe(true)
         expect(detail.$.scope.active).toBe(true)
+        expect(signal?.aborted).toBe(true)
         mocks.applyPageMetaMock.mockClear()
         pending.resolve({
           data: { ...basePost, title: 'Late initial title' },
@@ -631,6 +639,53 @@ describe('PostDetailPage', () => {
       }
     }
   )
+
+  it('resumes a cancelled load when KeepAlive restores the same route', async () => {
+    const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+    mocks.loadCachedPostMock.mockReturnValueOnce(pending.promise)
+    const active = ref(true)
+    const wrapper = mountDetailPage({ active })
+
+    try {
+      await flushPromises()
+      const initial = mocks.loadCachedPostMock.mock.calls[0]?.[1]?.signal
+      active.value = false
+      await flushPromises()
+      expect(initial?.aborted).toBe(true)
+
+      active.value = true
+      await flushPromises()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+      expect(mocks.loadCachedPostMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+      expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+    } finally {
+      pending.resolve({ data: basePost, fromCache: false })
+      wrapper.unmount()
+      await flushPromises()
+    }
+  })
+
+  it('cancels a pending retry on unmount', async () => {
+    const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+    mocks.loadCachedPostMock
+      .mockRejectedValueOnce(new Error('Load failed'))
+      .mockReturnValueOnce(pending.promise)
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      await flushPromises()
+      const retry = mocks.loadCachedPostMock.mock.calls[1]?.[1]?.signal
+      expect(retry?.aborted).toBe(false)
+      wrapper.unmount()
+      expect(retry?.aborted).toBe(true)
+    } finally {
+      pending.resolve({ data: basePost, fromCache: false })
+      if (wrapper.exists()) wrapper.unmount()
+      await flushPromises()
+    }
+  })
 
   it('ignores a late previous post while the next route cache lookup is pending', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)
@@ -656,6 +711,7 @@ describe('PostDetailPage', () => {
       mocks.mockedRoute.path = `/post/${nextPost.id}`
       await flushPromises()
       expect(mocks.getPostEntityMock).toHaveBeenLastCalledWith(nextPost.id)
+      expect(mocks.loadCachedPostMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
       expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(1)
       mocks.applyPageMetaMock.mockClear()
 

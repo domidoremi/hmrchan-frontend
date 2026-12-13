@@ -343,7 +343,6 @@ import {
   onUnmounted,
   onActivated,
   onDeactivated,
-  onWatcherCleanup,
   useTemplateRef,
   nextTick,
 } from 'vue'
@@ -466,6 +465,8 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const detailFetched = ref(false)
 let fetchPostToken = 0
+let postController: AbortController | null = null
+let loadPostOnActivation = false
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
@@ -491,7 +492,7 @@ const navigationContext = ref<PostNavigationContext | null>(null)
 let commentsObserver: IntersectionObserver | null = null
 let detachCommentsFallbackListeners: (() => void) | null = null
 let stageListenersAttached = false
-let stageListenersWanted = false
+let pageActive = false
 let clearPendingStageListenerArming: (() => void) | null = null
 let cancelIdleStageListenerArming: (() => void) | null = null
 let cancelIdlePostViewTracking: (() => void) | null = null
@@ -676,7 +677,7 @@ function onMediaLoad() {
 function startAutoPlay() {
   stopAutoPlay()
   if (
-    !stageListenersWanted ||
+    !pageActive ||
     isLoading.value ||
     isLightboxOpen.value ||
     post.value?.id !== postId.value ||
@@ -1025,7 +1026,18 @@ async function redirectToPostNotFound(currentPostId: string) {
   })
 }
 
-async function fetchPost(signal?: AbortSignal) {
+function cancelPostRequest() {
+  fetchPostToken += 1
+  postController?.abort()
+  postController = null
+}
+
+async function fetchPost() {
+  cancelPostRequest()
+  if (!pageActive) {
+    loadPostOnActivation = Boolean(postId.value)
+    return
+  }
   if (!postId.value) return
   if (!getContractResourceId(postId.value)) {
     error.value = null
@@ -1034,7 +1046,9 @@ async function fetchPost(signal?: AbortSignal) {
     return
   }
 
-  const requestToken = ++fetchPostToken
+  const requestToken = fetchPostToken
+  postController = new AbortController()
+  const { signal } = postController
   const currentPostId = postId.value
 
   isLoading.value = true
@@ -1053,7 +1067,7 @@ async function fetchPost(signal?: AbortSignal) {
 
   try {
     const cached = await postCache.getPostEntity(currentPostId)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    if (signal.aborted) return
 
     if (cached) {
       applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
@@ -1062,8 +1076,8 @@ async function fetchPost(signal?: AbortSignal) {
 
       schedulePostViewTracking(currentPostId, requestToken)
 
-      const result = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
-      if (signal?.aborted || requestToken !== fetchPostToken) return
+      const result = await loadCachedPost(currentPostId, { signal })
+      if (signal.aborted) return
       post.value = result.data
       syncPostMeta(result.data)
       detailFetched.value = true
@@ -1071,14 +1085,14 @@ async function fetchPost(signal?: AbortSignal) {
       return
     }
 
-    const res = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    const res = await loadCachedPost(currentPostId, { signal })
+    if (signal.aborted) return
 
     applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
 
     schedulePostViewTracking(currentPostId, requestToken)
   } catch (err) {
-    if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken) return
+    if (signal.aborted || isPostDetailAbortError(err)) return
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1105,14 +1119,15 @@ async function fetchPost(signal?: AbortSignal) {
         error.value = t('common.error')
     }
   } finally {
-    if (requestToken === fetchPostToken) {
+    if (!signal.aborted) {
+      postController = null
       isLoading.value = false
     }
   }
 }
 
 onMounted(() => {
-  stageListenersWanted = true
+  pageActive = true
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
@@ -1134,9 +1149,6 @@ onUnmounted(() => {
 watch(postId, (nextId, prevId) => {
   isLightboxOpen.value = false
   resetAutoPlay()
-  fetchPostToken += 1
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
 
   cancelPostDetailIdleWork()
   isSwitchingPost.value = false
@@ -1151,7 +1163,7 @@ watch(postId, (nextId, prevId) => {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   syncNavigationContext()
-  void fetchPost(controller.signal)
+  void fetchPost()
 })
 
 watch(
@@ -1232,7 +1244,7 @@ function detachStageListeners() {
 function scheduleStageListeners() {
   if (
     typeof window === 'undefined' ||
-    !stageListenersWanted ||
+    !pageActive ||
     stageListenersAttached ||
     clearPendingStageListenerArming
   ) {
@@ -1240,7 +1252,7 @@ function scheduleStageListeners() {
   }
 
   const activate = () => {
-    if (!stageListenersWanted || stageListenersAttached) return
+    if (!pageActive || stageListenersAttached) return
     cancelIdleStageListenerArming?.()
     cancelIdleStageListenerArming = null
     clearPendingStageListenerArming?.()
@@ -1267,15 +1279,20 @@ function scheduleStageListeners() {
 }
 
 onActivated(() => {
-  stageListenersWanted = true
+  pageActive = true
+  if (loadPostOnActivation) {
+    loadPostOnActivation = false
+    void fetchPost()
+  }
   scheduleStageListeners()
   resumeTextModalBindings()
   if (!isLightboxOpen.value) startAutoPlay()
 })
 
 onDeactivated(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
+  pageActive = false
+  loadPostOnActivation = postController !== null
+  cancelPostRequest()
   isLoading.value = false
   isTextModalOpen.value = false
   isLightboxOpen.value = false
@@ -1288,8 +1305,8 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
+  pageActive = false
+  cancelPostRequest()
   isLoading.value = false
   cancelPostDetailIdleWork()
   detachStageListeners()
