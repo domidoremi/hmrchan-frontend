@@ -218,6 +218,53 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('renders and opens legacy image and video history records without thumbnail fields', async () => {
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [
+        {
+          id: 3,
+          content_uuid: 'post-image',
+          post_media_id: '423e4567-e89b-12d3-a456-426614174000',
+          post_media_type: 'image',
+          post_stream_url:
+            'https://momichan.com/api/v1/media/423e4567-e89b-12d3-a456-426614174000/stream',
+        },
+        {
+          id: 4,
+          content_uuid: 'post-video',
+          content_preview: {
+            media_id: '523e4567-e89b-12d3-a456-426614174000',
+            media_type: 'video',
+            stream_url:
+              'https://momichan.com/api/v1/media/523e4567-e89b-12d3-a456-426614174000/stream',
+          },
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    const cards = wrapper.findAll('.profile-post-preview-card-stub')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]?.text()).toContain(
+      'profile.unknownPost|/api/v1/media/423e4567-e89b-12d3-a456-426614174000/stream|/post/post-image?mediaId=423e4567-e89b-12d3-a456-426614174000'
+    )
+    expect(cards[1]?.text()).toContain(
+      'profile.unknownPost|/api/v1/media/523e4567-e89b-12d3-a456-426614174000/thumbnail?size=large&format=jpeg&v=2|/post/post-video?mediaId=523e4567-e89b-12d3-a456-426614174000'
+    )
+
+    await cards[1]!.trigger('click')
+    expect(state.cachePreview).toHaveBeenCalledExactlyOnceWith(
+      'post-video',
+      '/api/v1/media/523e4567-e89b-12d3-a456-426614174000/thumbnail?size=large&format=jpeg&v=2'
+    )
+    expect(state.routerPush).toHaveBeenCalledExactlyOnceWith(
+      '/post/post-video?mediaId=523e4567-e89b-12d3-a456-426614174000'
+    )
+  })
+
   it('publishes the stats count with an independent cancellable, silent request', async () => {
     state.getStats.mockResolvedValue({ history: 12 })
     const wrapper = mountHistoryTab()

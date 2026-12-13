@@ -1,6 +1,11 @@
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
-import { extractMediaIdFromUrl } from '@/utils/mediaOptimizer'
+import {
+  extractMediaIdFromUrl,
+  getMediaStreamUrl,
+  getMediaThumbnailUrl,
+} from '@/utils/mediaOptimizer'
+import { normalizeToProxyPath } from '@/utils/url'
 
 export interface PostPreviewModel {
   id: string
@@ -20,12 +25,31 @@ export interface HistoryPreviewRecord {
 
 function buildPostTarget(
   postId: string,
-  thumbnailUrl?: string | null
-): { target: string; mediaId: string | null } {
-  const mediaId = thumbnailUrl ? extractMediaIdFromUrl(thumbnailUrl) : null
+  media: {
+    media_id?: string | null | undefined
+    media_type?: string | null | undefined
+    stream_url?: string | null | undefined
+    thumbnail_url?: string | null | undefined
+  }
+): { target: string; mediaId: string | null; thumbnailUrl: string | null } {
+  const kind = media.media_type?.trim().toLowerCase() ?? ''
+  const streamUrl = normalizeToProxyPath(media.stream_url)
+  const explicitThumbnail = normalizeToProxyPath(media.thumbnail_url)
+  const isImage = kind === 'image' || kind.startsWith('image/')
+  const isVideo = kind === 'video' || kind.startsWith('video/')
+  const mediaId =
+    media.media_id?.trim() ||
+    extractMediaIdFromUrl(streamUrl) ||
+    extractMediaIdFromUrl(explicitThumbnail) ||
+    null
+  const thumbnailUrl =
+    explicitThumbnail ||
+    (isImage ? (mediaId ? getMediaStreamUrl(mediaId) : streamUrl) : null) ||
+    (isVideo && mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null)
   return {
     target: mediaId ? `/post/${postId}?mediaId=${mediaId}` : `/post/${postId}`,
     mediaId,
+    thumbnailUrl,
   }
 }
 
@@ -38,8 +62,12 @@ export function buildFavoritePostPreview(
   fallbackTitle?: string
 ): PostPreviewModel {
   const postId = favorite.post_id || favorite.post?.id || ''
-  const thumbnailUrl = favorite.post?.thumbnail_url ?? null
-  const { target, mediaId } = buildPostTarget(postId, thumbnailUrl)
+  const { target, mediaId, thumbnailUrl } = buildPostTarget(postId, {
+    media_id: favorite.post?.media_id,
+    media_type: favorite.post?.media_type,
+    stream_url: favorite.post?.stream_url,
+    thumbnail_url: favorite.post?.thumbnail_url,
+  })
 
   return {
     id: favorite.id,
@@ -56,6 +84,9 @@ export function buildHistoryPostPreview(
   item: BrowsingHistoryItem & {
     content_preview?: {
       title?: string
+      media_id?: string | null
+      media_type?: string | null
+      stream_url?: string | null
       thumbnail_url?: string | null
       author_name?: string | null
     } | null
@@ -64,9 +95,13 @@ export function buildHistoryPostPreview(
 ): HistoryPreviewRecord {
   const postId = item.content_uuid || item.post_id || ''
   const title = normalizeTitle(item.content_preview?.title ?? item.post_title, fallbackTitle)
-  const thumbnailUrl = item.content_preview?.thumbnail_url ?? item.post_thumbnail_url ?? null
   const authorName = item.content_preview?.author_name ?? item.author_name ?? undefined
-  const { target, mediaId } = buildPostTarget(postId, thumbnailUrl)
+  const { target, mediaId, thumbnailUrl } = buildPostTarget(postId, {
+    media_id: item.content_preview?.media_id ?? item.post_media_id,
+    media_type: item.content_preview?.media_type ?? item.post_media_type,
+    stream_url: item.content_preview?.stream_url ?? item.post_stream_url,
+    thumbnail_url: item.content_preview?.thumbnail_url ?? item.post_thumbnail_url,
+  })
 
   return {
     id: String(item.id),
