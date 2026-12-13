@@ -52,7 +52,12 @@ const mocks = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn() },
   useRealRouter: false,
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [] as { post_id: string }[] },
+  favorites: {
+    items: [] as { post_id: string }[],
+    getFavoriteStatus: vi.fn(),
+    addFavorite: vi.fn(),
+    removeFavoriteByPostId: vi.fn(),
+  },
 }))
 
 vi.mock('@/config/designEdition', () => ({
@@ -78,8 +83,12 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
-  createVisibilityObserver: () => ({
-    observe: vi.fn(),
+  createVisibilityObserver: (
+    callback: (entries: Partial<IntersectionObserverEntry>[]) => void
+  ) => ({
+    observe: (target: Element) => {
+      if (target.matches('.post-card')) callback([{ isIntersecting: true, target }])
+    },
     unobserve: vi.fn(),
     disconnect: vi.fn(),
   }),
@@ -299,6 +308,9 @@ beforeEach(() => {
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
   mocks.favorites.items = []
+  mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
+  mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
@@ -561,6 +573,78 @@ afterEach(() => {
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it('shares a visible card’s favorite check with dialogs before a post opens', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const updated = vi.fn()
+    document.addEventListener('journalfavoritechange', updated)
+    try {
+      data.posts.value = [post(id)]
+      finishRequest(data, 'ready')
+      await flushPromises()
+      expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+      expect(updated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', updated)
+    }
+  })
+
+  it('adds and removes a favorite from the same card', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledExactlyOnceWith(id, undefined, {
+      skipErrorToast: true,
+    })
+    expect(button.attributes('aria-pressed')).toBe('true')
+
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(id, {
+      skipErrorToast: true,
+    })
+    expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('keeps an existing favorite when the user clicked an unchecked card', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const check = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValue(check.promise)
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    const button = wrapper.get('.post-save')
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    check.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
   it.runIf(edition === 'archive')(
     'retries a failed home post continuation without clearing existing posts',
     async () => {

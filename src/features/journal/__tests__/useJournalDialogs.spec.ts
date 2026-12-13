@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true, isInitialized: true },
   favorites: {
     items: [] as { post_id: string }[],
-    checkFavorited: vi.fn(),
+    getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
   },
@@ -111,7 +111,9 @@ beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true, isInitialized: true })
   mocks.favorites.items = []
-  mocks.favorites.checkFavorited.mockResolvedValue(false)
+  mocks.favorites.getFavoriteStatus.mockResolvedValue(false)
+  mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
   mocks.listPosts.mockResolvedValue({ items: [post()], has_more: false })
   mocks.getPost.mockReset()
   mocks.getPost.mockResolvedValue({
@@ -208,7 +210,7 @@ describe('journal dialog requests and real media', () => {
       '/media/updated/stream'
     )
     expect(mocks.getPost).toHaveBeenCalledOnce()
-    expect(mocks.favorites.checkFavorited).toHaveBeenCalledWith(id)
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledWith(id)
   })
   it('keeps detail and gallery navigation working when the feed replaces cached posts', async () => {
     await dialogs.openPost(post())
@@ -367,7 +369,7 @@ describe('journal dialog requests and real media', () => {
       await dialogs.openPost(post())
       const loading = Promise.withResolvers<void>()
       mocks.loadAuth.mockReturnValueOnce(loading.promise).mockReturnValueOnce(loading.promise)
-      mocks.favorites.checkFavorited.mockClear()
+      mocks.favorites.getFavoriteStatus.mockClear()
       mocks.likePost.mockResolvedValue({ is_liked: true, community_like_count: 1 })
       document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
       document.querySelector<HTMLElement>('[data-dialog-save]')!.click()
@@ -381,7 +383,7 @@ describe('journal dialog requests and real media', () => {
       loading.resolve()
       await flushPromises()
       expect(mocks.likePost).not.toHaveBeenCalled()
-      expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+      expect(mocks.favorites.getFavoriteStatus).not.toHaveBeenCalled()
     }
   )
   it('allows a click to finish after initial account restoration', async () => {
@@ -598,6 +600,32 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it('keeps a favorite confirmed by the feed even if the detail request fails', async () => {
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    mocks.getPost.mockRejectedValueOnce(new Error('Offline'))
+    const opening = dialogs.openPost(post())
+    const button = document.querySelector<HTMLElement>('[data-dialog-save]')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    await opening
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+  it.each([true, false])(
+    'honors the visible favorite action when the check returns %s',
+    async (saved) => {
+      mocks.favorites.getFavoriteStatus.mockResolvedValueOnce(!saved).mockResolvedValueOnce(saved)
+      await dialogs.openPost(post())
+      const button = document.querySelector<HTMLElement>('[data-dialog-save]')!
+      expect(button.getAttribute('aria-pressed')).toBe(String(!saved))
+      button.click()
+      await flushPromises()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+      expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+      expect(button.getAttribute('aria-pressed')).toBe(String(saved))
+      expect(button.hasAttribute('aria-busy')).toBe(false)
+    }
+  )
   it('keeps favorite progress and feedback on the refreshed detail control', async () => {
     const detail = Promise.withResolvers<JournalPost>()
     const save = Promise.withResolvers<{ success: boolean }>()
@@ -641,10 +669,10 @@ describe('journal dialog requests and real media', () => {
     'discards a late favorite check after %s',
     async (change) => {
       const check = Promise.withResolvers<boolean>()
-      mocks.favorites.checkFavorited.mockReturnValueOnce(check.promise)
+      mocks.favorites.getFavoriteStatus.mockReturnValueOnce(check.promise)
       const opening = dialogs.openPost(post())
       await flushPromises()
-      expect(mocks.favorites.checkFavorited).toHaveBeenCalledWith(id)
+      expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledWith(id)
       const updated = vi.fn()
       document.addEventListener('journalfavoritechange', updated)
       try {
@@ -664,7 +692,7 @@ describe('journal dialog requests and real media', () => {
   it('does not mutate a favorite after the account changes during its check', async () => {
     await dialogs.openPost(post())
     let finish!: (value: boolean) => void
-    mocks.favorites.checkFavorited.mockReturnValue(
+    mocks.favorites.getFavoriteStatus.mockReturnValue(
       new Promise((resolve) => {
         finish = resolve
       })

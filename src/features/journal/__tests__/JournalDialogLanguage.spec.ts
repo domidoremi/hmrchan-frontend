@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, isAuthenticated: true },
   favorites: {
     items: [] as { post_id: string }[],
-    checkFavorited: vi.fn(),
+    getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
     restoreFavorite: vi.fn(),
@@ -100,7 +100,7 @@ beforeEach(() => {
   document.documentElement.lang = 'en'
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.favorites.items = []
-  mocks.favorites.checkFavorited.mockResolvedValue(false)
+  mocks.favorites.getFavoriteStatus.mockResolvedValue(false)
   mocks.favorites.addFavorite.mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockResolvedValue({ success: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
@@ -205,6 +205,38 @@ describe('imperative dialog language changes', () => {
     await flushPromises()
     expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
     expect(mocks.searchPosts.mock.calls[1]![0].q).toBe('作者の検索')
+  })
+
+  it('keeps a known favorite on check failure and allows a retry to remove it', async () => {
+    mocks.favorites.items = [{ post_id: id }]
+    mocks.favorites.getFavoriteStatus
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(true)
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(runtime.UI.toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.saveFailed'),
+      undefined,
+      {
+        type: 'error',
+      }
+    )
+
+    button.click()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+      id,
+      journalFavoriteFeedback
+    )
+    expect(button.getAttribute('aria-pressed')).toBe('false')
   })
 
   it('preserves safe named favorite controls through locale, pending saves and Undo', async () => {

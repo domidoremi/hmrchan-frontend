@@ -24,7 +24,7 @@ import {
 import { journalPostTimeLabel } from './localizedPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
-import { journalFavoriteFeedback } from './feedback'
+import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
 import type { JournalRuntime } from './runtime'
 
@@ -224,13 +224,6 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   function saved(id: string) {
     return confirmed.get(id) ?? favorites.items.some((item) => item.post_id === id)
   }
-  function confirm(id: string, value: boolean) {
-    confirmed.set(id, value)
-    document.dispatchEvent(
-      new CustomEvent('journalfavoritechange', { detail: { id, saved: value } })
-    )
-    refreshSaves()
-  }
   function saveButton(post: JournalPost, dark = true) {
     const value = saved(post.id)
     const busy = pending.get(post.id) === 'save' ? ' aria-busy="true"' : ''
@@ -303,8 +296,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       else renderPost(full)
       if (auth.isAuthenticated) {
         const currentSession = operations.capture()
-        const value = await favorites.checkFavorited(post.id)
-        if (currentSession()) confirm(post.id, value)
+        const value = await favorites.getFavoriteStatus(post.id)
+        if (currentSession() && value !== undefined) notifyFavoriteChange(post.id, value)
       }
     } catch {
       if (request.signal.aborted) return
@@ -408,14 +401,22 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     else pending.delete(id)
     refreshSaves()
   }
-  async function toggleSave(id: string) {
+  async function toggleSave(id: string, requested: boolean) {
     if (!isUuidV7String(id) || pending.has(id)) return
     const currentSession = await account()
     if (!currentSession?.() || pending.has(id)) return
     setSaving(id, true)
     try {
-      const previous = await favorites.checkFavorited(id)
+      const previous = await favorites.getFavoriteStatus(id)
       if (!currentSession()) return
+      if (previous === undefined) {
+        ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+        return
+      }
+      if (previous === requested) {
+        notifyFavoriteChange(id, previous)
+        return
+      }
       const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
       const original = favorites.items[originalPosition]
       const result = previous
@@ -426,9 +427,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
         return
       }
-      confirm(id, !previous)
+      notifyFavoriteChange(id, requested)
       const button = document.querySelector(`[data-dialog-save="${id}"]`)
-      if (button) runtime.value?.Experience.savedFeedback(button, id, !previous)
+      if (button) runtime.value?.Experience.savedFeedback(button, id, requested)
       ui().toast(
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
@@ -449,7 +450,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
                 : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
               if (!currentSession()) return
               if (!result.success) throw new Error('journal-action-failed')
-              confirm(id, previous)
+              notifyFavoriteChange(id, previous)
             } finally {
               if (currentSession()) setSaving(id, false)
             }
@@ -559,7 +560,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       const post = findPost(data['dialogGallery'])
       if (post) void openGallery(post)
     }
-    if (data['dialogSave']) void toggleSave(data['dialogSave'])
+    if (data['dialogSave'])
+      void toggleSave(data['dialogSave'], button.getAttribute('aria-pressed') !== 'true')
     if (data['dialogLike']) void toggleLike(data['dialogLike'])
     if (data['authorQuery'] || data['authorId'])
       void openAuthor(data['authorId'] || '', data['authorQuery'] || '')

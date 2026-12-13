@@ -112,7 +112,7 @@ import { useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
-import { journalFavoriteFeedback } from './feedback'
+import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
 import { discussionModel } from './models'
 import type { JournalPost } from './models'
@@ -354,18 +354,27 @@ async function save(post: JournalPost, event: MouseEvent) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
-  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
-  const currentSession = operations.capture()
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
       : event.target instanceof Element
         ? event.target.closest('button')
         : null
+  const requested = button?.getAttribute('aria-pressed') !== 'true'
+  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
+  const currentSession = operations.capture()
   pendingSaves.add(post.id)
   try {
-    const wasSaved = await favorites.checkFavorited(post.id)
+    const wasSaved = await favorites.getFavoriteStatus(post.id)
     if (!currentSession()) return
+    if (wasSaved === undefined) {
+      runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+      return
+    }
+    if (wasSaved === requested) {
+      notifyFavoriteChange(post.id, wasSaved)
+      return
+    }
     const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
     const original = favorites.items[originalPosition]
     const result = wasSaved
@@ -376,11 +385,8 @@ async function save(post: JournalPost, event: MouseEvent) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
     }
-    confirmedSaves.value.set(post.id, !wasSaved)
-    document.dispatchEvent(
-      new CustomEvent('journalfavoritechange', { detail: { id: post.id, saved: !wasSaved } })
-    )
-    if (button) runtime.value?.Experience.savedFeedback(button, post.id, !wasSaved)
+    notifyFavoriteChange(post.id, requested)
+    if (button) runtime.value?.Experience.savedFeedback(button, post.id, requested)
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
       {
@@ -401,12 +407,7 @@ async function save(post: JournalPost, event: MouseEvent) {
               : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
             if (!currentSession()) return
             if (!restored.success) throw new Error('journal-action-failed')
-            confirmedSaves.value.set(post.id, wasSaved)
-            document.dispatchEvent(
-              new CustomEvent('journalfavoritechange', {
-                detail: { id: post.id, saved: wasSaved },
-              })
-            )
+            notifyFavoriteChange(post.id, wasSaved)
           } finally {
             if (currentSession()) pendingSaves.delete(post.id)
           }
@@ -489,9 +490,9 @@ watch(
             continue
           checkingSaves.add(id)
           void favorites
-            .checkFavorited(id)
+            .getFavoriteStatus(id)
             .then((saved) => {
-              if (currentSession()) confirmedSaves.value.set(id, saved)
+              if (currentSession() && saved !== undefined) notifyFavoriteChange(id, saved)
             })
             .finally(() => {
               if (currentSession()) checkingSaves.delete(id)
