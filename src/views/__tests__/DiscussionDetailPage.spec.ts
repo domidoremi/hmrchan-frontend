@@ -99,7 +99,12 @@ vi.mock('@/components/ui/Button.vue', () => ({
 }))
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: { template: '<div class="state-indicator-stub" />' },
+  default: {
+    props: ['description'],
+    emits: ['action'],
+    template:
+      '<div class="state-indicator-stub">{{ description }}<button type="button" class="retry-discussion" @click="$emit(\'action\')">Retry</button></div>',
+  },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
@@ -319,6 +324,87 @@ describe('DiscussionDetailPage', () => {
     })
     await flushPromises()
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
+  async function renderFailedDiscussion() {
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      state.discussionStore.error = 'community.error.loadFailed'
+    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('retries the current discussion with a cancellable request', async () => {
+    const wrapper = await renderFailedDiscussion()
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      state.discussionStore.error = null
+    })
+    await wrapper.get('.retry-discussion').trigger('click')
+    await flushPromises()
+    expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-1', {
+      signal: expect.any(AbortSignal),
+    })
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(false)
+  })
+
+  it.each(['route', 'user', 'unmount'] as const)(
+    'cancels a pending manual retry on %s',
+    async (change) => {
+      const wrapper = await renderFailedDiscussion()
+      const retry = Promise.withResolvers<void>()
+      let retrySignal: AbortSignal | undefined
+      state.fetchDiscussion.mockImplementationOnce(async (_id, config) => {
+        retrySignal = config?.signal
+        await retry.promise
+      })
+      await wrapper.get('.retry-discussion').trigger('click')
+      await flushPromises()
+
+      if (change === 'route') state.route.params.id = 'discussion-2'
+      else if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else wrapper.unmount()
+      await flushPromises()
+
+      retry.resolve()
+      await flushPromises()
+      expect(retrySignal?.aborted).toBe(true)
+    }
+  )
+
+  it('does not start a retry after unmount while session restoration is pending', async () => {
+    const wrapper = await renderFailedDiscussion()
+    const restoration = Promise.withResolvers<void>()
+    state.authStore.ensureAuthInitialized.mockReturnValueOnce(restoration.promise)
+    await wrapper.get('.retry-discussion').trigger('click')
+    wrapper.unmount()
+    restoration.resolve()
+    await flushPromises()
+    expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the new discussion loading when an old retry fails', async () => {
+    const wrapper = await renderFailedDiscussion()
+    const retry = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    state.fetchDiscussion.mockReturnValueOnce(retry.promise).mockImplementationOnce(async () => {
+      await current.promise
+      state.discussionStore.error = null
+    })
+    await wrapper.get('.retry-discussion').trigger('click')
+    await flushPromises()
+    state.route.params.id = 'discussion-2'
+    await flushPromises()
+
+    retry.reject(new Error('Old retry failed'))
+    await flushPromises()
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    current.resolve()
+    await flushPromises()
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
   })
 
   it('keeps discussion comment submit and reply thread updates stable on the detail page', async () => {

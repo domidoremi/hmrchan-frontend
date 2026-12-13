@@ -145,6 +145,7 @@ const error = ref<string | null>(null)
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 let fetchDiscussionToken = 0
+let fetchDiscussionController: AbortController | null = null
 let deleteDiscussionController: AbortController | null = null
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
@@ -183,8 +184,17 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?: AbortSignal) {
+function cancelDiscussionFetch() {
+  fetchDiscussionController?.abort()
+  fetchDiscussionController = null
+}
+
+async function fetchDiscussion(targetDiscussionId = discussionId.value) {
+  cancelDiscussionFetch()
   if (!targetDiscussionId) return
+  const controller = new AbortController()
+  fetchDiscussionController = controller
+  const { signal } = controller
   const requestToken = ++fetchDiscussionToken
 
   isLoading.value = true
@@ -192,21 +202,22 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?:
 
   try {
     await authStore.ensureAuthInitialized()
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
-    await discStore.fetchDiscussion(targetDiscussionId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted || requestToken !== fetchDiscussionToken) return
+    await discStore.fetchDiscussion(targetDiscussionId, { signal })
+    if (signal.aborted || requestToken !== fetchDiscussionToken) return
     if (discStore.error) {
       error.value = t(discStore.error)
     }
   } catch (err) {
-    if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
     if (err instanceof ApiError) {
       error.value = err.message
     } else {
       error.value = t('common.error')
     }
   } finally {
-    if (!signal?.aborted && requestToken === fetchDiscussionToken) {
+    if (fetchDiscussionController === controller) {
+      fetchDiscussionController = null
       isLoading.value = false
     }
   }
@@ -249,13 +260,13 @@ function cancelDiscussionDeletion() {
 
 watch([discussionId, () => user.value?.id], cancelDiscussionDeletion, { flush: 'sync' })
 onBeforeUnmount(cancelDiscussionDeletion)
+onBeforeUnmount(cancelDiscussionFetch)
 
 watch(
   [discussionId, () => user.value?.id],
   ([nextDiscussionId]) => {
-    const controller = new AbortController()
-    void fetchDiscussion(nextDiscussionId, controller.signal)
-    onWatcherCleanup(() => controller.abort())
+    void fetchDiscussion(nextDiscussionId)
+    onWatcherCleanup(cancelDiscussionFetch)
   },
   { immediate: true }
 )
