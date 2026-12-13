@@ -81,6 +81,25 @@ describe('runtime language callbacks', () => {
     expect(search).not.toHaveBeenCalled()
     document.removeEventListener('journalsearch', search)
   })
+  it('refocuses the open search dialog without restarting the search', () => {
+    runtime.UI.openDialog(
+      '<input id="global-search" type="search" value="検索draft"><button>Result</button>',
+      'search-dialog'
+    )
+    const input = content.querySelector('#global-search')
+    input.setSelectionRange(2, 5)
+    content.querySelector('button').focus()
+    const search = vi.fn()
+    document.addEventListener('journalsearch', search)
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      expect(search).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(input)
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+    } finally {
+      document.removeEventListener('journalsearch', search)
+    }
+  })
   it('keeps global search available when no inline Next field is present', () => {
     const search = vi.fn()
     document.addEventListener('journalsearch', search)
