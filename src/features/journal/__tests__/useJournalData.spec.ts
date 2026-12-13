@@ -51,6 +51,38 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('does not refetch the home schedule or discussions while loading another post page', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.posts
+      .mockResolvedValueOnce({ items: [{ id: 'first' }], has_more: true, next_cursor: 'cursor-2' })
+      .mockResolvedValueOnce({ items: [{ id: 'second' }], has_more: false, next_cursor: null })
+    mocks.schedules.mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+
+    const data = start('home')
+    await flushPromises()
+    const events = data.events.value
+    const discussions = data.discussions.value
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+
+    await data.load(true)
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(data.events.value).toBe(events)
+    expect(data.discussions.value).toBe(discussions)
+    expect(data.resourceStates.value.events).toBe('ready')
+    expect(data.resourceStates.value.discussions).toBe('ready')
+  })
+
   it('follows the latest favorites cursor when the store refreshes the page size', async () => {
     mocks.auth.user = { id: 'account' }
     mocks.auth.isAuthenticated = true
