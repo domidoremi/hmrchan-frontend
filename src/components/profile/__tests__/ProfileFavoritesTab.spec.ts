@@ -257,6 +257,44 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it('ignores a removal result from an earlier session after the same user signs in again', async () => {
+    const pendingRemoval = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.removeFavorite.mockReturnValueOnce(pendingRemoval.promise)
+
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.find('.remove-btn').trigger('click')
+
+    state.authStore.isAuthenticated = false
+    await flushPromises()
+    state.authStore.isAuthenticated = true
+    await flushPromises()
+    pendingRemoval.resolve({ success: false })
+    await flushPromises()
+
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not restore a prior-session favorite through an old undo action', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.find('.remove-btn').trigger('click')
+    await flushPromises()
+    const undo = state.toastStore.info.mock.calls[0]![2].action
+
+    state.authStore.isAuthenticated = false
+    await flushPromises()
+    state.authStore.isAuthenticated = true
+    await flushPromises()
+    await undo.onClick()
+
+    expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('reports removal failure without showing an undo action', async () => {
     state.favoritesStore.removeFavorite.mockResolvedValue({ success: false })
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })

@@ -161,6 +161,7 @@ const preferredPageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
 let bootstrapPromise: Promise<boolean> | null = null
+let authSessionToken = 0
 
 const {
   visibleItems: visibleFavorites,
@@ -229,8 +230,9 @@ async function removeFavorite(favoriteId: string) {
   const original = favorites.value.find((item) => item.id === favoriteId)
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
+  const sessionToken = authSessionToken
   const result = await favStore.removeFavorite(favoriteId)
-  if (owner !== authStore.user?.id) return
+  if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
   if (result.success && original && owner === authStore.user?.id) {
     let restoring = false
     let restored = false
@@ -238,12 +240,18 @@ async function removeFavorite(favoriteId: string) {
       action: {
         label: t('spatial.undo'),
         onClick: async () => {
-          if (restoring || restored || !isAuthenticated.value || owner !== authStore.user?.id)
+          if (
+            restoring ||
+            restored ||
+            sessionToken !== authSessionToken ||
+            !isAuthenticated.value ||
+            owner !== authStore.user?.id
+          )
             return
           restoring = true
           const result = await favStore.restoreFavorite(original, position)
           restoring = false
-          if (owner !== authStore.user?.id) return
+          if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
           restored = result.success
           if (result.success) toastStore.success(t('spatial.favoriteRestored'))
           else toastStore.error(t('common.error'))
@@ -259,6 +267,14 @@ function goToPreview(preview: PostPreviewModel) {
   cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
   router.push(preview.target)
 }
+
+watch(
+  [isAuthenticated, () => authStore.user?.id],
+  () => {
+    authSessionToken += 1
+  },
+  { flush: 'sync' }
+)
 
 watch(
   isAuthenticated,
