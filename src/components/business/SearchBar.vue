@@ -41,6 +41,7 @@
       </button>
     </div>
 
+    <span class="sr-only" role="status" aria-atomic="true">{{ selectionAnnouncement }}</span>
     <Transition name="dropdown">
       <div v-if="showDropdown" class="search-dropdown empty-surface">
         <div v-if="isLoading" class="dropdown-loading">
@@ -173,6 +174,18 @@ const selectableCount = computed(() =>
     ? displayedHistory.value.length + suggestions.value.length
     : 0
 )
+const selectionAnnouncement = computed(() => {
+  const index = selectedIndex.value
+  if (index < 0 || index >= selectableCount.value) return ''
+
+  const position = `(${index + 1}/${selectableCount.value})`
+  const historyItem = displayedHistory.value[index]
+  if (historyItem !== undefined) return `${t('search.history')} ${historyItem} ${position}`
+  const suggestion = suggestions.value[index - displayedHistory.value.length]
+  return suggestion
+    ? `${getSuggestionLabel(suggestion.type)} ${suggestion.text ?? suggestion.label} ${position}`
+    : ''
+})
 
 function loadHistory() {
   try {

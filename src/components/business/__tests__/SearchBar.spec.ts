@@ -140,9 +140,11 @@ describe('SearchBar', () => {
 
       await input.trigger('keydown', { key: 'ArrowUp' })
       expect(wrapper.get('.dropdown-item.selected').text()).toBe('five')
+      expect(wrapper.get('[role="status"]').text()).toBe('History five (5/5)')
       expect(input.element.value).toBe('')
       await input.trigger('keydown', { key: 'ArrowDown' })
       expect(wrapper.get('.dropdown-item.selected').text()).toBe('one')
+      expect(wrapper.get('[role="status"]').text()).toBe('History one (1/5)')
 
       await input.trigger('keydown', { key: 'Enter' })
       expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'one' } })
@@ -161,6 +163,7 @@ describe('SearchBar', () => {
 
       await input.trigger('keydown', { key: 'ArrowDown' })
       expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('editorial')
+      expect(wrapper.get('[role="status"]').text()).toBe('Post editorial (1/1)')
       expect(input.element.value).toBe('edi')
       await input.trigger('keydown', { key: 'Enter' })
       expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'editorial' } })
@@ -281,6 +284,7 @@ describe('SearchBar', () => {
       await vi.advanceTimersByTimeAsync(300)
       await input.trigger('keydown', { key: 'ArrowDown' })
       await input.setValue('another search')
+      expect(wrapper.get('[role="status"]').text()).toBe('')
       await input.trigger('keydown', { key: 'Enter' })
       expect(push).toHaveBeenCalledExactlyOnceWith({
         name: 'search',
