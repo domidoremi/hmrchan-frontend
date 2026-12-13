@@ -66,7 +66,7 @@
           </button>
         </div>
         <slot name="state" />
-        <div v-if="!discussions.length && !loading && !error" class="empty-state">
+        <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
           <JournalIcon name="messages" />
           <h3>{{ t('journal.states.noDiscussions') }}</h3>
         </div>

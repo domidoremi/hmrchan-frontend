@@ -302,13 +302,17 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   const rows = edition === 'archive' ? '.forum-thread' : '.editorial-discussion'
   const cursor = 'discussion-next+/='
 
-  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
+  function discussionPage(
+    id: string,
+    next: string | null = null,
+    category: Discussion['category'] = 'general'
+  ): DiscussionListResponse {
     const discussion: Discussion = {
       id,
       title: `Discussion ${id}`,
       content: `Discussion body ${id}`,
       author: { id: 'author', username: 'Author' },
-      category: 'general',
+      category,
       tags: [],
       view_count: 0,
       likes_count: 0,
@@ -319,6 +323,36 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  it('waits for the final page before declaring a filtered discussion list empty', async () => {
+    mocks.route.query['category'] = '提问'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second', null, 'question'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.find(rows).exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    const categories = wrapper.get('[role="group"]')
+    expect(categories.attributes('aria-label')).toBe(i18n.global.t('journal.community.categories'))
+    expect(categories.get('[aria-pressed="true"]').text()).toBe(
+      i18n.global.t('journal.community.question')
+    )
+
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get(rows).text()).toContain('Discussion second')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="second"]').element)
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+
+    mocks.route.query['category'] = '反馈'
+    await nextTick()
+    expect(wrapper.find(rows).exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toContain(
+      i18n.global.t('journal.states.noDiscussions')
+    )
+  })
 
   it('retries a failed discussion continuation with the same cursor and keeps existing rows', async () => {
     const failure = Promise.withResolvers<DiscussionListResponse>()

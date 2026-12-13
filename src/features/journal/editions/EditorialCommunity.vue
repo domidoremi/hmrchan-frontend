@@ -40,12 +40,13 @@
     </section>
     <div class="community-index-bar">
       <h2>{{ t('journal.community.index') }}</h2>
-      <div class="chips">
+      <div class="chips" role="group" :aria-label="t('journal.community.categories')">
         <button
           v-for="label in categories"
           :key="label"
           class="chip"
           :class="{ active: category === label }"
+          :aria-pressed="category === label"
           @click="$emit('category', label)"
         >
           {{ journalCategoryLabel(label, t) }}
@@ -88,7 +89,7 @@
       </article>
     </div>
     <slot name="state" />
-    <div v-if="!discussions.length && !loading && !error" class="empty-state">
+    <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
       <JournalIcon name="messages" />
       <h3>{{ t('journal.states.noDiscussions') }}</h3>
       <button class="text-button" @click="$emit('compose')">
