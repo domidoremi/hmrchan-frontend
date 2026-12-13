@@ -222,6 +222,32 @@ describe('MediaLightbox', () => {
     expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['load', 'error'] as const)(
+    'ignores a stale image %s event after navigating to another item',
+    async (eventName) => {
+      const wrapper = createWrapper()
+      const previousImage = wrapper.get('img.lightbox-media').element
+
+      await wrapper.get('.lightbox-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(wrapper.get('img.lightbox-media').element).not.toBe(previousImage)
+      previousImage.dispatchEvent(new Event(eventName))
+      await wrapper.vm.$nextTick()
+
+      const currentImage = wrapper.get('img.lightbox-media')
+      expect(currentImage.classes()).not.toContain('is-loaded')
+      expect(wrapper.find('.media-error').exists()).toBe(false)
+      expect(wrapper.find('.media-loading').exists()).toBe(true)
+
+      await currentImage.trigger(eventName)
+      expect({
+        isLoaded: currentImage.classes().includes('is-loaded'),
+        hasError: wrapper.find('.media-error').exists(),
+      }).toEqual({ isLoaded: eventName === 'load', hasError: eventName === 'error' })
+    }
+  )
+
   it('preserves the current selection when list length changes within its valid range', async () => {
     const wrapper = createWrapper()
     await wrapper.get('.lightbox-nav.next').trigger('click')

@@ -7,6 +7,11 @@
       "refactorQueued": false,
       "reason": "Fan-site explore presentation now includes the editorial fallback grid, source-aware cards, original media resolution, and responsive empty/loading states; keep the current ceiling while the reusable feed sections are assessed for a later extraction."
     },
+    "src/components/ui/MediaLightbox.vue": {
+      "maxLines": 1009,
+      "refactorQueued": false,
+      "reason": "The keyed image-event guard prevents stale transition events from changing the active media state. Keep this exact ceiling and extract future lifecycle work before growing the lightbox further."
+    },
     "src/components/ui/VideoPlayer.vue": {
       "maxLines": 1360,
       "refactorQueued": false,

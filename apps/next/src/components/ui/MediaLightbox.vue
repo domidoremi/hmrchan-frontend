@@ -59,7 +59,7 @@
                 @touchcancel="resetGesture"
                 @dblclick="toggleZoom"
               >
-                <div v-if="!isLoaded && !hasError" class="media-loading">
+                <div v-if="isImageMedia && !isLoaded && !hasError" class="media-loading">
                   <span class="spinner spinner-lg" />
                 </div>
 
@@ -85,6 +85,7 @@
                   :src="fullSizeUrl"
                   :alt="alt"
                   draggable="false"
+                  :data-media-key="currentMediaKey"
                   @load="onMediaLoad"
                   @error="onMediaError"
                 />
@@ -95,7 +96,6 @@
                   :src="fullSizeUrl"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
-                  @ready="onMediaLoad"
                 />
               </div>
             </div>
@@ -396,12 +396,21 @@ function next() {
   currentIndex.value = (currentIndex.value + 1) % props.mediaList.length
 }
 
-function onMediaLoad() {
+function isCurrentImageEvent(event: Event) {
+  return (
+    event.currentTarget instanceof HTMLImageElement &&
+    event.currentTarget.dataset['mediaKey'] === currentMediaKey.value
+  )
+}
+
+function onMediaLoad(event: Event) {
+  if (!isCurrentImageEvent(event)) return
   isLoaded.value = true
   hasError.value = false
 }
 
-function onMediaError() {
+function onMediaError(event: Event) {
+  if (!isCurrentImageEvent(event)) return
   hasError.value = true
 }
 
