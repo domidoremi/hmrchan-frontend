@@ -214,6 +214,7 @@ describe('useSearchPageState', () => {
     const { state, wrapper } = mountSearchState()
 
     try {
+      state.activeTab.value = 'authors'
       routeState.name = 'other'
       routeState.query = {}
       await flushAsync()
@@ -228,6 +229,26 @@ describe('useSearchPageState', () => {
       await flushAsync()
 
       expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 1, {
+        tab: 'posts',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('records a pending post search as posts after switching to the authors tab', async () => {
+    authState.value = true
+    const request = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      request.resolve({ items: [{ id: 'post-result' }] })
+      await flushAsync()
+
       expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 1, {
         tab: 'posts',
       })
