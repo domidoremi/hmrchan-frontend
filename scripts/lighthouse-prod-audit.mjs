@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import lighthouse from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
 
+import { resolveChromePath } from './lib/lighthouse-chrome.js'
 import {
   DEFAULT_BASE,
   DEFAULT_OUTPUT_DIR,
@@ -26,8 +27,6 @@ import { discoverAuditTargets } from './lib/lighthouse-prod-discovery.mjs'
 import { createAggregateAnalysis, mergeRunSummaries } from './lib/lighthouse-prod-aggregate.mjs'
 
 const ALLOWED_PROFILES = new Set(['mobile', 'desktop', 'both'])
-const ENV_CHROME_PATH =
-  process.env.LIGHTHOUSE_CHROMIUM_PATH || process.env.CHROME_PATH || process.env.CHROME_BIN || null
 let cachedChromePathPromise = null
 
 function parseArgs(argv) {
@@ -153,33 +152,6 @@ async function safeKillChrome(chrome) {
   try {
     await chrome.kill()
   } catch {}
-}
-
-async function resolveChromePath() {
-  if (!cachedChromePathPromise) {
-    cachedChromePathPromise = (async () => {
-      if (ENV_CHROME_PATH) return ENV_CHROME_PATH
-
-      try {
-        const puppeteerModule = await import('puppeteer')
-        const executablePath =
-          puppeteerModule.executablePath?.() ?? puppeteerModule.default?.executablePath?.()
-        if (
-          typeof executablePath === 'string' &&
-          executablePath.length > 0 &&
-          fs.existsSync(executablePath)
-        ) {
-          return executablePath
-        }
-      } catch {
-        // ignore puppeteer fallback failures
-      }
-
-      return null
-    })()
-  }
-
-  return cachedChromePathPromise
 }
 
 function pickTargetMetadata(target) {
@@ -468,7 +440,8 @@ async function runSingleAudit(url, profile, chromePort) {
 
 async function runAuditWithRetry(url, profile, outputDir) {
   const attempts = [1, 2]
-  const chromePath = await resolveChromePath()
+  cachedChromePathPromise ??= resolveChromePath()
+  const chromePath = await cachedChromePathPromise
 
   for (const attempt of attempts) {
     const tmpDir = path.join(outputDir, 'tmp', `${profile}-${toSlug(url)}-${attempt}`)

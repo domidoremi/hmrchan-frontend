@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import lighthouse, { type Result } from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
@@ -11,6 +11,7 @@ import {
 } from './lib/audit-env.js'
 import { withBuildArtifactLock } from './lib/build-artifact-lock.js'
 import { runCommand } from './lib/command-runner.js'
+import { resolveChromePath } from './lib/lighthouse-chrome.js'
 import { CONTENT_AUDIT_ID, getContentConfig, type AuditDevice } from './lib/lighthouse-content.js'
 import { PreviewShellManager, runBunTask } from './lib/preview-shell.js'
 
@@ -74,25 +75,6 @@ function getTestUrls(baseUrl: string, query: string): TestConfig[] {
       selector: '.search-results .posts-masonry__item .post-card[data-post-id]',
     },
   ]
-}
-
-async function resolveChromePath(): Promise<string | null> {
-  const configuredPath =
-    process.env['LIGHTHOUSE_CHROMIUM_PATH'] ??
-    process.env['CHROME_PATH'] ??
-    process.env['CHROME_BIN'] ??
-    process.env['PUPPETEER_EXECUTABLE_PATH']
-  if (configuredPath) return configuredPath
-
-  try {
-    const puppeteer = await import('puppeteer')
-    const executablePath = await puppeteer.executablePath()
-    if (executablePath && existsSync(executablePath)) return executablePath
-  } catch {
-    // Let chrome-launcher look for a system installation.
-  }
-
-  return null
 }
 
 async function runContentAudit(

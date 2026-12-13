@@ -6,6 +6,7 @@ import lighthouse from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
 import { applyLocalAuditEnvToProcess, createLocalAuditEnv } from './lib/audit-env.js'
 import { withBuildArtifactLock } from './lib/build-artifact-lock.js'
+import { resolveChromePath } from './lib/lighthouse-chrome.js'
 import { PreviewShellManager, runBunTask } from './lib/preview-shell.js'
 
 applyLocalAuditEnvToProcess()
@@ -13,14 +14,6 @@ applyLocalAuditEnvToProcess()
 const REPORT_DIR = join(process.cwd(), '.lighthouse-a11y')
 const TEMP_DIR = join(REPORT_DIR, 'tmp')
 const DEFAULT_PREVIEW_PORT = 0
-const ENV_CHROME_PATH =
-  process.env['LIGHTHOUSE_CHROMIUM_PATH'] ??
-  process.env['CHROME_PATH'] ??
-  process.env['CHROME_BIN'] ??
-  process.env['PUPPETEER_EXECUTABLE_PATH'] ??
-  null
-
-let cachedChromePathPromise: Promise<string | null> | null = null
 
 const ROUTES = [
   '/',
@@ -64,34 +57,6 @@ const AUDIT_ENV = {
   VITE_ENABLE_SCHEDULE_API: process.env['VITE_ENABLE_SCHEDULE_API'] ?? 'false',
   VITE_ENABLE_DATA_PREFETCH: process.env['VITE_ENABLE_DATA_PREFETCH'] ?? 'false',
   VITE_DISABLE_PREVIEW_PROXY: process.env['VITE_DISABLE_PREVIEW_PROXY'] ?? 'true',
-}
-
-async function resolveChromePath(): Promise<string | null> {
-  if (!cachedChromePathPromise) {
-    cachedChromePathPromise = (async () => {
-      if (ENV_CHROME_PATH) return ENV_CHROME_PATH
-
-      try {
-        const puppeteerModule = await import('puppeteer')
-        const executablePath =
-          puppeteerModule.executablePath?.() ?? puppeteerModule.default?.executablePath?.()
-
-        if (
-          typeof executablePath === 'string' &&
-          executablePath.length > 0 &&
-          existsSync(executablePath)
-        ) {
-          return executablePath
-        }
-      } catch {
-        // ignore puppeteer fallback failures
-      }
-
-      return null
-    })()
-  }
-
-  return cachedChromePathPromise
 }
 
 function getFailingAudits(

@@ -6,6 +6,7 @@ import { main } from '../../../scripts/test-performance.ts'
 
 const mocks = vi.hoisted(() => ({
   executablePath: vi.fn<() => Promise<string>>(),
+  existsSync: vi.fn(() => true),
   launch: vi.fn<(options: { chromeFlags: string[] }) => Promise<unknown>>(),
   lighthouse: vi.fn(),
   kill: vi.fn(),
@@ -21,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('fs', () => ({
-  existsSync: () => true,
+  existsSync: mocks.existsSync,
   mkdirSync: vi.fn(),
   mkdtempSync: (prefix: string) => `${prefix}fixture`,
   realpathSync: mocks.realpath,
@@ -268,6 +269,29 @@ describe('performance audit runner', () => {
       expect.objectContaining({ chromePath: '/configured/chrome' })
     )
     expect(mocks.executablePath).not.toHaveBeenCalled()
+  })
+
+  it('skips empty overrides and uses the first configured browser', async () => {
+    vi.stubEnv('LIGHTHOUSE_CHROMIUM_PATH', '')
+    vi.stubEnv('CHROME_PATH', '/configured/chrome')
+    vi.stubEnv('CHROME_BIN', '/secondary/chrome')
+    vi.stubEnv('PUPPETEER_EXECUTABLE_PATH', '/other/chrome')
+
+    await expect(main()).resolves.toBe(0)
+
+    expect(mocks.launch).toHaveBeenCalledWith(
+      expect.objectContaining({ chromePath: '/configured/chrome' })
+    )
+    expect(mocks.executablePath).not.toHaveBeenCalled()
+  })
+
+  it('leaves browser discovery to chrome-launcher if the resolved file is missing', async () => {
+    mocks.existsSync.mockReturnValueOnce(false)
+
+    await expect(main()).resolves.toBe(0)
+
+    expect(mocks.existsSync).toHaveBeenCalledWith('/test/chrome')
+    expect(mocks.launch.mock.calls[0]?.[0]).not.toHaveProperty('chromePath')
   })
 
   it('lets chrome-launcher find an installed browser if Puppeteer has no browser', async () => {
