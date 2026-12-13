@@ -431,7 +431,8 @@ function getLocationText(session: Device): string {
     color var(--duration-fast) var(--ease-smooth);
 }
 
-.device-card:hover .btn-edit {
+.device-card:hover .btn-edit,
+.device-card:focus-within .btn-edit {
   opacity: 1;
 }
 
