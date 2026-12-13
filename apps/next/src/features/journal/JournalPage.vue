@@ -59,7 +59,7 @@
       v-else-if="page === 'schedule'"
       :events="events"
       :month="month"
-      :selected-day="param('day')"
+      :selected-day="selectedDay"
       :view="param('calendar')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
@@ -235,6 +235,12 @@ function param(key: string) {
   const value = route.query[key]
   return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
 }
+const selectedDay = computed(() => {
+  const value = param('day')
+  if (!/^\d{1,2}$/.test(value)) return 'all'
+  const day = new Date(`${month.value}-${value.padStart(2, '0')}`).getUTCDate()
+  return day === Number(value) ? String(day) : 'all'
+})
 const query = computed(() => param('q')),
   platform = computed(() => param('platform')),
   sort = computed(() => param('sort'))

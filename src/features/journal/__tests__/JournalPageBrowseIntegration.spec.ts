@@ -492,12 +492,13 @@ describe.each(['editorial', 'archive'] as const)(
 
     async function schedule(savedOnly = false) {
       const data = controlledData()
+      data.month.value = mocks.route.query['month'] ?? data.month.value
       data.events.value = eventIds.map((id, index) => ({
         id,
         title: `Schedule ${id}`,
         day: 15 + index,
-        month: 11,
-        date: `2026-11-${15 + index}`,
+        month: Number(data.month.value.slice(5)),
+        date: `${data.month.value}-${15 + index}`,
         week: 'Sun',
         time: '18:00',
         venue: 'Test venue',
@@ -510,6 +511,32 @@ describe.each(['editorial', 'archive'] as const)(
       if (savedOnly) mocks.route.query['saved'] = '1'
       return renderPage(edition, '/schedule', data)
     }
+
+    it.each([
+      ['2026-11', '15', ['15'], ['first']],
+      ['2026-11', '08', ['8'], []],
+      ['2026-11', '31', [], eventIds],
+      ['2026-11', '0', [], eventIds],
+      ['2026-11', '15.0', [], eventIds],
+      ['2026-11', 'bad', [], eventIds],
+      ['2026-02', '29', [], eventIds],
+      ['2028-02', '29', ['29'], []],
+    ] as const)(
+      'matches calendar selection to events for %s day %s',
+      async (month, day, selected, events) => {
+        mocks.route.query = { month, day }
+        const { wrapper } = await schedule()
+        expect(
+          wrapper
+            .findAll('[data-day][aria-pressed="true"]')
+            .map((button) => button.attributes('data-day'))
+        ).toEqual(selected)
+        expect(
+          wrapper.findAll('[data-remind]').map((card) => card.attributes('data-remind'))
+        ).toEqual(events)
+        expect(mocks.router.replace).not.toHaveBeenCalled()
+      }
+    )
 
     async function storage(key: string | null, storageArea: Storage | null = localStorage) {
       window.dispatchEvent(new StorageEvent('storage', { key, storageArea, newValue: stored }))
