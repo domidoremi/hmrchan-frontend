@@ -313,6 +313,38 @@ describe('SearchPage', () => {
     expect(wrapper.find('.state-indicator-stub').text()).toContain('empty:search.noAuthors')
   })
 
+  it.each([
+    { status: 'loading', skeletons: 4, authors: [], indicators: [] },
+    { status: 'empty', skeletons: 0, authors: [], indicators: ['empty:search.noAuthors'] },
+    { status: 'error', skeletons: 0, authors: [], indicators: ['error:search.failed'] },
+    { status: 'results', skeletons: 0, authors: ['author-1'], indicators: [] },
+  ])(
+    'shows author $status while the post search is still loading',
+    async ({ status, skeletons, authors, indicators }) => {
+      mocks.state = createSearchState({
+        query: ref('artists'),
+        activeTab: ref<'posts' | 'authors'>('authors'),
+        isLoading: ref(true),
+        isLoadingAuthors: ref(status === 'loading'),
+        authorError: ref(status === 'error' ? 'search.failed' : null),
+        authors: ref(status === 'results' ? [{ id: 'author-1' }] : []),
+      })
+      const wrapper = mountSearchPage()
+      try {
+        await flushPromises()
+
+        expect(wrapper.find('.post-card-skeleton-stub').exists()).toBe(false)
+        expect(wrapper.findAll('.author-skeleton')).toHaveLength(skeletons)
+        expect(wrapper.findAll('.author-card-stub').map((card) => card.text())).toEqual(authors)
+        expect(wrapper.findAll('.state-indicator-stub').map((state) => state.text())).toEqual(
+          indicators
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('renders empty authenticated history/discover states and discovery error recovery actions', async () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
