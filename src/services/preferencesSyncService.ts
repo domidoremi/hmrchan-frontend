@@ -3,7 +3,12 @@ import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
-import { createAuthSessionOperation, type AuthSessionOperation } from './authSessionScope'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  subscribeAuthSessionScope,
+  type AuthSessionOperation,
+} from './authSessionScope'
 
 const isLoadingPreferences = ref(false)
 const isSavingPreferences = ref(false)
@@ -34,6 +39,7 @@ function getLocalChanges<State extends object>(
 }
 
 let loadedUserId: string | null = null
+let initialLoad: { userId: string; baseline: UserPreferences } | undefined
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
@@ -116,10 +122,18 @@ export function usePreferencesSyncService() {
     operationGeneration += 1
     clearSyncTimer()
     loadedUserId = null
+    initialLoad = undefined
     lastSyncedSnapshot = ''
     hasLoadedPreferences.value = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
+    retryPreferencesOnReconnect = false
+  }
+
+  function markPreferencesLoaded(userId: string) {
+    initialLoad = undefined
+    loadedUserId = userId
+    hasLoadedPreferences.value = true
     retryPreferencesOnReconnect = false
   }
 
@@ -175,6 +189,7 @@ export function usePreferencesSyncService() {
       return
     }
 
+    if (loadedUserId !== null && loadedUserId !== userId) resetSyncState()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
@@ -183,7 +198,9 @@ export function usePreferencesSyncService() {
     }
     retryPreferencesOnReconnect = false
     isLoadingPreferences.value = true
-    const loadBaseline = settingsStore.exportPreferences()
+    const loadBaseline =
+      initialLoad?.userId === userId ? initialLoad.baseline : settingsStore.exportPreferences()
+    if (!hasLoadedPreferences.value) initialLoad = { userId, baseline: loadBaseline }
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
@@ -202,9 +219,7 @@ export function usePreferencesSyncService() {
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
       const hasLocalEdits = Object.keys(localOverrides).length > 0
       if (hasLocalEdits) settingsStore.applyPreferences(localOverrides)
-      loadedUserId = userId
-      hasLoadedPreferences.value = true
-      retryPreferencesOnReconnect = false
+      markPreferencesLoaded(userId)
       if (hasLocalEdits) schedulePreferencesPush()
     } catch (error) {
       if (isOperationCurrent(userId, generation, operation)) {
@@ -291,9 +306,7 @@ export function usePreferencesSyncService() {
       })
       if (!isOperationCurrent(userId, generation, operation)) return false
       acceptSavedPreferences(remotePreferences, snapshot)
-      loadedUserId = userId
-      hasLoadedPreferences.value = true
-      retryPreferencesOnReconnect = false
+      markPreferencesLoaded(userId)
       return true
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return false
@@ -343,9 +356,7 @@ export function usePreferencesSyncService() {
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
       snapshot = lastSyncedSnapshot
       settingsStore.applySettings(localOverrides)
-      loadedUserId = userId
-      hasLoadedPreferences.value = true
-      retryPreferencesOnReconnect = false
+      markPreferencesLoaded(userId)
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
@@ -360,9 +371,14 @@ export function usePreferencesSyncService() {
 
   if (!installed) {
     installed = true
+    const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+    const unsubscribeSession = subscribeAuthSessionScope((session) => {
+      sessionEpoch.value = session.epoch
+    })
+    onScopeDispose(unsubscribeSession)
 
     watch(
-      [isAuthenticated, currentUserId],
+      [isAuthenticated, currentUserId, sessionEpoch],
       ([authenticated, userId]) => {
         if (!authenticated || !userId) {
           resetSyncState()

@@ -124,7 +124,7 @@ describe('preferencesSyncService', () => {
       usePreferencesSyncService,
     } = runtime
     const userAResponse = Promise.withResolvers<{ show_hero_section: boolean }>()
-    const userBResponse = Promise.withResolvers<{ show_hero_section: boolean }>()
+    const userBResponse = Promise.withResolvers<UserPreferences>()
     preferencesMocks.get
       .mockReturnValueOnce(userAResponse.promise)
       .mockReturnValueOnce(userBResponse.promise)
@@ -137,13 +137,15 @@ describe('preferencesSyncService', () => {
     scope.run(usePreferencesSyncService)
     await nextTick()
 
+    settingsStore.updateSetting('postsPerPage', 60)
     transitionAuthSessionScope('user-b')
     authStore.$patch({ user: { id: 'user-b' } as never })
     await nextTick()
 
-    userBResponse.resolve({ show_hero_section: true })
+    userBResponse.resolve({ show_hero_section: true, posts_per_page: 40 })
     await Promise.resolve()
     await nextTick()
+    expect(settingsStore.settings.postsPerPage).toBe(40)
     expect(settingsStore.exportPreferences().show_hero_section).toBe(true)
 
     userAResponse.resolve({ show_hero_section: false })
@@ -151,6 +153,47 @@ describe('preferencesSyncService', () => {
     await nextTick()
     expect(settingsStore.exportPreferences().show_hero_section).toBe(true)
   })
+
+  it.each(['same-user sign-in', 'reconnect'] as const)(
+    'resumes the initial load after %s without losing pending edits',
+    async (reason) => {
+      const { settingsStore, sync, response: initial } = await startLoadWithConsent()
+      const retry = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(retry.promise)
+      settingsStore.updateSetting('postsPerPage', 60)
+
+      if (reason === 'same-user sign-in') {
+        runtime.transitionAuthSessionScope('user-a')
+      } else {
+        initial.reject(new ApiError('Unavailable', 503))
+        await flushPromises()
+        window.dispatchEvent(new Event('online'))
+      }
+      await nextTick()
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+      expect(preferencesMocks.get.mock.calls[0]![0].signal.aborted).toBe(
+        reason === 'same-user sign-in'
+      )
+      expect(preferencesMocks.get.mock.calls[1]![0].signal.aborted).toBe(false)
+      expect(sync.isLoadingPreferences.value).toBe(true)
+
+      retry.resolve({ posts_per_page: 40, show_hero_section: false })
+      await flushPromises()
+      if (reason === 'same-user sign-in') {
+        initial.resolve({ posts_per_page: 10, show_hero_section: true })
+        await flushPromises()
+      }
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(settingsStore.settings.postsPerPage).toBe(60)
+      expect(settingsStore.settings.showHeroSection).toBe(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ posts_per_page: 60, show_hero_section: false }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    }
+  )
 
   it('preserves edits made while the initial load is pending and resaves them', async () => {
     const response = Promise.withResolvers<UserPreferences>()
@@ -232,6 +275,23 @@ describe('preferencesSyncService', () => {
     )
   })
 
+  it('retries a new account’s failed initial load even if the previous account finished loading', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    preferencesMocks.get
+      .mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      .mockResolvedValueOnce({ posts_per_page: 40 })
+    runtime.transitionAuthSessionScope('user-b')
+    runtime.useAuthStore().$patch({ user: { id: 'user-b' } })
+    await flushPromises()
+
+    expect(sync.hasLoadedPreferences.value).toBe(false)
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(3)
+    expect(sync.hasLoadedPreferences.value).toBe(true)
+    expect(settingsStore.settings.postsPerPage).toBe(40)
+  })
+
   it('does not retry a failed preferences load after the service scope is disposed', async () => {
     preferencesMocks.get.mockRejectedValueOnce(new ApiError('Unavailable', 503))
 
@@ -243,6 +303,7 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
 
     scope.stop()
+    runtime.transitionAuthSessionScope('user-a')
     window.dispatchEvent(new Event('online'))
     await flushPromises()
 
