@@ -872,8 +872,8 @@ async function saveProfile() {
   try {
     const updated = await userService.updateProfile({
       username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-      full_name: form.value.full_name || undefined,
-      bio: form.value.bio || undefined,
+      full_name: form.value.full_name,
+      bio: form.value.bio,
     })
     if (!isCurrentSettingsSession(userId, generation)) return
     profile.value = updated

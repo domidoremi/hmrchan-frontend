@@ -1193,6 +1193,23 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
   })
 
+  it('sends empty profile fields when clearing the display name and bio', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    await wrapper.get('#full_name').setValue('')
+    await wrapper.find('textarea').setValue('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledWith({
+      username: undefined,
+      full_name: '',
+      bio: '',
+    })
+    wrapper.unmount()
+  })
+
   it('does not reload profile data while a save is pending', async () => {
     const updateRequest = Promise.withResolvers<typeof baseProfile>()
     profileMocks.updateProfile.mockReturnValueOnce(updateRequest.promise)
