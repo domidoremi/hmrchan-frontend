@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -47,8 +49,10 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
+const pageSize = ref(20)
+
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/thumbnailPresentation', () => ({
@@ -61,19 +65,6 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
     template:
       '<div class="profile-tab-header-stub" :data-count="count ?? \'none\'"><slot name="actions" /></div>',
   },
-}))
-vi.mock('@/components/ui/Button.vue', () => ({
-  default: { template: '<button type="button" class="button-stub"><slot /></button>' },
-}))
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
-  },
-}))
-vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: { template: '<div class="state-indicator-stub" />' },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
@@ -105,7 +96,31 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 
 describe('ProfileHistoryTab', () => {
+  function mountHistory(showHeader = true) {
+    return mount(ProfileHistoryTab, {
+      props: { showHeader },
+      global: { mocks: { $t: (key: string) => key } },
+    })
+  }
+
+  function page(id: number, cursor: string | null = null) {
+    return {
+      items: [
+        {
+          id,
+          content_uuid: `post-${id}`,
+          post_id: `post-${id}`,
+          post_title: `Page ${id}`,
+          created_at: '2026-04-14T10:00:00Z',
+        },
+      ],
+      has_more: cursor !== null,
+      next_cursor: cursor,
+    }
+  }
+
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
@@ -151,16 +166,7 @@ describe('ProfileHistoryTab', () => {
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {
-    const wrapper = mount(ProfileHistoryTab, {
-      props: {
-        showHeader: false,
-      },
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountHistory(false)
 
     await flushPromises()
 
@@ -194,23 +200,85 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('offers a first-page retry when history has not loaded', async () => {
+    state.getBrowsingHistory.mockRejectedValueOnce(new Error('Unavailable'))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.state-indicator--error button').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls[1]?.[0]).toEqual({
+      limit: 20,
+      cursor: null,
+      include_preview: true,
+    })
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+  })
+
+  it('keeps history visible and retries a failed page with its original cursor', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.history-card').text()).toContain('Page 1')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    expect(state.getBrowsingHistory.mock.calls[2]?.[0]).toEqual({
+      limit: 20,
+      cursor: 'cursor-2',
+      include_preview: true,
+    })
+    retry.resolve(page(2))
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('keeps the prior cursor when a change of page size fails', async () => {
+    const refresh = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce(page(2))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    refresh.reject(new Error('Refresh failed'))
+    await flushPromises()
+    expect(wrapper.get('.history-card').text()).toContain('Page 1')
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls[2]?.[0]).toEqual({
+      limit: 30,
+      cursor: 'cursor-2',
+      include_preview: true,
+    })
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+  })
+
   it('does not restore the old total when a pending summary finishes after history was cleared', async () => {
     const pendingStats = Promise.withResolvers<{ history: number }>()
     state.getStats.mockReturnValueOnce(pendingStats.promise)
     state.clearBrowsingHistory.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileHistoryTab, {
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountHistory()
 
     await flushPromises()
     const summarySignal = state.getStats.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
 
-    await wrapper.get('.button-stub').trigger('click')
+    await wrapper.get('.profile-tab-header-stub button').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
     pendingStats.resolve({ history: 2 })
@@ -223,63 +291,23 @@ describe('ProfileHistoryTab', () => {
   })
 
   it('does not append an in-flight history page after clearing browsing history', async () => {
-    const pendingPage = Promise.withResolvers<{
-      items: Array<{
-        id: number
-        content_uuid: string
-        post_id: string
-        post_title: string
-        created_at: string
-      }>
-      has_more: boolean
-      next_cursor: string | null
-    }>()
+    const pendingPage = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory
-      .mockResolvedValueOnce({
-        items: [
-          {
-            id: 1,
-            content_uuid: 'post-1',
-            post_id: 'post-1',
-            post_title: 'Initial page',
-            created_at: '2026-04-14T10:00:00Z',
-          },
-        ],
-        has_more: true,
-        next_cursor: 'cursor-2',
-      })
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
       .mockReturnValueOnce(pendingPage.promise)
     state.clearBrowsingHistory.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileHistoryTab, {
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountHistory()
 
     await flushPromises()
-    await wrapper.get('.load-more-section-stub').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
     const pageSignal = state.getBrowsingHistory.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
 
-    await wrapper.get('.button-stub').trigger('click')
+    await wrapper.get('.profile-tab-header-stub button').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
-    pendingPage.resolve({
-      items: [
-        {
-          id: 2,
-          content_uuid: 'post-2',
-          post_id: 'post-2',
-          post_title: 'Late page',
-          created_at: '2026-04-14T11:00:00Z',
-        },
-      ],
-      has_more: false,
-      next_cursor: null,
-    })
+    pendingPage.resolve(page(2))
     await flushPromises()
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
@@ -294,16 +322,10 @@ describe('ProfileHistoryTab', () => {
       const pendingClear = Promise.withResolvers<void>()
       state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
 
-      const wrapper = mount(ProfileHistoryTab, {
-        global: {
-          mocks: {
-            $t: (key: string) => key,
-          },
-        },
-      })
+      const wrapper = mountHistory()
 
       await flushPromises()
-      await wrapper.get('.button-stub').trigger('click')
+      await wrapper.get('.profile-tab-header-stub button').trigger('click')
       await wrapper.get('.confirm-dialog-confirm').trigger('click')
       wrapper.unmount()
 

@@ -9,7 +9,12 @@
       </template>
     </ProfileTabHeader>
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchHistory" />
+    <StateIndicator
+      v-if="error && history.length === 0"
+      variant="error"
+      :description="error"
+      @action="fetchHistory"
+    />
 
     <div v-else-if="isLoading && history.length === 0" class="history-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-row">
@@ -63,8 +68,9 @@
         :count="history.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
-        @load-more="loadMore"
+        :loading="isLoading"
+        :error-message="error"
+        @load-more="fetchHistory(false)"
       />
     </template>
 
@@ -122,7 +128,6 @@ const toastStore = useToastStore()
 
 const history = ref<HistoryPreviewRecord[]>([])
 const isLoading = ref(false)
-const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -134,8 +139,7 @@ let historySummaryController: AbortController | null = null
 let historySummaryRequestToken = 0
 let isUnmounted = false
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
+const hasMore = computed(() => Boolean(nextCursor.value))
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
 
 function abortHistoryRequest() {
@@ -181,16 +185,13 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
   return order.map((label) => ({ label, items: groups[label]! }))
 })
 
-async function fetchHistory(reset = true): Promise<boolean> {
+async function fetchHistory(reset = true) {
   if (reset) {
     abortHistoryRequest()
-    abortHistorySummary()
-    isLoading.value = true
-    nextCursor.value = null
-  } else {
-    if (isLoadingMore.value || isLoading.value) return false
-    isLoadingMore.value = true
+  } else if (isLoading.value || !hasMore.value) {
+    return
   }
+  isLoading.value = true
   error.value = null
   const controller = new AbortController()
   historyController = controller
@@ -208,7 +209,7 @@ async function fetchHistory(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== historyRequestToken) return false
+    if (controller.signal.aborted || requestToken !== historyRequestToken) return
 
     const transformedItems = (Array.isArray(res.items) ? res.items : []).map((item) =>
       buildHistoryPostPreview(item, t('profile.unknownPost'))
@@ -219,32 +220,26 @@ async function fetchHistory(reset = true): Promise<boolean> {
       const existingIds = new Set(history.value.map((item) => String(item.id)))
       history.value.push(...transformedItems.filter((item) => !existingIds.has(String(item.id))))
     }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    nextCursor.value = res.has_more ? (res.next_cursor ?? null) : null
     if (reset) {
       void refreshHistorySummary()
     }
-    return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== historyRequestToken) return false
-    if (history.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+    if (controller.signal.aborted || requestToken !== historyRequestToken) return
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (reset && history.value.length > 0) {
+      toastStore.error(message)
+    } else {
+      error.value = message
     }
-    return false
   } finally {
     if (requestToken === historyRequestToken) {
       isLoading.value = false
-      isLoadingMore.value = false
       if (historyController === controller) {
         historyController = null
       }
     }
   }
-}
-
-async function loadMore() {
-  if (!hasMore.value || isLoading.value || isLoadingMore.value) return
-  await fetchHistory(false)
 }
 
 async function refreshHistorySummary() {
@@ -294,12 +289,10 @@ async function confirmClearHistory() {
     abortHistoryRequest()
     abortHistorySummary()
     isLoading.value = false
-    isLoadingMore.value = false
     error.value = null
     history.value = []
     total.value = 0
     nextCursor.value = null
-    hasMoreState.value = false
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
     if (isUnmounted) return
