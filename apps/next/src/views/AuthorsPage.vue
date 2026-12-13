@@ -58,7 +58,7 @@
           <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" />
 
           <LoadMoreSection
-            v-if="hasMore"
+            v-if="hasMore && !isLoading"
             :count="authors.length"
             :has-more="hasMore"
             :loading="isLoadingMore"
@@ -168,11 +168,10 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     abortFetchAuthors()
     isLoading.value = true
     if (!hadData) {
-      authors.value = []
+      nextCursor.value = null
+      paginationFailed.value = false
+      seenCursors.clear()
     }
-    nextCursor.value = null
-    paginationFailed.value = false
-    seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
     isLoadingMore.value = true
@@ -196,6 +195,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       if (cached) {
         authors.value = mergeUniqueAuthorsById([], cached.data as AuthorListItem[])
         applyPageCursor(cached.meta?.['next_cursor'], cached.meta?.['has_more'], true)
+        dataSource.value = 'cached'
       }
     }
 
@@ -297,8 +297,9 @@ onMounted(() => {
 })
 
 onActivated(() => {
+  if (isPageActive.value) return
   isPageActive.value = true
-  if (authors.value.length === 0 || isUsingFallback.value) {
+  if (authors.value.length === 0 || dataSource.value !== 'live') {
     void fetchAuthors()
   }
 })

@@ -106,6 +106,21 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
   wrapper.findAll('.test-author-card').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  it('reads the list cache only once when KeepAlive first activates the directory', async () => {
+    const pending = Promise.withResolvers<CachedAuthorList | undefined>()
+    mocks.getList.mockReturnValue(pending.promise)
+    mocks.listAuthors.mockResolvedValueOnce(page([author('first')]))
+    const { wrapper } = render()
+    await flushPromises()
+    expect(mocks.getList).toHaveBeenCalledTimes(1)
+    expect(mocks.listAuthors).not.toHaveBeenCalled()
+
+    pending.resolve(undefined)
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(1)
+    expect(visibleAuthors(wrapper)).toEqual(['first'])
+  })
+
   it('renders and saves each author once per page, keeping the first card for each id', async () => {
     const first = author('first')
     const second = author('second')
@@ -219,6 +234,42 @@ describe('Author directory request lifecycle', () => {
         total: 2,
         meta: { has_more: true, next_cursor: 'A' },
       })
+    })
+
+    it('resumes an interrupted refresh on return without losing the cached cursor', async () => {
+      const abandoned = Promise.withResolvers<Page>()
+      const retry = Promise.withResolvers<Page>()
+      mocks.listAuthors
+        .mockReturnValueOnce(abandoned.promise)
+        .mockReturnValueOnce(retry.promise)
+        .mockResolvedValueOnce(page([author('second')]))
+      const { wrapper, leave, reopen, readSource } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+      await leave()
+      await reopen()
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: null, limit: 24 },
+        expect.anything()
+      )
+      expect(mocks.getList).toHaveBeenCalledTimes(1)
+
+      abandoned.resolve(page([author('old')], 'old-cursor'))
+      retry.reject(new Error('Service Unavailable'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+      expect(readSource()).toBe('cached')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'A', limit: 24 },
+        expect.anything()
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['cached', 'second'])
+      expect(readSource()).toBe('live')
     })
 
     it('accepts a cursor from the old cache after a successful refresh', async () => {
@@ -410,6 +461,25 @@ describe('Author directory request lifecycle', () => {
       expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
     }
   )
+
+  it('refreshes a restored snapshot on return and leaves the live result intact on later visits', async () => {
+    mocks.getPublicSnapshot.mockResolvedValueOnce(page([author('saved')], 'saved-cursor'))
+    mocks.listAuthors
+      .mockRejectedValueOnce(new Error('Service Unavailable'))
+      .mockResolvedValueOnce(page([author('current')]))
+    const { wrapper, leave, reopen } = render()
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['saved'])
+
+    await leave()
+    await reopen()
+    expect(visibleAuthors(wrapper)).toEqual(['current'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    await leave()
+    await reopen()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+    expect(visibleAuthors(wrapper)).toEqual(['current'])
+  })
 
   it('retries on return after the abandoned snapshot completed while the page was inactive', async () => {
     const pendingSnapshot = Promise.withResolvers<Page | undefined>()
