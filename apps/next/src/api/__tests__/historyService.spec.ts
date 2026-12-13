@@ -129,6 +129,17 @@ describe('historyService', () => {
     )
   })
 
+  it('forwards search recording cancellation without changing the payload or error handling', async () => {
+    const signal = new AbortController().signal
+    await historyService.recordSearch('editorial', 'posts', 0, { tab: 'posts' }, { signal })
+
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/history/search',
+      { query: 'editorial', search_type: 'posts', result_count: 0, filters: { tab: 'posts' } },
+      { skipErrorToast: true, signal }
+    )
+  })
+
   it('forwards cancellation and error handling options for search history reads and writes', async () => {
     const config = { signal: new AbortController().signal, skipErrorToast: true }
     clientMocks.get

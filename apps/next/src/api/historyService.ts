@@ -125,7 +125,8 @@ export const historyService = {
     query: string,
     searchType: string = 'posts',
     resultCount?: number,
-    filters?: Record<string, unknown>
+    filters?: Record<string, unknown>,
+    config?: RequestConfig
   ): Promise<void> {
     return apiClient.post(
       '/history/search',
@@ -135,7 +136,7 @@ export const historyService = {
         ...(resultCount != null ? { result_count: resultCount } : {}),
         ...(filters ? { filters } : {}),
       },
-      { skipErrorToast: true }
+      { skipErrorToast: true, ...config }
     )
   },
 

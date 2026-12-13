@@ -236,6 +236,36 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('cancels pending search recording on account change without resetting the next record', async () => {
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const pending = deferred<void>()
+    mocks.recordSearch.mockReturnValueOnce(pending.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const first = mocks.recordSearch.mock.calls[0]?.[4]?.signal as AbortSignal
+      expect(first?.aborted).toBe(false)
+
+      transitionAuthSessionScope('user-b')
+      await flushAsync()
+      expect(first.aborted).toBe(true)
+      const second = mocks.recordSearch.mock.calls[1]?.[4]?.signal as AbortSignal
+      expect(second?.aborted).toBe(false)
+
+      pending.reject(new DOMException('Cancelled', 'AbortError'))
+      await flushAsync()
+      await state.search()
+      expect(mocks.recordSearch).toHaveBeenCalledTimes(2)
+      transitionAuthSessionScope(null)
+      expect(second.aborted).toBe(false)
+    } finally {
+      pending.resolve()
+      wrapper.unmount()
+    }
+  })
+
   it('clears cached results and cancels pagination when the account changes off the search route', async () => {
     authState.value = true
     transitionAuthSessionScope('user-a')

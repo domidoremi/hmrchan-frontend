@@ -14,6 +14,7 @@ import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import {
   captureAuthSessionSnapshot,
+  createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
 } from '@/services/authSessionScope'
@@ -466,18 +467,22 @@ export function useSearchPageState() {
     pendingSearchRecordCount = null
     lastRecordedSearchKey = normalizedQuery
     const session = captureAuthSessionSnapshot()
+    const operation = session.principalId ? createAuthSessionOperation(session.principalId) : null
     void historyService
       .recordSearch(
         query.value.trim(),
         activeTab.value,
         resultCount,
-        buildSearchHistoryFilters(activeTab.value)
+        buildSearchHistoryFilters(activeTab.value),
+        ...(operation ? [{ signal: operation.signal }] : [])
       )
       .catch(() => {
-        if (isAuthSessionSnapshotCurrent(session) && lastRecordedSearchKey === normalizedQuery) {
+        const isCurrent = operation?.isCurrent() ?? isAuthSessionSnapshotCurrent(session)
+        if (isCurrent && lastRecordedSearchKey === normalizedQuery) {
           lastRecordedSearchKey = ''
         }
       })
+      .finally(() => operation?.dispose())
   }
 
   function cancelHistoryRequest() {
