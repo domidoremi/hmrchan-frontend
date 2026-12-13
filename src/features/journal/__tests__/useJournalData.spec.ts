@@ -6,7 +6,7 @@ import { useJournalData } from '../useJournalData'
 const mocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, string> },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [], hasMore: false, fetchFavorites: vi.fn() },
+  favorites: { items: [], hasMore: false, isLoading: false, fetchFavorites: vi.fn() },
   posts: vi.fn(),
   search: vi.fn(),
   schedules: vi.fn(),
@@ -40,6 +40,7 @@ beforeEach(() => {
   mocks.favorites = reactive({
     items: [],
     hasMore: false,
+    isLoading: false,
     fetchFavorites: vi.fn().mockResolvedValue(true),
   })
   mocks.posts.mockResolvedValue(response('post'))
@@ -50,6 +51,46 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('follows the latest favorites cursor when the store refreshes the page size', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.hasMore.value).toBe(false)
+
+    mocks.favorites.hasMore = true
+    await nextTick()
+    expect(data.hasMore.value).toBe(true)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false]])
+
+    mocks.favorites.hasMore = false
+    await nextTick()
+    expect(data.hasMore.value).toBe(false)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks pagination only on the active favorites feed during a store refresh', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.hasMore = true
+    const page = ref('favorites')
+    scope = effectScope()
+    const data = scope.run(() => useJournalData(page))!
+    await flushPromises()
+    mocks.favorites.isLoading = true
+    expect(data.loading.value).toBe(true)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledOnce()
+    expect(data.error.value).toBe('')
+
+    page.value = 'explore'
+    await flushPromises()
+    expect(data.loading.value).toBe(false)
+    expect(data.hasMore.value).toBe(false)
+  })
+
   it('never replaces backend data with a legacy static collection', async () => {
     mocks.route.query['collection'] = 'letters'
     const data = start('explore')

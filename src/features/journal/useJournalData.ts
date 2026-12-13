@@ -50,18 +50,24 @@ export function useJournalData(page: Ref<string>) {
     events: 'idle',
     discussions: 'idle',
   })
-  const loading = ref(false),
+  const requestLoading = ref(false),
     error = ref(''),
-    hasMore = ref(false)
-  let cursor: string | null = null,
-    controller: AbortController | null = null,
+    feedCursor = ref<string | null>(null)
+  let controller: AbortController | null = null,
     generation = 0
   const feedCursors = new Set<string>()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
-  const favoritePosts = useJournalFavoritePosts(
-    computed(() => page.value === 'favorites' && !fixture.value)
+  const liveFavorites = computed(
+    () => page.value === 'favorites' && !fixture.value && auth.isAuthenticated
+  )
+  const favoritePosts = useJournalFavoritePosts(liveFavorites)
+  const loading = computed(
+    () => requestLoading.value || (liveFavorites.value && favorites.isLoading)
+  )
+  const hasMore = computed(() =>
+    liveFavorites.value ? favorites.hasMore : feedCursor.value !== null
   )
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
   const month = computed(() => {
@@ -77,8 +83,7 @@ export function useJournalData(page: Ref<string>) {
   })
   function applyFeedCursor(next: string | null) {
     if (next) feedCursors.add(next)
-    cursor = next
-    hasMore.value = next !== null
+    feedCursor.value = next
   }
   async function load(more = false) {
     if (more && (loading.value || !hasMore.value)) return
@@ -98,12 +103,11 @@ export function useJournalData(page: Ref<string>) {
         throw cause
       }
     }
-    loading.value = true
+    requestLoading.value = true
     error.value = ''
     if (!more) {
       feedCursors.clear()
-      cursor = null
-      hasMore.value = false
+      feedCursor.value = null
       posts.value = []
       events.value = []
       discussions.value = []
@@ -137,6 +141,7 @@ export function useJournalData(page: Ref<string>) {
       if (page.value === 'home' || page.value === 'explore')
         jobs.push(
           track('posts', async () => {
+            const cursor = feedCursor.value
             const response = query.value
               ? await searchService.searchPosts({ q: query.value, limit: 24, cursor }, config)
               : await postService.listPosts({ limit: 24, cursor }, config)
@@ -146,14 +151,13 @@ export function useJournalData(page: Ref<string>) {
             applyFeedCursor(next)
           })
         )
-      if (page.value === 'favorites' && auth.isAuthenticated)
+      if (liveFavorites.value)
         jobs.push(
           track('posts', async () => {
             const ok = await favorites.fetchFavorites(!more)
             if (!valid()) return
             if (!ok) throw new Error('收藏暂时无法加载')
             posts.value = favoritePosts.value
-            hasMore.value = favorites.hasMore
           })
         )
       if (page.value === 'schedule' || page.value === 'home')
@@ -224,6 +228,7 @@ export function useJournalData(page: Ref<string>) {
       if (page.value === 'community' || page.value === 'home')
         jobs.push(
           track('discussions', async () => {
+            const cursor = feedCursor.value
             const response = await discussionService.list(
               { limit: 20, ...(more && cursor ? { cursor } : {}) },
               config
@@ -244,7 +249,7 @@ export function useJournalData(page: Ref<string>) {
     } catch {
       if (valid()) error.value = '暂时无法加载，请重试'
     } finally {
-      if (request === generation) loading.value = false
+      if (request === generation) requestLoading.value = false
     }
   }
   watch(
