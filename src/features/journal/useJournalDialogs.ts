@@ -640,8 +640,16 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'keydown',
       (event) => {
         if (
-          !active('journal-real-gallery') ||
           !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
+          galleryImages.length < 2 ||
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          !active('journal-real-gallery') ||
           (event.target instanceof Element && event.target.closest('input,textarea,select'))
         )
           return

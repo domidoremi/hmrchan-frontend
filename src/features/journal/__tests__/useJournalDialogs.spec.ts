@@ -406,12 +406,43 @@ describe('journal dialog requests and real media', () => {
     await request
     expect(document.querySelector('#app-dialog')!.className).toBe('search-dialog')
   })
+  it.each([
+    { altKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { isComposing: true },
+    { keyCode: 229 },
+  ])('leaves gallery arrows with %o to the browser or input method', async (options) => {
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const event = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true, ...options })
+    document.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+  })
+  it('keeps focus and the image intact when a single photo has no next step', async () => {
+    await dialogs.openPost({ ...post(), id: 'single' })
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const zoom = document.querySelector<HTMLElement>('[data-gallery-zoom]')!
+    zoom.focus()
+    const event = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true })
+    document.dispatchEvent(event)
+    expect(document.activeElement).toBe(zoom)
+    expect(event.defaultPrevented).toBe(false)
+  })
   it('uses all real photos, excludes video, and preserves keyboard navigation', async () => {
     await dialogs.openPost(post())
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await flushPromises()
     expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
     expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    const handled = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true })
+    handled.preventDefault()
+    document.dispatchEvent(handled)
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
     expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/two/stream')
     expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
