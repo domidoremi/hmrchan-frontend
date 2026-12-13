@@ -54,8 +54,10 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
+const pageSize = ref(20)
+
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -96,6 +98,7 @@ import ProfileLikesTab from '../ProfileLikesTab.vue'
 
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyLikes.mockReset()
@@ -104,6 +107,105 @@ describe('ProfileLikesTab', () => {
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
   })
+
+  function mountLikes(showHeader = true) {
+    return mount(ProfileLikesTab, {
+      props: { showHeader },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: {
+          Heart: true,
+          MessageCircle: true,
+          HeartOff: true,
+          ConfirmDialog: {
+            props: ['isOpen'],
+            emits: ['update:isOpen', 'confirm'],
+            template: `
+              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
+                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
+              </div>
+            `,
+          },
+        },
+      },
+    })
+  }
+
+  function page(id: string, cursor: string | null = null) {
+    return {
+      items: [{ comment_id: id, comment_content: id, liked_at: '2026-04-14T03:00:00.000Z' }],
+      has_more: cursor !== null,
+      next_cursor: cursor,
+    }
+  }
+
+  it('shows edited text when refreshing a liked comment with unchanged metadata', async () => {
+    const initial = page('original')
+    state.getMyLikes.mockResolvedValueOnce(initial).mockResolvedValueOnce({
+      ...initial,
+      items: [{ ...initial.items[0], comment_content: 'edited' }],
+    })
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountLikes()
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('original')
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('edited')
+  })
+
+  it('prevents overlapping unlikes and re-enables other actions after failure', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getMyLikes.mockResolvedValue({
+      ...page('first'),
+      items: [...page('first').items, ...page('second').items],
+    })
+    state.getSummary.mockResolvedValue({ likes: 2 })
+    state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+    const wrapper = mountLikes()
+    await flushPromises()
+    const buttons = wrapper.findAll('.unlike-btn')
+    await buttons[0]!.trigger('click')
+    const confirm = wrapper.get('.confirm-dialog-confirm')
+    await confirm.trigger('click')
+    expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('false')
+    await confirm.trigger('click')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
+
+    pending.reject(new Error('Unavailable'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(buttons.every((button) => button.attributes('disabled') === undefined)).toBe(true)
+    await buttons[1]!.trigger('click')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(state.apiDelete).toHaveBeenLastCalledWith('second', { skipErrorToast: true })
+    expect(wrapper.get('.comment-text').text()).toBe('first')
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores unlike feedback when the request %ss after unmount',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyLikes.mockResolvedValue(page('leaving'))
+      state.getSummary.mockResolvedValue({ likes: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      const wrapper = mountLikes()
+      await flushPromises()
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      expect(state.apiDelete).toHaveBeenCalledOnce()
+      wrapper.unmount()
+
+      if (completion === 'resolve') pending.resolve()
+      else pending.reject(new Error('Late failure'))
+      await flushPromises()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 
   it('normalizes liked comment history, routes to the post, and removes likes after confirm', async () => {
     state.getMyLikes.mockResolvedValue({
@@ -125,30 +227,7 @@ describe('ProfileLikesTab', () => {
     state.getSummary.mockResolvedValue({ likes: 4 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileLikesTab, {
-      props: {
-        showHeader: false,
-      },
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          Heart: true,
-          MessageCircle: true,
-          HeartOff: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountLikes(false)
 
     await flushPromises()
 
@@ -164,7 +243,7 @@ describe('ProfileLikesTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledWith('10')
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('10', { skipErrorToast: true })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -189,30 +268,7 @@ describe('ProfileLikesTab', () => {
     state.getSummary.mockResolvedValue({ likes: 1 })
     state.apiDelete.mockRejectedValue(new Error('unlike-failed'))
 
-    const wrapper = mount(ProfileLikesTab, {
-      props: {
-        showHeader: false,
-      },
-      global: {
-        mocks: {
-          $t: (key: string) => key,
-        },
-        stubs: {
-          Heart: true,
-          MessageCircle: true,
-          HeartOff: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template: `
-              <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
-              </div>
-            `,
-          },
-        },
-      },
-    })
+    const wrapper = mountLikes(false)
 
     await flushPromises()
     await wrapper.get('.unlike-btn').trigger('click')
@@ -245,22 +301,7 @@ describe('ProfileLikesTab', () => {
     state.getSummary.mockReturnValueOnce(pendingSummary.promise)
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileLikesTab, {
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          Heart: true,
-          MessageCircle: true,
-          HeartOff: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountLikes()
 
     await flushPromises()
     const summarySignal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal | undefined
@@ -299,23 +340,7 @@ describe('ProfileLikesTab', () => {
     state.getSummary.mockResolvedValue({ likes: 2 })
     state.apiDelete.mockResolvedValue(undefined)
 
-    const wrapper = mount(ProfileLikesTab, {
-      props: { showHeader: false },
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          Heart: true,
-          MessageCircle: true,
-          HeartOff: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button type="button" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountLikes(false)
 
     await flushPromises()
     await wrapper.get('.load-more-section-stub').trigger('click')

@@ -26,7 +26,7 @@
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
-          v-memo="getLikedCommentMemo(comment)"
+          v-memo="[comment, idx, isUnliking]"
           class="timeline-item"
           :style="{ '--stagger': idx }"
         >
@@ -65,7 +65,7 @@
               <button
                 type="button"
                 class="unlike-btn"
-                :disabled="unlikingId === comment.id"
+                :disabled="isUnliking"
                 @click.stop="handleUnlike(comment)"
               >
                 <HeartOff :size="12" />
@@ -151,7 +151,7 @@ const { t } = useI18n()
 const toastStore = useToastStore()
 
 const comments = ref<LikedComment[]>([])
-const unlikingId = ref<LikedComment['id'] | null>(null)
+const isUnliking = ref(false)
 const showConfirmDialog = ref(false)
 const pendingUnlikeComment = ref<LikedComment | null>(null)
 const isLoading = ref(false)
@@ -164,6 +164,7 @@ let likesController: AbortController | null = null
 let likesRequestToken = 0
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
+let isUnmounted = false
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -279,17 +280,6 @@ async function refreshLikesSummary() {
   }
 }
 
-function getLikedCommentMemo(comment: LikedComment) {
-  return [
-    comment.id,
-    comment.created_at,
-    comment.like_count ?? 0,
-    comment.reply_count ?? 0,
-    comment.post_uuid,
-    comment.post_title ?? '',
-  ]
-}
-
 watch(pageSize, () => {
   if (comments.value.length === 0 && !isLoading.value) return
   void fetchLikes(true)
@@ -309,12 +299,13 @@ function handleUnlike(comment: LikedComment) {
 }
 
 async function confirmUnlike() {
-  if (!pendingUnlikeComment.value) return
+  if (isUnliking.value || !pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
-  unlikingId.value = comment.id
+  isUnliking.value = true
 
   try {
-    await commentService.unlikeComment(String(comment.id))
+    await commentService.unlikeComment(String(comment.id), { skipErrorToast: true })
+    if (isUnmounted) return
     abortLikesRequest()
     abortLikesSummary()
     comments.value = comments.value.filter((c) => c.id !== comment.id)
@@ -323,9 +314,10 @@ async function confirmUnlike() {
     }
     toastStore.success(t('profile.unlikeSuccess'))
   } catch (err) {
+    if (isUnmounted) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unlikingId.value = null
+    isUnliking.value = false
     pendingUnlikeComment.value = null
   }
 }
@@ -335,6 +327,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   abortLikesRequest()
   abortLikesSummary()
 })
