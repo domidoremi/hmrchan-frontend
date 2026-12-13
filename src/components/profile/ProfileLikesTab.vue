@@ -2,7 +2,12 @@
   <div class="likes-tab" data-testid="profile-likes-tab">
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.likes')" :count="displayTotal" />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchLikes" />
+    <StateIndicator
+      v-if="error && comments.length === 0"
+      variant="error"
+      :description="error"
+      @action="fetchLikes"
+    />
 
     <div v-else-if="isLoading && comments.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -82,6 +87,7 @@
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="error"
         @load-more="loadMore"
       />
     </template>
@@ -173,6 +179,8 @@ const displayTotal = computed(() => total.value ?? (comments.value.length || und
 function abortLikesRequest() {
   likesController?.abort()
   likesController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function abortLikesSummary() {
@@ -186,7 +194,6 @@ async function fetchLikes(reset = true): Promise<boolean> {
     abortLikesRequest()
     abortLikesSummary()
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
@@ -224,9 +231,7 @@ async function fetchLikes(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    if (comments.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (requestToken === likesRequestToken) {
@@ -311,6 +316,9 @@ async function confirmUnlike() {
     comments.value = comments.value.filter((c) => c.id !== comment.id)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
+    }
+    if (comments.value.length === 0 && hasMore.value) {
+      void fetchLikes(true)
     }
     toastStore.success(t('profile.unlikeSuccess'))
   } catch (err) {

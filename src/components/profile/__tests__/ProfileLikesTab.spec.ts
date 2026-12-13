@@ -71,14 +71,6 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
-  },
-}))
-
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     props: ['variant', 'description'],
@@ -138,6 +130,65 @@ describe('ProfileLikesTab', () => {
       next_cursor: cursor,
     }
   }
+
+  it('retries the initial request without a cursor when no likes are available yet', async () => {
+    state.getMyLikes
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(page('first'))
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountLikes()
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor: null })
+    expect(wrapper.get('.comment-text').text()).toBe('first')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('keeps previous likes visible and retries a failed page using the same cursor', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyLikes
+      .mockResolvedValueOnce(page('first', 'page-2'))
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockReturnValueOnce(retry.promise)
+    state.getSummary.mockResolvedValue({ likes: 2 })
+    const wrapper = mountLikes()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('first')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    expect(state.getMyLikes.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'page-2' })
+    retry.resolve(page('second'))
+    await flushPromises()
+    expect(wrapper.findAll('.comment-text').map((card) => card.text())).toEqual(['first', 'second'])
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('preserves the last successful cursor when the new page size fails to load', async () => {
+    state.getMyLikes
+      .mockResolvedValueOnce(page('first', 'page-2'))
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+      .mockResolvedValueOnce(page('second'))
+    state.getSummary.mockResolvedValue({ likes: 2 })
+    const wrapper = mountLikes()
+    await flushPromises()
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.get('.comment-text').text()).toBe('first')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'page-2' })
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+  })
 
   it('shows edited text when refreshing a liked comment with unchanged metadata', async () => {
     const initial = page('original')
@@ -245,6 +296,7 @@ describe('ProfileLikesTab', () => {
 
     expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('10', { skipErrorToast: true })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(state.getMyLikes).toHaveBeenCalledOnce()
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
@@ -316,48 +368,69 @@ describe('ProfileLikesTab', () => {
     wrapper.unmount()
   })
 
-  it('does not restore an unliked comment from a pending page load', async () => {
-    const likedComment = {
-      id: '13',
-      created_at: '2026-04-14T08:00:00.000Z',
-      content: 'Like removed during pagination',
-      post_uuid: 'post-pending-page',
-      post_title: 'Pending page post',
-      like_count: 1,
-      reply_count: 0,
-    }
-    const pendingPage = Promise.withResolvers<{
-      items: Array<typeof likedComment>
-      has_more: boolean
-      next_cursor: string | null
-    }>()
-    state.getMyLikes.mockResolvedValueOnce({
-      items: [likedComment],
-      has_more: true,
-      next_cursor: 'next-page',
-    })
-    state.getMyLikes.mockReturnValueOnce(pendingPage.promise)
-    state.getSummary.mockResolvedValue({ likes: 2 })
+  it('resumes pagination after unlike while the cancelled page is still pending', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyLikes
+      .mockResolvedValueOnce({
+        ...page('first', 'next-page'),
+        items: [...page('first').items, ...page('kept').items],
+      })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page('another'))
+    state.getSummary.mockResolvedValue({ likes: 3 })
     state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mountLikes()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await wrapper.get('.unlike-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('kept')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'next-page' })
+    pending.reject(new Error('Cancelled page'))
+    await flushPromises()
+    expect(wrapper.findAll('.comment-text').map((card) => card.text())).toEqual(['kept', 'another'])
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
 
+  it('reloads remaining likes without restoring the removed comment from a pending page', async () => {
+    const pendingPage = Promise.withResolvers<ReturnType<typeof page>>()
+    const remaining = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyLikes
+      .mockResolvedValueOnce(page('removed', 'next-page'))
+      .mockReturnValueOnce(pendingPage.promise)
+      .mockReturnValueOnce(remaining.promise)
+    state.getSummary.mockResolvedValueOnce({ likes: 2 }).mockResolvedValueOnce({ likes: 1 })
+    state.apiDelete.mockResolvedValue(undefined)
     const wrapper = mountLikes(false)
 
     await flushPromises()
-    await wrapper.get('.load-more-section-stub').trigger('click')
-    await vi.waitFor(() => expect(state.getMyLikes).toHaveBeenCalledTimes(2))
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(state.getMyLikes).toHaveBeenCalledTimes(2)
 
     await wrapper.get('.unlike-btn').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.loading-skeleton').exists()).toBe(true)
+    expect(state.getMyLikes.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: null })
 
     const pendingPageSignal = state.getMyLikes.mock.calls[1]?.[1]?.signal as AbortSignal | undefined
 
-    pendingPage.resolve({ items: [likedComment], has_more: false, next_cursor: null })
+    pendingPage.resolve(page('removed'))
     await flushPromises()
 
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(pendingPageSignal?.aborted).toBe(true)
+    expect(wrapper.find('.loading-skeleton').exists()).toBe(true)
+    remaining.resolve(page('remaining'))
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('remaining')
+    expect(state.apiDelete).toHaveBeenCalledOnce()
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 })
