@@ -177,6 +177,26 @@ function holdSearch() {
 }
 
 describe('search result focus handoff', () => {
+  it('keeps an immediate retry for an edited query active past the debounce delay', async () => {
+    const { input, retry } = await failedSearch()
+    const pending = holdSearch()
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    input.value = 'new query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    retry.focus()
+    retry.click()
+    expect(mocks.searchPosts.mock.calls[1]?.[0].q).toBe('new query')
+
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Retried result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Retried result')
+    expect(document.activeElement).toBe(input)
+  })
+
   it.each([
     { outcome: 'results', selector: '.search-result', fail: false },
     { outcome: 'another error', selector: '[data-search-retry]', fail: true },
@@ -238,7 +258,8 @@ describe('search result focus handoff', () => {
     dialogs.openSearch('cached query')
     await flushPromises()
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Other result')], has_more: false })
+    const other = { ...post('Other result'), id: '019ab001-0000-7000-8000-000000000002' }
+    mocks.searchPosts.mockResolvedValueOnce({ items: [other], has_more: false })
     input.value = 'other query'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => {
