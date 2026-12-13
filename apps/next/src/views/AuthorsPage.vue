@@ -176,7 +176,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       const cached = await authorCache.getList(params)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       if (cached) {
-        authors.value = cached.data as AuthorListItem[]
+        authors.value = mergeUniqueAuthorsById([], cached.data as AuthorListItem[])
         nextCursor.value =
           typeof cached.meta?.['next_cursor'] === 'string' || cached.meta?.['next_cursor'] === null
             ? (cached.meta['next_cursor'] as string | null)
@@ -201,24 +201,21 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       paginationFailed.value = true
       return false
     }
-    if (reset) {
-      seenCursors.clear()
-      authors.value = res.items
-    } else {
-      authors.value = mergeUniqueAuthorsById(authors.value, res.items)
-    }
+    const pageItems = mergeUniqueAuthorsById([], res.items)
+    if (reset) seenCursors.clear()
+    authors.value = reset ? pageItems : mergeUniqueAuthorsById(authors.value, pageItems)
     nextCursor.value = cursorState.nextCursor
     hasMoreState.value = cursorState.hasMore
     if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
     dataSource.value = 'live'
     if (reset) {
-      await authorCache.setList(params, res.items, res.items.length, undefined, {
+      await authorCache.setList(params, pageItems, pageItems.length, undefined, {
         next_cursor: res.next_cursor ?? null,
         has_more: Boolean(res.has_more),
       })
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
     }
-    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
+    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, { ...res, items: pageItems })
 
     return true
   } catch (err) {
@@ -242,7 +239,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor: fallbackResult.next_cursor ?? null,
         has_more: Boolean(fallbackResult.has_more),
       })
-      authors.value = fallbackResult.items
+      authors.value = mergeUniqueAuthorsById([], fallbackResult.items)
       nextCursor.value = cursorState.nextCursor
       hasMoreState.value = cursorState.hasMore
       if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)

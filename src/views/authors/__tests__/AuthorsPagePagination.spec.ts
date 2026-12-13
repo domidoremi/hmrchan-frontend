@@ -72,6 +72,19 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
   wrapper.findAll('.authors-grid article').map((card) => card.text())
 
 describe('Author directory pagination', () => {
+  it('deduplicates the first nonempty page after an empty initial page', async () => {
+    listAuthors
+      .mockResolvedValueOnce(page([], 'A'))
+      .mockResolvedValueOnce(page([author('first'), author('first', 'duplicate'), author('last')]))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()

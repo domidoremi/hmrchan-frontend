@@ -106,13 +106,48 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
   wrapper.findAll('.test-author-card').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  it('renders and saves each author once per page, keeping the first card for each id', async () => {
+    const first = author('first')
+    const second = author('second')
+    const third = author('third')
+    const duplicate = { ...first, username: 'duplicate' }
+    mocks.listAuthors
+      .mockResolvedValueOnce(page([first, second, duplicate], 'A'))
+      .mockResolvedValueOnce(page([duplicate, third, { ...third, username: 'repeated' }]))
+    const { wrapper } = render()
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+    expect(wrapper.get('.page-hero-shell__badge').text()).toBe('2')
+    const params = { cursor: null, limit: 24 }
+    expect(mocks.setList).toHaveBeenCalledWith(params, [first, second], 2, undefined, {
+      next_cursor: 'A',
+      has_more: true,
+    })
+    expect(mocks.setPublicSnapshot).toHaveBeenCalledWith(
+      'authors/list',
+      params,
+      page([first, second], 'A')
+    )
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'third'])
+    expect(wrapper.get('.page-hero-shell__badge').text()).toBe('3')
+    expect(mocks.setPublicSnapshot).toHaveBeenLastCalledWith(
+      'authors/list',
+      { cursor: 'A', limit: 24 },
+      page([duplicate, third])
+    )
+  })
+
   describe('cached first page', () => {
     beforeEach(() => {
       mocks.getList.mockResolvedValue({
         cache_key: 'authors',
         cached_at: Date.now(),
-        data: [author('cached')],
-        total: 1,
+        data: [author('cached'), { ...author('cached'), username: 'duplicate' }],
+        total: 2,
         meta: { has_more: true, next_cursor: 'A' },
       })
     })
@@ -244,7 +279,10 @@ describe('Author directory request lifecycle', () => {
   it.each(['cached', 'fallback'] as const)(
     'still loads and paginates a current %s response',
     async (source) => {
-      const current = page([author('current')], 'current-cursor')
+      const current = page(
+        [author('current'), { ...author('current'), username: 'duplicate' }],
+        'current-cursor'
+      )
       mocks.listAuthors
         .mockRejectedValueOnce(new Error('Service Unavailable'))
         .mockResolvedValueOnce(page([author('next')]))
