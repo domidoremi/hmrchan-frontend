@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { journalFavoriteFeedback } from '../feedback'
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   getPost: vi.fn(),
   listPosts: vi.fn(),
   searchPosts: vi.fn(),
+  searchAuthors: vi.fn(),
   getAuthor: vi.fn(),
   listAuthorPosts: vi.fn(),
 }))
@@ -35,7 +37,9 @@ vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAc
 vi.mock('@/api/postService', () => ({
   postService: { getPost: mocks.getPost, listPosts: mocks.listPosts },
 }))
-vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.searchPosts } }))
+vi.mock('@/api/searchService', () => ({
+  searchService: { searchPosts: mocks.searchPosts, searchAuthors: mocks.searchAuthors },
+}))
 vi.mock('@/api/authorService', () => ({
   authorService: { getAuthor: mocks.getAuthor, listAuthorPosts: mocks.listAuthorPosts },
 }))
@@ -581,6 +585,62 @@ describe('cached author results', () => {
   })
 })
 
+describe('dialog read cancellation', () => {
+  it('discards a late liked detail after a same-account session reset', async () => {
+    const detail = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    const opening = dialogs.openPost({ ...post('Preview'), likes: 3 })
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    resetPrivateSessionState()
+    detail.resolve({ ...post('Older session'), liked: true, likes: 3 })
+    await opening
+
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    expect(signal.aborted).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    await dialogs.openPost(post('New preview'))
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledOnce()
+  })
+
+  it('cancels an author name lookup when leaving for a different view', async () => {
+    const lookup = Promise.withResolvers<unknown>()
+    mocks.searchAuthors.mockReturnValueOnce(lookup.promise)
+    const opening = dialogs.openAuthor('', 'Author')
+    const signal = mocks.searchAuthors.mock.calls[0]![1].signal as AbortSignal
+    dialogs.openSearch('another view')
+    lookup.resolve({ items: [{ id, name: 'Author' }] })
+    await opening
+    expect(signal.aborted).toBe(true)
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(mocks.listAuthorPosts).not.toHaveBeenCalled()
+    expect(mocks.searchPosts.mock.calls[0]![1].signal.aborted).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('keeps both author reads during translation and cancels them on close', async () => {
+    const profile = Promise.withResolvers<unknown>()
+    const recent = Promise.withResolvers<unknown>()
+    mocks.getAuthor.mockReturnValueOnce(profile.promise)
+    mocks.listAuthorPosts.mockReturnValueOnce(recent.promise)
+    const opening = dialogs.openAuthor(id, 'Author')
+    const signals = [
+      mocks.getAuthor.mock.calls[0]![1].signal,
+      mocks.listAuthorPosts.mock.calls[0]![2].signal,
+    ] as AbortSignal[]
+    await language('ja')
+    expect(signals.every((signal) => !signal.aborted)).toBe(true)
+    runtime.UI.closeDialog(true)
+    profile.reject(new Error('Cancelled'))
+    recent.reject(new Error('Cancelled'))
+    await opening
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(false)
+  })
+})
+
 describe('gallery opening while post details load', () => {
   function holdPost() {
     let finish!: (value: unknown) => void
@@ -625,15 +685,21 @@ describe('gallery opening while post details load', () => {
     }
   )
 
-  it.each(['close', 'search'])(
+  it.each(['close', 'native close', 'search'])(
     'does not reopen a pending gallery after choosing %s',
     async (destination) => {
       const finishDetails = holdPost(),
         finishGallery = holdPost()
       const opening = dialogs.openPost(post('Preview'))
       document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      const detailSignal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+      const gallerySignal = mocks.getPost.mock.calls[1]![1].signal as AbortSignal
+      expect(detailSignal.aborted).toBe(true)
+      expect(gallerySignal.aborted).toBe(false)
       if (destination === 'close') runtime.UI.closeDialog(true)
+      else if (destination === 'native close') dialog.close()
       else dialogs.openSearch('another view')
+      expect(gallerySignal.aborted).toBe(true)
       finishGallery(galleryResponse())
       finishDetails(post('Initial detail'))
       await opening
@@ -644,6 +710,18 @@ describe('gallery opening while post details load', () => {
       expect(dialog.classList.contains('search-dialog')).toBe(destination === 'search')
     }
   )
+
+  it('does not reopen a gallery while the native close event is still queued', async () => {
+    await dialogs.openPost(post())
+    const finishGallery = holdPost()
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    dialog.open = false
+    finishGallery(galleryResponse())
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+    dialog.dispatchEvent(new Event('close'))
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
 })
 
 describe('imperative dialog language changes', () => {

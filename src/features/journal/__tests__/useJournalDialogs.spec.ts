@@ -276,6 +276,7 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     await dialogs.openPost(post('Refreshed detail'))
     expect(oldButton.isConnected).toBe(false)
+    expect(mocks.likePost.mock.calls[0]![1].signal.aborted).toBe(false)
     const save = document.querySelector<HTMLElement>('[data-dialog-save]')!
     expect(save.getAttribute('aria-disabled')).toBe('true')
     expect(save.hasAttribute('aria-busy')).toBe(false)

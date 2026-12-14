@@ -48,9 +48,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const pending = new Map<string, PostAction>(),
     liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, boolean>()
+  let viewRead: AbortController | undefined
   const operations = useJournalOperationScope(
     () => auth.user?.id,
     () => {
+      cancelViewRead()
       pending.clear()
       refreshPendingActions()
       liked.clear()
@@ -64,8 +66,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   )
   const lifetime = new AbortController()
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
-  let generation = 0,
-    galleryPost: JournalPost | undefined,
+  let galleryPost: JournalPost | undefined,
     galleryIndex = 0
   let galleryImages: { src: string; thumb: string }[] = []
   const ui = () => runtime.value!.UI
@@ -85,7 +86,16 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       ? t('journal.search.results', { count: searchState.count, more: searchState.more ? '+' : '' })
       : t('journal.search.recent')
   }
-  const config = () => ({ signal: lifetime.signal, skipErrorToast: true })
+  const config = (signal = lifetime.signal) => ({ signal, skipErrorToast: true })
+  function cancelViewRead() {
+    viewRead?.abort()
+    viewRead = undefined
+  }
+  function startViewRead() {
+    cancelViewRead()
+    viewRead = new AbortController()
+    return config(viewRead.signal)
+  }
   const lines = (value: string) => esc(value).replace(/\n/g, '<br>')
   function portrait(
     post: { avatar?: string | null | undefined; authorId?: string | null | undefined },
@@ -112,9 +122,6 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   function remember(items: JournalPost[]) {
     for (const item of items) posts.set(item.id, item)
     while (posts.size > 120) posts.delete(posts.keys().next().value!)
-  }
-  function detail(id: string) {
-    return postService.getPost(id, config())
   }
   function resultRows(items: JournalPost[], time = false) {
     return items
@@ -180,11 +187,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           )
       } else {
         const response = query
-          ? await searchService.searchPosts(
-              { q: query, limit: 6 },
-              { ...config(), signal: controller.signal }
-            )
-          : await postService.listPosts({ limit: 6 }, { ...config(), signal: controller.signal })
+          ? await searchService.searchPosts({ q: query, limit: 6 }, config(controller.signal))
+          : await postService.listPosts({ limit: 6 }, config(controller.signal))
         items = response.items.map(postModel)
         more = response.has_more
       }
@@ -320,11 +324,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   async function openPost(post: JournalPost) {
     const likeSnapshot = liked.get(post.id)
     renderPost(post)
-    const request = generation
     if (!isUuidV7String(post.id)) return
+    const request = startViewRead()
     try {
-      const response = await detail(post.id)
-      if (request !== generation || !active('detail-dialog')) return
+      const response = await postService.getPost(post.id, request)
+      if (request.signal.aborted || !active('detail-dialog')) return
       const full = postModel(response)
       // A read started before a confirmed mutation must not replace that result.
       const currentLike = liked.get(full.id)
@@ -334,15 +338,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       } else if (full.liked !== undefined) {
         liked.set(full.id, { active: full.liked, count: full.communityLikes })
       }
-      remember([full])
-      if (request === generation && active('detail-dialog')) renderPost(full)
+      renderPost(full)
       if (auth.isAuthenticated) {
         const currentSession = operations.capture(),
           value = await favorites.checkFavorited(post.id)
         if (currentSession()) confirm(post.id, value)
       }
     } catch {
-      if (request === generation) ui().toast(t('journal.toast.postFailed'))
+      if (!request.signal.aborted) ui().toast(t('journal.toast.postFailed'))
     }
   }
   function renderGallery(index: number, focus?: string) {
@@ -381,13 +384,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function openGallery(post: JournalPost) {
     if (!post.image) return
-    const request = ++generation
+    const request = startViewRead()
+    const currentView = () => !request.signal.aborted && active('detail-dialog')
     let current = post,
       images = [{ src: post.originalImage || post.image, thumb: post.image }]
     if (isUuidV7String(post.id)) {
       try {
-        const response = await detail(post.id)
-        if (request !== generation) return
+        const response = await postService.getPost(post.id, request)
+        if (!currentView()) return
         current = postModel(response)
         remember([current])
         const originals = (response.media_files || [])
@@ -402,10 +406,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
             ? [{ src: current.originalImage || current.image, thumb: current.image }]
             : []
       } catch {
-        if (request === generation) ui().toast(t('common.imageLoadFailed'))
+        if (!currentView()) return
+        ui().toast(t('common.imageLoadFailed'))
       }
     }
-    if (request !== generation) return
     if (!images.length) {
       ui().toast(t('journal.gallery.noImages'))
       if (active('detail-dialog')) renderPost(current)
@@ -532,12 +536,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       hydratePortraits(id ? new Set([id]) : undefined)
     }
     render()
-    const request = generation
+    const request = startViewRead()
     try {
       if (!id) {
         if (fixture.value) return
-        const found = await searchService.searchAuthors({ q: name, limit: 6 }, config())
-        if (request !== generation) return
+        const found = await searchService.searchAuthors({ q: name, limit: 6 }, request)
+        if (request.signal.aborted) return
         const matches = found.items.filter((author) =>
           [author.display_name, author.username, author.name].includes(name)
         )
@@ -545,10 +549,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         id = matches[0].id
       }
       const [profile, recent] = await Promise.allSettled([
-        authorService.getAuthor(id, config()),
-        authorService.listAuthorPosts(id, { limit: 12 }, config()),
+        authorService.getAuthor(id, request),
+        authorService.listAuthorPosts(id, { limit: 12 }, request),
       ])
-      if (request !== generation || !active('author-dialog')) return
+      if (request.signal.aborted || !active('author-dialog')) return
       if (recent.status === 'fulfilled') {
         items = recent.value.items.map(postModel)
         remember(items)
@@ -564,7 +568,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         ui().toast(t('journal.toast.authorFailed'))
       }
     } catch {
-      if (request === generation) ui().toast(t('journal.toast.authorFailed'))
+      if (!request.signal.aborted) ui().toast(t('journal.toast.authorFailed'))
     }
   }
   function click(event: MouseEvent) {
@@ -668,13 +672,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   const changed = () => {
-    generation++
+    cancelViewRead()
     clearTimeout(timer)
     searchRequest?.abort()
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
     document.addEventListener('dialogwillchange', changed, { signal: lifetime.signal })
+    document.addEventListener('dialogclosed', changed, { signal: lifetime.signal })
     document.addEventListener(
       'journalsearch',
       (event) => openSearch((event as CustomEvent<string>).detail || ''),
