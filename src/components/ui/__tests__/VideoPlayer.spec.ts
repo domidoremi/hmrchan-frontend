@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import VideoPlayer from '../VideoPlayer.vue'
+import { useVideoSettings } from '@/composables/useVideoSettings'
 import vClickOutside from '@/directives/clickOutside'
 
 const i18n = createI18n({
@@ -109,6 +110,63 @@ describe('VideoPlayer', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+  describe('Volume controls', () => {
+    beforeEach(() => {
+      const { settings, setVolume, setMuted } = useVideoSettings()
+      const { volume, muted } = settings.value
+      setVolume(0.5)
+      return () => {
+        setVolume(volume)
+        setMuted(muted)
+      }
+    })
+
+    it('applies each volume key press before the media volumechange event', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        const slider = wrapper.get<HTMLInputElement>('.vp__volume-track input')
+        await slider.setValue('40')
+        const player = wrapper.get<HTMLElement>('.vp').element
+        player.focus()
+        for (const key of ['ArrowUp', 'ArrowUp', 'ArrowDown']) {
+          player.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          )
+        }
+        expect(video.volume).toBeCloseTo(0.5)
+        await wrapper.get('video').trigger('volumechange')
+        expect(slider.element.value).toBe('50')
+        expect(wrapper.get('.vp__indicator-val').text()).toBe('50%')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('continues a volume swipe from the slider setting', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const player = wrapper.get('.vp').element
+        vi.spyOn(player, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 200))
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        const slider = wrapper.get<HTMLInputElement>('.vp__volume-track input')
+        await slider.setValue('20')
+        expect(video.volume).toBeCloseTo(0.2)
+        const pointer = { bubbles: true, buttons: 1, clientX: 300 }
+        player.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: 100 }))
+        player.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: 120 }))
+        player.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+        await wrapper.vm.$nextTick()
+
+        expect(video.volume).toBeCloseTo(0.08)
+        expect(slider.element.value).toBe('8')
+        expect(wrapper.get('.vp__indicator-val').text()).toBe('8%')
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   describe('Keyboard shortcuts', () => {

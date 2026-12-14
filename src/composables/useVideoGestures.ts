@@ -247,7 +247,7 @@ export function useVideoGestures(options: GestureOptions) {
         showIndicator('brightness', Math.round(newBrightness * 100))
       } else {
         const volumeChange = -deltaY * VOLUME_STEP
-        const newVolume = Math.max(0, Math.min(1, currentVolume.value + volumeChange))
+        const newVolume = Math.max(0, Math.min(1, videoElement.volume + volumeChange))
         currentVolume.value = newVolume
         videoElement.volume = newVolume
         onVolumeChange?.(newVolume)

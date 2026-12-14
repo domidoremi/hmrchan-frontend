@@ -806,7 +806,6 @@ const {
   showSeekIndicator,
   indicatorValue,
   seekDirection,
-  currentVolume,
   currentBrightness,
   triggerVolumeIndicator,
   triggerSeekIndicator,
@@ -1063,7 +1062,7 @@ function stopSeekDrag() {
 function toggleMute() {
   if (!videoRef.value) return
   videoRef.value.muted = !videoRef.value.muted
-  triggerVolumeIndicator(videoRef.value.muted ? 0 : Math.round(volume.value * 100))
+  triggerVolumeIndicator(videoRef.value.muted ? 0 : Math.round(videoRef.value.volume * 100))
 }
 
 function handleVolumeInput(event: Event) {
@@ -1255,12 +1254,12 @@ function handleKeydown(event: KeyboardEvent) {
       break
     case 'ArrowUp':
       event.preventDefault()
-      videoRef.value.volume = Math.min(1, volume.value + VOLUME_STEP)
+      videoRef.value.volume = Math.min(1, videoRef.value.volume + VOLUME_STEP)
       triggerVolumeIndicator(Math.round(videoRef.value.volume * 100))
       break
     case 'ArrowDown':
       event.preventDefault()
-      videoRef.value.volume = Math.max(0, volume.value - VOLUME_STEP)
+      videoRef.value.volume = Math.max(0, videoRef.value.volume - VOLUME_STEP)
       triggerVolumeIndicator(Math.round(videoRef.value.volume * 100))
       break
     case 'm':
@@ -1291,7 +1290,6 @@ onMounted(() => {
     videoRef.value.playbackRate = videoSettings.value.playbackRate
     playbackRate.value = videoSettings.value.playbackRate
   }
-  currentVolume.value = videoSettings.value.volume
   currentBrightness.value = videoSettings.value.brightness
 })
 
