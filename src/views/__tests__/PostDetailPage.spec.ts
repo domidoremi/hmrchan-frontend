@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
       vi.fn<(id: string, options?: { signal?: AbortSignal }) => Promise<unknown>>(),
     getPostEntityMock: vi.fn(),
     applyPageMetaMock: vi.fn(),
+    reportClientErrorMock: vi.fn(),
     getFallbackPostDetailMock: vi.fn(),
     isServiceUnavailableErrorMock: vi.fn(() => false),
     getPostNavigationContextMock: vi.fn<typeof getPostNavigationContext>(() => null),
@@ -130,6 +131,10 @@ vi.mock('@/utils/performance', () => ({
 
 vi.mock('@/composables/useViewTracking', () => ({
   trackPostView: vi.fn(),
+}))
+
+vi.mock('@/utils/clientReporter', () => ({
+  reportClientError: mocks.reportClientErrorMock,
 }))
 
 vi.mock('@/utils/cache/smartPrefetch', () => ({
@@ -264,6 +269,17 @@ const basePost = {
   like_count: 2,
   published_at: '2026-04-14T00:00:00Z',
   external_links: [],
+}
+
+const nextPostId = '01900000-0000-7000-8000-000000000042'
+
+function enablePostNavigation(ids = [basePost.id, nextPostId]) {
+  mocks.settingsRef.value.enableSwipeNavigation = true
+  const context = { ids, index: 0, source: 'search', timestamp: Date.now() }
+  mocks.getPostNavigationContextMock.mockReturnValue(context)
+  mocks.updatePostNavigationIndexMock.mockImplementation((index: number) => {
+    context.index = index
+  })
 }
 
 function mountDetailPage(options?: {
@@ -464,6 +480,7 @@ describe('PostDetailPage', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+    sessionStorage.removeItem('post-detail-transition')
     vi.clearAllMocks()
   })
 
@@ -1068,7 +1085,7 @@ describe('PostDetailPage', () => {
   it.each(['cancel', 'pinch', 'remaining finger', 'post change'])(
     'discards an interrupted swipe after %s and accepts the next single touch',
     async (interruption) => {
-      mocks.settingsRef.value.enableSwipeNavigation = true
+      enablePostNavigation([basePost.id, nextPostId, 'post-3'])
       mocks.mockedRoute = reactive(mocks.mockedRoute)
       const wrapper = mountDetailPage()
       await flushPromises()
@@ -1079,7 +1096,7 @@ describe('PostDetailPage', () => {
       if (interruption === 'pinch') dispatchStageTouch(stage, 'touchstart', [200, 300])
       if (interruption === 'remaining finger') dispatchStageTouch(stage, 'touchend', [300], [80])
       if (interruption === 'post change') {
-        mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
+        mocks.mockedRoute.params.id = nextPostId
         await flushPromises()
       }
       dispatchStageTouch(stage, 'touchend', [], [80])
@@ -1094,7 +1111,7 @@ describe('PostDetailPage', () => {
   )
 
   it('leaves touch and wheel gestures inside the full text dialog to the reader', async () => {
-    mocks.settingsRef.value.enableSwipeNavigation = true
+    enablePostNavigation()
     mocks.loadCachedPostMock.mockResolvedValue({
       data: { ...basePost, description: 'long description '.repeat(40) },
       fromCache: false,
@@ -1114,12 +1131,7 @@ describe('PostDetailPage', () => {
   })
 
   it('requires a fresh confirmation after disabling and re-enabling swipe navigation', async () => {
-    mocks.settingsRef.value.enableSwipeNavigation = true
-    mocks.getPostNavigationContextMock.mockReturnValue({
-      ids: [basePost.id, 'post-2'],
-      index: 0,
-      timestamp: Date.now(),
-    })
+    enablePostNavigation()
     const wrapper = mountDetailPage()
     await flushPromises()
     window.dispatchEvent(new PointerEvent('pointerdown'))
@@ -1137,16 +1149,96 @@ describe('PostDetailPage', () => {
     swipe()
     expect(mocks.pushSpy).not.toHaveBeenCalled()
     swipe()
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith('/post/post-2')
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+  })
+
+  it.each(['blocked', 'rejected'])(
+    'keeps the current index and allows retry after a %s post switch',
+    async (outcome) => {
+      enablePostNavigation()
+      const pending = createDeferred<Error>()
+      mocks.pushSpy.mockReturnValueOnce(pending.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      window.dispatchEvent(new PointerEvent('pointerdown'))
+      const stage = wrapper.get('.post-stage').element
+      const confirm = () => {
+        stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+        stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+      }
+      confirm()
+      confirm()
+      expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+      expect.soft(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+      expect.soft(sessionStorage.getItem('post-detail-transition')).toBeNull()
+
+      const failure = new Error('Navigation failed')
+      if (outcome === 'rejected') pending.reject(failure)
+      else pending.resolve(failure)
+      await flushPromises()
+      expect.soft(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+      expect(mocks.reportClientErrorMock).toHaveBeenCalledTimes(outcome === 'rejected' ? 1 : 0)
+      confirm()
+      expect(mocks.pushSpy).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each([
+    ['an unrelated list', ['unrelated-1', 'unrelated-2']],
+    ['the last post', [basePost.id]],
+  ] as const)('leaves wheel gestures alone for %s', async (_, ids) => {
+    enablePostNavigation([...ids])
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const wheel = new WheelEvent('wheel', { deltaX: 160, cancelable: true })
+    stage.dispatchEvent(wheel)
+    await wrapper.vm.$nextTick()
+    expect(wheel.defaultPrevented).toBe(false)
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+  })
+
+  it('requires consecutive gestures at the same edge of the gallery', async () => {
+    enablePostNavigation()
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'last', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const wheel = (deltaX: number) => {
+      const event = new WheelEvent('wheel', { deltaX, cancelable: true })
+      stage.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    wheel(160)
+    wheel(160)
+    wheel(-160)
+    wheel(160)
+    wheel(160)
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    wheel(160)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
   })
 
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
-    mocks.settingsRef.value.enableSwipeNavigation = true
-    mocks.getPostNavigationContextMock.mockReturnValue({
-      ids: [basePost.id, 'post-2'],
-      index: 0,
-      source: 'search',
-      timestamp: Date.now(),
+    enablePostNavigation()
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.pushSpy.mockImplementation(async () => {
+      mocks.mockedRoute.params.id = nextPostId
     })
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
@@ -1184,7 +1276,8 @@ describe('PostDetailPage', () => {
     stage.dispatchEvent(secondWheel)
     await flushPromises()
 
-    expect(mocks.pushSpy).toHaveBeenCalledWith('/post/post-2')
+    expect(mocks.pushSpy).toHaveBeenCalledWith(`/post/${nextPostId}`)
     expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(1)
+    expect(sessionStorage.getItem('post-detail-transition')).toBe('left')
   })
 })

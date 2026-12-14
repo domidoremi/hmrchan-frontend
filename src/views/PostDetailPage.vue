@@ -335,6 +335,7 @@ defineOptions({ name: 'PostDetailPage' })
 
 import {
   ref,
+  shallowRef,
   computed,
   onMounted,
   watch,
@@ -381,6 +382,7 @@ import {
 } from '@/fallbacks/publicPageFallback'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
+import { reportClientError } from '@/utils/clientReporter'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -423,6 +425,7 @@ import {
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
   type PostDetailMediaTransition,
+  type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
 
 const PostActionStrip = defineAsyncComponent({
@@ -511,7 +514,7 @@ const handleScroll = throttleRAF(() => {
   })
 })
 
-const isSwitchingPost = ref(false)
+const pendingPostSwitch = shallowRef<PostDetailNavigationTarget | null>(null)
 const wheelAccumulator = ref(0)
 let touchStart: { identifier: number; x: number; y: number } | null = null
 const lastWheelTime = ref(0)
@@ -565,7 +568,7 @@ const isImageSequence = computed(() => mediaState.value.isImageSequence)
 const canSwipeNavigate = computed(
   () =>
     settings.value.enableSwipeNavigation &&
-    !isSwitchingPost.value &&
+    !pendingPostSwitch.value &&
     !isLightboxOpen.value &&
     !isTextModalOpen.value
 )
@@ -635,6 +638,7 @@ function commitMediaTransition(
   options: { userInitiated?: boolean } = {}
 ): boolean {
   if (!transition) return false
+  if (pendingPostNav.value) resetStageGestures()
   if (options.userInitiated) {
     pauseAutoPlay()
     allowAdjacentMediaPreload.value = true
@@ -742,16 +746,14 @@ function preloadAdjacentMedia() {
 
 function syncNavigationContext() {
   const context = getPostNavigationContext()
-  if (!context) {
+  const currentIndex = context?.ids.indexOf(postId.value) ?? -1
+  if (!context || currentIndex < 0) {
     navigationContext.value = null
     return
   }
 
-  const currentIndex = context.ids.indexOf(postId.value)
-  if (currentIndex >= 0 && currentIndex !== context.index) {
-    updatePostNavigationIndex(currentIndex)
-  }
-  navigationContext.value = getPostNavigationContext()
+  if (currentIndex !== context.index) updatePostNavigationIndex(currentIndex)
+  navigationContext.value = { ...context, index: currentIndex }
 }
 
 function disconnectCommentsObserver() {
@@ -859,28 +861,30 @@ function resetStageGestures() {
   postNavHintTimer = null
 }
 
-function navigateToOffset(offset: 1 | -1) {
-  if (!canSwipeNavigate.value) return
+async function navigateToPost(target: PostDetailNavigationTarget) {
+  pendingPostSwitch.value = target
+  try {
+    await router.push(`/post/${target.postId}`)
+  } catch (err) {
+    reportClientError('post.navigation_failed', err)
+  } finally {
+    if (pendingPostSwitch.value === target) pendingPostSwitch.value = null
+  }
+}
+
+function applyPostNavigationDirection(direction: 1 | -1): boolean {
+  if (direction > 0 ? nextMedia() : prevMedia()) return true
+
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
-    offset,
+    offset: direction,
   })
-  if (!target) return
-
-  isSwitchingPost.value = true
-
-  try {
-    sessionStorage.setItem('post-detail-transition', target.transition)
-  } catch {
-    // ignore
+  if (!target) {
+    if (pendingPostNav.value) resetStageGestures()
+    return false
   }
 
-  updatePostNavigationIndex(target.index)
-  router.push(`/post/${target.postId}`)
-}
-
-function requestPostNavigate(direction: 1 | -1) {
   const now = Date.now()
   const request = resolvePostDetailNavigationRequest({
     direction,
@@ -890,18 +894,13 @@ function requestPostNavigate(direction: 1 | -1) {
 
   if (request.action === 'navigate') {
     pendingPostNav.value = null
-    navigateToOffset(direction)
-    return
+    void navigateToPost(target)
+  } else {
+    pendingPostNav.value = request.pending
+    showPeek(request.hint)
+    showPostNavHint(request.hint)
   }
-
-  pendingPostNav.value = request.pending
-  showPeek(request.hint)
-  showPostNavHint(request.hint)
-}
-
-function applyPostNavigationDirection(direction: 1 | -1) {
-  if (direction > 0 ? nextMedia() : prevMedia()) return
-  requestPostNavigate(direction)
+  return true
 }
 
 function handleWheel(event: WheelEvent) {
@@ -920,8 +919,8 @@ function handleWheel(event: WheelEvent) {
   lastWheelTime.value = wheelIntent.state.lastEventTime
 
   if (!wheelIntent.direction) return
-  if (wheelIntent.shouldPreventDefault) event.preventDefault()
-  applyPostNavigationDirection(wheelIntent.direction)
+  const handled = applyPostNavigationDirection(wheelIntent.direction)
+  if (handled && wheelIntent.shouldPreventDefault) event.preventDefault()
 }
 
 function cancelTouch() {
@@ -1168,7 +1167,10 @@ onUnmounted(() => {
 watch(postId, (nextId, prevId) => {
   cancelPostDetailIdleWork()
   resetStageGestures()
-  isSwitchingPost.value = false
+  if (pendingPostSwitch.value?.postId === nextId) {
+    optionalSessionStorage.setItem('post-detail-transition', pendingPostSwitch.value.transition)
+  }
+  pendingPostSwitch.value = null
   isLightboxOpen.value = false
   releaseTextModalBindings()
   resetAutoPlay()
@@ -1228,6 +1230,7 @@ function attachStageListeners() {
 }
 
 function detachStageListeners() {
+  pendingPostSwitch.value = null
   resetStageGestures()
   cancelIdleStageListenerArming?.()
   cancelIdleStageListenerArming = null
