@@ -181,6 +181,46 @@ describe('discussionService', () => {
     )
   })
 
+  it('forwards thread request options and normalizes the discussion root and replies', async () => {
+    clientMocks.get.mockResolvedValueOnce({
+      discussion_id: 'discussion-1',
+      depth: 1,
+      root_comment: { uuid: 'root', author: { name: 'Alice' }, replies_count: 3 },
+      thread: [{ uuid: 'reply', parent_id: 'root', likes_count: 2 }],
+    })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    const result = await discussionService.getCommentThread('discussion-1', 'reply', config)
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/comments/reply/thread',
+      config
+    )
+    expect(result).toMatchObject({
+      discussion_id: 'discussion-1',
+      depth: 1,
+      root_comment: { id: 'root', user: { username: 'Alice' }, reply_count: 3 },
+      thread: [{ id: 'reply', parent_id: 'root', like_count: 2 }],
+    })
+  })
+
+  it('reads a discussion thread without a separate root or request config', async () => {
+    clientMocks.get.mockResolvedValueOnce({
+      discussion_id: 'discussion-1',
+      depth: 0,
+      thread: [{ uuid: 'root' }],
+    })
+
+    const result = await discussionService.getCommentThread('discussion-1', 'root')
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/comments/root/thread',
+      undefined
+    )
+    expect(result).not.toHaveProperty('root_comment')
+    expect(result.thread).toMatchObject([{ id: 'root' }])
+  })
+
   it('forwards cancellation and toast preferences when publishing a discussion', async () => {
     const data = { title: 'New topic', content: 'Discussion body', category: 'general' } as const
     clientMocks.post.mockResolvedValueOnce({ ...data, uuid: 'discussion-1' })

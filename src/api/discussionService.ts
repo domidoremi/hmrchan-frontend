@@ -398,13 +398,16 @@ export const discussionService = {
 
   async getCommentThread(
     _discussionId: string,
-    commentId: string
+    commentId: string,
+    config?: RequestConfig
   ): Promise<DiscussionCommentThreadResponse> {
     const data = await apiClient.get<DiscussionCommentThreadResponse>(
-      `/discussions/comments/${commentId}/thread`
+      `/discussions/comments/${commentId}/thread`,
+      config
     )
     return {
       ...data,
+      ...(data.root_comment ? { root_comment: normalizeDiscussionComment(data.root_comment) } : {}),
       thread: (data.thread || []).map((item) => normalizeDiscussionComment(item)),
     }
   },

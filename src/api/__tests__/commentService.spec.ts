@@ -92,6 +92,30 @@ describe('commentService', () => {
     expect(clientMocks.get).toHaveBeenCalledWith('/comments/comment-2/replies?limit=20', undefined)
   })
 
+  it('forwards cancellation and toast preferences and preserves the comment thread', async () => {
+    const response = {
+      post_id: 'post-1',
+      depth: 1,
+      root_comment: { id: 'root' },
+      thread: [{ id: 'reply', parent_id: 'root' }],
+    }
+    clientMocks.get.mockResolvedValueOnce(response)
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    const result = await commentService.getCommentThread('reply', config)
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/comments/reply/thread', config)
+    expect(result).toEqual(response)
+  })
+
+  it('reads a comment thread without a separate root or request config', async () => {
+    const response = { post_id: 'post-1', depth: 0, thread: [{ id: 'root' }] }
+    clientMocks.get.mockResolvedValueOnce(response)
+
+    await expect(commentService.getCommentThread('root')).resolves.toStrictEqual(response)
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/comments/root/thread', undefined)
+  })
+
   it('keeps deletion verification when callers handle their own error messages', async () => {
     await commentService.deleteComment('first')
     await commentService.deleteComment('second', { skipErrorToast: true })

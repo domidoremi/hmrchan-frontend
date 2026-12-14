@@ -191,8 +191,11 @@ export const commentService = {
     return apiClient.patch<Comment>(`/comments/${commentId}`, { content })
   },
 
-  async getCommentThread(commentId: string): Promise<CommentThreadResponse> {
-    return apiClient.get<CommentThreadResponse>(`/comments/${commentId}/thread`)
+  async getCommentThread(
+    commentId: string,
+    config?: RequestConfig
+  ): Promise<CommentThreadResponse> {
+    return apiClient.get<CommentThreadResponse>(`/comments/${commentId}/thread`, config)
   },
 
   validateImageFile(file: File): { valid: boolean; error?: string } {
