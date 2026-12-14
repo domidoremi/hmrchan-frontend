@@ -37,8 +37,8 @@ const globalOptions = {
     ThumbnailImage: true,
   },
 }
-const makeWrapper = () => {
-  const wrapper = mount(DiscussionComposer, { global: globalOptions })
+const makeWrapper = (journal = false) => {
+  const wrapper = mount(DiscussionComposer, { props: { journal }, global: globalOptions })
   wrappers.push(wrapper)
   return wrapper
 }
@@ -56,6 +56,52 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('discussion publishing with a saved draft', () => {
+  it.each([
+    { field: 'input', explicit: true, end: 'compositionend' },
+    { field: 'textarea', explicit: true, end: 'change' },
+    { field: 'textarea', explicit: false, end: 'input' },
+    { field: 'input', explicit: false, end: 'change' },
+  ])(
+    'publishes only confirmed journal $field text after $end',
+    async ({ field, end, explicit }) => {
+      mocks.create.mockResolvedValue({ id: 'discussion-1' })
+      const wrapper = makeWrapper(true)
+      const form = wrapper.get('form')
+      const publish = form.get<HTMLButtonElement>('button[type="submit"]')
+      const title = 'Original title'
+      const content = 'A complete discussion body.'
+      await wrapper.get('input').setValue(title)
+      await wrapper.get('textarea').setValue(content)
+      const editor = wrapper.get<HTMLInputElement | HTMLTextAreaElement>(field).element
+      const original = editor.value
+      if (explicit) editor.dispatchEvent(new Event('compositionstart'))
+      editor.value = `${original}haru`
+      editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      if (explicit) editor.dispatchEvent(new Event('input'))
+      await form.trigger('submit')
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(publish.element.disabled).toBe(true)
+      expect(editor.value).toBe(`${original}haru`)
+
+      editor.value = `${original}春`
+      editor.dispatchEvent(new Event(end))
+      await nextTick()
+      expect(publish.element.disabled).toBe(false)
+      expect(mocks.create).not.toHaveBeenCalled()
+      await form.trigger('submit')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+        {
+          title: field === 'input' ? `${title}春` : title,
+          content: field === 'textarea' ? `${content}春` : content,
+          category: 'general',
+        },
+        expect.any(Object)
+      )
+      expect(wrapper.emitted('created')).toHaveLength(1)
+    }
+  )
+
   it('retains edits made while an earlier version is publishing', async () => {
     let resolve!: (value: unknown) => void
     mocks.create.mockImplementation(

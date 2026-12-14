@@ -10,6 +10,7 @@
         ><input
           ref="journalTitle"
           v-model="title"
+          v-on="titleInput.events"
           class="composer-title-input"
           name="title"
           placeholder="聊点什么？"
@@ -30,6 +31,7 @@
         ><span>正文</span
         ><textarea
           v-model="content"
+          v-on="bodyInput.events"
           class="composer-textarea"
           name="body"
           placeholder="写在这里"
@@ -236,6 +238,7 @@ import {
   onDeactivated,
   useTemplateRef,
   nextTick,
+  type Ref,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -250,6 +253,7 @@ import { useDiscussionDraft } from '@/composables/useDiscussionDraft'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
+import { createTextComposition } from '@/utils/textComposition'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -301,8 +305,31 @@ const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
 
+function journalInput(field: Ref<string>) {
+  const composing = ref(false)
+  const { handle } = createTextComposition(
+    () => {
+      composing.value = true
+    },
+    (value, resumed) => {
+      if (!resumed) return
+      field.value = value
+      composing.value = false
+    }
+  )
+  return {
+    composing,
+    events: { compositionstart: handle, input: handle, compositionend: handle, change: handle },
+  }
+}
+const titleInput = journalInput(title)
+const bodyInput = journalInput(content)
 const canSubmit = computed(
-  () => title.value.trim().length >= TITLE_MIN && content.value.trim().length >= CONTENT_MIN
+  () =>
+    !titleInput.composing.value &&
+    !bodyInput.composing.value &&
+    title.value.trim().length >= TITLE_MIN &&
+    content.value.trim().length >= CONTENT_MIN
 )
 const shouldBlockUpdate = computed(() => {
   return (
