@@ -162,6 +162,7 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let likesController: AbortController | null = null
 let likesRequestToken = 0
+let pendingLikeRemovals: Set<string> | null = null
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
 let unlikeController: AbortController | null = null
@@ -174,6 +175,7 @@ const displayTotal = computed(() => total.value ?? (comments.value.length || und
 function abortLikesRequest() {
   likesController?.abort()
   likesController = null
+  pendingLikeRemovals = null
 }
 
 function cancelLikesSummary() {
@@ -201,6 +203,8 @@ async function fetchLikes(reset = true): Promise<boolean> {
   error.value = null
   const controller = new AbortController()
   likesController = controller
+  const removedIds = new Set<string>()
+  pendingLikeRemovals = removedIds
   const requestToken = ++likesRequestToken
 
   try {
@@ -215,7 +219,9 @@ async function fetchLikes(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    const nextItems = (Array.isArray(res.items) ? res.items : []).map(normalizeLikedComment)
+    const nextItems = (Array.isArray(res.items) ? res.items : [])
+      .map(normalizeLikedComment)
+      .filter((comment) => !removedIds.has(String(comment.id)))
 
     if (reset) {
       comments.value = nextItems
@@ -241,6 +247,7 @@ async function fetchLikes(reset = true): Promise<boolean> {
       isLoadingMore.value = false
       if (likesController === controller) {
         likesController = null
+        pendingLikeRemovals = null
       }
     }
   }
@@ -324,7 +331,9 @@ async function confirmUnlike() {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || requestToken !== unlikeRequestToken) return
-    comments.value = comments.value.filter((c) => c.id !== comment.id)
+    const removedId = String(comment.id)
+    pendingLikeRemovals?.add(removedId)
+    comments.value = comments.value.filter((c) => String(c.id) !== removedId)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }

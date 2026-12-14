@@ -78,7 +78,8 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    template: '<div class="load-more-section-stub" />',
+    emits: ['load-more'],
+    template: '<button class="load-more-section-stub" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -98,6 +99,26 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 }))
 
 import ProfileLikesTab from '../ProfileLikesTab.vue'
+
+function mountWithUnlikeDialog() {
+  return mount(ProfileLikesTab, {
+    props: { showHeader: false },
+    global: {
+      mocks: { $t: (key: string) => key },
+      stubs: {
+        Heart: true,
+        MessageCircle: true,
+        HeartOff: true,
+        ConfirmDialog: {
+          props: ['isOpen'],
+          emits: ['update:isOpen', 'confirm'],
+          template:
+            '<button v-if="isOpen" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" />',
+        },
+      },
+    },
+  })
+}
 
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
@@ -372,23 +393,7 @@ describe('ProfileLikesTab', () => {
     state.getSummary.mockReturnValueOnce(staleSummary.promise).mockResolvedValueOnce({ likes: 0 })
     state.apiDelete.mockResolvedValueOnce(undefined)
 
-    const wrapper = mount(ProfileLikesTab, {
-      props: { showHeader: false },
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          Heart: true,
-          MessageCircle: true,
-          HeartOff: true,
-          ConfirmDialog: {
-            props: ['isOpen'],
-            emits: ['update:isOpen', 'confirm'],
-            template:
-              '<div><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
-          },
-        },
-      },
-    })
+    const wrapper = mountWithUnlikeDialog()
 
     await flushPromises()
     await wrapper.get('.unlike-btn').trigger('click')
@@ -402,6 +407,57 @@ describe('ProfileLikesTab', () => {
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
     wrapper.unmount()
   })
+
+  it.each([
+    { read: 'reload', removed: true },
+    { read: 'pagination', removed: true },
+    { read: 'reload', removed: false },
+  ])(
+    'reconciles an overlapping $read with an unlike (removed: $removed)',
+    async ({ read, removed }) => {
+      const first = { comment_id: 10, comment_content: 'First', liked_at: '2026-04-14T03:00:00Z' }
+      const page = { items: [first], has_more: true, next_cursor: 'next' }
+      const pending = Promise.withResolvers<typeof page>()
+      state.getMyLikes.mockResolvedValueOnce(page).mockReturnValueOnce(pending.promise)
+      state.getSummary.mockResolvedValue({ likes: 12 })
+      if (removed) state.apiDelete.mockResolvedValueOnce(undefined)
+      else state.apiDelete.mockRejectedValueOnce(new Error('Unlike failed'))
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+
+      if (read === 'reload') pageSize.value = 30
+      else await wrapper.get('.load-more-section-stub').trigger('click')
+      await nextTick()
+      expect(state.getMyLikes).toHaveBeenCalledTimes(2)
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.comment-text').exists()).toBe(!removed)
+
+      pending.resolve({
+        items: [first, { ...first, comment_id: 11, comment_content: 'Second' }],
+        has_more: true,
+        next_cursor: 'after-overlap',
+      })
+      await flushPromises()
+      const texts = () => wrapper.findAll('.comment-text').map((item) => item.text())
+      expect(texts()).toEqual(removed ? ['Second'] : ['First', 'Second'])
+
+      state.getMyLikes.mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+      await wrapper.get('.load-more-section-stub').trigger('click')
+      await flushPromises()
+      expect(state.getMyLikes.mock.calls[2]?.[0]).toEqual({
+        limit: pageSize.value,
+        cursor: 'after-overlap',
+      })
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+
+      state.getMyLikes.mockResolvedValueOnce(page)
+      pageSize.value = 40
+      await flushPromises()
+      expect(texts()).toEqual(['First'])
+    }
+  )
 
   it.each(['content', 'comment_content'] as const)(
     'updates the rendered %s for the same liked comment after a page-size reset',
