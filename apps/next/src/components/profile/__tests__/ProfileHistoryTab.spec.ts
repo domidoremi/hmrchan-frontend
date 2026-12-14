@@ -410,6 +410,33 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('continues history from the loaded cursor after a page size refresh fails', async () => {
+    state.getStats.mockResolvedValueOnce({ history: 3 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    state.getBrowsingHistory.mockRejectedValueOnce(new Error('Refresh unavailable'))
+    pageSize.value = 30
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T09:00:00Z' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null, include_preview: true },
+      { limit: 30, cursor: null, include_preview: true },
+      { limit: 30, cursor: 'next-page', include_preview: true },
+    ])
+    expect(wrapper.text()).toContain('Preview title')
+    expect(wrapper.text()).toContain('/post/post-3')
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+  })
+
   it('publishes the stats count with an independent cancellable, silent request', async () => {
     state.getStats.mockResolvedValue({ history: 12 })
     const wrapper = mountHistoryTab()

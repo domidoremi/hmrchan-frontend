@@ -212,7 +212,6 @@ async function fetchHistory(reset = true): Promise<boolean> {
     historyController?.abort()
     historyController = null
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
