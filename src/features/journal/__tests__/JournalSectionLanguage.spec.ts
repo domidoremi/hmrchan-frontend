@@ -139,6 +139,76 @@ async function mountArchiveHome() {
   return { wrapper, i18n, router }
 }
 
+it('waits for Archive home IME confirmation before debouncing the final query', async () => {
+  const { wrapper } = await mountArchiveHome()
+  const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+  vi.useFakeTimers()
+  try {
+    await input.setValue('夏')
+    vi.advanceTimersByTime(100)
+    await input.trigger('compositionstart')
+    vi.advanceTimersByTime(350)
+    expect(wrapper.emitted('change')).toBeUndefined()
+
+    input.element.value = '夏まつ'
+    input.element.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    await wrapper.setProps({ states: { posts: 'loading', events: 'ready', discussions: 'ready' } })
+    expect(wrapper.get('.next-searchbar input').element).toBe(input.element)
+    expect(input.element.value).toBe('夏まつ')
+    vi.advanceTimersByTime(350)
+    await wrapper.get('.next-searchbar').trigger('submit')
+    expect(wrapper.emitted('change')).toBeUndefined()
+
+    input.element.value = '夏祭り'
+    await input.trigger('compositionend')
+    await input.trigger('input')
+    vi.advanceTimersByTime(299)
+    expect(wrapper.emitted('change')).toBeUndefined()
+    vi.advanceTimersByTime(301)
+    expect(wrapper.emitted('change')).toEqual([['q', '夏祭り']])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps Archive home form submission paused when only input reports composition', async () => {
+  const { wrapper } = await mountArchiveHome()
+  const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+  vi.useFakeTimers()
+  try {
+    input.element.value = 'hu'
+    input.element.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    await wrapper.get('.next-searchbar').trigger('submit')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    input.element.value = '湖'
+    await input.trigger('compositionend')
+    vi.advanceTimersByTime(300)
+    expect(wrapper.emitted('change')).toEqual([['q', '湖']])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('submits Archive home search immediately and cancels pending queries on unmount', async () => {
+  const { wrapper } = await mountArchiveHome()
+  const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+  vi.useFakeTimers()
+  try {
+    await input.setValue('summer')
+    await wrapper.get('.next-searchbar').trigger('submit')
+    expect(wrapper.emitted('change')).toEqual([['q', 'summer']])
+    vi.advanceTimersByTime(300)
+    expect(wrapper.emitted('change')).toEqual([['q', 'summer']])
+    await input.setValue('unsubmitted')
+    expect(vi.getTimerCount()).toBe(1)
+    wrapper.unmount()
+    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('keeps the Archive all-posts link focused and navigable across languages', async () => {
   const { wrapper, i18n, router } = await mountArchiveHome()
   const link = wrapper.get<HTMLAnchorElement>('.next-all-posts')

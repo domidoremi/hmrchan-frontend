@@ -1,5 +1,6 @@
 import { createJournalTestI18n } from './journalTestI18n'
 import { mount } from '@vue/test-utils'
+import { routerKey } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
@@ -25,6 +26,7 @@ const props = (states: JournalResourceStates) => ({
 })
 const global = {
   plugins: [createJournalTestI18n()],
+  provide: { [routerKey]: { push: vi.fn() } },
   stubs: {
     RouterLink: { template: '<a><slot /></a>' },
     JournalIcon: true,

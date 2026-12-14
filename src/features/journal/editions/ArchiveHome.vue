@@ -15,7 +15,10 @@
             type="search"
             :placeholder="t('journal.search.inputLabel')"
             :aria-label="t('journal.search.inputLabel')"
-            @input="scheduleSearch"
+            @input="composition.handle"
+            @compositionstart="composition.handle"
+            @compositionend="composition.handle"
+            @change="composition.handle"
           />
           <button type="submit" class="icon-button" :aria-label="t('common.search')">
             <JournalIcon name="arrow" />
@@ -145,6 +148,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { createSearchComposition } from '../searchComposition'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
@@ -204,13 +208,18 @@ const rememberFilterFocus = useBrowseFilterFocus(
   searchInput
 )
 let timer: ReturnType<typeof setTimeout> | undefined
+const composition = createSearchComposition(
+  () => clearTimeout(timer),
+  (value) => {
+    search.value = value
+    clearTimeout(timer)
+    timer = setTimeout(commitSearch, 300)
+  }
+)
 function commitSearch() {
   clearTimeout(timer)
+  if (composition.isComposing()) return
   if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
-}
-function scheduleSearch() {
-  clearTimeout(timer)
-  timer = setTimeout(commitSearch, 300)
 }
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
