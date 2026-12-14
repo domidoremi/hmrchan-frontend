@@ -49,6 +49,7 @@
           :key="label"
           class="chip"
           :class="{ active: category === label }"
+          :aria-pressed="category === label"
           @click="$emit('category', label)"
         >
           {{ journalCategoryLabel(label, t) }}

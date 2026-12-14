@@ -297,20 +297,23 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     edition === 'archive' ? '.forum-threads .meta-count' : '.editorial-page-heading h1 em'
   const cursor = 'discussion-next+/='
 
-  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
-    const discussion: Discussion = {
+  function discussion(id: string, category: Discussion['category'] = 'general'): Discussion {
+    return {
       id,
       title: `Discussion ${id}`,
       content: `Discussion body ${id}`,
       author: { id: 'author', username: 'Author' },
-      category: 'general',
+      category,
       tags: [],
       view_count: 0,
       likes_count: 0,
       comments_count: 0,
       created_at: '2026-11-30T00:00:00Z',
     }
-    return { items: [discussion], has_more: next !== null, next_cursor: next }
+  }
+
+  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
+    return { items: [discussion(id)], has_more: next !== null, next_cursor: next }
   }
 
   afterEach(() => vi.restoreAllMocks())
@@ -470,6 +473,40 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
       { limit: 20, cursor: 'last-page' },
     ])
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
+  })
+
+  it.each([
+    ['general', '日常闲聊'],
+    ['question', '提问'],
+    ['sharing', '分享'],
+    ['feedback', '反馈'],
+  ] as const)('filters by both %s and %s links without rewriting the query', async (key, label) => {
+    mocks.route.query = { category: key, q: 'match' }
+    const page = discussionPage('match-general')
+    page.items.push(
+      discussion('match-question', 'question'),
+      discussion('match-sharing', 'sharing'),
+      discussion('match-feedback', 'feedback'),
+      discussion('other', key)
+    )
+    const list = vi.spyOn(discussionService, 'list').mockResolvedValueOnce(page)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    const categories = wrapper.findAll('.forum-categories button, .community-index-bar .chip')
+    for (const value of [key, label]) {
+      mocks.route.query['category'] = value
+      await nextTick()
+      expect(wrapper.findAll(rows)).toHaveLength(1)
+      expect(wrapper.get(rows).text()).toContain(`Discussion match-${key}`)
+      const active = categories.filter((button) => button.classes('active'))
+      expect(active.map((button) => button.text())).toEqual([
+        i18n.global.t(`journal.community.${key}`),
+      ])
+      for (const button of categories) {
+        expect(button.attributes('aria-pressed')).toBe(String(button === active[0]))
+      }
+    }
+    expect(list).toHaveBeenCalledOnce()
+    expect(mocks.router.replace).not.toHaveBeenCalled()
   })
 
   it('waits for later pages before declaring a filtered discussion list empty', async () => {

@@ -14,6 +14,7 @@
           v-for="(label, i) in categories"
           :key="label"
           :class="{ active: category === label }"
+          :aria-pressed="category === label"
           @click="$emit('category', label)"
         >
           <JournalIcon :name="icons[i] || 'messages'" /><span>{{

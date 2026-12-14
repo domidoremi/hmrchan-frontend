@@ -72,7 +72,7 @@
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
-      :category="param('category')"
+      :category="selectedCategory"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
@@ -120,7 +120,7 @@ import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
-import type { JournalPost } from './models'
+import { discussionCategories, type JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -264,10 +264,14 @@ const visiblePosts = computed(() => {
     ? values.toSorted((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
     : values
 })
+const selectedCategory = computed(() => {
+  const category = param('category')
+  return discussionCategories.get(category) ?? category
+})
 const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
-      (param('category') === '全部' || item.category === param('category')) &&
+      (selectedCategory.value === '全部' || item.category === selectedCategory.value) &&
       (!query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
