@@ -136,10 +136,13 @@ const description = computed(() =>
           : 'journal.browse.emptyHint'
   )
 )
-watch([() => props.hasPosts, () => props.state], ([hasPosts, state]) => {
-  if (state === 'idle' || state === 'loading') hadPosts.value = false
-  else if (hasPosts) hadPosts.value = true
-})
+watch(
+  [() => props.hasPosts, () => props.state, () => props.continuation],
+  ([hasPosts, state, continuation]) => {
+    if ((state === 'idle' || state === 'loading') && !continuation) hadPosts.value = false
+    else if (hasPosts) hadPosts.value = true
+  }
+)
 watch(
   () => props.state,
   (state) => {
