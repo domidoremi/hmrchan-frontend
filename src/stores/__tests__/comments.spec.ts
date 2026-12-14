@@ -500,6 +500,10 @@ describe('comments store', () => {
 
     await store.fetchComments('post-1', 'newest')
     const pendingDelete = store.deleteComment('post-1', root.id)
+    expect(apiMocks.delete).toHaveBeenCalledExactlyOnceWith('/comments/deleted-root', {
+      skipErrorToast: true,
+      verificationAction: 'delete_content',
+    })
     store.clearAllComments()
     await expect(store.fetchComments('post-1', 'newest')).resolves.toMatchObject({ success: true })
     expect(store.getCommentsByPostId('post-1')).toMatchObject([root, replacementOther])

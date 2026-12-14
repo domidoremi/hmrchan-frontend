@@ -223,6 +223,9 @@ function handleReplySubmitted() {}
 function handleDeleted() {}
 
 provide(commentTreeContextKey, {
+  get readSignal() {
+    return readSignal
+  },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
 })

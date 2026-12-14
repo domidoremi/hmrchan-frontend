@@ -577,7 +577,7 @@ export const useCommentsStore = defineStore('comments', () => {
 
   async function deleteComment(postId: string, commentId: string) {
     try {
-      await apiClient.delete(`/comments/${commentId}`, { skipErrorToast: true })
+      await commentService.deleteComment(commentId, { skipErrorToast: true })
 
       // A confirmed deletion applies to this ID regardless of the current viewer.
       activeFirstPageRead(postId)?.deletedIds.add(commentId)

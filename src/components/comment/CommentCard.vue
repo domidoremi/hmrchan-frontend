@@ -52,7 +52,13 @@
                 />
                 <span>{{ comment.is_favorited ? t('post.unfavorite') : t('post.favorite') }}</span>
               </button>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="pendingDeletion !== undefined"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ t('common.delete') }}</span>
               </button>
@@ -333,6 +339,7 @@ const replyList = useTemplateRef<HTMLDivElement>('replyList')
 const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
+const pendingDeletion = ref<symbol>()
 const showReportDialog = ref(false)
 const reportFormId = `comment-report-${useId()}`
 const isSubmittingReport = ref(false)
@@ -342,6 +349,7 @@ const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyForm
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
 let reportController: AbortController | null = null
+let unmounted = false
 
 function cancelReportSubmission() {
   reportController?.abort()
@@ -361,6 +369,8 @@ watch(
   [() => props.comment.id, () => props.postId, () => user.value?.id, isAuthenticated],
   () => {
     pendingReactions.clear()
+    pendingDeletion.value = undefined
+    showDeleteDialog.value = false
     showReportDialog.value = false
   },
   { flush: 'sync' }
@@ -460,7 +470,7 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
+  if (!isAuthenticated.value || !user.value) return false
   return isAdmin.value || user.value.id === props.comment.user.id
 })
 
@@ -568,17 +578,30 @@ function handleReplySubmitted() {
 }
 
 function handleDelete() {
+  if (!canDelete.value || pendingDeletion.value) return
   closeMenu()
   showDeleteDialog.value = true
 }
 
 async function confirmDelete() {
-  const result = await commentsStore.deleteComment(props.postId, String(props.comment.id))
-  if (result.success) {
-    toastStore.success(t('comment.deleteSuccess'))
-    commentTreeContext?.onDeleted(String(props.comment.id))
-  } else {
-    toastStore.error(t('comment.error.deleteFailed'))
+  if (!showDeleteDialog.value || !canDelete.value || pendingDeletion.value) return
+  const commentId = props.comment.id
+  const listSignal = commentTreeContext?.readSignal
+  const request = Symbol()
+  pendingDeletion.value = request
+  try {
+    const result = await commentsStore.deleteComment(props.postId, commentId)
+    if (pendingDeletion.value !== request || listSignal?.aborted) return
+    // A successful store update removes this card before the action resolves.
+    if (unmounted && (!listSignal || !result.success)) return
+    if (result.success) {
+      toastStore.success(t('comment.deleteSuccess'))
+      commentTreeContext?.onDeleted(commentId)
+    } else {
+      toastStore.error(t('comment.error.deleteFailed'))
+    }
+  } finally {
+    if (pendingDeletion.value === request) pendingDeletion.value = undefined
   }
 }
 
@@ -631,6 +654,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  unmounted = true
   pendingReactions.clear()
   fetchRepliesController?.abort()
   cancelReportSubmission()

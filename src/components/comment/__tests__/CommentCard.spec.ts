@@ -126,7 +126,7 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
     emits: ['update:isOpen', 'confirm'],
     template: `
       <div v-if="isOpen" class="confirm-dialog-stub">
-        <button type="button" class="confirm-delete-btn" @click="$emit('confirm')">confirm</button>
+        <button type="button" class="confirm-delete-btn" @click="$emit('confirm'); $emit('update:isOpen', false)">confirm</button>
       </div>
     `,
   },
@@ -532,6 +532,88 @@ describe('CommentCard', () => {
     await failureWrapper.find('.confirm-delete-btn').trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
+  })
+
+  async function openDelete(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+  }
+
+  it('prevents another delete confirmation while pending and lets a failed deletion retry', async () => {
+    state.authStore.user.id = 'author-1'
+    const deletion = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(deletion.promise)
+    const { wrapper, onDeleted } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await openDelete(wrapper)
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    expect(wrapper.get('.menu-item.danger').attributes('disabled')).toBeDefined()
+    deletion.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.deleteFailed')
+    await wrapper.get('.menu-item.danger').trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.deleteComment).toHaveBeenCalledTimes(2)
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('comment-1')
+  })
+
+  it('closes stale delete confirmations and checks the viewer can still delete at confirmation', async () => {
+    state.authStore.user.is_admin = true
+    const { wrapper } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    await openDelete(wrapper)
+    state.authStore.user.is_admin = false
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it.each(['user', 'logout', 'comment', 'post', 'unmount'] as const)(
+    'ignores a late deletion result after a change of %s',
+    async (change) => {
+      state.authStore.user.id = 'author-1'
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      state.deleteComment.mockReturnValueOnce(pending.promise)
+      const { wrapper, onDeleted } = mountCommentCard()
+      await openDelete(wrapper)
+      await wrapper.get('.confirm-delete-btn').trigger('click')
+      if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else if (change === 'logout') state.authStore.isAuthenticated = false
+      else if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      else if (change === 'post') await wrapper.setProps({ postId: 'other-post' })
+      else wrapper.unmount()
+      pending.resolve({ success: change !== 'user' && change !== 'post' })
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(onDeleted).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not release a newer deletion when an earlier request settles', async () => {
+    state.authStore.user.id = 'author-1'
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const current = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const { wrapper, onDeleted } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    old.resolve({ success: true })
+    await flushPromises()
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.get('.menu-item.danger').attributes('disabled')).toBeDefined()
+    expect(onDeleted).not.toHaveBeenCalled()
+    current.resolve({ success: true })
+    await flushPromises()
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('next')
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
   })
 
   it('submits reports successfully and surfaces report failures', async () => {
