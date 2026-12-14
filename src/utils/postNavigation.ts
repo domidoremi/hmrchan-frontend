@@ -170,9 +170,9 @@ export function storePostNavigationContext(
   currentId: string,
   source?: string
 ): void {
-  if (typeof sessionStorage === 'undefined') return
-
   try {
+    if (typeof sessionStorage === 'undefined') return
+
     const ids = normalizeIds(items)
     if (ids.length === 0) return
 
@@ -208,9 +208,9 @@ export function storePostNavigationContext(
 }
 
 export function getPostNavigationContext(): PostNavigationContext | null {
-  if (typeof sessionStorage === 'undefined') return null
-
   try {
+    if (typeof sessionStorage === 'undefined') return null
+
     const raw = sessionStorage.getItem(STORAGE_KEY)
     if (!raw) return null
 
@@ -240,9 +240,9 @@ export function getPostNavigationContext(): PostNavigationContext | null {
 }
 
 export function getPostNavigationSummary(postId: string): PostListItem | null {
-  if (typeof sessionStorage === 'undefined' || !postId) return null
-
   try {
+    if (!postId || typeof sessionStorage === 'undefined') return null
+
     const stored = readStoredPostNavigationSummaries()
     if (!stored) return null
     const summary = stored.items[postId]
@@ -272,9 +272,9 @@ export function updatePostNavigationIndex(nextIndex: number): void {
 }
 
 export function clearPostNavigationContext(): void {
-  if (typeof sessionStorage === 'undefined') return
-
   try {
+    if (typeof sessionStorage === 'undefined') return
+
     clearExpiredNavigationState()
   } catch (error) {
     console.warn('[postNavigation] Failed to clear context:', error)
