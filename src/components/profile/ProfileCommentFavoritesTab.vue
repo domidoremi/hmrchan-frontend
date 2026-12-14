@@ -214,7 +214,6 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     cancelCommentFavoritesSummary()
     isLoading.value = true
     isLoadingMore.value = false
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true

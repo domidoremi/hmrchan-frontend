@@ -412,6 +412,32 @@ describe('ProfileCommentFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(favoritePage())
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce(favoritePage('last', null))
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-text').text()).toBe('Favorite initial')
+
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null },
+      { limit: 30, cursor: null },
+      { limit: 30, cursor: 'next-page' },
+    ])
+    expect(wrapper.findAll('.card-text').map((item) => item.text())).toEqual([
+      'Favorite initial',
+      'Favorite last',
+    ])
+  })
+
   describe('confirmed unfavorites during list requests', () => {
     beforeEach(() => {
       state.getMyCommentFavorites.mockResolvedValue(favoritePage())
