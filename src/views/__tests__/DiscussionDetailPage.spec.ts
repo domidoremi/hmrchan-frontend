@@ -384,13 +384,18 @@ describe('DiscussionDetailPage', () => {
     const previousComposer = previousList.getComponent(DiscussionCommentForm)
     await previousComposer.get('textarea').setValue('Pending comment for discussion-1')
     await previousComposer.get('form').trigger('submit')
-    expect(state.addComment).toHaveBeenCalledWith('discussion-1', {
-      content: 'Pending comment for discussion-1',
-    })
+    expect(state.addComment).toHaveBeenCalledExactlyOnceWith(
+      'discussion-1',
+      { content: 'Pending comment for discussion-1' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
+    expect(signal?.aborted).toBe(false)
     expect(previousComposer.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(true)
 
     state.route.params.id = 'discussion-2'
     await flushPromises()
+    expect(signal?.aborted).toBe(true)
     expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-2', expect.any(Object))
     expect(wrapper.get('.discussion-title').text()).toBe('Title for discussion-2')
     const currentList = wrapper.getComponent(DiscussionCommentList)
