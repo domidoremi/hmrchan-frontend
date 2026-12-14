@@ -6,8 +6,8 @@ import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 const state = vi.hoisted(() => ({
-  likeComment: vi.fn().mockResolvedValue(undefined),
-  unlikeComment: vi.fn().mockResolvedValue(undefined),
+  likeComment: vi.fn().mockResolvedValue({ success: true }),
+  unlikeComment: vi.fn().mockResolvedValue({ success: true }),
   favoriteComment: vi.fn().mockResolvedValue({ success: true }),
   unfavoriteComment: vi.fn().mockResolvedValue({ success: true }),
   deleteComment: vi.fn().mockResolvedValue({ success: true }),
@@ -275,8 +275,8 @@ describe('CommentCard', () => {
     }
     state.authStore.isAuthenticated = true
     transitionAuthSessionScope('viewer-1')
-    state.likeComment.mockReset().mockResolvedValue(undefined)
-    state.unlikeComment.mockReset().mockResolvedValue(undefined)
+    state.likeComment.mockReset().mockResolvedValue({ success: true })
+    state.unlikeComment.mockReset().mockResolvedValue({ success: true })
     state.favoriteComment.mockReset().mockResolvedValue({ success: true })
     state.unfavoriteComment.mockReset().mockResolvedValue({ success: true })
     state.deleteComment.mockReset().mockResolvedValue({ success: true })
@@ -430,6 +430,52 @@ describe('CommentCard', () => {
     expect(state.unlikeComment).toHaveBeenCalledWith('comment-1')
   })
 
+  it.each([
+    { action: 'likeComment', liked: false, error: 'comment.error.likeFailed' },
+    { action: 'unlikeComment', liked: true, error: 'comment.error.unlikeFailed' },
+  ] as const)(
+    'blocks duplicate $action requests and allows retry after failure',
+    async ({ action, liked, error }) => {
+      const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+      state[action].mockReturnValueOnce(pending.promise)
+      const { wrapper } = mountCommentCard({ comment: createComment({ is_liked: liked }) })
+      const like = wrapper.get('.action-btn[aria-pressed]')
+      await Promise.all([like.trigger('click'), like.trigger('click')])
+      expect(state[action]).toHaveBeenCalledExactlyOnceWith('comment-1')
+      expect(like.attributes('disabled')).toBeDefined()
+
+      pending.resolve({ success: false, error })
+      await flushPromises()
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(error)
+      expect(like.attributes('aria-pressed')).toBe(String(liked))
+      await like.trigger('click')
+      expect(state[action]).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('keeps a new like pending when the previous session fails and ignores failures after unmount', async () => {
+    const previous = Promise.withResolvers<{ success: boolean; error: string }>()
+    const current = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.likeComment.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const { wrapper } = mountCommentCard()
+    const like = wrapper.get('.action-btn[aria-pressed]')
+    await like.trigger('click')
+    transitionAuthSessionScope('viewer-2')
+    transitionAuthSessionScope('viewer-1')
+    await flushPromises()
+    await like.trigger('click')
+    expect(state.likeComment).toHaveBeenCalledTimes(2)
+
+    const failure = { success: false, error: 'comment.error.likeFailed' }
+    previous.resolve(failure)
+    await flushPromises()
+    expect(like.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    current.resolve(failure)
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
   it('handles favorite and unfavorite actions for authenticated and guest users', async () => {
     const { wrapper } = mountCommentCard()
     await wrapper.find('.menu-btn').trigger('click')
@@ -452,18 +498,27 @@ describe('CommentCard', () => {
   })
 
   it.each(favoriteActions)(
-    'reports a current $action failure without a success toast',
+    'blocks duplicate $action requests and allows retry after failure',
     async ({ action, favorited, error }) => {
-      state[action].mockResolvedValueOnce({ success: false, error })
+      const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+      state[action].mockReturnValueOnce(pending.promise)
       const { wrapper } = mountCommentCard({ comment: createComment({ is_favorited: favorited }) })
 
-      await wrapper.find('.menu-btn').trigger('click')
-      await wrapper.findAll('.menu-item')[0]!.trigger('click')
-      await flushPromises()
-
+      await wrapper.get('.menu-btn').trigger('click')
+      const favorite = wrapper.get('.menu-item')
+      await Promise.all([favorite.trigger('click'), favorite.trigger('click')])
       expect(state[action]).toHaveBeenCalledExactlyOnceWith('comment-1')
+      await wrapper.get('.menu-btn').trigger('click')
+      const retry = wrapper.get('.menu-item')
+      expect(retry.attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.action-btn[aria-pressed]').attributes('disabled')).toBeUndefined()
+
+      pending.resolve({ success: false, error })
+      await flushPromises()
       expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(error)
       expect(state.toastStore.success).not.toHaveBeenCalled()
+      await retry.trigger('click')
+      expect(state[action]).toHaveBeenCalledTimes(2)
     }
   )
 

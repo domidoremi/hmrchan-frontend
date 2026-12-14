@@ -38,7 +38,12 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button type="button" class="menu-item" @click="handleFavorite">
+              <button
+                type="button"
+                class="menu-item"
+                :disabled="isFavoriting"
+                @click="handleFavorite"
+              >
                 <AnimatedIcon
                   name="explore"
                   :fallback-icon="Bookmark"
@@ -106,7 +111,7 @@
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? t('profile.unlike') : t('post.likes')"
           :aria-pressed="comment.is_liked"
-          :disabled="!isAuthenticated"
+          :disabled="!isAuthenticated || isLiking"
           @click="handleLike"
         >
           <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" :active="comment.is_liked" />
@@ -332,6 +337,10 @@ const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
+const liking = useAuthEntryAttempt()
+const isLiking = liking.busy
+const favoriting = useAuthEntryAttempt()
+const isFavoriting = favoriting.busy
 const showReportDialog = ref(false)
 const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
@@ -340,7 +349,12 @@ const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
-let cardDisposed = false
+
+function cancelCardActions() {
+  liking.cancel()
+  favoriting.cancel()
+  reporting.cancel()
+}
 
 watch(
   showReportDialog,
@@ -349,10 +363,10 @@ watch(
   },
   { flush: 'sync' }
 )
-watch([() => props.comment.id, () => props.postId, () => user.value?.id], reporting.cancel, {
+watch([() => props.comment.id, () => props.postId, () => user.value?.id], cancelCardActions, {
   flush: 'sync',
 })
-onDeactivated(reporting.cancel)
+onDeactivated(cancelCardActions)
 
 async function moveReplyFocus(id: string | null) {
   const button = repliesAction.value
@@ -504,40 +518,56 @@ function closeMenu() {
 }
 
 async function handleLike() {
+  if (isLiking.value) return
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  if (props.comment.is_liked) {
-    await commentsStore.unlikeComment(props.comment.id)
-  } else {
-    await commentsStore.likeComment(props.comment.id)
+  const attempt = liking.begin()
+  if (!attempt) return
+  const wasLiked = props.comment.is_liked
+  try {
+    const result = wasLiked
+      ? await commentsStore.unlikeComment(props.comment.id)
+      : await commentsStore.likeComment(props.comment.id)
+    if (attempt.isCurrent() && !result.success) {
+      const errorKey = wasLiked ? 'comment.error.unlikeFailed' : 'comment.error.likeFailed'
+      toastStore.error(t(result.error || errorKey))
+    }
+  } finally {
+    attempt.dispose()
   }
 }
 
 async function handleFavorite() {
+  if (isFavoriting.value) return
   closeMenu()
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  const session = captureAuthSessionSnapshot()
+  const attempt = favoriting.begin()
+  if (!attempt) return
   const wasFavorited = props.comment.is_favorited
-  const result = wasFavorited
-    ? await commentsStore.unfavoriteComment(props.comment.id)
-    : await commentsStore.favoriteComment(props.comment.id)
-  if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
+  try {
+    const result = wasFavorited
+      ? await commentsStore.unfavoriteComment(props.comment.id)
+      : await commentsStore.favoriteComment(props.comment.id)
+    if (!attempt.isCurrent()) return
 
-  if (!result.success) {
-    const errorKey = wasFavorited
-      ? 'comment.error.unfavoriteFailed'
-      : 'comment.error.favoriteFailed'
-    toastStore.error(t(result.error || errorKey))
-    return
+    if (!result.success) {
+      const errorKey = wasFavorited
+        ? 'comment.error.unfavoriteFailed'
+        : 'comment.error.favoriteFailed'
+      toastStore.error(t(result.error || errorKey))
+      return
+    }
+    if (!wasFavorited) toastStore.success(t('comment.favoriteSuccess'))
+  } finally {
+    attempt.dispose()
   }
-  if (!wasFavorited) toastStore.success(t('comment.favoriteSuccess'))
 }
 
 function handleReply() {
@@ -641,7 +671,6 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
-  cardDisposed = true
   fetchRepliesController?.abort()
 })
 </script>
