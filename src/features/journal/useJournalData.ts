@@ -51,6 +51,7 @@ export function useJournalData(page: Ref<string>) {
   const posts = ref<JournalPost[]>([]),
     events = ref<JournalEvent[]>([]),
     discussions = ref<JournalDiscussion[]>([])
+  const locallyPublishedDiscussions = new Map<string, JournalDiscussion>()
   const resourceStates = ref<JournalResourceStates>({
     posts: 'idle',
     events: 'idle',
@@ -94,8 +95,12 @@ export function useJournalData(page: Ref<string>) {
   }
   function addDiscussion(item: Discussion) {
     const existing = discussions.value.find(({ id }) => id === item.id)
-    if (existing) return existing
+    if (existing) {
+      locallyPublishedDiscussions.set(item.id, existing)
+      return existing
+    }
     const published = reactive(discussionModel(item))
+    locallyPublishedDiscussions.set(item.id, published)
     discussions.value = [published, ...discussions.value].sort(pinnedFirst)
     return published
   }
@@ -154,7 +159,7 @@ export function useJournalData(page: Ref<string>) {
       hasMore.value = false
       posts.value = []
       events.value = []
-      discussions.value = []
+      discussions.value = [...locallyPublishedDiscussions.values()].sort(pinnedFirst)
       resourceStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
     }
     try {
@@ -286,6 +291,7 @@ export function useJournalData(page: Ref<string>) {
             discussions.value =
               !more && discussions.value.length ? merged.sort(pinnedFirst) : merged
             if (paginated) applyFeedCursor(next)
+            if (!more) locallyPublishedDiscussions.clear()
           })
         )
       await Promise.allSettled(jobs)
