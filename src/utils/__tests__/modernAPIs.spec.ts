@@ -214,17 +214,44 @@ describe('modernAPIs', () => {
     await expect(cancellable.promise).resolves.toBe('ok')
   })
 
-  it('falls back to document.execCommand when clipboard writes are unavailable', async () => {
+  it.each(['success', 'failure', 'exception'])(
+    'removes the fallback copy field and restores focus on %s',
+    async (outcome) => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      const button = document.createElement('button')
+      document.body.append(button)
+      button.focus()
+      const copy = vi.fn(() => {
+        if (outcome === 'exception') throw new Error('Copy unavailable')
+        return outcome === 'success'
+      })
+      document.execCommand = copy
+      const { copyToClipboard } = await loadModernApis()
+
+      await expect(copyToClipboard('fallback-copy')).resolves.toBe(outcome === 'success')
+      expect(copy).toHaveBeenCalledWith('copy')
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(document.activeElement).toBe(button)
+    }
+  )
+
+  it('keeps focus moved by a copy handler after the clipboard API fails', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
-      value: undefined,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('Unavailable')) },
     })
-    ;(document as Document & { execCommand?: unknown }).execCommand = vi.fn(() => true)
+    const button = document.createElement('button')
+    const input = document.createElement('input')
+    document.body.append(button, input)
+    button.focus()
+    document.execCommand = vi.fn(() => {
+      input.focus()
+      return true
+    })
     const { copyToClipboard } = await loadModernApis()
 
     await expect(copyToClipboard('fallback-copy')).resolves.toBe(true)
-    expect(
-      (document as Document & { execCommand: ReturnType<typeof vi.fn> }).execCommand
-    ).toHaveBeenCalledWith('copy')
+    expect(document.activeElement).toBe(input)
+    expect(document.querySelector('textarea')).toBeNull()
   })
 })
