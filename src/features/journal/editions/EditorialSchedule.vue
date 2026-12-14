@@ -46,8 +46,8 @@
             :aria-pressed="activeDay === null"
             @click="$emit('change', 'day', 'all')"
           >
-            {{ t('journal.calendar.allEvents') }}
-            <span>{{ countsKnown ? events.length : '—' }}</span></button
+            {{ allDatesLabel }}
+            <span>{{ countsKnown ? currentEvents.length : '—' }}</span></button
           ><button
             class="text-button"
             :aria-pressed="savedOnly"
@@ -118,7 +118,7 @@
               class="text-button"
               @click="$emit('change', 'day', 'all')"
             >
-              {{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow" />
+              {{ allDatesLabel }} <JournalIcon name="arrow" />
             </button>
           </div>
         </div>
@@ -128,12 +128,16 @@
   </div>
 </template>
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import JournalIcon from '../JournalIcon.vue'
 import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
+const allDatesLabel = computed(() =>
+  t(props.savedOnly ? 'journal.calendar.allDates' : 'journal.calendar.allEvents')
+)
 const emit = defineEmits<{ change: [key: string, value: string] }>()
 const {
   year,
@@ -141,6 +145,7 @@ const {
   days,
   activeDay,
   countsKnown,
+  currentEvents,
   visible,
   groups,
   monthName,

@@ -100,6 +100,7 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     activeDay,
     offset,
     countsKnown,
+    currentEvents,
     visible,
     groups,
     monthName,

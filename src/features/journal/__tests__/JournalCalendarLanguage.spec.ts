@@ -171,6 +171,43 @@ describe.each([
   })
 })
 
+it('counts saved events across all dates when clearing the Editorial day filter', async () => {
+  const i18n = createJournalTestI18n('zh-CN')
+  const wrapper = mount(EditorialSchedule, {
+    props: {
+      ...props,
+      events: [event, { ...event, id: 'unsaved', date: '2026-11-15', day: 15 }],
+      selectedDay: '15',
+      savedOnly: true,
+    },
+    global: { plugins: [i18n], stubs: { JournalIcon: true } },
+  })
+  wrappers.push(wrapper)
+  const allDates = wrapper.get('.schedule-page-tools > button:first-child')
+  const clearDay = wrapper.get('.empty-state button')
+  expect(allDates.get('span').text()).toBe('1')
+  expect(allDates.text()).toContain(i18n.global.t('journal.calendar.allDates'))
+  expect(clearDay.text()).toBe(i18n.global.t('journal.calendar.allDates'))
+  await clearDay.trigger('click')
+  expect(wrapper.emitted('change')).toEqual([['day', 'all']])
+  await wrapper.setProps({ selectedDay: 'all' })
+  expect(wrapper.findAll('[data-event]').map((item) => item.attributes('data-event'))).toEqual([
+    event.id,
+  ])
+  expect(allDates.get('span').text()).toBe('1')
+  await wrapper.setProps({ reminders: new Set<string>() })
+  expect(allDates.get('span').text()).toBe('0')
+  expect(wrapper.find('[data-event]').exists()).toBe(false)
+  await wrapper.setProps({ loading: true })
+  expect(allDates.get('span').text()).toBe('—')
+  await wrapper.setProps({ loading: false, error: 'Offline' })
+  expect(allDates.get('span').text()).toBe('—')
+  await wrapper.setProps({ error: '', savedOnly: false })
+  expect(allDates.text()).toContain(i18n.global.t('journal.calendar.allEvents'))
+  expect(allDates.get('span').text()).toBe('2')
+  expect(wrapper.findAll('[data-event]')).toHaveLength(2)
+})
+
 it('translates an existing event card without replacing its reminder control or author metadata', async () => {
   const i18n = createJournalTestI18n('en')
   const wrapper = mount(JournalEventCard, {
