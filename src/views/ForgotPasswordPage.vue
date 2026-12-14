@@ -113,7 +113,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ForgotPasswordPage' })
 
-import { computed, onMounted, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, watch, useTemplateRef } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
@@ -129,6 +129,7 @@ import { useTurnstileConfig } from '@/composables/useTurnstileConfig'
 import { getTurnstileErrorMessageKey, isTurnstileRequiredError } from '@/utils/turnstile'
 import { isTurnstileBusy, type TurnstileWidgetStatus } from '@/utils/turnstileWidgetStatus'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
+import { useResendCooldown } from '@/composables/useResendCooldown'
 
 const { t } = useI18n()
 const toastStore = useToastStore()
@@ -138,8 +139,7 @@ const email = ref('')
 const requests = useAuthEntryAttempt()
 const isLoading = requests.busy
 const emailSent = ref(false)
-const resendCooldown = ref(0)
-let cooldownTimer: ReturnType<typeof setInterval> | null = null
+const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
 
 const { turnstileSiteKey, turnstileEnabled } = useTurnstileConfig()
 const turnstileToken = ref<string | null>(null)
@@ -166,31 +166,10 @@ function maskEmail(raw: string): string {
   return `${visible}***@${domain}`
 }
 
-function startCooldown() {
-  resendCooldown.value = 60
-  if (cooldownTimer) clearInterval(cooldownTimer)
-  cooldownTimer = setInterval(() => {
-    resendCooldown.value -= 1
-    if (resendCooldown.value <= 0 && cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }, 1000)
-}
-
 onMounted(() => {
   void import('@/views/LoginPage.vue').catch(() => {})
   void import('@/views/RegisterPage.vue').catch(() => {})
 })
-
-function stopCooldown() {
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
-  resendCooldown.value = 0
-}
-onUnmounted(stopCooldown)
 
 watch(
   email,

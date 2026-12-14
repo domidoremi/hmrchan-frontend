@@ -294,6 +294,15 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.find('#reg-username').exists()).toBe(true)
   })
 
+  it('enables resend on the first timer tick after the device wakes up', async () => {
+    const wrapper = await registrationForm()
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    vi.setSystemTime(Date.now() + 90_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+    expect(transport.post).not.toHaveBeenCalled()
+  })
+
   it('resends only after cooldown, mounts the challenge and clears the old code', async () => {
     const wrapper = await registrationForm()
     expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()

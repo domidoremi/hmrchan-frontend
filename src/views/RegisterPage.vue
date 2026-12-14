@@ -458,7 +458,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'RegisterPage' })
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, useTemplateRef } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { CircleAlert, Eye, EyeOff, LoaderCircle, Mail } from '@lucide/vue'
@@ -491,6 +491,7 @@ import { clientSecurityService } from '@/api/clientSecurityService'
 import * as registerModel from './register/registerPageModel'
 import { useAuthEntryAttempt, isCancelledAuthResult } from '@/composables/useAuthEntryAttempt'
 import { useGooglePopupState } from '@/composables/useGooglePopupState'
+import { useResendCooldown } from '@/composables/useResendCooldown'
 const GOOGLE_AUTH_ENABLED =
   import.meta.env.MODE === 'test' || import.meta.env['VITEST'] === 'true'
     ? true
@@ -583,8 +584,7 @@ const riskTurnstileToken = ref<string | null>(null)
 const riskTurnstileIssuedAt = ref<number | null>(null)
 const riskTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
 
-const resendCooldown = ref(0)
-let cooldownTimer: ReturnType<typeof setInterval> | null = null
+const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
 
 const redirectTo = computed(() => {
   const redirect = typeof route.query['redirect'] === 'string' ? route.query['redirect'] : null
@@ -692,18 +692,6 @@ function handleBack() {
     case 'home-replace':
       void router.replace('/')
   }
-}
-
-function startCooldown() {
-  resendCooldown.value = 60
-  if (cooldownTimer) clearInterval(cooldownTimer)
-  cooldownTimer = setInterval(() => {
-    resendCooldown.value -= 1
-    if (resendCooldown.value <= 0 && cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }, 1000)
 }
 
 function cancelRegistrationRequests() {
@@ -1133,6 +1121,7 @@ function handleChangeEmailClick() {
 
 function goBackToEmail() {
   cancelRegistrationRequests()
+  stopCooldown()
   step.value = 'email'
   primaryStep.value = 'email'
   verificationCode.value = ''
@@ -1303,13 +1292,6 @@ async function handleMfaResolved(result: AuthFlowResult) {
 
 onMounted(() => {
   void import('@/views/LoginPage.vue').catch(() => {})
-})
-
-onUnmounted(() => {
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
 })
 </script>
 

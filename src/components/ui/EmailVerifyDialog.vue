@@ -77,6 +77,7 @@ import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
 import { authService, ApiError, type SendEmailCodeRequest } from '@/api'
 import { useToastStore } from '@/stores'
+import { useResendCooldown } from '@/composables/useResendCooldown'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
 import EmailCodeInput from '@/components/ui/EmailCodeInput.vue'
@@ -123,8 +124,7 @@ const isVerifying = ref(false)
 const codeError = ref(false)
 const errorMessage = ref('')
 const currentCode = ref('')
-const resendCooldown = ref(0)
-let cooldownTimer: ReturnType<typeof setInterval> | null = null
+const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
 let sendCodeController: AbortController | null = null
 let verifyCodeController: AbortController | null = null
 let sendCodeRequestToken = 0
@@ -144,18 +144,6 @@ const maskedEmail = computed(() => {
 })
 
 const codeReady = computed(() => currentCode.value.length === 6)
-
-function startCooldown() {
-  resendCooldown.value = 60
-  if (cooldownTimer) clearInterval(cooldownTimer)
-  cooldownTimer = setInterval(() => {
-    resendCooldown.value--
-    if (resendCooldown.value <= 0 && cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }, 1000)
-}
 
 function abortSendCodeRequest() {
   sendCodeController?.abort()
@@ -180,11 +168,7 @@ function resetState() {
   codeError.value = false
   errorMessage.value = ''
   currentCode.value = ''
-  resendCooldown.value = 0
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
+  stopCooldown()
 }
 
 async function sendCode() {
@@ -315,13 +299,7 @@ watch(
   { immediate: true }
 )
 
-onUnmounted(() => {
-  abortAllRequests()
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
-})
+onUnmounted(abortAllRequests)
 </script>
 
 <style scoped>

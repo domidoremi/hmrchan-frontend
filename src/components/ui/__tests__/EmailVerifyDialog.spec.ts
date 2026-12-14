@@ -142,6 +142,21 @@ describe('EmailVerifyDialog code state', () => {
     await flushPromises()
   })
 
+  it('starts a fresh cooldown after resending from a previously suspended tab', async () => {
+    const dialog = await renderCodeStep()
+    const resend = dialog.get<HTMLButtonElement>('.resend-btn')
+    vi.setSystemTime(Date.now() + 90_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(resend.element.disabled).toBe(false)
+    await resend.trigger('click')
+    await flushPromises()
+    expect(mocks.sendEmailCode).toHaveBeenCalledTimes(2)
+    expect(resend.element.disabled).toBe(true)
+    await dialog.setProps({ isOpen: false })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('blocks resending while a verification request is pending even after the cooldown', async () => {
     const pending = Promise.withResolvers<{ message: string }>()
     mocks.verifyEmailCode.mockReturnValue(pending.promise)

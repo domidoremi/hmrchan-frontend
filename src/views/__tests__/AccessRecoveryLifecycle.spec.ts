@@ -285,6 +285,21 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
   })
 
+  it('updates the reset link cooldown as soon as the tab becomes visible', async () => {
+    const wrapper = mountPage('forgot')
+    await submitForgot(wrapper)
+    const started = Date.now()
+    vi.setSystemTime(started + 59_999)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    vi.setSystemTime(started + 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+    expect(transport.post).toHaveBeenCalledOnce()
+  })
+
   it('shows resend loading and suppresses duplicates after the cooldown', async () => {
     const wrapper = mountPage('forgot')
     await submitForgot(wrapper)
