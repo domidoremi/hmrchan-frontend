@@ -12,6 +12,8 @@ interface VideoPlaybackOptions {
     ended: () => void
     ready: () => void
     timeupdate: (time: number) => void
+    seeking: () => void
+    seeked: () => void
     canplay: () => void
   }
 }
@@ -33,8 +35,16 @@ export function useVideoPlayback({
   let playAttempt = 0
   let lastPlaybackTime = 0
 
-  function updateBufferedPercent() {
-    const ranges = video.value?.buffered
+  function forCurrentSource(handler: (element: HTMLVideoElement) => void) {
+    return () => {
+      const element = video.value
+      if (!element || (element.currentSrc && element.currentSrc !== element.src)) return
+      handler(element)
+    }
+  }
+
+  function updateBufferedPercent(element: HTMLVideoElement) {
+    const ranges = element.buffered
     const length = ranges?.length ?? 0
     bufferedPercent.value =
       ranges && length > 0 && duration.value > 0
@@ -48,16 +58,13 @@ export function useVideoPlayback({
     bufferedPercent.value = 0
   }
 
-  function onMediaError() {
-    const element = video.value
-    if (element?.currentSrc && element.currentSrc !== element.src) return
-
+  const onMediaError = forCurrentSource(() => {
     playAttempt += 1
     isPlaying.value = false
     isBuffering.value = false
     resetView()
     recovery.value = 'failed'
-  }
+  })
 
   async function startPlayback(element: HTMLVideoElement, reload = false) {
     const attempt = ++playAttempt
@@ -109,9 +116,7 @@ export function useVideoPlayback({
     playbackEvents.ended()
   }
 
-  function onLoadedMetadata() {
-    const element = video.value
-    if (!element) return
+  function onLoadedMetadata(element: HTMLVideoElement) {
     const raw = element.duration
     duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
     if (
@@ -122,19 +127,17 @@ export function useVideoPlayback({
       element.currentTime = lastPlaybackTime
       currentTime.value = element.currentTime
     }
-    updateBufferedPercent()
+    updateBufferedPercent(element)
     playbackEvents.ready()
   }
 
-  function onTimeUpdate() {
-    const element = video.value
-    if (!element) return
+  function onTimeUpdate(element: HTMLVideoElement) {
     currentTime.value = element.currentTime
     if (!recovery.value && !element.seeking && Number.isFinite(currentTime.value)) {
       lastPlaybackTime = currentTime.value
     }
     playbackEvents.timeupdate(currentTime.value)
-    updateBufferedPercent()
+    updateBufferedPercent(element)
   }
 
   function onWaiting() {
@@ -187,16 +190,18 @@ export function useVideoPlayback({
     togglePlay,
     retryPlayback,
     mediaEvents: {
-      progress: updateBufferedPercent,
+      progress: forCurrentSource(updateBufferedPercent),
       error: onMediaError,
-      playing: onPlaying,
-      play: onPlay,
-      pause: onPause,
-      ended: onEnded,
-      loadedmetadata: onLoadedMetadata,
-      timeupdate: onTimeUpdate,
-      waiting: onWaiting,
-      canplay: onCanPlay,
+      playing: forCurrentSource(onPlaying),
+      play: forCurrentSource(onPlay),
+      pause: forCurrentSource(onPause),
+      ended: forCurrentSource(onEnded),
+      loadedmetadata: forCurrentSource(onLoadedMetadata),
+      timeupdate: forCurrentSource(onTimeUpdate),
+      seeking: forCurrentSource(playbackEvents.seeking),
+      seeked: forCurrentSource(playbackEvents.seeked),
+      waiting: forCurrentSource(onWaiting),
+      canplay: forCurrentSource(onCanPlay),
     },
   }
 }

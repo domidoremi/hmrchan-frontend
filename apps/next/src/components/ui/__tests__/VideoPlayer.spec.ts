@@ -853,6 +853,51 @@ describe('VideoPlayer', () => {
       }
     })
 
+    it('ignores stale playback events from the previous source after a source change', async () => {
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      const element = video.element
+      let currentSource = element.src
+      Object.defineProperty(element, 'currentSrc', { get: () => currentSource })
+      Object.defineProperty(element, 'duration', { value: 120 })
+
+      try {
+        await wrapper.setProps({ src: `${src}?next=1` })
+
+        await video.trigger('waiting')
+        expect(wrapper.find('.vp__loader').exists()).toBe(false)
+        await video.trigger('seeking')
+        expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+
+        await video.trigger('play')
+        expect(wrapper.find('.vp__center-play').exists()).toBe(true)
+        expect(wrapper.emitted('play')).toBeUndefined()
+        await video.trigger('pause')
+        expect(wrapper.emitted('pause')).toBeUndefined()
+
+        await video.trigger('timeupdate')
+        expect(wrapper.emitted('timeupdate')).toBeUndefined()
+
+        await video.trigger('loadedmetadata')
+        expect(wrapper.get('[role="slider"]').attributes('aria-valuemax')).toBe('0')
+        expect(wrapper.emitted('ready')).toBeUndefined()
+
+        await video.trigger('ended')
+        expect(wrapper.emitted('ended')).toBeUndefined()
+
+        currentSource = element.src
+        await video.trigger('loadedmetadata')
+        expect(wrapper.get('[role="slider"]').attributes('aria-valuemax')).toBe('120')
+        expect(wrapper.emitted('ready')).toHaveLength(1)
+        await video.trigger('seeking')
+        expect(wrapper.get('.vp').classes()).toContain('is-buffering')
+        await video.trigger('seeked')
+        expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each([20, Number.POSITIVE_INFINITY])(
       'starts normally when the new duration (%s) cannot use the saved position',
       async (newDuration) => {

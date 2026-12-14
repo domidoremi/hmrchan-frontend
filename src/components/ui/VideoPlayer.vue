@@ -23,8 +23,6 @@
       :preload="preload"
       v-on="mediaEvents"
       @volumechange="onVolumeChange"
-      @seeking="onSeeking"
-      @seeked="onSeeked"
     >
       <track
         v-for="track in normalizedSubtitles"
@@ -741,6 +739,8 @@ const {
       applySubtitleMode()
     },
     timeupdate: (time) => emit('timeupdate', time),
+    seeking: onSeeking,
+    seeked: onSeeked,
     canplay: clearSeekPending,
   },
 })
