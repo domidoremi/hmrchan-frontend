@@ -77,10 +77,10 @@ vi.mock('@/components/ui/Button.vue', () => ({
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['total'],
+    props: ['total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" :data-total="total" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :data-total="total" :disabled="loading" @click="$emit(\'load-more\')">{{ errorMessage }}</button>',
   },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
@@ -346,14 +346,58 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('keeps history visible and retries a failed page with the same cursor', async () => {
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    state.getBrowsingHistory.mockRejectedValueOnce(new Error('Page unavailable'))
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    const retry = wrapper.get('.load-more-section-stub')
+    expect(retry.text()).toBe('journal.browse.moreRetryHint')
+    const page = Promise.withResolvers<unknown>()
+    state.getBrowsingHistory.mockReturnValueOnce(page.promise)
+    await retry.trigger('click')
+    expect(retry.text()).toBe('')
+    expect(retry.attributes('disabled')).toBeDefined()
+    page.resolve({
+      items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T09:00:00Z' }],
+      has_more: true,
+      next_cursor: 'last-page',
+    })
+    await flushPromises()
+
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options.cursor)).toEqual([
+      null,
+      'next-page',
+      'next-page',
+    ])
+    expect(wrapper.text()).toContain('/post/post-3')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(retry.text()).toBe('')
+  })
+
   it('continues history from the loaded cursor after a page size refresh fails', async () => {
     state.getStats.mockResolvedValueOnce({ history: 3 })
     const wrapper = mountHistoryTab()
     await flushPromises()
-    state.getBrowsingHistory.mockRejectedValueOnce(new Error('Refresh unavailable'))
+    const page = Promise.withResolvers<unknown>()
+    const refresh = Promise.withResolvers<unknown>()
+    state.getBrowsingHistory.mockReturnValueOnce(page.promise).mockReturnValueOnce(refresh.promise)
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    const config = state.getBrowsingHistory.mock.calls[1]?.[1] as RequestConfig
     pageSize.value = 30
+    await nextTick()
+    expect(config.signal?.aborted).toBe(true)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Preview title')
+    refresh.reject(new Error('Refresh unavailable'))
+    await flushPromises()
+    page.reject(new Error('Stale page'))
     await flushPromises()
 
+    expect(wrapper.get('.load-more-section-stub').text()).toBe('')
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
     state.getBrowsingHistory.mockResolvedValueOnce({
       items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T09:00:00Z' }],
@@ -365,6 +409,7 @@ describe('ProfileHistoryTab', () => {
 
     expect(state.getBrowsingHistory.mock.calls.map(([options]) => options)).toEqual([
       { limit: 20, cursor: null, include_preview: true },
+      { limit: 20, cursor: 'next-page', include_preview: true },
       { limit: 30, cursor: null, include_preview: true },
       { limit: 30, cursor: 'next-page', include_preview: true },
     ])

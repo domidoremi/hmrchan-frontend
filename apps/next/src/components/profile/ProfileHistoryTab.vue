@@ -65,11 +65,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="history.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -136,6 +137,7 @@ const toastStore = useToastStore()
 const history = ref<HistoryPreviewRecord[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -212,11 +214,13 @@ async function fetchHistory(reset = true): Promise<boolean> {
     historyController?.abort()
     historyController = null
     isLoading.value = true
+    isLoadingMore.value = false
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
   error.value = null
+  paginationFailed.value = false
   const controller = new AbortController()
   historyController = controller
   const requestToken = ++historyRequestToken
@@ -254,7 +258,9 @@ async function fetchHistory(reset = true): Promise<boolean> {
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== historyRequestToken)
       return false
-    if (history.value.length === 0) {
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (history.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
@@ -341,6 +347,7 @@ async function confirmClearHistory() {
     historyController = null
     isLoading.value = false
     isLoadingMore.value = false
+    paginationFailed.value = false
     error.value = null
     history.value = []
     total.value = 0
@@ -389,6 +396,7 @@ watch(
     error.value = null
     isLoading.value = false
     isLoadingMore.value = false
+    paginationFailed.value = false
     isClearing.value = false
     showClearDialog.value = false
     if (currentUserId.value) {
