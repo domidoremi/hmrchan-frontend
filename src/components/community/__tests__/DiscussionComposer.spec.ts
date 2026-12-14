@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { h, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -64,6 +65,7 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
   vi.clearAllMocks()
+  mocks.create.mockReset()
   mocks.searchPosts.mockReset()
   vi.useRealTimers()
 })
@@ -100,7 +102,10 @@ describe('discussion publishing with a saved draft', () => {
       expect(submit.element.disabled).toBe(false)
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ title, content, category: 'general' })
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+        { title, content, category: 'general' },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
     }
   )
 
@@ -137,6 +142,91 @@ describe('discussion publishing with a saved draft', () => {
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('A new version')
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
+
+  it('protects a reopened draft from an earlier editor finishing its submission', async () => {
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    const original = makeWrapper(true)
+    await original.get('input').setValue('Original title')
+    await original.get('textarea').setValue('Original discussion body')
+    await original.get('form').trigger('submit')
+    const signal = mocks.create.mock.lastCall?.[1]?.signal
+    original.unmount()
+
+    const reopened = makeWrapper(true)
+    await reopened.get('input').setValue('New draft title')
+    window.dispatchEvent(new Event('pagehide'))
+    const key = 'momichan:discussion-draft:v1:alice'
+    expect(localStorage.getItem(key)).toContain('New draft title')
+    pending.resolve({ id: 'old-discussion' })
+    await flushPromises()
+    expect(localStorage.getItem(key)).toContain('New draft title')
+    expect(signal?.aborted).toBe(true)
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it('does not retry a stale validation error or unlock a newer submission', async () => {
+    const old = Promise.withResolvers<{ id: string }>()
+    const current = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Old discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    await submit.trigger('click')
+    const signal = mocks.create.mock.lastCall?.[1]?.signal
+    auth.user = { id: 'bob' }
+    auth.user = { id: 'alice' }
+    await wrapper.vm.$nextTick()
+    await submit.trigger('click')
+    old.reject(Object.assign(new Error('Invalid tag'), { status: 422 }))
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create.mock.lastCall?.[0].tags).toEqual(['tag'])
+    expect(submit.element.disabled).toBe(true)
+    expect(mocks.error).not.toHaveBeenCalled()
+    current.resolve({ id: 'new-discussion' })
+    await flushPromises()
+    expect(wrapper.emitted('created')).toEqual([[{ id: 'new-discussion' }]])
+  })
+
+  it('cancels the untagged retry on session reset and ignores its late error', async () => {
+    const retry = Promise.withResolvers<{ id: string }>()
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    await wrapper.get('.submit-draft').trigger('click')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    const config = mocks.create.mock.calls[0]?.[1]
+    expect(mocks.create.mock.lastCall?.[0]).not.toHaveProperty('tags')
+    expect(mocks.create.mock.lastCall?.[1]?.signal).toBe(config?.signal)
+    resetPrivateSessionState()
+    retry.reject(new Error('Offline'))
+    await flushPromises()
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(config?.signal.aborted).toBe(true)
+  })
+
+  it('reports the active retry failure once and keeps the draft available', async () => {
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
+      .mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = makeWrapper(true)
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith('community.publishFailed')
+    expect(wrapper.get('textarea').element.value).toBe('Original body #tag')
+    expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+  })
+
   it('clears only the successfully submitted draft', async () => {
     mocks.create.mockResolvedValue({ id: 'discussion-1' })
     const wrapper = makeWrapper()

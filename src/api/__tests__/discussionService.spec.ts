@@ -181,6 +181,15 @@ describe('discussionService', () => {
     )
   })
 
+  it('forwards cancellation and toast preferences when publishing a discussion', async () => {
+    const data = { title: 'New topic', content: 'Discussion body', category: 'general' } as const
+    clientMocks.post.mockResolvedValueOnce({ ...data, uuid: 'discussion-1' })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    const result = await discussionService.create(data, config)
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', data, config)
+    expect(result).toMatchObject({ ...data, id: 'discussion-1' })
+  })
+
   it('forwards request config when adding a discussion comment', async () => {
     vi.mocked(clientMocks.post).mockResolvedValueOnce({
       id: 'comment-1',
