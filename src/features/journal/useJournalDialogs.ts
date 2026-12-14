@@ -25,6 +25,7 @@ import { journalPostTimeLabel } from './localizedPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
 import { journalFavoriteFeedback } from './feedback'
+import { createSearchComposition } from './searchComposition'
 import { useJournalOperationScope } from './useJournalOperationScope'
 import type { JournalRuntime } from './runtime'
 
@@ -211,12 +212,31 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    input.addEventListener('input', () => {
-      const previous = query
-      query = input.value
-      if (query.trim() === previous.trim()) return
-      clearTimeout(timer)
-      timer = setTimeout(() => void search(query), 250)
+    const current = () => input.isConnected && active('search-dialog') && !lifetime.signal.aborted
+    const composition = createSearchComposition(
+      () => {
+        clearTimeout(timer)
+        searchRequest?.abort()
+      },
+      (value, resumed) => {
+        const next = value.trim()
+        const unchanged = resumed
+          ? searchState.kind !== 'loading' && searchState.query === next
+          : query.trim() === next
+        query = value
+        if (unchanged) return
+        clearTimeout(timer)
+        timer = setTimeout(() => void search(query), 250)
+      }
+    )
+    const handle = (event: Event) => {
+      if (current()) composition.handle(event)
+    }
+    for (const type of ['compositionstart', 'input', 'compositionend', 'change'])
+      input.addEventListener(type, handle)
+    document.querySelector('#search-results')?.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-search-retry]')) return
+      if (current() && !composition.isComposing()) void search(input.value)
     })
     void search(initial)
     input.focus({ preventScroll: true })
@@ -582,8 +602,6 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         input.focus()
       } else openSearch(data['searchTerm'])
     }
-    if (button.hasAttribute('data-search-retry'))
-      void search(document.querySelector<HTMLInputElement>('#global-search')?.value || '')
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open] #dialog-content')

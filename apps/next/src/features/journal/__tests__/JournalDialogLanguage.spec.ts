@@ -176,6 +176,104 @@ function holdSearch() {
   return { resolve, reject }
 }
 
+describe('search input composition', () => {
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  it.each([true, false])(
+    'searches only the committed text with a trailing input event: %s',
+    async (trailing) => {
+      dialogs.openSearch()
+      await flushPromises()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = '春'
+      input.dispatchEvent(new Event('input'))
+      input.dispatchEvent(new Event('compositionstart'))
+      vi.advanceTimersByTime(300)
+      input.value = '春tian'
+      input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      vi.advanceTimersByTime(300)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      input.value = '春天'
+      input.dispatchEvent(new Event('compositionend'))
+      if (trailing) input.dispatchEvent(new Event('input'))
+      vi.advanceTimersByTime(249)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['春天'])
+      expect(document.activeElement).toBe(input)
+    }
+  )
+
+  it('resumes the pending query when composition is cancelled after the old request settles', async () => {
+    const previous = holdSearch()
+    dialogs.openSearch('原文')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '原文か'
+    input.dispatchEvent(new Event('input'))
+    expect(mocks.searchPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    previous.resolve({ items: [post('Old result')], has_more: false })
+    await flushPromises()
+    input.value = '原文'
+    input.dispatchEvent(new Event('compositionend'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['原文', '原文'])
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+  })
+
+  it('does not submit candidates through retry or a late composition event from a closed dialog', async () => {
+    const { input, retry } = await failedSearch()
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '候補'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    retry.click()
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    runtime.UI.closeDialog(true)
+    input.dispatchEvent(new Event('compositionend'))
+    vi.advanceTimersByTime(300)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+  })
+
+  it('resumes on committed input when only the input event reports composition', async () => {
+    const { input, retry } = await failedSearch()
+    input.value = 'ho'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    retry.click()
+    vi.advanceTimersByTime(300)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    input.value = '本'
+    input.dispatchEvent(new InputEvent('input'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual([
+      'keyboard retry',
+      '本',
+    ])
+  })
+
+  it('ignores late input from a replaced search without cancelling the new debounce', async () => {
+    dialogs.openSearch()
+    await flushPromises()
+    const previous = document.querySelector<HTMLInputElement>('#global-search')!
+    previous.dispatchEvent(new Event('compositionstart'))
+    dialogs.openSearch()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'current'
+    input.dispatchEvent(new Event('input'))
+    previous.value = 'stale'
+    previous.dispatchEvent(new Event('compositionend'))
+    previous.dispatchEvent(new Event('input'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['current'])
+  })
+})
+
 describe('search result focus handoff', () => {
   it('keeps the edited search running when returning from a previous result', async () => {
     dialogs.openSearch('previous query')
