@@ -31,6 +31,7 @@ const i18n = createI18n({
         loopOff: 'Off',
         subtitles: 'Subtitles',
         subtitlesOff: 'Off',
+        subtitleFontSize: 'Subtitle font size',
         subtitlePosition: 'Subtitle Position',
         subtitlePositionDefault: 'Default',
         subtitlePositionUp: 'Up',
@@ -468,6 +469,112 @@ describe('VideoPlayer', () => {
   })
 
   describe('Subtitle tracks', () => {
+    const subtitles = [
+      { language: 'fr', url: '/fr.vtt' },
+      { language: 'en', url: '/en.vtt' },
+    ]
+
+    it.each([
+      { delivery: 'initial', preferred: 'fr', expected: 'fr' },
+      { delivery: 'initial', preferred: null, expected: 'en' },
+      { delivery: 'delayed', preferred: 'fr', expected: 'fr' },
+      { delivery: 'delayed', preferred: 'ja', expected: 'en' },
+    ])(
+      'selects $expected for $delivery VTT tracks with preference $preferred',
+      async ({ delivery, preferred, expected }) => {
+        const { settings, setSubtitleLanguage } = useVideoSettings()
+        const previous = settings.value.subtitleLanguage
+        setSubtitleLanguage(preferred)
+        const wrapper = createWrapper({
+          src: '/video.mp4',
+          subtitles: delivery === 'initial' ? subtitles : [],
+        })
+        const video = wrapper.get('video')
+        const tracks = subtitles.map(({ language }) => subtitleTrack(language, language))
+        Object.defineProperty(video.element, 'textTracks', { value: tracks })
+
+        try {
+          if (delivery === 'delayed') await wrapper.setProps({ subtitles })
+          await video.trigger('loadedmetadata')
+
+          expect(wrapper.get('[aria-label="Subtitles"]').attributes('aria-pressed')).toBe('true')
+          expect(wrapper.get('track[default]').attributes('srclang')).toBe(expected)
+          expect(wrapper.get('.vp__subtitle-text').text()).toBe(expected)
+          expect(
+            tracks.filter((track) => track.mode === 'hidden').map((track) => track.language)
+          ).toEqual([expected])
+          expect(settings.value.subtitleLanguage).toBe(preferred)
+        } finally {
+          wrapper.unmount()
+          setSubtitleLanguage(previous)
+        }
+      }
+    )
+
+    it('keeps subtitles off across file changes and retries until the source changes', async () => {
+      const { settings, setSubtitleLanguage } = useVideoSettings()
+      const previous = settings.value.subtitleLanguage
+      const wrapper = createWrapper({ src: '/video.mp4' })
+      const video = wrapper.get('video')
+      const track = subtitleTrack('en', 'Caption')
+      Object.defineProperty(video.element, 'textTracks', { value: [track] })
+
+      try {
+        await wrapper.setProps({ subtitles: [{ language: 'en', url: '/first.vtt' }] })
+        await video.trigger('loadedmetadata')
+        expect(track.mode).toBe('hidden')
+        await wrapper.get('[aria-label="Subtitles"]').trigger('click')
+        await wrapper.get('.vp__panel--subs .vp__sub-item').trigger('click')
+        expect(track.mode).toBe('disabled')
+
+        await wrapper.setProps({ subtitles: [{ language: 'en', url: '/second.vtt' }] })
+        expect(track.mode).toBe('disabled')
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await video.trigger('loadedmetadata')
+        await video.trigger('playing')
+        expect(wrapper.get('[aria-label="Subtitles"]').attributes('aria-pressed')).toBe('false')
+        expect(wrapper.find('.vp__subtitle-text').exists()).toBe(false)
+        expect(track.mode).toBe('disabled')
+
+        await wrapper.setProps({ src: '/next.mp4' })
+        await video.trigger('loadedmetadata')
+        expect(track.mode).toBe('hidden')
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('Caption')
+      } finally {
+        wrapper.unmount()
+        setSubtitleLanguage(previous)
+      }
+    })
+
+    it('keeps an explicit language when a different player falls back or loses its tracks', async () => {
+      const { settings, setSubtitleLanguage } = useVideoSettings()
+      const previous = settings.value.subtitleLanguage
+      setSubtitleLanguage(null)
+      const first = createWrapper({ src: '/first.mp4', subtitles })
+      const second = createWrapper({ src: '/second.mp4' })
+
+      try {
+        await first.get('[aria-label="Subtitles"]').trigger('click')
+        const french = first.get('.vp__panel--subs .vp__sub-item + .vp__sub-item')
+        expect(french.text()).toContain('FR')
+        await french.trigger('click')
+        expect(settings.value.subtitleLanguage).toBe('fr')
+        await second.setProps({ subtitles: [{ language: 'en', url: '/en.vtt' }] })
+        expect(second.get('track[default]').attributes('srclang')).toBe('en')
+        expect(settings.value.subtitleLanguage).toBe('fr')
+        await second.setProps({ subtitles: [] })
+        expect(settings.value.subtitleLanguage).toBe('fr')
+        expect(first.get('track[default]').attributes('srclang')).toBe('fr')
+        await second.setProps({ src: '/third.mp4', subtitles })
+        expect(second.get('track[default]').attributes('srclang')).toBe('fr')
+      } finally {
+        first.unmount()
+        second.unmount()
+        setSubtitleLanguage(previous)
+      }
+    })
+
     it('rebinds cues after the rendered file changes in the same language', async () => {
       const { settings, setSubtitleLanguage } = useVideoSettings()
       const previous = settings.value.subtitleLanguage
@@ -623,7 +730,7 @@ describe('VideoPlayer', () => {
       }
     })
 
-    it('revokes converted subtitle blobs after their track is removed', async () => {
+    it('keeps the selected subtitle after conversion and revokes its blob on removal', async () => {
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve('subtitle text') })
@@ -643,6 +750,8 @@ describe('VideoPlayer', () => {
       try {
         await flushPromises()
         expect(createObjectURL).toHaveBeenCalledOnce()
+        expect(wrapper.get('track[default]').attributes('src')).toBe('blob:active-subtitle')
+        expect(wrapper.get('[aria-label="Subtitles"]').attributes('aria-pressed')).toBe('true')
 
         await wrapper.setProps({ subtitles: [] })
 

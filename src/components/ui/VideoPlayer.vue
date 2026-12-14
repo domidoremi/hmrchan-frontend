@@ -763,6 +763,7 @@ const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const subtitleOverrides = ref<Record<string, string>>({})
 const selectedSubtitleLanguage = ref<string | null>(null)
+let subtitlesDisabled = false
 const qualities = ref<string[]>(['auto'])
 const activeCueHtml = ref('')
 
@@ -865,7 +866,7 @@ const subtitleFallbackTracks = computed<NormalizedSubtitleTrack[]>(() =>
 )
 
 function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
-  if (!tracks.length) {
+  if (subtitlesDisabled || !tracks.length) {
     selectedSubtitleLanguage.value = null
     return
   }
@@ -1110,6 +1111,8 @@ function setQuality(quality: string) {
 }
 
 function setSubtitleLanguage(language: string | null) {
+  subtitlesDisabled = language === null
+  if (language) updateSubtitleLanguage(language)
   selectedSubtitleLanguage.value = language
   showSubtitlePicker.value = false
   showSettings.value = false
@@ -1311,17 +1314,21 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 
-watch(normalizedSubtitles, syncSubtitleSelection)
+watch(
+  [normalizedSubtitles, () => props.src, locale],
+  ([tracks, source], [, previousSource]) => {
+    if (source !== previousSource) {
+      subtitlesDisabled = false
+      selectedSubtitleLanguage.value = null
+    }
+    syncSubtitleSelection(tracks)
+  },
+  { immediate: true }
+)
 
 useSubtitleFallback(subtitleFallbackTracks, subtitleOverrides)
 
-watch(selectedSubtitleLanguage, updateSubtitleLanguage)
 watch([normalizedSubtitles, selectedSubtitleLanguage], applySubtitleMode, { flush: 'post' })
-
-watch(
-  () => locale.value,
-  () => syncSubtitleSelection(normalizedSubtitles.value)
-)
 
 onBeforeUnmount(() => {
   detachSubtitleTrack()
