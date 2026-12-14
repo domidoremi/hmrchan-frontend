@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
   extractApiErrorMeta,
@@ -30,6 +30,10 @@ vi.mock('@/stores/toast', () => ({
 describe('api error mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('normalizes wrapped responses and paginated payloads', () => {
@@ -106,6 +110,26 @@ describe('api error mapping', () => {
       {
         status: 429,
         headers: { 'Retry-After': '12' },
+      }
+    )
+
+    await expect(handleErrorResponse(response)).rejects.toMatchObject({
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'error.tooManyRequestsWithTime:{"seconds":12}',
+    } satisfies Partial<ApiError>)
+    expect(toastError).toHaveBeenCalledWith('error.tooManyRequestsWithTime:{"seconds":12}')
+  })
+
+  it('uses retry-after HTTP dates for rate-limit errors', async () => {
+    const now = Date.UTC(2030, 0, 1, 12)
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    const response = Response.json(
+      { error: { code: 'RATE_LIMITED', message: 'Too many requests' } },
+      {
+        status: 429,
+        headers: { 'Retry-After': new Date(now + 12_000).toUTCString() },
       }
     )
 

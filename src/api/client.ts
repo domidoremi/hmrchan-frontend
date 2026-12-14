@@ -22,6 +22,7 @@ import {
   withVerificationToken,
 } from './client/challenge-verification'
 import { buildMultipartRequestBody } from './client/multipart'
+import { parseRetryAfterSeconds } from './client/retry-after'
 import {
   REQUEST_TIMEOUT,
   buildCacheKey,
@@ -450,7 +451,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
-      const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
+      const waitSeconds = Math.min(parseRetryAfterSeconds(retryAfter, 5), 60)
       setRateLimitCooldown(waitSeconds * 1000)
     }
 

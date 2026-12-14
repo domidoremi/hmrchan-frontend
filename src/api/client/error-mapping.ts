@@ -1,4 +1,5 @@
 import i18nInstance from '@/i18n'
+import { parseRetryAfterSeconds } from './retry-after'
 import type { ApiEnvelope } from './types'
 
 let toastStore: ReturnType<typeof import('@/stores/toast').useToastStore> | null = null
@@ -297,7 +298,7 @@ export async function handleErrorResponse(
 
   if (effectiveStatus === 429) {
     const retryAfter = response.headers.get('Retry-After')
-    const seconds = retryAfter ? parseInt(retryAfter, 10) : 60
+    const seconds = parseRetryAfterSeconds(retryAfter, 60)
     localizedMessage = t('error.tooManyRequestsWithTime', { seconds })
   } else {
     const mappedKey =

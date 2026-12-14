@@ -69,4 +69,14 @@ describe('transport cancellation and concurrency', () => {
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('parses Retry-After delta seconds and HTTP dates', async () => {
+    const { parseRetryAfterSeconds } = await import('../client/retry-after')
+    const now = Date.UTC(2030, 0, 1, 12)
+
+    expect(parseRetryAfterSeconds('12', 60, now)).toBe(12)
+    expect(parseRetryAfterSeconds(new Date(now + 3000).toUTCString(), 60, now)).toBe(3)
+    expect(parseRetryAfterSeconds(new Date(now - 1000).toUTCString(), 60, now)).toBe(0)
+    expect(parseRetryAfterSeconds('invalid', 5, now)).toBe(5)
+  })
 })
