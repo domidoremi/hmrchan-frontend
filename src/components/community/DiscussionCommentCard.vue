@@ -33,7 +33,13 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="pendingActions.has('delete')"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ $t('common.delete') }}</span>
               </button>
@@ -61,6 +67,7 @@
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? $t('profile.unlike') : $t('post.likes')"
           :aria-pressed="comment.is_liked"
+          :aria-disabled="pendingActions.has('like') || undefined"
           :disabled="!isAuthenticated"
           @click="handleLike"
         >
@@ -190,7 +197,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef, watch } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  nextTick,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -243,6 +260,7 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, null)
 
 const showMenu = ref(false)
+const pendingActions = shallowReactive(new Map<'like' | 'delete', AbortController>())
 const showReplyForm = ref(false)
 const showReplies = ref(false)
 const isLoadingReplies = ref(false)
@@ -263,6 +281,11 @@ let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
 let reportController: AbortController | null = null
 
+function cancelPendingActions() {
+  for (const controller of pendingActions.values()) controller.abort()
+  pendingActions.clear()
+}
+
 function cancelReportSubmission() {
   reportController?.abort()
   reportController = null
@@ -280,6 +303,8 @@ watch(
 watch(
   [() => props.comment.id, () => props.discussionId, () => user.value?.id, isAuthenticated],
   () => {
+    cancelPendingActions()
+    showDeleteDialog.value = false
     showReportDialog.value = false
   },
   { flush: 'sync' }
@@ -322,7 +347,7 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
+  if (!isAuthenticated.value || !user.value) return false
   return isAdmin.value || String(user.value.id) === String(props.comment.user.id)
 })
 
@@ -355,28 +380,25 @@ async function handleLike() {
     return
   }
 
+  if (pendingActions.has('like')) return
+  const commentId = props.comment.id
+  const isLiked = !props.comment.is_liked
+  const action = isLiked ? 'likeComment' : 'unlikeComment'
+  const controller = new AbortController()
+  pendingActions.set('like', controller)
   try {
-    if (props.comment.is_liked) {
-      await discussionService.unlikeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: false,
-        likeCount: Math.max(0, likeCount.value - 1),
-      })
-    } else {
-      await discussionService.likeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: true,
-        likeCount: likeCount.value + 1,
-      })
-    }
+    await discussionService[action](commentId, { signal: controller.signal, skipErrorToast: true })
+    if (controller.signal.aborted) return
+    discussionCommentTreeContext?.onLikeUpdated({
+      commentId,
+      isLiked,
+      likeCount: isLiked ? likeCount.value + 1 : Math.max(0, likeCount.value - 1),
+    })
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('comment.error.likeFailed'))
-    }
+    if (controller.signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('comment.error.likeFailed'))
+  } finally {
+    if (pendingActions.get('like') === controller) pendingActions.delete('like')
   }
 }
 
@@ -461,21 +483,29 @@ async function loadReplies() {
 }
 
 function handleDelete() {
+  if (!canDelete.value || pendingActions.has('delete')) return
   closeMenu()
   showDeleteDialog.value = true
 }
 
 async function confirmDelete() {
+  if (!showDeleteDialog.value || !canDelete.value || pendingActions.has('delete')) return
+  const commentId = props.comment.id
+  const controller = new AbortController()
+  pendingActions.set('delete', controller)
   try {
-    await discussionService.deleteComment(String(props.comment.id))
+    await discussionService.deleteComment(commentId, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted) return
     toastStore.success(t('comment.deleteSuccess'))
-    discussionCommentTreeContext?.onDeleted(String(props.comment.id))
+    discussionCommentTreeContext?.onDeleted(commentId)
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('comment.error.deleteFailed'))
-    }
+    if (controller.signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
+  } finally {
+    if (pendingActions.get('delete') === controller) pendingActions.delete('delete')
   }
 }
 
@@ -527,6 +557,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  cancelPendingActions()
   abortFetchReplies()
   cancelReportSubmission()
 })

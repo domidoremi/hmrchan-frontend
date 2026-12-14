@@ -134,7 +134,7 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
     emits: ['update:isOpen', 'confirm'],
     template: `
       <div v-if="isOpen" class="confirm-dialog-stub">
-        <button type="button" class="confirm-delete-btn" @click="$emit('confirm')">confirm</button>
+        <button type="button" class="confirm-delete-btn" @click="$emit('confirm'); $emit('update:isOpen', false)">confirm</button>
       </div>
     `,
   },
@@ -200,6 +200,7 @@ import DiscussionCommentList from '../DiscussionCommentList.vue'
 function createComment(overrides: Record<string, unknown> = {}) {
   return {
     id: 'discussion-comment-1',
+    discussion_id: 'discussion-1',
     content: 'Discussion hello',
     created_at: '2026-04-14T00:00:00Z',
     like_count: 1,
@@ -313,7 +314,10 @@ describe('DiscussionCommentCard', () => {
     })
 
     await wrapper.findAll('.action-btn')[0]!.trigger('click')
-    expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1')
+    expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(context.onLikeUpdated).toHaveBeenCalledWith({
       commentId: 'discussion-comment-1',
       isLiked: true,
@@ -359,7 +363,10 @@ describe('DiscussionCommentCard', () => {
     await wrapper.find('.menu-item.danger').trigger('click')
     await wrapper.find('.confirm-delete-btn').trigger('click')
     await flushPromises()
-    expect(state.discussionService.deleteComment).toHaveBeenCalledWith('discussion-comment-1')
+    expect(state.discussionService.deleteComment).toHaveBeenCalledWith('discussion-comment-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(context.onDeleted).toHaveBeenCalledWith('discussion-comment-1')
 
     await wrapper.find('.menu-btn').trigger('click')
@@ -387,6 +394,132 @@ describe('DiscussionCommentCard', () => {
     await deleteFailureWrapper.find('.confirm-delete-btn').trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('delete failed')
+  })
+
+  it.each([false, true])(
+    'submits only one reaction across repeated clicks and a reply update (liked: %s)',
+    async (liked) => {
+      const pending = Promise.withResolvers<void>()
+      const action = liked
+        ? state.discussionService.unlikeComment
+        : state.discussionService.likeComment
+      action.mockReturnValueOnce(pending.promise)
+      const { wrapper, context } = mountDiscussionCommentCard({
+        comment: createComment({ is_liked: liked }),
+      })
+      const like = wrapper.get('button[aria-pressed]')
+      await Promise.all([like.trigger('click'), like.trigger('click')])
+      await wrapper.setProps({ comment: createComment({ is_liked: liked, reply_count: 2 }) })
+      expect(action).toHaveBeenCalledTimes(1)
+      expect(like.attributes('aria-disabled')).toBe('true')
+      pending.resolve()
+      await flushPromises()
+      expect(context.onLikeUpdated).toHaveBeenCalledExactlyOnceWith({
+        commentId: 'discussion-comment-1',
+        isLiked: !liked,
+        likeCount: liked ? 0 : 2,
+      })
+      expect(like.attributes('aria-disabled')).toBeUndefined()
+    }
+  )
+
+  async function openDelete(wrapper: ReturnType<typeof mountDiscussionCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+  }
+
+  it('prevents reopening a pending deletion and allows a retry after failure', async () => {
+    state.authStore.user.id = 'author-1'
+    const pending = Promise.withResolvers<void>()
+    state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, context } = mountDiscussionCommentCard()
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    await openDelete(wrapper)
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    expect(wrapper.get('.menu-item.danger').attributes('disabled')).toBeDefined()
+    pending.reject(new state.ApiError('Try again'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Try again')
+    expect(context.onDeleted).not.toHaveBeenCalled()
+    await wrapper.get('.menu-item.danger').trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(2)
+    expect(context.onDeleted).toHaveBeenCalledExactlyOnceWith('discussion-comment-1')
+  })
+
+  it('closes an old confirmation on account change and rechecks delete permission on confirm', async () => {
+    state.authStore.user.is_admin = true
+    const { wrapper } = mountDiscussionCommentCard()
+    await openDelete(wrapper)
+    state.authStore.user.id = 'viewer-2'
+    await flushPromises()
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    await openDelete(wrapper)
+    state.authStore.user.is_admin = false
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.discussionService.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it.each(['user', 'logout', 'comment', 'discussion', 'unmount'] as const)(
+    'cancels pending reactions and deletion on %s and ignores their late results',
+    async (change) => {
+      state.authStore.user.id = 'author-1'
+      const reaction = Promise.withResolvers<void>()
+      const removal = Promise.withResolvers<void>()
+      state.discussionService.likeComment.mockReturnValueOnce(reaction.promise)
+      state.discussionService.deleteComment.mockReturnValueOnce(removal.promise)
+      const { wrapper, context } = mountDiscussionCommentCard()
+      await wrapper.get('button[aria-pressed]').trigger('click')
+      await openDelete(wrapper)
+      await wrapper.get('.confirm-delete-btn').trigger('click')
+      if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else if (change === 'logout') state.authStore.isAuthenticated = false
+      else if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      else if (change === 'discussion') await wrapper.setProps({ discussionId: 'other' })
+      else wrapper.unmount()
+      if (change === 'user' || change === 'unmount') {
+        reaction.reject(new Error('Old like failed'))
+        removal.reject(new state.ApiError('Old deletion failed'))
+      } else {
+        reaction.resolve()
+        removal.resolve()
+      }
+      await flushPromises()
+      expect(context.onLikeUpdated).not.toHaveBeenCalled()
+      expect(context.onDeleted).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.discussionService.likeComment.mock.calls[0]?.[1].signal.aborted).toBe(true)
+      expect(state.discussionService.deleteComment.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    }
+  )
+
+  it('keeps a newer like locked after the old one resolves, then allows a failed like to retry', async () => {
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    state.discussionService.likeComment
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise)
+    const { wrapper, context } = mountDiscussionCommentCard()
+    const like = wrapper.get('button[aria-pressed]')
+    await like.trigger('click')
+    state.authStore.user.id = 'viewer-2'
+    await like.trigger('click')
+    old.resolve()
+    await flushPromises()
+    await like.trigger('click')
+    expect(state.discussionService.likeComment).toHaveBeenCalledTimes(2)
+    expect(context.onLikeUpdated).not.toHaveBeenCalled()
+    current.reject(new state.ApiError('Like failed'))
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Like failed')
+    await like.trigger('click')
+    await flushPromises()
+    expect(context.onLikeUpdated).toHaveBeenCalledTimes(1)
   })
 
   async function openReport(wrapper: ReturnType<typeof mountDiscussionCommentCard>['wrapper']) {
@@ -539,19 +672,14 @@ describe('DiscussionCommentCard', () => {
     await flushPromises()
     expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
 
-    let resolveFetch:
-      ((value: { items: never[]; has_more: boolean; next_cursor: null }) => void) | null = null
-    state.discussionService.getCommentReplies.mockImplementation(
-      (_commentId: string, _query: unknown, options: { signal: AbortSignal }) =>
-        new Promise((resolve) => {
-          resolveFetch = resolve
-          options.signal.addEventListener('abort', () =>
-            resolve({ items: [], has_more: false, next_cursor: null })
-          )
-        })
-    )
+    const pendingFetch = Promise.withResolvers<ReturnType<typeof createComment>[]>()
+    state.discussionService.getCommentReplies.mockImplementationOnce(async () => ({
+      items: await pendingFetch.promise,
+      has_more: false,
+      next_cursor: null,
+    }))
 
-    const { wrapper: fetchWrapper } = mountDiscussionCommentCard({
+    const { wrapper: fetchWrapper, context: fetchContext } = mountDiscussionCommentCard({
       comment: createComment({ id: 'discussion-abort', reply_count: 1 }),
     })
     await fetchWrapper.find('.show-replies-btn').trigger('click')
@@ -559,9 +687,11 @@ describe('DiscussionCommentCard', () => {
       signal: AbortSignal
     }
     fetchWrapper.unmount()
-    resolveFetch?.({ items: [], has_more: false, next_cursor: null })
+    pendingFetch.resolve([createComment({ id: 'late-reply' })])
+    await flushPromises()
 
     expect(requestOptions.signal.aborted).toBe(true)
+    expect(fetchContext.onRepliesLoaded).not.toHaveBeenCalled()
   })
 })
 
@@ -671,7 +801,10 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     await removed.get('.menu-item.danger').trigger('click')
     await removed.get('.confirm-delete-btn').trigger('click')
     await flushPromises()
-    expect(state.discussionService.deleteComment).toHaveBeenCalledWith('reply-a')
+    expect(state.discussionService.deleteComment).toHaveBeenCalledWith(
+      'reply-a',
+      expect.any(Object)
+    )
 
     const like = root.get('#comment-reply-b button[aria-pressed]')
     await like.trigger('click')
@@ -679,7 +812,10 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(like.attributes('aria-pressed')).toBe('true')
     await like.trigger('click')
     await flushPromises()
-    expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b')
+    expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(like.attributes('aria-pressed')).toBe('false')
     expect(root.props('comment').reply_count).toBe(3)
 
