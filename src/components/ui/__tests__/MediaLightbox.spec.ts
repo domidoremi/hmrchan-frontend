@@ -1,5 +1,6 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import vClickOutside from '@/directives/clickOutside'
@@ -26,7 +27,10 @@ const mediaList = [
   { id: 'img-2', file_type: 'image' },
 ]
 
-function createWrapper(props: Record<string, unknown> = {}, renderVideo = false) {
+function createWrapper(
+  props: Record<string, unknown> = {},
+  { renderVideo = false, teleport = false } = {}
+) {
   return mount(MediaLightbox, {
     attachTo: document.body,
     props: {
@@ -50,7 +54,7 @@ function createWrapper(props: Record<string, unknown> = {}, renderVideo = false)
         $t: (key: string) => key,
       },
       stubs: {
-        teleport: true,
+        teleport: !teleport,
         transition: false,
         AnimatedIcon: {
           template: '<span data-stub="animated-icon" />',
@@ -137,7 +141,7 @@ describe('MediaLightbox', () => {
   it('seeks the focused video without also switching the lightbox media', async () => {
     const wrapper = createWrapper(
       { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },
-      true
+      { renderVideo: true }
     )
     const video = wrapper.get<HTMLVideoElement>('video')
     Object.defineProperty(video.element, 'duration', { value: 120, configurable: true })
@@ -164,7 +168,7 @@ describe('MediaLightbox', () => {
   it('leaves the video volume slider arrow keys to the native control', async () => {
     const wrapper = createWrapper(
       { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },
-      true
+      { renderVideo: true }
     )
     const slider = wrapper.get<HTMLInputElement>('.vp__volume-track input')
     slider.element.focus()
@@ -195,7 +199,7 @@ describe('MediaLightbox', () => {
             },
           ],
         },
-        true
+        { renderVideo: true }
       )
       await vi.advanceTimersByTimeAsync(40)
       const trigger = wrapper.get<HTMLButtonElement>(`[aria-label="video.${panel}"]`)
@@ -301,6 +305,65 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-1')
     expect(wrapper.find('.media-loading').exists()).toBe(true)
     expect(wrapper.find('.lightbox-count').exists()).toBe(false)
+  })
+
+  it.each(['replacement', 'in-place reorder'])(
+    'keeps the selected image and zoom when its position changes by %s',
+    async (change) => {
+      const list = reactive([...mediaList])
+      // The Teleport stub remounts its children on setProps, masking DOM reuse.
+      const wrapper = createWrapper({ mediaList: list }, { teleport: true })
+      const viewer = new DOMWrapper(document.body)
+      await viewer.get('.lightbox-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      const image = viewer.get('img')
+      await image.trigger('load')
+      await viewer.get('.media-stage').trigger('dblclick')
+
+      if (change === 'replacement') {
+        await wrapper.setProps({ mediaList: list.map((item) => ({ ...item })).reverse() })
+      } else {
+        list.reverse()
+        await wrapper.vm.$nextTick()
+      }
+      expect(viewer.get('.lightbox-count').text()).toBe('1 / 2')
+      expect(viewer.get('img').element).toBe(image.element)
+      expect(viewer.get('img').classes()).toContain('is-loaded')
+      expect(viewer.get('.zoom-indicator').text()).toBe('200%')
+      await viewer.get('.lightbox-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(viewer.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-1')
+    }
+  )
+
+  it('keeps the video element mounted when earlier items are removed', async () => {
+    const video = { id: 'vid', file_type: 'video' }
+    const wrapper = createWrapper(
+      { mediaList: [mediaList[0], video, mediaList[1]], initialIndex: 1 },
+      { renderVideo: true, teleport: true }
+    )
+    const viewer = new DOMWrapper(document.body)
+    const player = viewer.get<HTMLVideoElement>('video').element
+    player.currentTime = 30
+    await wrapper.setProps({ mediaList: [{ ...video }, ...mediaList.slice(1)] })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(viewer.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(viewer.get('video').element).toBe(player)
+    expect(player.currentTime).toBe(30)
+  })
+
+  it('honors a new initial index when replacing the list or reopening the viewer', async () => {
+    const wrapper = createWrapper()
+    await wrapper.setProps({
+      mediaList: [{ id: 'third', file_type: 'image' }, ...mediaList],
+      initialIndex: 2,
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-2')
+    await wrapper.setProps({ isOpen: false })
+    await vi.advanceTimersByTimeAsync(100)
+    await wrapper.setProps({ isOpen: true, initialIndex: 0, mediaList })
+    expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-1')
   })
 
   it('keeps the loaded image and zoom when only media metadata changes', async () => {

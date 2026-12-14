@@ -248,6 +248,7 @@ function clampMediaIndex(index: number) {
 }
 
 const currentIndex = ref(clampMediaIndex(props.initialIndex))
+let selectedMedia: Pick<MediaItem, 'id' | 'file_type'> | null = null
 const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
@@ -307,20 +308,30 @@ const mediaStyle = computed(() => {
   }
 })
 
+function selectMedia(index: number) {
+  currentIndex.value = clampMediaIndex(index)
+  const media = currentMedia.value
+  if (media?.id !== selectedMedia?.id || media?.file_type !== selectedMedia?.file_type) {
+    // Keep an identity snapshot even if the parent mutates the list in place.
+    selectedMedia = media && { id: media.id, file_type: media.file_type }
+    resetZoom()
+    resetMediaLoad()
+    warmCurrentImage()
+  }
+  prefetchAround(currentIndex.value)
+}
+
 watch(
-  () => props.isOpen,
+  isLightboxOpen,
   (open) => {
     if (open) {
       bindGlobalEvents()
-      currentIndex.value = clampMediaIndex(props.initialIndex)
-      resetZoom()
-      resetMediaLoad()
+      selectMedia(props.initialIndex)
       lockBodyScroll()
       hasScrollLock = true
       shouldFocusShell.value = true
-      warmCurrentImage()
-      prefetchAround(currentIndex.value)
     } else {
+      selectedMedia = null
       unbindGlobalEvents()
       releaseScrollLock()
       clearControlsTimer()
@@ -337,30 +348,22 @@ watchPostEffect(() => {
 })
 
 watch(
-  () => props.initialIndex,
-  (idx) => {
-    if (props.isOpen) {
-      currentIndex.value = clampMediaIndex(idx)
+  [() => props.initialIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
+  ([initialIndex, id, type], [previousInitialIndex]) => {
+    if (!props.isOpen) return
+    if (initialIndex !== previousInitialIndex) {
+      selectMedia(initialIndex)
+      return
     }
-  }
-)
 
-watch(
-  () => props.mediaList.length,
-  () => {
-    currentIndex.value = clampMediaIndex(currentIndex.value)
-  }
-)
-
-watch(
-  [currentIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
-  ([idx]) => {
-    resetMediaLoad()
-    resetZoom()
-    if (props.isOpen) {
-      warmCurrentImage()
-      prefetchAround(idx)
-    }
+    const selected = selectedMedia
+    if (selected?.id === id && selected?.file_type === type) return
+    const retainedIndex = selected?.id
+      ? props.mediaList.findIndex(
+          (item) => item.id === selected.id && item.file_type === selected.file_type
+        )
+      : -1
+    selectMedia(retainedIndex < 0 ? currentIndex.value : retainedIndex)
   }
 )
 
@@ -372,13 +375,13 @@ function close() {
 function prev() {
   if (!hasMultiple.value) return
   transitionName.value = 'lightbox-slide-right'
-  currentIndex.value = (currentIndex.value - 1 + props.mediaList.length) % props.mediaList.length
+  selectMedia((currentIndex.value - 1 + props.mediaList.length) % props.mediaList.length)
 }
 
 function next() {
   if (!hasMultiple.value) return
   transitionName.value = 'lightbox-slide-left'
-  currentIndex.value = (currentIndex.value + 1) % props.mediaList.length
+  selectMedia((currentIndex.value + 1) % props.mediaList.length)
 }
 
 function onImageResult(event: Event) {
