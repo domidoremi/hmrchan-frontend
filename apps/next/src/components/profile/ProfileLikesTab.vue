@@ -98,14 +98,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, HeartOff } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyLikeHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -148,6 +153,7 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
 
 const router = useRouter()
 const { t } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
 
 const comments = ref<LikedComment[]>([])
@@ -160,6 +166,15 @@ const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+let disposed = false
+let scopeVersion = 0
+let activeLikesScope: (() => boolean) | null = null
+let pendingUnlikeScope: (() => boolean) | null = null
 let likesController: AbortController | null = null
 let likesRequestToken = 0
 let pendingLikeRemovals: Set<string> | null = null
@@ -190,7 +205,20 @@ function cancelUnlikeRequest() {
   unlikeController = null
 }
 
+function captureLikesScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
+
 async function fetchLikes(reset = true): Promise<boolean> {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.()) return false
   if (reset) {
     abortLikesRequest()
     cancelLikesSummary()
@@ -218,7 +246,8 @@ async function fetchLikes(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== likesRequestToken) return false
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
+      return false
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeLikedComment)
       .filter((comment) => !removedIds.has(String(comment.id)))
@@ -236,13 +265,14 @@ async function fetchLikes(reset = true): Promise<boolean> {
     }
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== likesRequestToken) return false
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
+      return false
     if (comments.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
   } finally {
-    if (requestToken === likesRequestToken) {
+    if (isCurrent() && requestToken === likesRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (likesController === controller) {
@@ -259,6 +289,8 @@ async function loadMore() {
 }
 
 async function refreshLikesSummary() {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.()) return
   cancelLikesSummary()
   const controller = new AbortController()
   likesSummaryController = controller
@@ -267,19 +299,22 @@ async function refreshLikesSummary() {
 
   try {
     const summary = await historyService.getSummary(config)
-    if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
+      return
     const counts = normalizeHistorySummaryCounts(summary)
     total.value = counts.likes
     if (total.value === null) {
       const stats = await historyService.getStats(config)
-      if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
+      if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
+        return
       total.value = normalizeHistorySummaryCounts(stats).likes
     }
   } catch {
-    if (controller.signal.aborted || requestToken !== likesSummaryRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
+      return
     total.value = comments.value.length > 0 ? comments.value.length : null
   } finally {
-    if (likesSummaryController === controller) {
+    if (isCurrent() && likesSummaryController === controller) {
       likesSummaryController = null
     }
   }
@@ -302,6 +337,33 @@ watch(pageSize, () => {
   void fetchLikes(true)
 })
 
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    activeLikesScope = null
+    scopeVersion += 1
+    abortLikesRequest()
+    cancelLikesSummary()
+    cancelUnlikeRequest()
+    comments.value = []
+    nextCursor.value = null
+    total.value = null
+    hasMoreState.value = false
+    error.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    showConfirmDialog.value = false
+    pendingUnlikeComment.value = null
+    pendingUnlikeScope = null
+    unlikingId.value = null
+    if (currentUserId.value) {
+      activeLikesScope = captureLikesScope()
+      void fetchLikes()
+    }
+  },
+  { immediate: true }
+)
+
 function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
 }
@@ -311,11 +373,16 @@ function goToPost(postUuid: string) {
 }
 
 function handleUnlike(comment: LikedComment) {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.()) return
+  pendingUnlikeScope = isCurrent
   pendingUnlikeComment.value = comment
   showConfirmDialog.value = true
 }
 
 async function confirmUnlike() {
+  const isCurrent = pendingUnlikeScope
+  if (!isCurrent?.()) return
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
   cancelUnlikeRequest()
@@ -330,7 +397,7 @@ async function confirmUnlike() {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== unlikeRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
     const removedId = String(comment.id)
     pendingLikeRemovals?.add(removedId)
     comments.value = comments.value.filter((c) => String(c.id) !== removedId)
@@ -340,10 +407,10 @@ async function confirmUnlike() {
     toastStore.success(t('profile.unlikeSuccess'))
     void refreshLikesSummary()
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== unlikeRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    if (requestToken === unlikeRequestToken) {
+    if (isCurrent() && requestToken === unlikeRequestToken) {
       unlikingId.value = null
       pendingUnlikeComment.value = null
       if (unlikeController === controller) {
@@ -353,11 +420,10 @@ async function confirmUnlike() {
   }
 }
 
-onMounted(() => {
-  void fetchLikes()
-})
-
 onUnmounted(() => {
+  disposed = true
+  activeLikesScope = null
+  unsubscribeSession()
   cancelLikesSummary()
   abortLikesRequest()
   cancelUnlikeRequest()

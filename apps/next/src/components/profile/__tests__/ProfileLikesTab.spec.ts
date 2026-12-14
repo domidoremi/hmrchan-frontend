@@ -1,13 +1,15 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 type LikesSummary = { likes?: number | null }
 
 const pageSize = ref(20)
+const authState = reactive<{ user: { id: string } | null }>({ user: null })
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => authState,
   useToastStore: () => state.toastStore,
 }))
 
@@ -120,6 +123,8 @@ function mountWithUnlikeDialog() {
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    authState.user = { id: 'user-a' }
+    transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyLikes.mockReset()
@@ -128,6 +133,87 @@ describe('ProfileLikesTab', () => {
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
   })
+
+  it('ignores likes loaded by the previous account after a session switch', async () => {
+    const page = {
+      items: [{ id: 'new', content: 'New account like' }],
+      has_more: false,
+      next_cursor: null,
+    }
+    const stale = Promise.withResolvers<typeof page>()
+    state.getMyLikes.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(page)
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountWithUnlikeDialog()
+    await flushPromises()
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    expect(state.getMyLikes.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    stale.resolve({ ...page, items: [{ id: 'old', content: 'Old account like' }] })
+    await flushPromises()
+
+    expect(wrapper.get('.comment-text').text()).toBe('New account like')
+    expect(state.getSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the unlike confirmation and clears the list and summary on logout', async () => {
+    const summary = Promise.withResolvers<LikesSummary>()
+    state.getSummary.mockReturnValueOnce(summary.promise)
+    state.getMyLikes.mockResolvedValue({
+      items: [{ id: 'old', content: 'Old account like' }],
+      has_more: true,
+      next_cursor: 'old-cursor',
+    })
+    const wrapper = mountWithUnlikeDialog()
+    await flushPromises()
+    await wrapper.get('.unlike-btn').trigger('click')
+    expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(true)
+
+    authState.user = null
+    transitionAuthSessionScope(null)
+    await nextTick()
+    expect(state.getSummary.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+    summary.resolve({ likes: 9 })
+    await flushPromises()
+
+    expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
+    expect(wrapper.find('.timeline-item').exists()).toBe(false)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    expect(Reflect.get(wrapper.vm, 'total')).toBeNull()
+    expect(state.getMyLikes).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores an unlike from a previous session of the same account (%s)',
+    async (outcome) => {
+      const pending = Promise.withResolvers<void>()
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      state.getMyLikes.mockResolvedValue({
+        items: [{ id: 'shared', content: 'Still liked' }],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ likes: 1 })
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+
+      transitionAuthSessionScope('user-a')
+      await flushPromises()
+      expect(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(true)
+      if (outcome === 'resolve') pending.resolve()
+      else pending.reject(new Error('Late unlike failure'))
+      await flushPromises()
+
+      expect(state.getMyLikes).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.comment-text').text()).toBe('Still liked')
+      expect(wrapper.get('.unlike-btn').attributes('disabled')).toBeUndefined()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 
   it('normalizes liked comment history, routes to the post, and removes likes after confirm', async () => {
     state.getMyLikes.mockResolvedValue({
