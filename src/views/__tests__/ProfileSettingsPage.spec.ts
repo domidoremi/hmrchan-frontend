@@ -498,6 +498,59 @@ describe('ProfileSettingsPage', () => {
     wrapper.unmount()
   })
 
+  it('waits for a confirmed account status and retries a failed read independently', async () => {
+    const pending = Promise.withResolvers<never>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true, days_remaining: 5 })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const card = wrapper.get('.account-status-card')
+    const overview = wrapper.get('.settings-overview')
+    expect(card.text()).toContain('profile.accountStatusLoadingHint')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).not.toContain('profile.restoreAccountAction')
+
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    expect(overview.text()).toContain('profile.accountStatusUnavailable')
+    expect(card.text()).toContain('profile.accountStatusUnavailable')
+    expect(card.text()).not.toContain('profile.accountActive')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).toContain('profile.exportDataAction')
+    const retry = card.get('.account-actions button:last-child')
+    expect(retry.text()).toContain('common.retry')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+    expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+    expect(overview.text()).toContain('profile.accountDeletionPending')
+    expect(card.text()).toContain('profile.accountDeletionPendingHint')
+    expect(card.text()).toContain('profile.restoreAccountAction')
+    expect(card.text()).not.toContain('common.retry')
+  })
+
+  it.each([
+    [true, undefined, 'profile.accountRestoreAvailableHint'],
+    [true, 0, 'profile.accountRestoreAvailableHint'],
+    [false, 5, 'profile.accountRestoreUnavailableHint'],
+  ] as const)('respects can_restore=%s with %s days left', async (canRestore, days, hint) => {
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({
+      is_deleted: true,
+      can_restore: canRestore,
+      days_remaining: days,
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain(hint)
+    expect(card.text()).not.toContain('profile.accountDeletionPendingHint')
+    expect(card.text().includes('profile.restoreAccountAction')).toBe(canRestore)
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+  })
+
   it('reuses the uploader preview until the crop is dismissed or the page closes', async () => {
     const wrapper = createWrapper()
     await flushPromises()

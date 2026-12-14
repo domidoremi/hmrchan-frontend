@@ -69,15 +69,7 @@
                 <span class="settings-overview__meta-label">{{
                   $t('profile.accountStatusLabel')
                 }}</span>
-                <strong class="settings-overview__meta-value">
-                  {{
-                    isDeletionStatusLoading
-                      ? $t('common.loading')
-                      : deletionStatus?.is_deleted
-                        ? $t('profile.accountDeletionPending')
-                        : $t('profile.accountActive')
-                  }}
-                </strong>
+                <strong class="settings-overview__meta-value">{{ accountStatus.label }}</strong>
               </div>
             </div>
           </section>
@@ -349,26 +341,8 @@
                   <div class="account-status-card">
                     <div class="account-status-copy">
                       <p class="two-factor-status-label">{{ $t('profile.accountStatusLabel') }}</p>
-                      <p class="two-factor-status-value">
-                        {{
-                          isDeletionStatusLoading
-                            ? $t('common.loading')
-                            : deletionStatus?.is_deleted
-                              ? $t('profile.accountDeletionPending')
-                              : $t('profile.accountActive')
-                        }}
-                      </p>
-                      <p class="field-hint">
-                        {{
-                          isDeletionStatusLoading
-                            ? $t('profile.accountStatusLoadingHint')
-                            : deletionStatus?.is_deleted
-                              ? $t('profile.accountDeletionPendingHint', {
-                                  days: deletionStatus.days_remaining ?? 0,
-                                })
-                              : $t('profile.accountActiveHint')
-                        }}
-                      </p>
+                      <p class="two-factor-status-value" role="status">{{ accountStatus.label }}</p>
+                      <p v-if="accountStatus.hint" class="field-hint">{{ accountStatus.hint }}</p>
                     </div>
 
                     <div class="account-actions">
@@ -383,7 +357,17 @@
                         {{ $t('profile.exportDataAction') }}
                       </Button>
                       <Button
-                        v-if="deletionStatus?.is_deleted"
+                        v-if="accountStatus.action === 'retry'"
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        @click="fetchDeletionStatus"
+                      >
+                        <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
+                        {{ $t('common.retry') }}
+                      </Button>
+                      <Button
+                        v-else-if="accountStatus.action === 'restore'"
                         type="button"
                         variant="secondary"
                         size="sm"
@@ -393,7 +377,7 @@
                         {{ $t('profile.restoreAccountAction') }}
                       </Button>
                       <Button
-                        v-else
+                        v-else-if="accountStatus.action === 'delete'"
                         type="button"
                         variant="danger"
                         size="sm"
@@ -611,6 +595,36 @@ const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
 type AccountDeletionStatus = Awaited<ReturnType<typeof userService.getDeletionStatus>>
 const deletionStatus = ref<AccountDeletionStatus | null>(null)
+const accountStatus = computed<{
+  label: string
+  hint: string | null
+  action: 'retry' | 'delete' | 'restore' | null
+}>(() => {
+  if (isDeletionStatusLoading.value) {
+    return { label: t('common.loading'), hint: t('profile.accountStatusLoadingHint'), action: null }
+  }
+  const status = deletionStatus.value
+  if (typeof status?.is_deleted !== 'boolean') {
+    return { label: t('profile.accountStatusUnavailable'), hint: null, action: 'retry' }
+  }
+  if (!status.is_deleted) {
+    return {
+      label: t('profile.accountActive'),
+      hint: t('profile.accountActiveHint'),
+      action: 'delete',
+    }
+  }
+  const label = t('profile.accountDeletionPending')
+  if (status.can_restore !== true) {
+    return { label, hint: t('profile.accountRestoreUnavailableHint'), action: null }
+  }
+  const days = status.days_remaining
+  const hint =
+    typeof days === 'number' && Number.isInteger(days) && days > 0
+      ? t('profile.accountDeletionPendingHint', { days })
+      : t('profile.accountRestoreAvailableHint')
+  return { label, hint, action: 'restore' }
+})
 type AccountDataSummary = Awaited<ReturnType<typeof userService.getDataSummary>> & {
   username?: string
   email?: string
