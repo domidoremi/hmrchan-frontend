@@ -7,7 +7,7 @@
       >
         <template #actions>
           <div class="notifications-header-actions">
-            <Button variant="ghost" size="sm" @click="togglePreferencesPanel">
+            <Button variant="ghost" size="sm" @click="preferencesOpen = !preferencesOpen">
               <SlidersHorizontal :size="14" />
               {{ $t('profile.notificationPreferences') }}
             </Button>
@@ -165,11 +165,15 @@
           <div
             v-if="notifStore.preferencesError"
             class="notifications-feedback notifications-feedback--inline"
+            role="alert"
           >
             <p>{{ $t(notifStore.preferencesError) }}</p>
           </div>
+          <p v-else-if="!notifStore.preferencesLoaded" role="status">
+            {{ $t('common.loading') }}
+          </p>
 
-          <div class="notification-preference-list">
+          <div v-if="notifStore.preferencesLoaded" class="notification-preference-list">
             <article
               v-for="row in preferenceRows"
               :key="row.category"
@@ -218,7 +222,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileNotificationsPage' })
 
-import { computed, onBeforeUnmount, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Archive,
@@ -251,12 +255,15 @@ const notifStore = useNotificationsStore()
 const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
 let pageDisposed = false
 
 onScopeDispose(
-  subscribeAuthSessionScope(() => {
+  subscribeAuthSessionScope((session) => {
+    sessionEpoch.value = session.epoch
+    if (!session.principalId) preferencesOpen.value = false
     isMarkingAllRead.value = false
     isArchivingRead.value = false
   })
@@ -395,19 +402,11 @@ function formatOptionalCount(count: number, isCapped: boolean): string | undefin
   return formatSummaryCount(count, isCapped)
 }
 
-async function ensurePreferencesLoaded() {
-  if (!notifStore.preferencesLoaded || notifStore.preferencesError) {
-    await notifStore.fetchPreferences(Boolean(notifStore.preferencesError))
+watch([preferencesOpen, sessionEpoch], ([open]) => {
+  if (open && (!notifStore.preferencesLoaded || notifStore.preferencesError)) {
+    void notifStore.fetchPreferences(Boolean(notifStore.preferencesError))
   }
-}
-
-async function togglePreferencesPanel() {
-  preferencesOpen.value = !preferencesOpen.value
-
-  if (preferencesOpen.value) {
-    await ensurePreferencesLoaded()
-  }
-}
+})
 
 async function refreshPreferences() {
   await notifStore.fetchPreferences(true)

@@ -1,4 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { captureAuthSessionSnapshot, transitionAuthSessionScope } from '@/services/authSessionScope'
 
@@ -127,6 +128,8 @@ vi.mock('@/components/ui/Switch.vue', () => ({
 
 import ProfileNotificationsPage from '../ProfileNotificationsPage.vue'
 
+const notifications = reactive(testState.store)
+
 const globalConfig = {
   mocks: {
     $t: (key: string) => key,
@@ -216,6 +219,7 @@ describe('ProfileNotificationsPage', () => {
       },
     }
     testState.store.preferencesLoaded = false
+    testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
     testState.store.streamError = null
     testState.store.streamState = 'live'
@@ -223,7 +227,11 @@ describe('ProfileNotificationsPage', () => {
     testState.store.initialize.mockClear()
     testState.store.stopStream.mockClear()
     testState.store.retryStream.mockReset().mockResolvedValue(true)
-    testState.store.fetchPreferences.mockClear()
+    testState.store.fetchPreferences.mockReset().mockImplementation(async () => {
+      notifications.preferencesLoaded = true
+      notifications.preferencesError = null
+      return true
+    })
     testState.store.markAllAsRead.mockReset().mockResolvedValue(true)
     testState.store.archiveRead.mockReset().mockResolvedValue(true)
     testState.store.savePreferences.mockReset().mockResolvedValue(true)
@@ -272,6 +280,53 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
+  })
+
+  it('keeps default preferences hidden through the first load and a failed read until retry succeeds', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    testState.store.fetchPreferences.mockImplementationOnce(async () => {
+      notifications.isPreferencesLoading = true
+      const ok = await pending.promise
+      notifications.isPreferencesLoading = false
+      notifications.preferencesError = 'notification.error.preferencesFailed'
+      return ok
+    })
+    const wrapper = await mountPreferencesPage()
+    expect(wrapper.find('.switch-stub').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toContain('common.loading')
+
+    pending.resolve(false)
+    await flushPromises()
+    expect(wrapper.find('.switch-stub').exists()).toBe(false)
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('notification.error.preferencesFailed')
+    expect(testState.store.savePreferences).not.toHaveBeenCalled()
+
+    await getPageAction(wrapper, 'common.refresh').trigger('click')
+    await flushPromises()
+    expect(testState.store.fetchPreferences).toHaveBeenLastCalledWith(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.findAll('.switch-stub')).toHaveLength(6)
+    await getPreferenceSwitch(wrapper, 'profile.notificationEmail').trigger('click')
+    expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', {
+      email_enabled: true,
+    })
+  })
+
+  it('reloads an open panel for a new account and closes it on logout', async () => {
+    const wrapper = await mountPreferencesPage()
+    expect(wrapper.findAll('.switch-stub')).toHaveLength(6)
+    transitionAuthSessionScope('user-b')
+    notifications.preferencesLoaded = false
+    await flushPromises()
+    expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.switch-stub')).toHaveLength(6)
+
+    transitionAuthSessionScope(null)
+    notifications.preferencesLoaded = false
+    await flushPromises()
+    expect(wrapper.find('.notifications-preferences').exists()).toBe(false)
+    expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(2)
   })
 
   it.each(preferenceControls)(
