@@ -524,7 +524,14 @@ function handleStageTouchMove(e: TouchEvent) {
     swipeOffsetY.value = dy
     swipeOffsetX.value = 0
     e.preventDefault()
+    return
   }
+
+  // Clear an offset when the gesture returns to the start or changes to an
+  // ambiguous direction. Otherwise the previous direction can trigger an
+  // unintended navigation or close on touchend.
+  swipeOffsetX.value = 0
+  swipeOffsetY.value = 0
 }
 
 function handleStageTouchEnd() {

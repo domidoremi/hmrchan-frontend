@@ -66,7 +66,7 @@ function createWrapper(props: Record<string, unknown> = {}, renderVideo = false)
 }
 
 function dispatchTouchEvent(
-  target: Element,
+  target: Element | Document,
   type: string,
   touches: Array<{ clientX: number; clientY: number }>
 ) {
@@ -425,6 +425,55 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
     expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
   })
+
+  it.each([
+    { gesture: 'horizontal reversal', x: -150, y: 0, endX: 0, endY: 0 },
+    { gesture: 'downward reversal', x: 0, y: 150, endX: 0, endY: 0 },
+    { gesture: 'diagonal finish', x: -150, y: 0, endX: -150, endY: 150 },
+    {
+      gesture: 'horizontal turn on a single image',
+      x: 0,
+      y: 150,
+      endX: 180,
+      endY: 150,
+      single: true,
+    },
+  ])('clears the old swipe offset after a $gesture', async ({ x, y, endX, endY, single }) => {
+    const wrapper = createWrapper({ mediaList: single ? mediaList.slice(0, 1) : mediaList })
+    const stage = wrapper.get<HTMLElement>('.media-stage').element
+
+    dispatchTouchEvent(stage, 'touchstart', [{ clientX: 0, clientY: 0 }])
+    dispatchTouchEvent(stage, 'touchmove', [{ clientX: x, clientY: y }])
+    dispatchTouchEvent(stage, 'touchmove', [{ clientX: endX, clientY: endY }])
+    dispatchTouchEvent(stage, 'touchend', [])
+    await wrapper.vm.$nextTick()
+
+    const countText = wrapper.find('.lightbox-count').exists()
+      ? wrapper.get('.lightbox-count').text()
+      : ''
+    expect(countText).toBe(single ? '' : '1 / 2')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
+  })
+
+  it.each([
+    { gesture: 'navigate', x: -150, y: 0, count: '2 / 2', closes: 0 },
+    { gesture: 'close', x: 0, y: 150, count: '1 / 2', closes: 1 },
+  ])(
+    'can still $gesture after moving back to the starting point',
+    async ({ x, y, count, closes }) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get('.media-stage').element
+      dispatchTouchEvent(stage, 'touchstart', [{ clientX: 0, clientY: 0 }])
+      dispatchTouchEvent(stage, 'touchmove', [{ clientX: 0, clientY: 0 }])
+      dispatchTouchEvent(stage, 'touchmove', [{ clientX: x, clientY: y }])
+      dispatchTouchEvent(stage, 'touchend', [])
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.lightbox-count').text()).toBe(count)
+      expect(wrapper.emitted('close') ?? []).toHaveLength(closes)
+    }
+  )
 
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
     const wrapper = createWrapper()
