@@ -15,7 +15,7 @@
               v-if="showArchiveReadAction"
               variant="ghost"
               size="sm"
-              :disabled="activeBulkAction !== null"
+              :disabled="isSessionInvalidated || activeBulkAction !== null"
               :loading="activeBulkAction === 'archiveRead'"
               @click="handleArchiveRead"
             >
@@ -26,7 +26,7 @@
               v-if="showMarkAllReadAction"
               variant="ghost"
               size="sm"
-              :disabled="activeBulkAction !== null"
+              :disabled="isSessionInvalidated || activeBulkAction !== null"
               :loading="activeBulkAction === 'markAllRead'"
               @click="handleMarkAllRead"
             >
@@ -245,6 +245,7 @@ import ProfileNotificationsTab from '@/components/profile/ProfileNotificationsTa
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import Button from '@/components/ui/Button.vue'
 import Switch from '@/components/ui/Switch.vue'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 const { t } = useI18n()
 const notifStore = useNotificationsStore()
@@ -252,7 +253,19 @@ const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
 const activeBulkAction = ref<'markAllRead' | 'archiveRead' | null>(null)
+const isSessionInvalidated = ref(false)
 let isUnmounted = false
+let bulkActionToken = 0
+
+function invalidateBulkAction() {
+  bulkActionToken += 1
+  activeBulkAction.value = null
+}
+
+const unregisterSessionReset = registerPrivateSessionReset(() => {
+  isSessionInvalidated.value = true
+  invalidateBulkAction()
+})
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -378,8 +391,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unregisterSessionReset()
   isUnmounted = true
-  activeBulkAction.value = null
+  isSessionInvalidated.value = true
+  invalidateBulkAction()
   notifStore.stopStream()
 })
 
@@ -411,10 +426,12 @@ async function refreshPreferences() {
 }
 
 async function handleMarkAllRead() {
-  if (activeBulkAction.value !== null) return
+  if (isSessionInvalidated.value || activeBulkAction.value !== null) return
+  const actionToken = ++bulkActionToken
   activeBulkAction.value = 'markAllRead'
   try {
     const ok = await notifStore.markAllAsRead()
+    if (isSessionInvalidated.value || actionToken !== bulkActionToken) return
     if (activeBulkAction.value !== 'markAllRead') return
     if (ok) {
       toastStore.success(t('profile.allMarkedRead'))
@@ -422,15 +439,19 @@ async function handleMarkAllRead() {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    activeBulkAction.value = null
+    if (actionToken === bulkActionToken) {
+      activeBulkAction.value = null
+    }
   }
 }
 
 async function handleArchiveRead() {
-  if (activeBulkAction.value !== null) return
+  if (isSessionInvalidated.value || activeBulkAction.value !== null) return
+  const actionToken = ++bulkActionToken
   activeBulkAction.value = 'archiveRead'
   try {
     const ok = await notifStore.archiveRead()
+    if (isSessionInvalidated.value || actionToken !== bulkActionToken) return
     if (activeBulkAction.value !== 'archiveRead') return
     if (ok) {
       toastStore.success(t('profile.archiveReadSuccess'))
@@ -438,7 +459,9 @@ async function handleArchiveRead() {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    activeBulkAction.value = null
+    if (actionToken === bulkActionToken) {
+      activeBulkAction.value = null
+    }
   }
 }
 

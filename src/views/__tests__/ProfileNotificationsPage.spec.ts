@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const testState = vi.hoisted(() => ({
   store: {
@@ -363,6 +364,38 @@ describe('ProfileNotificationsPage', () => {
       await flushPromises()
 
       expect(testState.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { label: 'profile.markAllRead', storeAction: 'markAllAsRead' as const },
+    { label: 'profile.archiveRead', storeAction: 'archiveRead' as const },
+  ])(
+    'invalidates a pending $label action immediately on session reset',
+    async ({ label, storeAction }) => {
+      const pendingAction = Promise.withResolvers<boolean>()
+      testState.store[storeAction].mockReturnValueOnce(pendingAction.promise)
+
+      const wrapper = mount(ProfileNotificationsPage, {
+        global: globalConfig,
+      })
+      const actionButton = wrapper.findAll('button').find((button) => button.text().includes(label))
+
+      expect(actionButton).toBeDefined()
+      await actionButton!.trigger('click')
+      expect(testState.store[storeAction]).toHaveBeenCalledTimes(1)
+
+      resetPrivateSessionState()
+
+      expect(actionButton!.attributes('disabled')).toBeDefined()
+      await actionButton!.trigger('click')
+      expect(testState.store[storeAction]).toHaveBeenCalledTimes(1)
+
+      pendingAction.resolve(false)
+      await flushPromises()
+
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      wrapper.unmount()
     }
   )
 })
