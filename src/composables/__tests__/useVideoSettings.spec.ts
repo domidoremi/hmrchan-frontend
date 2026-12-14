@@ -12,6 +12,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await nextTick()
+  vi.restoreAllMocks()
   localStorage.removeItem(SETTINGS_KEY)
   sessionStorage.removeItem(BRIGHTNESS_KEY)
 })
@@ -32,7 +33,13 @@ describe('useVideoSettings', () => {
   it('preserves valid saved preferences and session brightness', async () => {
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ volume: 0.35, muted: true, playbackRate: 1.5, loop: true })
+      JSON.stringify({
+        volume: 0.35,
+        muted: true,
+        playbackRate: 1.5,
+        loop: true,
+        subtitleLanguage: 'zh-Hant-TW',
+      })
     )
     sessionStorage.setItem(BRIGHTNESS_KEY, '0.65')
     const { settings } = await loadSettings()
@@ -43,8 +50,49 @@ describe('useVideoSettings', () => {
       playbackRate: 1.5,
       loop: true,
       brightness: 0.65,
+      subtitleLanguage: 'zh-Hant-TW',
     })
   })
+
+  it('reads and saves session brightness when local storage is blocked', async () => {
+    sessionStorage.setItem(BRIGHTNESS_KEY, '0.65')
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    const { settings, setBrightness } = await loadSettings()
+    expect.soft(settings.value.brightness).toBe(0.65)
+
+    setBrightness(0.25)
+    await nextTick()
+    expect(sessionStorage.getItem(BRIGHTNESS_KEY)).toBe('0.25')
+  })
+
+  it('reads and saves local preferences when session storage is blocked', async () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ volume: 0.35, muted: true }))
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    const { settings, setVolume } = await loadSettings()
+    expect.soft(settings.value.volume).toBe(0.35)
+
+    setVolume(0.25)
+    await nextTick()
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({
+      volume: 0.25,
+      muted: true,
+    })
+  })
+
+  it.each([true, 1, { language: 'en' }, '  '])(
+    'ignores an invalid saved subtitle language %j without losing other preferences',
+    async (subtitleLanguage) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleLanguage, volume: 0.35 }))
+      const { settings } = await loadSettings()
+
+      expect(settings.value.subtitleLanguage).toBeNull()
+      expect(settings.value.volume).toBe(0.35)
+    }
+  )
 
   it.each([
     [-0.25, 0],
