@@ -411,6 +411,138 @@ describe('discussion dialog loading', () => {
     }
   )
 
+  it.each(['offline', 'invalid cursor'])(
+    'retries only the first comment page after %s and resumes paging without losing replies',
+    async (failure) => {
+      if (failure === 'offline') mocks.getComments.mockRejectedValueOnce(new Error('Offline'))
+      else
+        mocks.getComments.mockResolvedValueOnce({
+          items: [reply],
+          has_more: true,
+          next_cursor: null,
+        })
+      discussion.open(item())
+      await flushPromises()
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      expect(more.hidden).toBe(false)
+      expect(more.textContent).toBe(i18n.global.t('common.retry'))
+      expect(document.querySelector('.comment-entry')).toBeNull()
+
+      mocks.addComment.mockResolvedValueOnce(reply)
+      const { input, button } = submitReply()
+      await flushPromises()
+      input.value = 'Another draft'
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+      expect(more.textContent).toBe(i18n.global.t('common.retry'))
+      const retry = Promise.withResolvers<unknown>()
+      mocks.getComments.mockReturnValueOnce(retry.promise)
+      more.focus()
+      more.click()
+      more.click()
+      expect(button.disabled).toBe(true)
+      expect(more.textContent).toBe(i18n.global.t('common.loading'))
+      expect(mocks.getComments).toHaveBeenCalledTimes(2)
+      expect(mocks.getComments).toHaveBeenNthCalledWith(2, id, { limit: 20 }, replyConfig)
+
+      const first = { ...reply, id: 'first', content: 'First reply' }
+      retry.resolve({
+        items: [first, { ...reply, content: 'Older snapshot' }],
+        has_more: true,
+        next_cursor: 'more',
+      })
+      await flushPromises()
+      expect([...document.querySelectorAll('.comment-entry p')].map((p) => p.textContent)).toEqual([
+        first.content,
+        reply.content,
+      ])
+      expect(document.activeElement).toBe(document.querySelector('.comment-entry'))
+      expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
+      expect(button.disabled).toBe(false)
+      expect(input.value).toBe('Another draft')
+      more.click()
+      await flushPromises()
+      expect(mocks.getComments.mock.calls[2]![1]).toEqual({ limit: 20, cursor: 'more' })
+      expect(mocks.get).toHaveBeenCalledOnce()
+      expect(mocks.addComment).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('does not unlock an in-flight reply when the first comment request fails', async () => {
+    const page = Promise.withResolvers<unknown>()
+    const submission = Promise.withResolvers<unknown>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.addComment.mockReturnValueOnce(submission.promise)
+    discussion.open(item())
+    await flushPromises()
+    const { button } = submitReply()
+    await flushPromises()
+    page.reject(new Error('Offline'))
+    await flushPromises()
+    const retry = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    expect(retry.hidden).toBe(false)
+    expect(retry.getAttribute('aria-disabled')).toBe('true')
+    expect(button.disabled).toBe(true)
+    retry.click()
+    expect(mocks.getComments).toHaveBeenCalledOnce()
+    submission.resolve(reply)
+    await flushPromises()
+    expect(retry.getAttribute('aria-disabled')).toBe('false')
+    expect(button.disabled).toBe(false)
+    retry.click()
+    document.querySelector<HTMLElement>('.comment-entry')!.focus()
+    await flushPromises()
+    expect(mocks.getComments).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(document.querySelector('.comment-entry'))
+    expect(document.querySelector('.comment-entry p')?.textContent).toBe(reply.content)
+  })
+
+  it('restores a hidden first-page failure and focuses the end after an empty retry', async () => {
+    const finishDetails = delayDetails()
+    mocks.getComments.mockRejectedValueOnce(new Error('Offline'))
+    discussion.open(item())
+    coverDiscussion()
+    await flushPromises()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    returnToDiscussion()
+    const retry = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    expect(retry.hidden).toBe(false)
+    expect(retry.textContent).toBe(i18n.global.t('common.retry'))
+    retry.focus()
+    mocks.getComments.mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+    retry.click()
+    await flushPromises()
+    expect(retry.hidden).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('.discussion-end'))
+    finishDetails()
+    await flushPromises()
+    expect(document.querySelector<HTMLElement>('.discussion-end')!.hidden).toBe(false)
+    expect(document.activeElement).toBe(document.querySelector('.discussion-end'))
+  })
+
+  it('keeps retry available after repeated failures and respects focus moved to the draft', async () => {
+    mocks.getComments
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Offline'))
+    discussion.open(item())
+    await flushPromises()
+    const retry = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+    retry.focus()
+    retry.click()
+    await flushPromises()
+    expect(retry.hidden).toBe(false)
+    expect(retry.getAttribute('aria-busy')).toBe('false')
+    expect(retry.textContent).toBe(i18n.global.t('common.retry'))
+    expect(document.activeElement).toBe(retry)
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], has_more: false, next_cursor: null })
+    retry.click()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.focus()
+    await flushPromises()
+    expect(document.querySelector('.comment-entry p')?.textContent).toBe(reply.content)
+    expect(document.activeElement).toBe(input)
+  })
+
   it.each(['[data-more-comments]', '.comment-entry', '.discussion-end'])(
     'retains focus on %s when details arrive after comments',
     async (selector) => {
