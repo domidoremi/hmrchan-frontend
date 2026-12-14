@@ -144,11 +144,11 @@ export const userService = {
     }
   },
 
-  async uploadAvatar(file: File): Promise<AvatarUploadResponse> {
+  async uploadAvatar(file: File, config?: RequestConfig): Promise<AvatarUploadResponse> {
     const formData = new FormData()
     formData.append('file', file)
 
-    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData)
+    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData, config)
   },
 
   validateUsername(username: string): { valid: boolean; error?: string } {

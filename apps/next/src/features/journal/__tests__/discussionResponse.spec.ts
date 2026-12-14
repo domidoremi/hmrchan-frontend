@@ -177,6 +177,7 @@ describe('Journal discussion response contract', () => {
     mocks.get
       .mockResolvedValueOnce(page(['first'], 'page-2'))
       .mockResolvedValueOnce({ has_more: false })
+      .mockResolvedValueOnce(page(['partial', ''], 'page-3'))
       .mockResolvedValueOnce(page(['first', 'second']))
     const { wrapper, data } = await mountCommunity()
     const loaded = data.discussions.value
@@ -190,9 +191,15 @@ describe('Journal discussion response contract', () => {
     expect(wrapper.get('article').text()).toBe('Discussion first')
 
     await data.load(true)
+    expect(data.resourceStates.value.discussions).toBe('error')
+    expect(data.discussions.value).toBe(loaded)
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
 
     expect(mocks.get.mock.calls.map(([endpoint]) => endpoint)).toEqual([
       '/discussions?limit=20',
+      '/discussions?limit=20&cursor=page-2',
       '/discussions?limit=20&cursor=page-2',
       '/discussions?limit=20&cursor=page-2',
     ])

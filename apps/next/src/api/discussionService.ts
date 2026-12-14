@@ -141,13 +141,18 @@ function normalizePostReference(raw: unknown): PostReference {
 }
 
 function normalizeDiscussion(raw: unknown): Discussion {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid discussion item')
+  }
   const data = (raw || {}) as Record<string, unknown>
+  const id = toString(data['uuid'] ?? data['id'] ?? '')
+  if (!id.trim()) throw new Error('Invalid discussion item')
   const author = normalizeDiscussionAuthor(data['author'] ?? data['user'] ?? {})
   const likeCount = toNumber(data['likes_count'] ?? data['like_count'])
   const commentCount = toNumber(data['comments_count'] ?? data['comment_count'])
 
   return {
-    id: toString(data['uuid'] ?? data['id'] ?? ''),
+    id,
     title: toString(data['title'] ?? ''),
     content: toString(data['content'] ?? ''),
     category: (data['category'] as DiscussionCategory) ?? 'general',
@@ -215,8 +220,14 @@ function normalizeCursorCollection<R>(
   ) {
     throw new Error('Invalid discussion page')
   }
+  let normalizedItems: R[]
+  try {
+    normalizedItems = items.map((item) => mapper(item))
+  } catch {
+    throw new Error('Invalid discussion page')
+  }
   return {
-    items: items.map((item) => mapper(item)),
+    items: normalizedItems,
     next_cursor: nextCursor ?? null,
     has_more: hasMore,
   }

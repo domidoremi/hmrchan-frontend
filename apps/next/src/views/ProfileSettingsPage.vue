@@ -587,6 +587,7 @@ const isAvatarBusy = ref(false)
 const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let avatarReader: FileReader | null = null
+let avatarUploadController: AbortController | null = null
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
 let deletionStatusController: AbortController | null = null
@@ -679,9 +680,11 @@ function cancelSettingsReads() {
   profileFetchController?.abort()
   deletionStatusController?.abort()
   dataSummaryController?.abort()
+  avatarUploadController?.abort()
   profileFetchController = null
   deletionStatusController = null
   dataSummaryController = null
+  avatarUploadController = null
 }
 
 function clearAccountSettingsState() {
@@ -1039,11 +1042,17 @@ async function handleCroppedImage(blob: Blob) {
 
   isAvatarBusy.value = true
   closeCropper()
+  const uploadController = new AbortController()
+  avatarUploadController = uploadController
 
   const file = new File([blob], 'avatar.png', { type: 'image/png' })
 
   try {
-    const result = await userService.uploadAvatar(file)
+    const result = await userService.uploadAvatar(file, {
+      signal: uploadController.signal,
+      skipErrorToast: true,
+    })
+    if (avatarUploadController === uploadController) avatarUploadController = null
     if (!isCurrentSettingsSession(userId, generation)) return
 
     const cleanUrl = result.url
@@ -1068,6 +1077,7 @@ async function handleCroppedImage(blob: Blob) {
       toastStore.error(t('common.error'))
     }
   } finally {
+    if (avatarUploadController === uploadController) avatarUploadController = null
     if (isCurrentSettingsSession(userId, generation)) isAvatarBusy.value = false
   }
 }

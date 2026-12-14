@@ -852,6 +852,26 @@ describe('apiClient', () => {
       return jsonResponse(busyBody, { status: 503, headers: { 'Retry-After': '1' } })
     }
 
+    it('forwards avatar upload cancellation to the in-flight fetch', async () => {
+      establishRuntimeSession()
+      const controller = new AbortController()
+      const pending = Promise.withResolvers<Response>()
+      mockFetch.mockReturnValueOnce(pending.promise)
+      const file = new File(['avatar-fixture'], 'avatar.png', { type: 'image/png' })
+      const upload = userService.uploadAvatar(file, {
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1))
+      const signal = getLastRequestInit().signal
+      expect(signal?.aborted).toBe(false)
+      controller.abort()
+      pending.reject(new DOMException('Aborted', 'AbortError'))
+      await expect(upload).rejects.toBeInstanceOf(Error)
+      expect(signal?.aborted).toBe(true)
+    })
+
     it('surfaces a busy avatar upload without retrying or logging out', async () => {
       establishRuntimeSession()
       const session = getAuthRuntimeSession()

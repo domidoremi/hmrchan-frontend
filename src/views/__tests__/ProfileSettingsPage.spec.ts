@@ -1075,6 +1075,9 @@ describe('ProfileSettingsPage', () => {
       oldCropper.vm.$emit('crop', croppedImage)
       await flushPromises()
       expectAvatarUploaderBusy(oldWrapper, true)
+      const oldRequest = profileMocks.uploadAvatar.mock.calls[0]?.[1]
+      expect(oldRequest?.signal.aborted).toBe(false)
+      expect(oldRequest?.skipErrorToast).toBe(true)
 
       if (stage === 'refresh') {
         oldUpload.resolve({ url: '/avatars/old.png' })
@@ -1094,6 +1097,7 @@ describe('ProfileSettingsPage', () => {
       const wrapper = action === 'unmount' ? createWrapper() : oldWrapper
       await flushPromises()
       expectAvatarUploaderBusy(wrapper, false)
+      expect(oldRequest?.signal.aborted).toBe(stage === 'upload')
 
       const currentCropper = await readAvatarForCrop(wrapper, 'current.png')
       currentCropper.vm.$emit('crop', croppedImage)
@@ -1112,6 +1116,7 @@ describe('ProfileSettingsPage', () => {
       await flushPromises()
 
       expectAvatarUploaderBusy(wrapper, true)
+      expect(profileMocks.uploadAvatar.mock.calls[1]?.[1]?.signal.aborted).toBe(false)
       expect(authStoreState.user.avatar_url).toBe('/avatars/user-b.png')
       expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/user-b.png')
       expect(profileMocks.refreshAvatarCache).toHaveBeenCalledTimes(stage === 'refresh' ? 1 : 0)
