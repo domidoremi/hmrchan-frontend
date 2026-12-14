@@ -134,6 +134,11 @@ export function useVideoGestures(options: GestureOptions) {
     if ('button' in event && event.button !== 0) return
     if ('buttons' in event && event.buttons === 0) return
 
+    const videoElement = getVideoElement()
+    if (videoElement) {
+      currentVolume.value = videoElement.volume
+    }
+
     const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
     const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
 

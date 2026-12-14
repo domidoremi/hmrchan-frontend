@@ -199,6 +199,18 @@ describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', 
 })
 
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it('音量拖动以 video 当前音量为基准', async () => {
+    await withGestureHost(input, (host) => {
+      host.video.volume = 0.5
+
+      host.send('start', { x: 320, y: 80 })
+      host.send('move', { x: 320, y: 100 })
+
+      expect(host.video.volume).toBeCloseTo(0.38)
+      expect(host.readAdjustments().volume).toEqual([expect.closeTo(0.38)])
+    })
+  })
+
   it('页面隐藏应取消拖动并忽略返回后没有重新按下的事件', async () => {
     await withGestureHost(input, (host) => {
       const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
