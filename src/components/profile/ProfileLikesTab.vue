@@ -223,7 +223,6 @@ async function fetchLikes(reset = true): Promise<boolean> {
     abortLikesRequest()
     cancelLikesSummary()
     isLoading.value = true
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true

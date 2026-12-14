@@ -499,6 +499,37 @@ describe('ProfileLikesTab', () => {
     wrapper.unmount()
   })
 
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    state.getMyLikes
+      .mockResolvedValueOnce({
+        items: [{ id: 'first', content: 'First' }],
+        has_more: true,
+        next_cursor: 'next',
+      })
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'second', content: 'Second' }],
+        has_more: false,
+        next_cursor: null,
+      })
+    state.getSummary.mockResolvedValue({ likes: 2 })
+    const wrapper = mountWithUnlikeDialog()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.comment-text').text()).toBe('First')
+
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null },
+      { limit: 30, cursor: null },
+      { limit: 30, cursor: 'next' },
+    ])
+    expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual(['First', 'Second'])
+  })
+
   it.each([
     { read: 'reload', removed: true },
     { read: 'pagination', removed: true },
