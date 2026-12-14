@@ -332,6 +332,12 @@ function invalidateFavoritesBootstrap() {
   favStore.$reset()
 }
 
+function cancelFavoritesBootstrap() {
+  nextBootstrapRunId()
+  bootstrapPromise = null
+  isBootstrapping.value = false
+}
+
 async function fetchFavorites(reset = true): Promise<boolean> {
   if (!isAuthenticated.value) return false
   if (!isProtectedDataReady.value) {
@@ -351,13 +357,13 @@ async function fetchFavoriteMetadata() {
 async function ensureFavoritesSessionReady(runId = bootstrapRunId): Promise<boolean> {
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
 
-  if (!ready) {
-    isProtectedDataReady.value = false
-    favStore.$reset()
+  if (!isBootstrapRunActive(runId)) {
     return false
   }
 
-  if (!isBootstrapRunActive(runId)) {
+  if (!ready) {
+    isProtectedDataReady.value = false
+    favStore.$reset()
     return false
   }
 
@@ -370,10 +376,9 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     return bootstrapPromise
   }
 
-  bootstrapPromise = (async () => {
-    const runId = nextBootstrapRunId()
-    isBootstrapping.value = true
-
+  const runId = nextBootstrapRunId()
+  isBootstrapping.value = true
+  const run = (async () => {
     const ready = await ensureFavoritesSessionReady(runId)
     if (!ready) {
       return false
@@ -384,7 +389,9 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
       return false
     }
     return favStore.fetchFavorites(reset)
-  })().finally(() => {
+  })()
+  bootstrapPromise = run.finally(() => {
+    if (runId !== bootstrapRunId) return
     isBootstrapping.value = false
     bootstrapPromise = null
   })
@@ -613,12 +620,14 @@ onActivated(() => {
 
 onDeactivated(() => {
   isPageActive.value = false
+  cancelFavoritesBootstrap()
   window.removeEventListener('auth:logout', handleAuthLogout)
   resetFavoriteEditorState()
 })
 
 onUnmounted(() => {
   isPageActive.value = false
+  cancelFavoritesBootstrap()
   window.removeEventListener('auth:logout', handleAuthLogout)
   resetFavoriteEditorState()
 })
