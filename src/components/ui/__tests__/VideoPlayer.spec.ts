@@ -457,6 +457,43 @@ describe('VideoPlayer', () => {
   })
 
   describe('Events', () => {
+    it('updates the seek range and buffered progress when the duration becomes known', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' })
+      const video = wrapper.get<HTMLVideoElement>('video')
+      let duration = Number.POSITIVE_INFINITY
+      Object.defineProperty(video.element, 'duration', { get: () => duration })
+      const progress = wrapper.get('.vp__progress')
+      const buffered = wrapper.get<HTMLElement>('.vp__progress-buffered').element
+      try {
+        await video.trigger('loadedmetadata')
+        expect(progress.attributes('aria-valuemax')).toBe('0')
+        expect(buffered.style.width).toBe('0%')
+
+        duration = 40
+        await video.trigger('durationchange')
+        expect(progress.attributes('aria-valuemax')).toBe('40')
+        expect(wrapper.get('.vp__time-total').text()).toBe('0:40')
+        expect(buffered.style.width).toBe('25%')
+        await progress.trigger('keydown', { key: 'End' })
+        expect(video.element.currentTime).toBe(40)
+        await video.trigger('seeked')
+
+        duration = 80
+        await video.trigger('durationchange')
+        expect(video.element.currentTime).toBe(40)
+        expect(wrapper.get<HTMLElement>('.vp__progress-fill').element.style.width).toBe('50%')
+        expect(buffered.style.width).toBe('12.5%')
+
+        duration = Number.NaN
+        await video.trigger('durationchange')
+        expect(progress.attributes('aria-valuemax')).toBe('0')
+        expect(buffered.style.width).toBe('0%')
+        expect(wrapper.emitted('ready')).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it('emits ready event when video metadata is loaded', async () => {
       const wrapper = createWrapper({
         src: 'https://example.com/video.mp4',

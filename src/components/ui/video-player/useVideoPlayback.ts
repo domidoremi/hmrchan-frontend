@@ -106,11 +106,16 @@ export function useVideoPlayback({
     playbackEvents.ended()
   }
 
+  function updateDuration() {
+    const raw = video.value?.duration ?? 0
+    duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    updateBufferedPercent()
+  }
+
   function onLoadedMetadata() {
     const element = video.value
     if (!element) return
-    const raw = element.duration
-    duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    updateDuration()
     if (
       recovery.value === 'retrying' &&
       lastPlaybackTime > 0 &&
@@ -119,7 +124,6 @@ export function useVideoPlayback({
       element.currentTime = lastPlaybackTime
       currentTime.value = element.currentTime
     }
-    updateBufferedPercent()
     playbackEvents.ready()
   }
 
@@ -191,6 +195,7 @@ export function useVideoPlayback({
       pause: onPause,
       ended: onEnded,
       loadedmetadata: onLoadedMetadata,
+      durationchange: updateDuration,
       timeupdate: onTimeUpdate,
       waiting: onWaiting,
       canplay: onCanPlay,
