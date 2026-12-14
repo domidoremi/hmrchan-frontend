@@ -468,6 +468,40 @@ describe('discussion dialog loading', () => {
     }
   )
 
+  it.each([
+    { hasNew: true, more: false, focus: '#journal-comment-new' },
+    { hasNew: false, more: true, focus: '[data-more-comments]' },
+    { hasNew: false, more: false, focus: '.discussion-end' },
+  ])(
+    'skips an already visible reply and focuses $focus on first-page retry',
+    async ({ hasNew, more, focus }) => {
+      const snapshot = { ...reply, content: 'Older snapshot' }
+      const added = { ...reply, id: 'new', content: 'New reply' }
+      mocks.getComments.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({
+        items: hasNew ? [snapshot, added] : [snapshot],
+        has_more: more,
+        next_cursor: more ? 'more' : null,
+      })
+      mocks.addComment.mockResolvedValueOnce(reply)
+      discussion.open(item())
+      await flushPromises()
+      const { input } = submitReply()
+      await flushPromises()
+      input.value = 'Next draft'
+      const retry = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      retry.focus()
+      retry.click()
+      await flushPromises()
+
+      expect(document.activeElement).toBe(document.querySelector(focus))
+      expect([...document.querySelectorAll('.comment-entry p')].map((p) => p.textContent)).toEqual(
+        hasNew ? [reply.content, added.content] : [reply.content]
+      )
+      expect(input.value).toBe('Next draft')
+      expect(retry.hidden).toBe(!more)
+    }
+  )
+
   it('does not unlock an in-flight reply when the first comment request fails', async () => {
     const page = Promise.withResolvers<unknown>()
     const submission = Promise.withResolvers<unknown>()

@@ -58,7 +58,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             `<div id="journal-comment-${esc(comment.id)}" class="comment-entry" tabindex="-1"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
-    const renderPage = (start: number) => {
+    const renderPage = (start: number, firstNew: number) => {
       if (!isCurrent()) return
       const target = document.querySelector('#journal-comments')
       if (target && !start) {
@@ -71,7 +71,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const end = document.querySelector<HTMLElement>('.discussion-end')
       if (end) end.hidden = pageStatus !== 'end'
       if (!more || more !== document.activeElement) return
-      const first = target?.children.item(start)
+      const first = firstNew >= 0 ? target?.children.item(firstNew) : null
       if (first instanceof HTMLElement) first.focus()
       else if (!cursor) end?.focus()
     }
@@ -86,16 +86,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (lifetime.signal.aborted) return
         const next = readFeedCursor(page, cursors)
         const start = requestedCursor ? comments.length : 0
+        let firstNew = start
         if (requestedCursor) comments = mergeById(comments, page.items)
         else {
+          const visible = new Set(comments.map(({ id }) => id))
           const loaded = new Map(page.items.map((comment) => [comment.id, comment]))
           for (const comment of comments) loaded.set(comment.id, comment)
           comments = [...loaded.values()]
+          firstNew = comments.findIndex(({ id }) => !visible.has(id))
         }
         if (next) cursors.add(next)
         cursor = next
         pageStatus = mode === 'manual' && !next ? 'end' : null
-        renderPage(start)
+        renderPage(start, firstNew)
       } catch {
         if (!requestedCursor) pageStatus = 'retry'
         if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
