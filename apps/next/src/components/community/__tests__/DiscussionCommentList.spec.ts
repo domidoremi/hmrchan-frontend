@@ -325,9 +325,14 @@ describe('DiscussionCommentList', () => {
     expect(document.activeElement).toBe(wrapper.get('[data-id="recovered"]').element)
   })
 
-  it.each([false, true])(
-    'hands off focus after an empty retry unless it moved (%s)',
-    async (moved) => {
+  it.each([
+    { nextCursor: null, moved: false },
+    { nextCursor: null, moved: true },
+    { nextCursor: 'next', moved: false },
+    { nextCursor: 'next', moved: true },
+  ])(
+    'hands off focus after an empty retry (next: $nextCursor, moved: $moved)',
+    async ({ nextCursor, moved }) => {
       const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
       state.getCommentsMock
         .mockRejectedValueOnce(new state.ApiError(''))
@@ -340,11 +345,12 @@ describe('DiscussionCommentList', () => {
       button.element.focus()
       await button.trigger('click')
       if (moved) form.element.focus()
-      pending.resolve({ items: [], has_more: false, next_cursor: null })
+      pending.resolve({ items: [], has_more: nextCursor !== null, next_cursor: nextCursor })
       await flushUi()
-      expect(document.activeElement).toBe(
-        moved ? form.element : wrapper.get('.empty-title').element
-      )
+      const target = wrapper.get(nextCursor ? '.load-more-btn' : '.empty-title')
+      expect(document.activeElement).toBe(moved ? form.element : target.element)
+      expect(wrapper.find('.empty-state').exists()).toBe(nextCursor === null)
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(nextCursor === null)
     }
   )
 
@@ -519,6 +525,36 @@ describe('DiscussionCommentList', () => {
     expect(rootIds(wrapper)).toEqual([])
     expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
     expect(wrapper.find('.empty-state').exists()).toBe(true)
+  })
+
+  it('waits for the last page before showing zero after the only visible root is deleted', async () => {
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('deleted', 'next-page'))
+      .mockResolvedValueOnce(commentPage('deleted', 'last-page'))
+      .mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+    const wrapper = mountDiscussionCommentList('discussion-deleted-root')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual([])
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+    const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushUi()
+    expect(document.activeElement).toBe(more.element)
+    expect(wrapper.get('[role="status"]').text()).toBe('comment.pagination.unchanged')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+
+    await more.trigger('click')
+    await flushUi()
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(wrapper.find('.comment-pagination__status').exists()).toBe(false)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
+    expect(wrapper.get('.empty-title').text()).toBe('comment.empty')
+    expect(document.activeElement).toBe(wrapper.get('.empty-title').element)
   })
 
   it('appends paginated comments through load-more using canonical cursor params only', async () => {

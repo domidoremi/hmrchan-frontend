@@ -27,7 +27,7 @@
     </div>
 
     <div
-      v-else-if="comments.length === 0"
+      v-else-if="commentsCount === 0"
       class="empty-state"
       :class="{ 'empty-state--guest': !isAuthenticated }"
     >
@@ -47,7 +47,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || paginationFeedback" class="comment-pagination">
+    <div v-if="hasMore || (paginationFeedback && commentsCount !== 0)" class="comment-pagination">
       <ControlButton
         v-if="hasMore"
         ref="loadMoreControl"
@@ -134,9 +134,11 @@ function countComments(items: DiscussionComment[]): number {
   return items.reduce((total, item) => total + 1 + countComments(item.replies || []), 0)
 }
 
-const commentsCount = computed(() =>
-  isLoading.value || error.value ? null : countComments(comments.value)
-)
+const commentsCount = computed(() => {
+  if (isLoading.value || error.value) return null
+  if (comments.value.length === 0 && hasMore.value) return null
+  return countComments(comments.value)
+})
 const loadMoreLabel = computed(() => {
   if (isLoadingMore.value) return 'common.loading'
   return paginationFeedback.value === 'failed' ? 'common.retry' : 'common.viewMore'
@@ -325,7 +327,8 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   const doc = focusedButton.ownerDocument
   if (doc.activeElement !== (focusedButton.isConnected ? focusedButton : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.pagination-anchor')
-  const target = anchor ?? (reset ? emptyTitle.value : paginationStatus.value)
+  const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+  const target = anchor ?? emptyTitle.value ?? more ?? paginationStatus.value
   target?.focus()
 }
 
