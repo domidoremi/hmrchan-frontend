@@ -178,15 +178,6 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   },
 }))
 
-vi.mock('@/components/comment/shared', () => ({
-  CommentThreadHeader: {
-    name: 'CommentThreadHeader',
-    props: ['title', 'count', 'subtitle'],
-    template:
-      '<header class="thread-header-stub"><span class="thread-count">{{ count }}</span></header>',
-  },
-}))
-
 function makeComment(overrides: Record<string, unknown> = {}) {
   return {
     id: 'discussion-comment-1',
@@ -261,7 +252,8 @@ describe('DiscussionCommentList', () => {
     })
 
     const wrapper = mountDiscussionCommentList('discussion-1')
-
+    expect(wrapper.get('.comment-thread-header__title').text()).toBe('comment.title')
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
     await flushUi()
 
     expect(state.getCommentsMock).toHaveBeenCalledWith(
@@ -274,6 +266,7 @@ describe('DiscussionCommentList', () => {
     )
     expect(wrapper.find('.empty-state').exists()).toBe(true)
     expect(wrapper.find('.comments-list').exists()).toBe(false)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
   })
 
   it('renders the server error and a retry action after a failed first read', async () => {
@@ -290,11 +283,13 @@ describe('DiscussionCommentList', () => {
     await flushUi()
     expect(wrapper.get('[role="status"]').text()).toBe('load failed')
     expect(wrapper.get('.retry-btn').text()).toBe('common.retry')
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
 
     await wrapper.find('.retry-btn').trigger('click')
     await flushUi()
     expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
   })
 
   it('keeps the retry button focused until the first recovered comment is ready', async () => {
@@ -366,16 +361,19 @@ describe('DiscussionCommentList', () => {
       const wrapper = mountDiscussionCommentList('discussion-local-retry')
       const submit = wrapper.get('.discussion-comment-form-submit-stub')
       if (timing === 'before') await submit.trigger('click')
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
       initial.reject(new state.ApiError('unavailable'))
       await flushUi()
       if (timing === 'after') await submit.trigger('click')
 
       expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
       const card = wrapper.get('[data-id="discussion-comment-new"]')
       await card.get('.like-btn').trigger('click')
       await card.get('.reply-submit-btn').trigger('click')
       await wrapper.get('.retry-btn').trigger('click')
       expect(wrapper.find('.loading-state').exists()).toBe(true)
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
       expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
 
       retry.reject(new state.ApiError('still unavailable'))
@@ -391,7 +389,7 @@ describe('DiscussionCommentList', () => {
       expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
       expect(card.attributes('data-liked')).toBe('true')
       expect(card.attributes('data-replies')).toBe('1')
-      expect(wrapper.get('.thread-count').text()).toBe('3')
+      expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
 
       await wrapper.get('.load-more-btn').trigger('click')
       await flushUi()
@@ -472,7 +470,7 @@ describe('DiscussionCommentList', () => {
       expect(wrapper.find('.loading-state').exists()).toBe(false)
       expect(rootIds(wrapper)).toEqual(['pinned-root', 'discussion-comment-new', 'initial-root'])
       expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
-      expect(wrapper.get('.thread-count').text()).toBe('3')
+      expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
       expect(wrapper.find('.load-more-btn').exists()).toBe(nextCursor !== null)
 
       if (nextCursor) {
@@ -505,7 +503,7 @@ describe('DiscussionCommentList', () => {
     await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
 
     expect(rootIds(wrapper)).toEqual(['first', 'discussion-comment-new'])
-    expect(wrapper.get('.thread-count').text()).toBe('3')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
     const retained = wrapper.get('[data-id="discussion-comment-new"]')
     expect(retained.attributes('data-liked')).toBe('true')
     expect(retained.attributes('data-replies')).toBe('1')
@@ -519,7 +517,7 @@ describe('DiscussionCommentList', () => {
     await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
 
     expect(rootIds(wrapper)).toEqual([])
-    expect(wrapper.get('.thread-count').text()).toBe('0')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
     expect(wrapper.find('.empty-state').exists()).toBe(true)
   })
 
@@ -583,6 +581,7 @@ describe('DiscussionCommentList', () => {
     expect(button.attributes('aria-disabled')).toBe('true')
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.text()).toBe('common.loading')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
     await button.trigger('click')
     expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
 
@@ -595,6 +594,7 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.find('.retry-btn').exists()).toBe(false)
     expect(status.element).toBe(wrapper.get('[role="status"]').element)
     expect(status.text()).toBe('comment.pagination.failed')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
     expect(button.attributes('aria-describedby')).toBe(status.attributes('id'))
     expect(button.attributes('aria-disabled')).not.toBe('true')
     expect(button.text()).toBe('common.retry')
@@ -618,6 +618,7 @@ describe('DiscussionCommentList', () => {
     expect(
       wrapper.findAll('.discussion-comment-card-stub').map((card) => card.attributes('data-id'))
     ).toEqual(['comment-a', 'comment-b'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
     expect(status.text()).not.toBe('comment.pagination.failed')
     expect(button.attributes('aria-describedby')).toBeUndefined()
     expect(wrapper.get('button.load-more-btn').element).toBe(button.element)
@@ -765,7 +766,7 @@ describe('DiscussionCommentList', () => {
 
     expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'comment-b'])
     expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
-    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
   })
 
   it('skips a root submitted and deleted while the next page is pending', async () => {
@@ -788,7 +789,7 @@ describe('DiscussionCommentList', () => {
     await flushUi()
 
     expect(rootIds(wrapper)).toEqual(['comment-a', 'comment-b'])
-    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
     expect(document.activeElement).toBe(wrapper.get('[data-id="comment-b"]').element)
   })
 
@@ -919,6 +920,7 @@ describe('DiscussionCommentList', () => {
       expect(wrapper.find('.load-more-btn').exists()).toBe(false)
       expect(wrapper.find('.comment-pagination__status').exists()).toBe(false)
       expect(wrapper.get('[role="status"]').text()).toBe('new discussion unavailable')
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
       expect(document.activeElement).toBe(formButton.element)
       await wrapper.get('.retry-btn').trigger('click')
       await flushUi()
@@ -976,6 +978,6 @@ describe('DiscussionCommentList', () => {
       'discussion-comment-1',
       'discussion-comment-2',
     ])
-    expect(wrapper.find('.thread-count').text()).toBe('5')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('5')
   })
 })

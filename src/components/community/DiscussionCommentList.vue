@@ -134,7 +134,9 @@ function countComments(items: DiscussionComment[]): number {
   return items.reduce((total, item) => total + 1 + countComments(item.replies || []), 0)
 }
 
-const commentsCount = computed(() => countComments(comments.value))
+const commentsCount = computed(() =>
+  isLoading.value || error.value ? null : countComments(comments.value)
+)
 const loadMoreLabel = computed(() => {
   if (isLoadingMore.value) return 'common.loading'
   return paginationFeedback.value === 'failed' ? 'common.retry' : 'common.viewMore'
