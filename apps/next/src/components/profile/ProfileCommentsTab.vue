@@ -131,7 +131,7 @@ interface UserComment {
 }
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 
@@ -313,6 +313,7 @@ async function refreshCommentsSummary() {
 function getUserCommentMemo(comment: UserComment) {
   return [
     comment.id,
+    locale.value,
     deletingId.value === comment.id,
     comment.content,
     comment.created_at,

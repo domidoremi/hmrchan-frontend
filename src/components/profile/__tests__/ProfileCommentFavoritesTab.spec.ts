@@ -12,6 +12,8 @@ type FavoritesSummary = { commentFavorites?: number | null }
 type FavoritesPage = CursorCollectionResponse<MyCommentFavoriteItem>
 
 const pageSize = ref(20)
+const locale = ref('en')
+const translate = (key: string) => (locale.value === 'en' ? key : `${locale.value}:${key}`)
 const favoriteIds = {
   initial: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a001'),
   remaining: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a002'),
@@ -43,7 +45,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    locale,
+    t: translate,
   }),
 }))
 
@@ -82,10 +85,6 @@ vi.mock('@/api/summaryCounts', () => ({
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => pageSize,
-}))
-
-vi.mock('@/utils/date', () => ({
-  formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
 }))
 
 vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
@@ -141,7 +140,7 @@ function mountFavoritesTab() {
   return mount(ProfileCommentFavoritesTab, {
     props: { showHeader: false },
     global: {
-      mocks: { $t: (key: string) => key },
+      mocks: { $t: translate },
       stubs: {
         Heart: true,
         Bookmark: true,
@@ -180,6 +179,7 @@ function publishedState(wrapper: ReturnType<typeof mountFavoritesTab>) {
 describe('ProfileCommentFavoritesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    locale.value = 'en'
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyCommentFavorites.mockReset()
@@ -256,6 +256,27 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfavoriteSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('updates existing favorite actions and relative dates when the locale changes', async () => {
+    const page = favoritePage('initial', null)
+    state.getMyCommentFavorites.mockResolvedValue({
+      ...page,
+      items: page.items.map((item) => ({ ...item, favorited_at: new Date().toISOString() })),
+    })
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+    expect(wrapper.get('.unfav-btn').text()).toBe('profile.unfavorite')
+    expect(wrapper.get('.card-date').text()).toBe('common.justNow')
+
+    locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.get('.unfav-btn').text()).toBe('zh-CN:profile.unfavorite')
+    expect(wrapper.get('.card-date').text()).toBe('zh-CN:common.justNow')
+    expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(1)
+    expect(state.getSummary).toHaveBeenCalledTimes(1)
   })
 
   it('uses the updated source post UUID after refreshing the same favorite', async () => {

@@ -9,6 +9,7 @@ enableAutoUnmount(afterEach)
 type LikesSummary = { likes?: number | null }
 
 const pageSize = ref(20)
+const locale = ref('en')
 const authState = reactive<{ user: { id: string } | null }>({ user: null })
 
 const state = vi.hoisted(() => ({
@@ -25,6 +26,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale,
     t: (key: string) => key,
   }),
 }))
@@ -104,7 +106,7 @@ function mountWithUnlikeDialog() {
   return mount(ProfileLikesTab, {
     props: { showHeader: false },
     global: {
-      mocks: { $t: (key: string) => key },
+      mocks: { $t: (key: string) => `${locale.value}:${key}` },
       stubs: {
         Heart: true,
         MessageCircle: true,
@@ -123,6 +125,7 @@ function mountWithUnlikeDialog() {
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    locale.value = 'en'
     authState.user = { id: 'user-a' }
     transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
@@ -132,6 +135,25 @@ describe('ProfileLikesTab', () => {
     state.getStats.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
+  })
+
+  it('updates the unlike label on existing likes when the locale changes', async () => {
+    state.getMyLikes.mockResolvedValue({
+      items: [{ id: 'first', content: 'First' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountWithUnlikeDialog()
+    await flushPromises()
+    expect(wrapper.get('.unlike-btn').text()).toBe('en:profile.unlike')
+
+    locale.value = 'zh'
+    await nextTick()
+
+    expect(wrapper.get('.unlike-btn').text()).toBe('zh:profile.unlike')
+    expect(state.getMyLikes).toHaveBeenCalledTimes(1)
+    expect(state.getSummary).toHaveBeenCalledTimes(1)
   })
 
   it('ignores likes loaded by the previous account after a session switch', async () => {

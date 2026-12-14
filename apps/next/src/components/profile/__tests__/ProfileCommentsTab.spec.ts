@@ -12,6 +12,7 @@ type CommentsSummary = { comments?: number | null }
 type CommentsResponse = CursorCollectionResponse<MyCommentHistoryItem>
 
 const pageSize = ref(20)
+const locale = ref('en')
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -30,6 +31,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale,
     t: (key: string) => key,
   }),
 }))
@@ -173,6 +175,7 @@ async function invokeSetupMethod(wrapper: ReturnType<typeof mount>, method: stri
 describe('ProfileCommentsTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    locale.value = 'en'
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyComments.mockReset()
@@ -374,11 +377,24 @@ describe('ProfileCommentsTab', () => {
     function mountCommentsTab() {
       return mount(ProfileCommentsTab, {
         global: {
-          mocks: { $t: (key: string) => key },
+          mocks: { $t: (key: string) => `${locale.value}:${key}` },
           stubs: { AsyncComponentWrapper: true },
         },
       })
     }
+
+    it('updates the delete label on existing comments when the locale changes', async () => {
+      const wrapper = mountCommentsTab()
+      await flushPromises()
+      expect(wrapper.get('.delete-btn').attributes('aria-label')).toBe('en:common.delete')
+
+      locale.value = 'zh'
+      await nextTick()
+
+      expect(wrapper.get('.delete-btn').attributes('aria-label')).toBe('zh:common.delete')
+      expect(state.getMyComments).toHaveBeenCalledTimes(1)
+      expect(state.getSummary).toHaveBeenCalledTimes(1)
+    })
 
     it('disables only the comment being deleted and restores it on failure', async () => {
       const pending = Promise.withResolvers<void>()

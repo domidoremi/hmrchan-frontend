@@ -152,7 +152,7 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
 }
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 
@@ -322,6 +322,7 @@ async function refreshLikesSummary() {
 function getLikedCommentMemo(comment: LikedComment) {
   return [
     comment.id,
+    locale.value,
     comment.content,
     comment.created_at,
     comment.like_count ?? 0,

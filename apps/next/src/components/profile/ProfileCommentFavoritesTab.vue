@@ -132,7 +132,7 @@ withDefaults(
 )
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const currentUserId = computed(() => authStore.user?.id ?? '')
@@ -331,6 +331,7 @@ function getSourcePostId(item: MyCommentFavoriteItem) {
 function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
   return [
     item.id,
+    locale.value,
     unfavoritingId.value === item.id,
     item.content,
     item.created_at,
