@@ -1067,6 +1067,48 @@ describe('comments store', () => {
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
   })
 
+  it.each([
+    ['likeComment', 'comment.error.likeFailed'],
+    ['unlikeComment', 'comment.error.unlikeFailed'],
+    ['favoriteComment', 'comment.error.favoriteFailed'],
+    ['unfavoriteComment', 'comment.error.unfavoriteFailed'],
+  ] as const)('keeps %s results scoped to the initiating session', async (action, error) => {
+    const store = useCommentsStore()
+    const reply = commentFixture('reply', 'Reply', {
+      parent_id: 'root',
+      like_count: 5,
+      likes_count: 5,
+      is_liked: action === 'unlikeComment',
+      is_favorited: action === 'unfavoriteComment',
+    })
+    const page = { items: [commentFixture('root', 'Root', { replies: [reply] })], has_more: false }
+    apiMocks.get.mockResolvedValue(page)
+    const pending = Promise.withResolvers<void>()
+    commentServiceMocks[action].mockReturnValueOnce(pending.promise)
+    await store.fetchComments('post-1')
+    const stale = store[action](reply.id)
+    store.clearAllComments()
+    await store.fetchComments('post-1')
+
+    pending.resolve()
+    await expect(stale).resolves.toEqual({ success: false, error: 'aborted' })
+    expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([reply])
+
+    commentServiceMocks[action].mockRejectedValueOnce(new Error('offline'))
+    await expect(store[action](reply.id)).resolves.toEqual({ success: false, error })
+    expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([reply])
+  })
+
+  it('discards a late reaction error after a session reset', async () => {
+    const store = useCommentsStore()
+    const pending = Promise.withResolvers<void>()
+    commentServiceMocks.likeComment.mockReturnValueOnce(pending.promise)
+    const stale = store.likeComment('comment-1')
+    store.clearAllComments()
+    pending.reject(new Error('offline'))
+    await expect(stale).resolves.toEqual({ success: false, error: 'aborted' })
+  })
+
   it('delegates favorite actions and reports through the comment service', async () => {
     const store = useCommentsStore()
 

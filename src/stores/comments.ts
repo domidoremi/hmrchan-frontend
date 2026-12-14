@@ -8,6 +8,14 @@ import { apiClient, commentService, type CommentListResponse, type RequestConfig
 const MAX_CACHED_POSTS = 20
 type CommentSort = 'newest' | 'oldest' | 'popular'
 
+const reactionErrors = {
+  likeComment: 'comment.error.likeFailed',
+  unlikeComment: 'comment.error.unlikeFailed',
+  favoriteComment: 'comment.error.favoriteFailed',
+  unfavoriteComment: 'comment.error.unfavoriteFailed',
+} as const
+type CommentReaction = keyof typeof reactionErrors
+
 interface CommentPagination {
   sort: CommentSort
   nextCursor: string
@@ -587,66 +595,45 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function likeComment(commentId: string) {
-    try {
-      await commentService.likeComment(commentId, { skipErrorToast: true })
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_liked = true
-        const nextLikeCount = getCommentLikeCount(comment) + 1
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
-      })
-
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.likeFailed' }
+  function applyReaction(comment: Comment, action: CommentReaction) {
+    if (action === 'favoriteComment' || action === 'unfavoriteComment') {
+      comment.is_favorited = action === 'favoriteComment'
+      return
     }
+    comment.is_liked = action === 'likeComment'
+    const count = Math.max(0, getCommentLikeCount(comment) + (comment.is_liked ? 1 : -1))
+    comment.like_count = count
+    comment.likes_count = count
   }
 
-  async function unlikeComment(commentId: string) {
+  async function submitReaction(commentId: string, action: CommentReaction) {
+    const version = commentReadVersion.value
     try {
-      await commentService.unlikeComment(commentId, { skipErrorToast: true })
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_liked = false
-        const nextLikeCount = Math.max(0, getCommentLikeCount(comment) - 1)
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
-      })
-
-      return { success: true }
+      await commentService[action](commentId, { skipErrorToast: true })
     } catch {
-      return { success: false, error: 'comment.error.unlikeFailed' }
+      const error = version === commentReadVersion.value ? reactionErrors[action] : 'aborted'
+      return { success: false, error } as const
     }
+    if (version !== commentReadVersion.value) return { success: false, error: 'aborted' } as const
+
+    updateCommentInAll(commentId, (comment) => applyReaction(comment, action))
+    return { success: true } as const
   }
 
-  async function favoriteComment(commentId: string) {
-    try {
-      await commentService.favoriteComment(commentId, { skipErrorToast: true })
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = true
-      })
-
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.favoriteFailed' }
-    }
+  function likeComment(commentId: string) {
+    return submitReaction(commentId, 'likeComment')
   }
 
-  async function unfavoriteComment(commentId: string) {
-    try {
-      await commentService.unfavoriteComment(commentId, { skipErrorToast: true })
+  function unlikeComment(commentId: string) {
+    return submitReaction(commentId, 'unlikeComment')
+  }
 
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = false
-      })
+  function favoriteComment(commentId: string) {
+    return submitReaction(commentId, 'favoriteComment')
+  }
 
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.unfavoriteFailed' }
-    }
+  function unfavoriteComment(commentId: string) {
+    return submitReaction(commentId, 'unfavoriteComment')
   }
 
   async function reportComment(
