@@ -1,11 +1,10 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
-  routerPush: vi.fn(),
   apiDelete: vi.fn(),
   getMyCommentFavorites: vi.fn(),
   getSummary: vi.fn(),
@@ -19,12 +18,6 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
-  }),
-}))
-
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: state.routerPush,
   }),
 }))
 
@@ -91,7 +84,6 @@ import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 describe('ProfileCommentFavoritesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
-    state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyCommentFavorites.mockReset()
     state.getSummary.mockReset()
@@ -106,6 +98,7 @@ describe('ProfileCommentFavoritesTab', () => {
       global: {
         mocks: { $t: (key: string) => key },
         stubs: {
+          RouterLink: RouterLinkStub,
           Heart: true,
           Bookmark: true,
           BookmarkMinus: true,
@@ -280,15 +273,17 @@ describe('ProfileCommentFavoritesTab', () => {
     }
   )
 
-  it('renders favorited comments, routes back to the post, and updates local state after unfavorite', async () => {
+  it('links a favorited reply by its fallback id and updates local state after unfavorite', async () => {
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const commentId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
     state.getMyCommentFavorites.mockResolvedValue({
       items: [
         {
-          id: 'fav-comment-1',
+          id: commentId,
           created_at: '2026-04-14T05:00:00.000Z',
           content: 'Favorited reply',
           author_username: 'alice',
-          post_uuid: 'post-88',
+          post_uuid: postId,
           post_title: 'Thread source',
           likes_count: 6,
         },
@@ -307,15 +302,16 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.text()).toContain('@alice')
     expect(wrapper.text()).toContain('Thread source')
 
-    await wrapper.get('.post-link').trigger('click')
-    expect(state.routerPush).toHaveBeenCalledWith('/post/post-88')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe(
+      `/post/${postId}#comment-${commentId}`
+    )
 
     await wrapper.get('.unfav-btn').trigger('click')
     expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('true')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('fav-comment-1', {
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith(commentId, {
       skipErrorToast: true,
     })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)

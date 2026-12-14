@@ -60,12 +60,13 @@
             <p class="comment-text">{{ comment.content }}</p>
 
             <div class="card-bottom">
-              <div v-if="comment.post_title" class="comment-source">
+              <div v-if="comment.target || comment.post_title" class="comment-source">
                 <Heart :size="12" class="source-icon" />
                 <span>{{ $t('profile.likedOn') }}</span>
-                <button type="button" class="post-link" @click="goToPost(comment.post_uuid)">
-                  {{ comment.post_title }}
-                </button>
+                <RouterLink v-if="comment.target" class="post-link" :to="comment.target">
+                  {{ comment.post_title?.trim() || $t('nav.postDetail') }}
+                </RouterLink>
+                <span v-else class="truncate">{{ comment.post_title }}</span>
               </div>
               <button
                 type="button"
@@ -105,7 +106,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, HeartOff } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyLikeHistoryItem } from '@/api'
@@ -113,6 +114,7 @@ import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
+import { getCommentTarget } from './commentTarget'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -133,7 +135,7 @@ withDefaults(
 interface LikedComment {
   id: string | number
   content: string
-  post_uuid: string
+  target: string | null
   post_title?: string
   like_count: number
   reply_count?: number
@@ -144,7 +146,7 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   return {
     id: item.comment_id ?? item.id,
     content: item.content ?? item.comment_content ?? '',
-    post_uuid: item.post_uuid ?? item.post_id ?? '',
+    target: getCommentTarget(item),
     ...(item.post_title === undefined ? {} : { post_title: item.post_title }),
     like_count: item.like_count ?? 0,
     ...(item.reply_count === undefined ? {} : { reply_count: item.reply_count }),
@@ -152,7 +154,6 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   }
 }
 
-const router = useRouter()
 const { t } = useI18n()
 const toastStore = useToastStore()
 
@@ -292,10 +293,6 @@ watch(pageSize, () => {
 
 function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
-}
-
-function goToPost(postUuid: string) {
-  router.push(`/post/${postUuid}`)
 }
 
 function handleUnlike(comment: LikedComment) {

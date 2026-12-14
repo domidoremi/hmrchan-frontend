@@ -1,11 +1,10 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
-  routerPush: vi.fn(),
   apiDelete: vi.fn(),
   getMyComments: vi.fn(),
   getSummary: vi.fn(),
@@ -19,12 +18,6 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
-  }),
-}))
-
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: state.routerPush,
   }),
 }))
 
@@ -84,7 +77,6 @@ import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 describe('ProfileCommentsTab', () => {
   beforeEach(() => {
     pageSize.value = 20
-    state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyComments.mockReset()
     state.getSummary.mockReset()
@@ -98,6 +90,7 @@ describe('ProfileCommentsTab', () => {
       global: {
         mocks: { $t: (key: string) => key },
         stubs: {
+          RouterLink: RouterLinkStub,
           MessageCircle: true,
           Trash2: true,
           ExternalLink: true,
@@ -247,16 +240,31 @@ describe('ProfileCommentsTab', () => {
     }
   )
 
-  it('renders normalized comment history, routes to the source post, and removes the item after delete confirm', async () => {
+  it('keeps the source title as text when a comment has no valid post', async () => {
+    state.getMyComments.mockResolvedValue({
+      items: [{ ...comment('orphan'), post_id: 'invalid', post_title: 'Original title' }],
+    })
+    state.getSummary.mockResolvedValue({ comments: 1 })
+    const wrapper = mountComments()
+    await flushPromises()
+
+    expect(wrapper.get('.card-footer').text()).toContain('Original title')
+    expect(wrapper.findComponent(RouterLinkStub).exists()).toBe(false)
+  })
+
+  it('links history to the original comment and removes the item after delete confirm', async () => {
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const commentId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
     state.getMyComments.mockResolvedValue({
       items: [
         {
-          id: 'comment-1',
+          id: commentId,
           content: 'First saved comment',
           likes_count: 3,
           replies_count: 2,
           created_at: '2026-04-14T00:00:00.000Z',
-          post_id: 'post-1',
+          post_uuid: 'invalid',
+          post_id: postId,
           post_title: 'Post title',
         },
       ],
@@ -274,8 +282,9 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.text()).toContain('relative:2026-04-14T00:00:00.000Z')
     expect(wrapper.text()).toContain('Post title')
 
-    await wrapper.get('.post-link').trigger('click')
-    expect(state.routerPush).toHaveBeenCalledWith('/post/post-1')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe(
+      `/post/${postId}#comment-${commentId}`
+    )
 
     await wrapper.get('.delete-btn').trigger('click')
     expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('true')
@@ -283,7 +292,7 @@ describe('ProfileCommentsTab', () => {
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
     await flushPromises()
 
-    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('comment-1', { skipErrorToast: true })
+    expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith(commentId, { skipErrorToast: true })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
     expect(state.getMyComments).toHaveBeenCalledExactlyOnceWith(
       { limit: 20, cursor: null },

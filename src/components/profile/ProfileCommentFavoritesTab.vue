@@ -57,16 +57,13 @@
             <p class="card-text">{{ item.content }}</p>
 
             <div class="card-bottom">
-              <div v-if="item.post_title" class="card-source">
+              <div v-if="item.target || item.post_title" class="card-source">
                 <Bookmark :size="12" class="source-icon" />
                 <span>{{ $t('profile.commentOn') }}</span>
-                <button
-                  type="button"
-                  class="post-link"
-                  @click="goToPost(item.post_uuid || item.post_id)"
-                >
-                  {{ item.post_title }}
-                </button>
+                <RouterLink v-if="item.target" class="post-link" :to="item.target">
+                  {{ item.post_title?.trim() || $t('nav.postDetail') }}
+                </RouterLink>
+                <span v-else class="truncate">{{ item.post_title }}</span>
               </div>
               <div class="card-actions">
                 <span class="like-count">
@@ -112,7 +109,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, defineAsyncComponent, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, Bookmark, BookmarkMinus } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyCommentFavoriteItem } from '@/api'
@@ -120,6 +117,7 @@ import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
+import { getCommentTarget } from './commentTarget'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -136,12 +134,12 @@ withDefaults(
   }
 )
 
-const router = useRouter()
 const { t } = useI18n()
 const toastStore = useToastStore()
 
 type CommentFavorite = MyCommentFavoriteItem & {
   id: MyCommentFavoriteItem['comment_id']
+  target: string | null
   created_at: string
   content: string
 }
@@ -207,6 +205,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     const nextItems = (res.items ?? []).map((item): CommentFavorite => ({
       ...item,
       id: item.comment_id ?? item.id,
+      target: getCommentTarget(item),
       author_username: item.author_username ?? item.comment_author ?? '',
       created_at: item.created_at ?? item.favorited_at,
       content: item.content ?? item.comment_content ?? '',
@@ -287,10 +286,6 @@ watch(pageSize, () => {
 
 function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
-}
-
-function goToPost(postId?: string) {
-  if (postId) router.push(`/post/${postId}`)
 }
 
 function handleUnfavorite(item: CommentFavorite) {

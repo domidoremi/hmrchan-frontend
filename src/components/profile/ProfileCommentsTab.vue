@@ -63,15 +63,11 @@
             <p class="card-body">{{ comment.content }}</p>
 
             <div class="card-footer">
-              <button
-                v-if="comment.post_title"
-                type="button"
-                class="post-link"
-                @click="goToPost(comment.post_id)"
-              >
+              <RouterLink v-if="comment.target" class="post-link" :to="comment.target">
                 <ExternalLink :size="12" />
-                {{ comment.post_title }}
-              </button>
+                {{ comment.post_title?.trim() || $t('nav.postDetail') }}
+              </RouterLink>
+              <span v-else-if="comment.post_title" class="truncate">{{ comment.post_title }}</span>
               <span class="like-count">
                 <Heart :size="12" :class="{ liked: comment.likes_count > 0 }" />
                 {{ comment.likes_count || 0 }}
@@ -105,7 +101,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, Trash2, ExternalLink } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyCommentHistoryItem } from '@/api'
@@ -113,6 +109,7 @@ import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
+import { getCommentTarget } from './commentTarget'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
@@ -123,7 +120,7 @@ const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/Confirm
 interface UserComment {
   id: string
   content: string
-  post_id: string
+  target: string | null
   post_title?: string
   parent_id?: string | null
   likes_count: number
@@ -131,7 +128,6 @@ interface UserComment {
   created_at: string
 }
 
-const router = useRouter()
 const { t } = useI18n()
 const toastStore = useToastStore()
 
@@ -159,7 +155,7 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
   return {
     id: String(item.id),
     content: item.content,
-    post_id: item.post_id ?? item.post_uuid ?? '',
+    target: getCommentTarget(item),
     ...(item.post_title ? { post_title: item.post_title } : {}),
     ...(item.parent_id !== undefined ? { parent_id: item.parent_id } : {}),
     likes_count: item.likes_count ?? item.like_count ?? 0,
@@ -283,10 +279,6 @@ watch(pageSize, () => {
 
 function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
-}
-
-function goToPost(postId: string) {
-  router.push(`/post/${postId}`)
 }
 
 function handleDelete(commentId: string) {

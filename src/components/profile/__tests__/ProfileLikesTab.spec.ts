@@ -1,11 +1,10 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
-  routerPush: vi.fn(),
   apiDelete: vi.fn(),
   getMyLikes: vi.fn(),
   getSummary: vi.fn(),
@@ -19,12 +18,6 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
-  }),
-}))
-
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: state.routerPush,
   }),
 }))
 
@@ -91,7 +84,6 @@ import ProfileLikesTab from '../ProfileLikesTab.vue'
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
     pageSize.value = 20
-    state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyLikes.mockReset()
     state.getSummary.mockReset()
@@ -106,6 +98,7 @@ describe('ProfileLikesTab', () => {
       global: {
         mocks: { $t: (key: string) => key },
         stubs: {
+          RouterLink: RouterLinkStub,
           Heart: true,
           MessageCircle: true,
           HeartOff: true,
@@ -258,7 +251,29 @@ describe('ProfileLikesTab', () => {
     }
   )
 
-  it('normalizes liked comment history, routes to the post, and removes likes after confirm', async () => {
+  it('links a like to the comment instead of the history record even without a post title', async () => {
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const commentId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    state.getMyLikes.mockResolvedValue({
+      items: [
+        {
+          ...page(commentId).items[0],
+          id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a338',
+          post_uuid: postId,
+        },
+      ],
+    })
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountLikes(false)
+    await flushPromises()
+
+    const link = wrapper.getComponent(RouterLinkStub)
+    expect(link.props('to')).toBe(`/post/${postId}#comment-${commentId}`)
+    expect(link.text()).toBe('nav.postDetail')
+  })
+
+  it('opens the post for a legacy numeric comment and removes likes after confirm', async () => {
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
     state.getMyLikes.mockResolvedValue({
       items: [
         {
@@ -266,7 +281,7 @@ describe('ProfileLikesTab', () => {
           comment_id: 10,
           liked_at: '2026-04-14T03:00:00.000Z',
           comment_content: 'Liked comment body',
-          post_id: 'post-liked',
+          post_id: postId,
           post_title: 'Liked post',
           like_count: 8,
           reply_count: 2,
@@ -286,8 +301,7 @@ describe('ProfileLikesTab', () => {
     expect(wrapper.text()).toContain('Liked post')
     expect(wrapper.text()).toContain('relative:2026-04-14T03:00:00.000Z')
 
-    await wrapper.get('.post-link').trigger('click')
-    expect(state.routerPush).toHaveBeenCalledWith('/post/post-liked')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe(`/post/${postId}`)
 
     await wrapper.get('.unlike-btn').trigger('click')
     expect(wrapper.get('.confirm-dialog-stub').attributes('data-open')).toBe('true')
