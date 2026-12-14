@@ -377,7 +377,7 @@ watch(
     pendingReactions.clear()
     pendingDeletion.value = undefined
     showDeleteDialog.value = false
-    showReportDialog.value = false
+    resetReportDialog()
   },
   { flush: 'sync' }
 )
@@ -628,6 +628,12 @@ function openReportDialog() {
   showReportDialog.value = true
 }
 
+function resetReportDialog() {
+  showReportDialog.value = false
+  reportReason.value = 'spam'
+  reportDescription.value = ''
+}
+
 async function submitReport() {
   if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
   const controller = new AbortController()
@@ -648,9 +654,7 @@ async function submitReport() {
     }
 
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportReason.value = 'spam'
-    reportDescription.value = ''
+    resetReportDialog()
   } finally {
     if (reportController === controller) {
       reportController = null

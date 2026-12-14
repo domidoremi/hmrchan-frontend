@@ -649,6 +649,30 @@ describe('CommentCard', () => {
     await wrapper.findAll('.menu-item')[2]!.trigger('click')
   }
 
+  it.each(['account change', 'comment change', 'submission'])(
+    'starts a fresh report after %s',
+    async (change) => {
+      const { wrapper } = mountCommentCard()
+      await openReport(wrapper)
+      await wrapper.get('select').setValue('other')
+      await wrapper.get('textarea').setValue('Earlier details')
+
+      if (change === 'account change') {
+        await wrapper.get('.button-stub').trigger('click')
+        state.authStore.user.id = 'viewer-2'
+      } else if (change === 'comment change') {
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      } else {
+        await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      }
+      await flushPromises()
+      expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+      await openReport(wrapper)
+      expect(wrapper.get('select').element.value).toBe('spam')
+      expect(wrapper.get('textarea').element.value).toBe('')
+    }
+  )
+
   it('locks the submitted fields until a report fails and keeps cancellation available', async () => {
     const pending = Promise.withResolvers<{ success: boolean }>()
     state.reportComment.mockReturnValueOnce(pending.promise)

@@ -311,7 +311,7 @@ watch(
   () => {
     cancelPendingActions()
     showDeleteDialog.value = false
-    showReportDialog.value = false
+    resetReportDialog()
   },
   { flush: 'sync' }
 )
@@ -536,6 +536,12 @@ function openReportDialog() {
   showReportDialog.value = true
 }
 
+function resetReportDialog() {
+  showReportDialog.value = false
+  reportReason.value = 'spam'
+  reportDescription.value = ''
+}
+
 async function submitReport() {
   if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
   const controller = new AbortController()
@@ -550,8 +556,7 @@ async function submitReport() {
     )
     if (controller.signal.aborted) return
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportDescription.value = ''
+    resetReportDialog()
   } catch (err) {
     if (controller.signal.aborted) return
     if (err instanceof ApiError) {
