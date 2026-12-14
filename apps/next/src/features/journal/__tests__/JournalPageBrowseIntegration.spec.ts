@@ -280,6 +280,7 @@ beforeEach(() => {
   mocks.data = null
   mocks.usedPages.length = 0
   mocks.route = reactive({ path: '/explore', name: 'explore', params: {}, query: {} })
+  mocks.auth = reactive({ user: undefined as { id: string } | undefined, isAuthenticated: false })
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.openDiscussion.mockReset()
   mocks.publish = null
@@ -1020,6 +1021,37 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(wrapper.find('.load-more button').exists()).toBe(true)
   })
 
+  it('keeps the next page available after the last loaded favorite is removed', async () => {
+    const data = controlledData()
+    data.posts.value = [post('last')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noFavorites'))
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    const button = wrapper.get('.load-more button')
+    mocks.load.mockImplementationOnce(async () => finishRequest(data, 'error'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('error')
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    expect(button.text()).toContain(i18n.global.t('common.retry'))
+
+    mocks.load.mockImplementationOnce(async () => {
+      data.hasMore.value = false
+      data.posts.value = [post('next')]
+      finishRequest(data, 'ready')
+    })
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.load.mock.calls).toEqual([[true], [true]])
+    expect(wrapper.text()).toContain('Original title next')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+  })
+
   it('retries an activated continuation even when the first page has no rows', async () => {
     const data = controlledData()
     data.hasMore.value = true
@@ -1261,6 +1293,26 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       expectCaptureReady(false)
     }
   )
+
+  it('resets an unfinished favorites search when the account changes', async () => {
+    mocks.auth.user = { id: 'account-a' }
+    mocks.auth.isAuthenticated = true
+    mocks.route.query['q'] = 'submitted'
+    const data = controlledData()
+    data.posts.value = [post('saved')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    expect(input.element.value).toBe('submitted')
+    await input.setValue('unfinished draft')
+
+    mocks.auth.user = { id: 'account-b' }
+    await nextTick()
+
+    const refreshedInput = wrapper.get<HTMLInputElement>('#explore-input')
+    expect(refreshedInput.element).not.toBe(input.element)
+    expect(refreshedInput.element.value).toBe('submitted')
+  })
 
   it.each([
     {

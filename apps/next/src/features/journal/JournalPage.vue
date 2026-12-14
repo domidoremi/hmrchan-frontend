@@ -34,6 +34,7 @@
     />
     <JournalBrowse
       v-else-if="page === 'explore' || page === 'favorites'"
+      :key="page === 'favorites' ? (auth.user?.id ?? 'guest') : undefined"
       :posts="visiblePosts"
       :all-posts="posts"
       :saved-posts="savedPosts"
