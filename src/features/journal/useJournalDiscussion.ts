@@ -6,6 +6,7 @@ import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { mergeById } from '@/utils/mergeById'
+import { createTextComposition } from '@/utils/textComposition'
 import { journalCategoryLabel } from './controlLabels'
 import { readFeedCursor } from './feedCursor'
 import { discussionModel, type JournalDiscussion } from './models'
@@ -44,11 +45,15 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const canLoadMore = () => Boolean(cursor) || pageStatus === 'retry'
     let pending: 'reply' | 'page' | null = null
     let completedContent: string | null = null
+    let composition: ReturnType<typeof createTextComposition>
+    let deferredDetails = false
     let renderedVersion = version
     const isCurrent = () => renderedVersion === version && !config.signal.aborted
     const syncPending = () => {
       if (!isCurrent()) return
-      document.querySelector('#comment-form button')?.toggleAttribute('disabled', Boolean(pending))
+      document
+        .querySelector('#comment-form button')
+        ?.toggleAttribute('disabled', Boolean(pending) || composition.isComposing())
       const more = document.querySelector<HTMLElement>('[data-more-comments]')
       if (!more) return
       more.hidden = !canLoadMore()
@@ -121,17 +126,27 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
       renderedVersion = version
+      deferredDetails = false
       const input = document.querySelector<HTMLInputElement>('#comment-form input')
-      input?.addEventListener('input', () => {
-        if (!completedContent) return
-        if (input.value.trim() === completedContent) input.value = ''
-        completedContent = null
+      composition = createTextComposition(syncPending, (value, resumed) => {
+        if (completedContent && input) {
+          if (value.trim() === completedContent) input.value = ''
+          completedContent = null
+        }
+        if (!resumed) return
+        if (deferredDetails) refreshDetails()
+        else syncPending()
       })
+      const handle = (event: Event) => {
+        if (input?.isConnected && isCurrent()) composition.handle(event)
+      }
+      for (const type of ['compositionstart', 'input', 'compositionend', 'change'])
+        input?.addEventListener(type, handle)
       syncPending()
-      document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
+      input?.form?.addEventListener('submit', (event) => {
         event.preventDefault()
-        const form = event.currentTarget as HTMLFormElement
-        const input = form.elements.namedItem('comment') as HTMLInputElement
+        if (!input.isConnected || !isCurrent() || composition.isComposing() || discussion.closed)
+          return
         const content = input.value.trim()
         if (!content || pending || !isUuidV7String(item.id)) return
         let currentSession = auth.isAuthenticated ? operations.capture() : undefined
@@ -170,7 +185,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
             const field = document.querySelector<HTMLInputElement>('#comment-form input')
-            if (field) {
+            if (composition.isComposing()) completedContent = content
+            else if (field) {
               if (field.value.trim() === content) field.value = ''
               completedContent = null
               const focused = field.ownerDocument.activeElement
@@ -194,6 +210,22 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         void loadComments('manual')
       })
     }
+    const refreshDetails = () => {
+      const field = document.querySelector<HTMLInputElement>('#comment-form input')
+      const value = field?.value || '',
+        focused = field === document.activeElement,
+        selectionStart = field?.selectionStart,
+        selectionEnd = field?.selectionEnd,
+        selectionDirection = field?.selectionDirection
+      render()
+      const restored = document.querySelector<HTMLInputElement>('#comment-form input')
+      if (restored) {
+        restored.value = value
+        if (focused) restored.focus({ preventScroll: true })
+        if (selectionStart != null && selectionEnd != null)
+          restored.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? 'none')
+      }
+    }
     render()
     if (!isUuidV7String(item.id)) return
     void discussionService
@@ -202,20 +234,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (config.signal.aborted) return
         discussion = discussionModel(full)
         if (!isCurrent()) return
-        const field = document.querySelector<HTMLInputElement>('#comment-form input')
-        const value = field?.value || '',
-          focused = field === document.activeElement,
-          selectionStart = field?.selectionStart,
-          selectionEnd = field?.selectionEnd,
-          selectionDirection = field?.selectionDirection
-        render()
-        const restored = document.querySelector<HTMLInputElement>('#comment-form input')
-        if (restored) {
-          restored.value = value
-          if (focused) restored.focus({ preventScroll: true })
-          if (selectionStart != null && selectionEnd != null)
-            restored.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? 'none')
-        }
+        if (composition.isComposing()) deferredDetails = true
+        else refreshDetails()
       })
       .catch(() => {
         if (isCurrent()) ui.toast(t('journal.toast.discussionFailed'))

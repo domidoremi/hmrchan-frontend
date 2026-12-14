@@ -281,6 +281,110 @@ describe('discussion dialog loading', () => {
     document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
   }
 
+  it.each(['compositionend', 'change', 'input'])(
+    'blocks reply submission during composition until %s and a manual submit',
+    async (commit) => {
+      mocks.addComment.mockResolvedValueOnce(reply)
+      discussion.open(item())
+      await flushPromises()
+      const form = document.querySelector<HTMLFormElement>('#comment-form')!
+      const input = form.querySelector('input')!
+      const button = form.querySelector('button')!
+      input.value = 'hou'
+      if (commit === 'input') input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      else {
+        input.dispatchEvent(new Event('compositionstart'))
+        input.dispatchEvent(new Event('input'))
+      }
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+      expect(mocks.ensureAccount).not.toHaveBeenCalled()
+      expect(button.disabled).toBe(true)
+      input.value = '候補'
+      input.dispatchEvent(new Event(commit))
+      await flushPromises()
+      expect(button.disabled).toBe(false)
+      expect(mocks.addComment).not.toHaveBeenCalled()
+      button.click()
+      await flushPromises()
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: '候補' }, replyConfig)
+    }
+  )
+
+  async function finishCompositionAfterDetails(closed: boolean) {
+    mocks.get.mockResolvedValueOnce({ ...item('Loaded discussion'), is_closed: closed })
+    discussion.open(item())
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.focus()
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = 'hou'
+    await flushPromises()
+    expect(document.querySelector('#comment-form input')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    input.value = '候補'
+    input.setSelectionRange(1, 2, 'backward')
+    input.dispatchEvent(new Event('compositionend'))
+    await flushPromises()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('Loaded discussion')
+    expect(mocks.ensureAccount).not.toHaveBeenCalled()
+  }
+
+  it('restores the draft and selection after composition delays a details refresh', async () => {
+    await finishCompositionAfterDetails(false)
+    const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(restored.value).toBe('候補')
+    expect(document.activeElement).toBe(restored)
+    expect([restored.selectionStart, restored.selectionEnd, restored.selectionDirection]).toEqual([
+      1,
+      2,
+      'backward',
+    ])
+  })
+
+  it('waits for composition to end before replacing the form in a closed discussion', async () => {
+    await finishCompositionAfterDetails(true)
+    expect(document.querySelector('#comment-form')).toBeNull()
+    expect(document.querySelector('.discussion-closed')).not.toBeNull()
+  })
+
+  it('ignores stale composition events after returning to a discussion', async () => {
+    discussion.open(item())
+    const previous = document.querySelector<HTMLInputElement>('#comment-form input')!
+    previous.dispatchEvent(new Event('compositionstart'))
+    await flushPromises()
+    coverDiscussion()
+    returnToDiscussion()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    const button = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    expect(button.disabled).toBe(false)
+    input.dispatchEvent(new Event('compositionstart'))
+    previous.dispatchEvent(new Event('compositionend'))
+    expect(document.querySelector('#comment-form input')).toBe(input)
+    expect(button.disabled).toBe(true)
+    input.dispatchEvent(new Event('compositionend'))
+    expect(button.disabled).toBe(false)
+  })
+
+  it('keeps the next composition intact when an in-flight reply finishes', async () => {
+    const submission = Promise.withResolvers<typeof reply>()
+    mocks.addComment.mockReturnValueOnce(submission.promise)
+    discussion.open(item())
+    await flushPromises()
+    const { input, button } = submitReply()
+    await flushPromises()
+    input.dispatchEvent(new Event('compositionstart'))
+    submission.resolve(reply)
+    await flushPromises()
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(input.value).toBe(reply.content)
+    expect(button.disabled).toBe(true)
+    input.value = '下一條'
+    input.dispatchEvent(new Event('compositionend'))
+    expect(button.disabled).toBe(false)
+    expect(input.value).toBe('下一條')
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+  })
+
   it('aborts hidden discussion reads on close and lets an in-flight reply finish', async () => {
     const finishDetails = delayDetails()
     const page = Promise.withResolvers<unknown>()
