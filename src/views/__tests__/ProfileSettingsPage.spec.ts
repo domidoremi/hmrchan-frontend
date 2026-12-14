@@ -738,6 +738,56 @@ describe('ProfileSettingsPage', () => {
     )
   })
 
+  it.each(['unmount', 'session change', 'late failure'])(
+    'stops the account export and ignores stale feedback on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      profileMocks.exportData.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+      await wrapper.get('#settings-tab-privacy').trigger('click')
+      const exportButton = wrapper.get('.account-actions button:first-child')
+      await exportButton.trigger('click')
+      await exportButton.trigger('click')
+      const signal = profileMocks.exportData.mock.lastCall?.[0]?.signal
+      if (change === 'unmount') wrapper.unmount()
+      else resetPrivateSessionState()
+      if (change === 'late failure') pending.reject(new Error('Offline'))
+      else pending.resolve()
+      await flushPromises()
+
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+      expect(signal?.aborted).toBe(true)
+      if (change !== 'unmount') await exportButton.trigger('click')
+      expect(profileMocks.exportData).toHaveBeenCalledExactlyOnceWith({
+        signal,
+        skipErrorToast: true,
+      })
+    }
+  )
+
+  it('allows another export after verification is dismissed or a request fails', async () => {
+    profileMocks.isVerificationCancelledError.mockReturnValueOnce(true)
+    profileMocks.exportData
+      .mockRejectedValueOnce(new Error('Dismissed'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce(undefined)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const exportButton = wrapper.get('.account-actions button:first-child')
+    await exportButton.trigger('click')
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    await exportButton.trigger('click')
+    await flushPromises()
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    await exportButton.trigger('click')
+    await flushPromises()
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.exportDataSuccess')
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)

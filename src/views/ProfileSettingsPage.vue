@@ -825,19 +825,17 @@ async function openRestoreAccountFlow() {
 }
 
 async function exportAccountData() {
-  if (isExportingData.value) return
+  const { signal } = pageController
+  if (signal.aborted || isExportingData.value) return
 
   isExportingData.value = true
   try {
-    await userService.exportData()
+    await userService.exportData({ signal, skipErrorToast: true })
+    if (signal.aborted) return
     toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
-    if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (signal.aborted || isVerificationCancelledError(err)) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isExportingData.value = false
   }

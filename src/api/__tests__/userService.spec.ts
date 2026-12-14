@@ -148,6 +148,7 @@ describe('account data download', () => {
       createObjectURL: vi.fn().mockReturnValue('blob:account-export'),
       revokeObjectURL: vi.fn(),
     })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.mocked(ensureVerificationToken).mockResolvedValue('export-token')
   })
 
@@ -157,13 +158,57 @@ describe('account data download', () => {
     vi.useRealTimers()
   })
 
+  it('skips verification for an already cancelled export', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(userService.exportData({ signal: controller.signal })).rejects.toBe(
+      controller.signal.reason
+    )
+    expect(ensureVerificationToken).not.toHaveBeenCalled()
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('does not start an export if the page closes during verification', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    const pending = userService.exportData({ signal: controller.signal })
+    controller.abort()
+    verification.resolve('export-token')
+
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('discards a file returned after cancellation even if the request completes', async () => {
+    const controller = new AbortController()
+    const options = { signal: controller.signal, skipErrorToast: true }
+    const file = Promise.withResolvers<Blob>()
+    vi.mocked(apiClient.post).mockReturnValueOnce(file.promise)
+    const pending = userService.exportData(options)
+    await vi.waitFor(() => expect(apiClient.post).toHaveBeenCalledOnce())
+    controller.abort()
+    file.resolve(new Blob(['{}']))
+
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/account/export-data',
+      null,
+      expect.objectContaining(options)
+    )
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
+  })
+
   it('downloads the returned file and releases its URL', async () => {
     const exportedFile = new Blob(['{"truncated":false,"favorites":[]}'], {
       type: 'application/json',
     })
     vi.mocked(apiClient.post).mockResolvedValueOnce(exportedFile)
     const clickedFiles: HTMLAnchorElement[] = []
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
       clickedFiles.push(this)
     })
 
@@ -181,12 +226,11 @@ describe('account data download', () => {
 
   it('does not offer a file when the export request fails', async () => {
     vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))
-    const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, 'click')
 
     await expect(userService.exportData()).rejects.toThrow('export unavailable')
 
     expect(URL.createObjectURL).not.toHaveBeenCalled()
-    expect(clickDownload).not.toHaveBeenCalled()
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
     expect(URL.revokeObjectURL).not.toHaveBeenCalled()
   })
 })

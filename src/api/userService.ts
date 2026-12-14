@@ -125,15 +125,19 @@ export const userService = {
     return apiClient.get('/account/data-summary', config)
   },
 
-  async exportData(): Promise<void> {
+  async exportData(options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}): Promise<void> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('export_data')
+    options.signal?.throwIfAborted()
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
+      ...options,
       headers: {
         'X-Verification-Token': verificationToken,
       },
       verificationAction: 'export_data',
       responseType: 'blob',
     })
+    options.signal?.throwIfAborted()
     const downloadUrl = URL.createObjectURL(exportedFile)
     const downloadLink = document.createElement('a')
     downloadLink.href = downloadUrl
