@@ -1039,31 +1039,26 @@ async function handleCroppedImage(blob: Blob) {
   const userId = authStore.user?.id
   const generation = settingsSessionGeneration
   if (isAvatarBusy.value || !isCurrentSettingsSession(userId, generation)) return
-
   isAvatarBusy.value = true
   closeCropper()
-  const uploadController = new AbortController()
-  avatarUploadController = uploadController
-
-  const file = new File([blob], 'avatar.png', { type: 'image/png' })
-
+  const uploadController = (avatarUploadController = new AbortController())
   try {
-    const result = await userService.uploadAvatar(file, {
-      signal: uploadController.signal,
-      skipErrorToast: true,
-    })
+    const result = await userService.uploadAvatar(
+      new File([blob], 'avatar.png', { type: 'image/png' }),
+      {
+        signal: uploadController.signal,
+        skipErrorToast: true,
+      }
+    )
     if (avatarUploadController === uploadController) avatarUploadController = null
     if (!isCurrentSettingsSession(userId, generation)) return
-
     const cleanUrl = result.url
-
     if (profile.value) {
       profile.value.avatar_url = cleanUrl
     }
     if (authStore.user) {
       authStore.user.avatar_url = cleanUrl
     }
-
     refreshAvatarCache()
 
     await authStore.fetchCurrentUser()
@@ -1071,11 +1066,7 @@ async function handleCroppedImage(blob: Blob) {
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     if (avatarUploadController === uploadController) avatarUploadController = null
     if (isCurrentSettingsSession(userId, generation)) isAvatarBusy.value = false
