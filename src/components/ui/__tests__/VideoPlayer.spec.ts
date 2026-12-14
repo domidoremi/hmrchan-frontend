@@ -170,6 +170,80 @@ describe('VideoPlayer', () => {
   })
 
   describe('Keyboard shortcuts', () => {
+    it.each(['.vp', '.vp__progress'])(
+      'accumulates seeks before timeupdate on %s',
+      async (target) => {
+        const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+        try {
+          const video = wrapper.get<HTMLVideoElement>('video')
+          Object.defineProperty(video.element, 'duration', { value: 100 })
+          video.element.currentTime = 80
+          await video.trigger('loadedmetadata')
+          await video.trigger('timeupdate')
+          const control = wrapper.get<HTMLElement>(target).element
+          control.focus()
+          const press = (key: string) =>
+            control.dispatchEvent(
+              new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+            )
+          video.element.currentTime = 88
+          press('ArrowRight')
+          press('ArrowRight')
+          expect(video.element.currentTime).toBeCloseTo(98)
+          press('ArrowRight')
+          await wrapper.vm.$nextTick()
+          expect(video.element.currentTime).toBe(100)
+          expect(wrapper.get('.vp__indicator-val').text()).toBe('2s')
+          expect(wrapper.get('.vp__progress').attributes('aria-valuenow')).toBe('100')
+          press('ArrowLeft')
+          expect(video.element.currentTime).toBeCloseTo(95)
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it('does not seek or show a skip indicator before metadata arrives', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        video.currentTime = 12
+        const player = wrapper.get<HTMLElement>('.vp')
+        player.element.focus()
+        await player.trigger('keydown', { key: 'ArrowRight' })
+        expect(video.currentTime).toBe(12)
+        expect(wrapper.find('.vp__indicator').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps Shift seeking on the progress bar and leaves browser and IME keys alone', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        Object.defineProperty(video.element, 'duration', { value: 100 })
+        await video.trigger('loadedmetadata')
+        const progress = wrapper.get<HTMLElement>('.vp__progress').element
+        progress.focus()
+        for (const modifier of [{ altKey: true }, { ctrlKey: true }, { isComposing: true }]) {
+          const event = new KeyboardEvent('keydown', {
+            key: 'ArrowRight',
+            bubbles: true,
+            cancelable: true,
+            ...modifier,
+          })
+          progress.dispatchEvent(event)
+          expect(event.defaultPrevented).toBe(false)
+          expect(video.element.currentTime).toBe(0)
+        }
+        await wrapper.get('.vp__progress').trigger('keydown', { key: 'ArrowRight', shiftKey: true })
+        expect(video.element.currentTime).toBe(15)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it('leaves arrow keys on the volume slider to its native keyboard behavior', async () => {
       const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
 

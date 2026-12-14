@@ -673,7 +673,6 @@ import {
   resolveKeyboardSeekTime,
   resolvePlayedPercent,
   resolveSeekFromPoint,
-  SEEK_STEP,
   SUBTITLE_BG_COLORS,
   SUBTITLE_COLORS,
   SUBTITLE_SHADOWS,
@@ -989,23 +988,27 @@ function seekFromClick(event: MouseEvent) {
 }
 
 function handleProgressKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || duration.value <= 0) return
+  if (shouldIgnoreShortcut(event)) return
+  seekByKey(event)
+}
 
+function seekByKey(event: KeyboardEvent) {
+  const video = videoRef.value
+  if (!video) return
   const seek = resolveKeyboardSeekTime({
     key: event.key,
     shiftKey: event.shiftKey,
-    currentTime: currentTime.value,
+    currentTime: video.currentTime,
     duration: duration.value,
-    seekStep: SEEK_STEP,
   })
-  if (!seek) return
-
+  if (!seek && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
   event.preventDefault()
   event.stopPropagation()
+  if (!seek || seek.delta === 0) return
 
   currentTime.value = seek.time
   markSeekPending(seek.percent * 100)
-  videoRef.value.currentTime = seek.time
+  video.currentTime = seek.time
 
   if (Math.abs(seek.delta) > 0.2) {
     triggerSeekIndicator(seek.direction, seek.indicatorSeconds)
@@ -1217,10 +1220,20 @@ function startHintTimer() {
 
 // --- Keyboard ---
 
+function shouldIgnoreShortcut(event: KeyboardEvent) {
+  return (
+    recovery.value !== null ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey
+  )
+}
+
 function handleKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || recovery.value || event.defaultPrevented) return
-  if (event.isComposing || event.keyCode === 229) return
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  if (!videoRef.value || event.shiftKey || shouldIgnoreShortcut(event)) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
   if (event.key !== 'Escape' && document.activeElement?.matches('input, select, textarea')) return
@@ -1243,14 +1256,8 @@ function handleKeydown(event: KeyboardEvent) {
       togglePlay()
       break
     case 'ArrowLeft':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.max(0, currentTime.value - SEEK_STEP)
-      triggerSeekIndicator('backward', SEEK_STEP)
-      break
     case 'ArrowRight':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.min(duration.value, currentTime.value + SEEK_STEP)
-      triggerSeekIndicator('forward', SEEK_STEP)
+      seekByKey(event)
       break
     case 'ArrowUp':
       event.preventDefault()
