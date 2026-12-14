@@ -308,6 +308,77 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
   })
 
+  it.each([false, true])(
+    'keeps one submitted root after a slower first page (echoed: %s)',
+    async (echoed) => {
+      const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock.mockReturnValueOnce(pending.promise)
+      const wrapper = mountDiscussionCommentList('discussion-initial')
+      await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+      pending.resolve({
+        ...commentPage('older', 'next'),
+        items: [
+          makeComment({ id: 'older', replies: [] }),
+          makeComment({ id: 'pinned', is_pinned: true, replies: [] }),
+          ...(echoed ? [makeComment({ id: 'discussion-comment-new', replies: [] })] : []),
+        ],
+      })
+      await flushUi()
+
+      expect(rootIds(wrapper)).toEqual(['pinned', 'discussion-comment-new', 'older'])
+      expect(wrapper.get('.thread-count').text()).toBe('3')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+    }
+  )
+
+  it('keeps the existing row and its replies if the first page beats the submission result', async () => {
+    state.getCommentsMock.mockResolvedValueOnce({
+      ...commentPage('discussion-comment-new'),
+      items: [makeComment({ id: 'discussion-comment-new', is_liked: true })],
+    })
+    const wrapper = mountDiscussionCommentList('discussion-echo')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.get('.discussion-comment-card-stub').attributes('data-liked')).toBe('true')
+    expect(wrapper.get('.thread-count').text()).toBe('2')
+  })
+
+  it('keeps submitted roots visible during a first-page error and retry, then clears them on navigation', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('unavailable'))
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce(commentPage('other'))
+    const wrapper = mountDiscussionCommentList('discussion-retry')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    await wrapper.get('.retry-btn').trigger('click')
+    await wrapper.get('.like-btn').trigger('click')
+    retry.resolve(commentPage('older'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'older'])
+    expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-liked')).toBe('true')
+
+    await wrapper.setProps({ discussionId: 'another-discussion' })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['other'])
+  })
+
+  it('does not restore a newly submitted root deleted before the first page returns', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentList('discussion-delete')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.get('.delete-root-btn').trigger('click')
+    pending.resolve(commentPage('discussion-comment-new'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual([])
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+  })
+
   it('appends paginated comments through load-more using canonical cursor params only', async () => {
     state.getCommentsMock
       .mockResolvedValueOnce({

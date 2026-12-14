@@ -29,7 +29,7 @@
       <h4 class="empty-title">{{ $t('comment.empty') }}</h4>
     </div>
 
-    <TransitionGroup v-else name="list" tag="div" class="comments-list">
+    <TransitionGroup v-if="comments.length > 0" name="list" tag="div" class="comments-list">
       <DiscussionCommentCard
         v-for="comment in comments"
         :key="comment.id"
@@ -118,7 +118,7 @@ const paginationStatus = useTemplateRef<HTMLElement>('paginationStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
 const seenCursors = new Set<string>()
 const unconfirmedReplyIds = new Set<string>()
-const deletedReplyIds = new Set<string>()
+const deletedCommentIds = new Set<string>()
 let latestFetchId = 0
 let fetchCommentsController: AbortController | null = null
 
@@ -217,17 +217,12 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   }
   const requestSignal = signal ?? controller?.signal
   const fetchId = ++latestFetchId
-  // Keep the IDs that were visible before the request so a late page cannot restore a deletion.
-  const seenRootIds = new Set(reset ? [] : comments.value.map((item) => item.id))
 
   if (reset) {
     isLoading.value = true
     isLoadingMore.value = false
-    comments.value = []
     nextCursor.value = null
     seenCursors.clear()
-    unconfirmedReplyIds.clear()
-    deletedReplyIds.clear()
     pageAnchorId.value = null
   } else {
     isLoadingMore.value = true
@@ -257,20 +252,18 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
       throw new Error('Invalid discussion comments continuation cursor')
     }
 
-    const currentItems = reset ? [] : comments.value
-    for (const item of currentItems) seenRootIds.add(item.id)
+    // The composer stays active during the initial read and retries.
+    const seenRootIds = new Set(comments.value.map((item) => item.id))
     const additions: DiscussionComment[] = []
     for (const item of res.items) {
-      if (seenRootIds.has(item.id)) continue
+      if (seenRootIds.has(item.id) || deletedCommentIds.has(item.id)) continue
       seenRootIds.add(item.id)
       additions.push(item)
     }
 
     const items = sortPinnedFirst(additions)
-    if (reset) {
-      comments.value = items
-    } else if (items.length > 0) {
-      comments.value = sortPinnedFirst([...currentItems, ...items])
+    if (items.length > 0) {
+      comments.value = sortPinnedFirst([...comments.value, ...items])
     }
     nextCursor.value = cursor ?? null
     if (cursor) seenCursors.add(cursor)
@@ -316,6 +309,11 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
+  if (
+    deletedCommentIds.has(newComment.id) ||
+    comments.value.some((item) => item.id === newComment.id)
+  )
+    return
   comments.value = sortPinnedFirst([newComment, ...comments.value])
 }
 
@@ -326,7 +324,7 @@ function handleReplySubmitted({
   parentId: string
   comment: DiscussionComment
 }) {
-  if (deletedReplyIds.has(comment.id)) return
+  if (deletedCommentIds.has(comment.id)) return
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
     if (existingReplies.some((reply) => reply.id === comment.id)) return item
@@ -350,7 +348,7 @@ function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
   unconfirmedReplyIds.delete(commentId)
-  deletedReplyIds.add(commentId)
+  deletedCommentIds.add(commentId)
   comments.value = sortPinnedFirst(updated.items)
 }
 
@@ -383,7 +381,7 @@ function handleRepliesLoaded(payload: {
       }
     }
     for (const reply of payload.replies) {
-      if (deletedReplyIds.has(reply.id)) continue
+      if (deletedCommentIds.has(reply.id)) continue
       if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
       unconfirmedReplyIds.delete(reply.id)
     }
@@ -416,6 +414,9 @@ provide(discussionCommentTreeContextKey, {
 watch(
   () => props.discussionId,
   () => {
+    comments.value = []
+    unconfirmedReplyIds.clear()
+    deletedCommentIds.clear()
     const controller = new AbortController()
     void fetchComments(true, controller.signal)
     onWatcherCleanup(() => controller.abort())
