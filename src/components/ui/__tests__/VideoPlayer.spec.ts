@@ -693,7 +693,7 @@ describe('VideoPlayer', () => {
       'discards the old source gesture when switching during %s',
       async (phase) => {
         vi.useFakeTimers({ now: 1_000 })
-        const wrapper = createWrapper({ src: '/api/v1/media/first-video/stream' })
+        const wrapper = createWrapper({ src: '/api/v1/media/first-video/stream' }, document.body)
         const surface = wrapper.get('.vp').element
 
         try {
@@ -721,7 +721,7 @@ describe('VideoPlayer', () => {
 
     it('does not apply a pending surface tap after playback recovers', async () => {
       vi.useFakeTimers({ now: 1_000 })
-      const wrapper = createWrapper({ src: '/api/v1/media/fixture-video/stream' })
+      const wrapper = createWrapper({ src: '/api/v1/media/fixture-video/stream' }, document.body)
       const video = wrapper.get('video')
 
       try {
@@ -740,26 +740,17 @@ describe('VideoPlayer', () => {
       }
     })
 
-    it('toggles play/pause via gesture system (single tap)', async () => {
+    it('toggles play/pause via gesture system (single tap)', () => {
       vi.useFakeTimers()
-      const wrapper = createWrapper({
-        src: 'https://example.com/video.mp4',
-      })
-      // Gesture-based tap is handled by pointerdown/pointerup on the container.
-      // In jsdom, PointerEvent properties are read-only, so we dispatch a native event.
-      const container = wrapper.find('.vp').element
-      const down = new PointerEvent('pointerdown', {
-        clientX: 200,
-        clientY: 200,
-        buttons: 1,
-        bubbles: true,
-      })
-      container.dispatchEvent(down)
-      const up = new PointerEvent('pointerup', { bubbles: true })
-      container.dispatchEvent(up)
-      vi.advanceTimersByTime(350)
-      expect(mockPlay).toHaveBeenCalledTimes(1)
-      vi.useRealTimers()
+      const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
+      try {
+        tapSurface(wrapper.get('.vp').element)
+        vi.advanceTimersByTime(350)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
     })
 
     it('toggles play/pause when clicking center button', async () => {
