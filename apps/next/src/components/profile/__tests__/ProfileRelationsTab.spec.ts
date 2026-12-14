@@ -398,6 +398,31 @@ describe('ProfileRelationsTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledTimes(1)
   })
 
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    const wrapper = mountRelationsTab()
+    await flushPromises()
+    state.getFollowers.mockRejectedValueOnce(new ApiError('Refresh unavailable', 503))
+
+    pageSize.value = 30
+    await flushPromises()
+
+    expect(wrapper.get('.relation-name').text()).toBe('initial')
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Refresh unavailable')
+    state.getFollowers.mockResolvedValueOnce(relationPage('appended'))
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(state.getFollowers.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null },
+      { limit: 30, cursor: null },
+      { limit: 30, cursor: 'initial-next' },
+    ])
+    expect(wrapper.findAll('.relation-name').map((item) => item.text())).toEqual([
+      'initial',
+      'appended',
+    ])
+  })
+
   it('silently falls back to the loaded count when the current summary fails', async () => {
     state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
     const wrapper = mountRelationsTab()

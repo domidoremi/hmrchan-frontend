@@ -223,7 +223,6 @@ async function fetchRelations(reset = true): Promise<boolean> {
     cancelRelationsSummary()
     isLoading.value = true
     isLoadingMore.value = false
-    nextCursor.value = null
   } else {
     if (isLoading.value || isLoadingMore.value) return false
     isLoadingMore.value = true
