@@ -16,13 +16,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="comments.length === 0"
-        variant="empty"
-        :description="$t('profile.noLikes')"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noLikes')" />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
@@ -187,6 +183,7 @@ let unlikeRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => comments.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
 function abortLikesRequest() {
@@ -272,7 +269,7 @@ async function fetchLikes(reset = true): Promise<boolean> {
       return false
     if (!reset) {
       paginationFailed.value = true
-    } else if (comments.value.length === 0) {
+    } else if (isEmpty.value) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
@@ -340,7 +337,7 @@ function getLikedCommentMemo(comment: LikedComment) {
 }
 
 watch(pageSize, () => {
-  if (comments.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchLikes(true)
 })
 

@@ -516,6 +516,8 @@ describe('ProfileLikesTab', () => {
     await flushPromises()
 
     expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
     staleSummary.resolve({ likes: 99 })
     await flushPromises()
     expect(Reflect.get(wrapper.vm, 'total')).toBe(0)
@@ -533,6 +535,64 @@ describe('ProfileLikesTab', () => {
     beforeEach(() => {
       state.getMyLikes.mockResolvedValue(firstPage)
       state.getSummary.mockResolvedValue({ likes: 2 })
+    })
+
+    async function unlikeLastVisibleComment() {
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      state.apiDelete.mockResolvedValueOnce(undefined)
+      state.getSummary.mockResolvedValueOnce({ likes: 1 })
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('keeps pagination available after unliking the last visible comment', async () => {
+      const wrapper = await unlikeLastVisibleComment()
+      expect(wrapper.find('.comment-text').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      state.getMyLikes.mockRejectedValueOnce(new Error('Page failed')).mockResolvedValueOnce({
+        items: [{ id: 'second', content: 'Second' }],
+        has_more: false,
+        next_cursor: null,
+      })
+
+      const button = wrapper.get('.load-more-section-stub')
+      await button.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(button.attributes('data-error')).toBe('en:journal.browse.moreRetryHint')
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(state.getMyLikes.mock.calls.slice(1).map(([options]) => options)).toEqual([
+        { limit: 20, cursor: 'next' },
+        { limit: 20, cursor: 'next' },
+      ])
+      expect(wrapper.get('.comment-text').text()).toBe('Second')
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    })
+
+    it('can refresh and resume paging after unliking the last visible comment', async () => {
+      const wrapper = await unlikeLastVisibleComment()
+      state.getMyLikes.mockRejectedValueOnce(new Error('Refresh failed')).mockResolvedValueOnce({
+        items: [{ id: 'second', content: 'Second' }],
+        has_more: false,
+        next_cursor: null,
+      })
+
+      pageSize.value = 30
+      await flushPromises()
+      expect(state.getMyLikes.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: null })
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      const button = wrapper.get('.load-more-section-stub')
+      expect(button.attributes('data-error')).toBeUndefined()
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(state.getMyLikes.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: 'next' })
+      expect(wrapper.get('.comment-text').text()).toBe('Second')
     })
 
     it('keeps initial failures in the list error state', async () => {
