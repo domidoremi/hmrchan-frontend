@@ -169,6 +169,28 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it.each([null, '   '])(
+    'allows retry when a favorites page has an invalid cursor %j',
+    async (cursor) => {
+      state.getMyCommentFavorites
+        .mockResolvedValueOnce(page('first', 'A'))
+        .mockResolvedValueOnce({ ...page('invalid', cursor), has_more: true })
+        .mockResolvedValueOnce(page('second'))
+      state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+      const wrapper = mountFavorites()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.card-text').map((card) => card.text())).toEqual(['first'])
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(state.getMyCommentFavorites.mock.calls[2]?.[0]).toEqual({ limit: 20, cursor: 'A' })
+      expect(wrapper.findAll('.card-text').map((card) => card.text())).toEqual(['first', 'second'])
+    }
+  )
+
   it('preserves the last successful cursor when a page-size refresh fails', async () => {
     state.getMyCommentFavorites
       .mockResolvedValueOnce(page('first-comment', 'page-2'))

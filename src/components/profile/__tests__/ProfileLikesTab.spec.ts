@@ -165,6 +165,19 @@ describe('ProfileLikesTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('deduplicates legacy numeric likes by comment ID and keeps the first copy', async () => {
+    state.getMyLikes.mockResolvedValue({
+      items: [
+        { comment_id: 10, comment_content: 'original' },
+        { comment_id: '10', comment_content: 'duplicate' },
+      ],
+    })
+    state.getSummary.mockResolvedValue({ likes: 1 })
+    const wrapper = mountLikes()
+    await flushPromises()
+    expect(wrapper.findAll('.comment-text').map((card) => card.text())).toEqual(['original'])
+  })
+
   it('preserves the last successful cursor when the new page size fails to load', async () => {
     state.getMyLikes
       .mockResolvedValueOnce(page('first', 'page-2'))

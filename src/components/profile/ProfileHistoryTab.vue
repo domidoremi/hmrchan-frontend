@@ -102,7 +102,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Trash2 } from '@lucide/vue'
 import { useToastStore } from '@/stores'
-import { ApiError, historyService } from '@/api'
+import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -118,6 +118,7 @@ import {
   type HistoryPreviewRecord,
   type PostPreviewModel,
 } from '@/components/profile/postPreview'
+import { useHistoryPagination } from './useHistoryPagination'
 
 withDefaults(
   defineProps<{
@@ -137,10 +138,17 @@ const router = useRouter()
 const { t } = useI18n()
 const toastStore = useToastStore()
 
-const history = ref<HistoryPreviewRecord[]>([])
+const {
+  items: history,
+  nextCursor,
+  hasMore,
+  applyPage,
+  clear: clearHistory,
+} = useHistoryPagination((item: BrowsingHistoryItem) =>
+  buildHistoryPostPreview(item, t('profile.unknownPost'))
+)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
@@ -151,7 +159,6 @@ let historySummaryController: AbortController | null = null
 let historySummaryRequestToken = 0
 let isUnmounted = false
 
-const hasMore = computed(() => Boolean(nextCursor.value))
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
 
 function abortHistoryRequest() {
@@ -223,16 +230,7 @@ async function fetchHistory(reset = true) {
     )
     if (controller.signal.aborted || requestToken !== historyRequestToken) return
 
-    const transformedItems = (Array.isArray(res.items) ? res.items : []).map((item) =>
-      buildHistoryPostPreview(item, t('profile.unknownPost'))
-    )
-    if (reset) {
-      history.value = transformedItems
-    } else {
-      const existingIds = new Set(history.value.map((item) => String(item.id)))
-      history.value.push(...transformedItems.filter((item) => !existingIds.has(String(item.id))))
-    }
-    nextCursor.value = res.has_more ? (res.next_cursor ?? null) : null
+    applyPage(res, reset)
     if (reset) {
       void refreshHistorySummary()
     }
@@ -300,9 +298,8 @@ async function confirmClearHistory() {
     abortHistorySummary()
     isLoading.value = false
     error.value = null
-    history.value = []
+    clearHistory()
     total.value = 0
-    nextCursor.value = null
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
     if (isUnmounted) return

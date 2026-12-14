@@ -157,6 +157,51 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('rejects a cursor cycle before adding comments and retries from the last valid page', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page(['first'], 'A'))
+      .mockResolvedValueOnce(page(['second'], 'B'))
+      .mockResolvedValueOnce(page(['invalid'], 'A'))
+      .mockResolvedValueOnce(page(['third']))
+    state.getSummary.mockResolvedValue({ comments: 3 })
+    const wrapper = mountComments()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['first', 'second'])
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[3]?.[0]).toEqual({ limit: 20, cursor: 'B' })
+    expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual([
+      'first',
+      'second',
+      'third',
+    ])
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('keeps one copy per comment and permits the same cursor after a refresh', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page(['old', 'old'], 'A'))
+      .mockResolvedValueOnce(page(['new'], 'A'))
+      .mockResolvedValueOnce(page(['new', 'next', 'next']))
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    const wrapper = mountComments()
+    await flushPromises()
+    expect(wrapper.findAll('.card-body')).toHaveLength(1)
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('new')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['new', 'next'])
+  })
+
   it('retains the cursor after a failed page size change', async () => {
     state.getMyComments
       .mockResolvedValueOnce(page(['first'], 'next'))

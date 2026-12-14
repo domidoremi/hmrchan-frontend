@@ -228,6 +228,29 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('ignores a repeated browsing cursor and deduplicates visits by history record on retry', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockResolvedValueOnce(page(3, 'cursor-2'))
+      .mockResolvedValueOnce({
+        ...page(2),
+        items: [...page(1).items, ...page(2).items, ...page(2).items],
+      })
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(1)
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls[2]?.[0]?.cursor).toBe('cursor-2')
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.text()).toContain('Page 2')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
   it('keeps the prior cursor when a change of page size fails', async () => {
     const refresh = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory
@@ -346,6 +369,7 @@ describe('ProfileHistoryTab', () => {
     await flushPromises()
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
     expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
     expect(pageSignal?.aborted).toBe(true)
     wrapper.unmount()

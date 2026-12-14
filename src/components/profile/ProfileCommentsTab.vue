@@ -110,6 +110,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useHistoryPagination } from './useHistoryPagination'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
@@ -131,14 +132,18 @@ interface UserComment {
 const { t } = useI18n()
 const toastStore = useToastStore()
 
-const comments = ref<UserComment[]>([])
+const {
+  items: comments,
+  nextCursor,
+  hasMore,
+  applyPage,
+} = useHistoryPagination(normalizeUserComment)
 const showConfirmDialog = ref(false)
 const pendingDeleteId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentsController: AbortController | null = null
@@ -147,8 +152,6 @@ let commentsSummaryController: AbortController | null = null
 let commentsSummaryRequestToken = 0
 let isUnmounted = false
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
 function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
@@ -202,16 +205,7 @@ async function fetchComments(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
-    const nextItems = (Array.isArray(res.items) ? res.items : []).map(normalizeUserComment)
-
-    if (reset) {
-      comments.value = nextItems
-    } else {
-      const existingIds = new Set(comments.value.map((comment) => comment.id))
-      comments.value.push(...nextItems.filter((comment) => !existingIds.has(comment.id)))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    applyPage(res, reset)
     if (reset) {
       void refreshCommentsSummary()
     }

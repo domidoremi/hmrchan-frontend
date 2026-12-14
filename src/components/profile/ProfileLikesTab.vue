@@ -115,6 +115,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useHistoryPagination } from './useHistoryPagination'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -133,7 +134,7 @@ withDefaults(
 )
 
 interface LikedComment {
-  id: string | number
+  id: string
   content: string
   target: string | null
   post_title?: string
@@ -144,7 +145,7 @@ interface LikedComment {
 
 function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   return {
-    id: item.comment_id ?? item.id,
+    id: String(item.comment_id ?? item.id),
     content: item.content ?? item.comment_content ?? '',
     target: getCommentTarget(item),
     ...(item.post_title === undefined ? {} : { post_title: item.post_title }),
@@ -157,14 +158,18 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
 const { t } = useI18n()
 const toastStore = useToastStore()
 
-const comments = ref<LikedComment[]>([])
+const {
+  items: comments,
+  nextCursor,
+  hasMore,
+  applyPage,
+} = useHistoryPagination(normalizeLikedComment)
 const isUnliking = ref(false)
 const showConfirmDialog = ref(false)
 const pendingUnlikeComment = ref<LikedComment | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let likesController: AbortController | null = null
@@ -173,8 +178,6 @@ let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
 let isUnmounted = false
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
 function abortLikesRequest() {
@@ -216,16 +219,7 @@ async function fetchLikes(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    const nextItems = (Array.isArray(res.items) ? res.items : []).map(normalizeLikedComment)
-
-    if (reset) {
-      comments.value = nextItems
-    } else {
-      const existingIds = new Set(comments.value.map((comment) => String(comment.id)))
-      comments.value.push(...nextItems.filter((comment) => !existingIds.has(String(comment.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    applyPage(res, reset)
     if (reset) {
       void refreshLikesSummary()
     }
@@ -306,7 +300,7 @@ async function confirmUnlike() {
   isUnliking.value = true
 
   try {
-    await commentService.unlikeComment(String(comment.id), { skipErrorToast: true })
+    await commentService.unlikeComment(comment.id, { skipErrorToast: true })
     if (isUnmounted) return
     abortLikesRequest()
     abortLikesSummary()

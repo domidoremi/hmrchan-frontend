@@ -118,6 +118,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useHistoryPagination } from './useHistoryPagination'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -137,20 +138,31 @@ withDefaults(
 const { t } = useI18n()
 const toastStore = useToastStore()
 
-type CommentFavorite = MyCommentFavoriteItem & {
-  id: MyCommentFavoriteItem['comment_id']
+type CommentFavorite = Omit<MyCommentFavoriteItem, 'id'> & {
+  id: string
   target: string | null
   created_at: string
   content: string
 }
-const items = ref<CommentFavorite[]>([])
+
+function normalizeCommentFavorite(item: MyCommentFavoriteItem): CommentFavorite {
+  return {
+    ...item,
+    id: String(item.comment_id ?? item.id),
+    target: getCommentTarget(item),
+    author_username: item.author_username ?? item.comment_author ?? '',
+    created_at: item.created_at ?? item.favorited_at,
+    content: item.content ?? item.comment_content ?? '',
+  }
+}
+
+const { items, nextCursor, hasMore, applyPage } = useHistoryPagination(normalizeCommentFavorite)
 const isUnfavoriting = ref(false)
 const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentFavoritesController: AbortController | null = null
@@ -159,8 +171,6 @@ let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
 let isUnmounted = false
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (items.value.length || undefined))
 
 function abortCommentFavoritesRequest() {
@@ -202,23 +212,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
       }
     )
     if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    const nextItems = (res.items ?? []).map((item): CommentFavorite => ({
-      ...item,
-      id: item.comment_id ?? item.id,
-      target: getCommentTarget(item),
-      author_username: item.author_username ?? item.comment_author ?? '',
-      created_at: item.created_at ?? item.favorited_at,
-      content: item.content ?? item.comment_content ?? '',
-    }))
-
-    if (reset) {
-      items.value = nextItems
-    } else {
-      const existingIds = new Set(items.value.map((item) => String(item.id)))
-      items.value.push(...nextItems.filter((item) => !existingIds.has(String(item.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    applyPage(res, reset)
     if (reset) {
       void refreshCommentFavoritesSummary()
     }
