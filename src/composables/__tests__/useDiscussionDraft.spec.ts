@@ -75,6 +75,36 @@ describe('discussion drafts', () => {
     expect(state.fields.title.value).toBe('')
     expect(state.draft.canUndo.value).toBe(false)
   })
+  it('does not overwrite another editor’s newer draft on pagehide', () => {
+    const active = setup()
+    active.fields.title.value = 'First revision'
+    vi.advanceTimersByTime(350)
+    const idle = setup()
+    expect(idle.fields.title.value).toBe('First revision')
+    active.fields.title.value = 'New revision'
+    vi.advanceTimersByTime(350)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(setup().fields.title.value).toBe('New revision')
+  })
+  it('keeps a draft saved elsewhere when an untouched empty editor switches users', () => {
+    const idle = setup()
+    const active = setup()
+    active.fields.title.value = 'Saved elsewhere'
+    vi.advanceTimersByTime(350)
+    idle.owner.value = 'bob'
+    expect(setup().fields.title.value).toBe('Saved elsewhere')
+  })
+  it('does not erase an unreadable draft on session reset', () => {
+    const active = setup()
+    active.fields.title.value = 'Keep this draft'
+    vi.advanceTimersByTime(350)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('read unavailable')
+    })
+    expect(setup().draft.status.value).toBe('failed')
+    resetPrivateSessionState()
+    expect(setup().fields.title.value).toBe('Keep this draft')
+  })
   it('clears and restores reactive arrays without cloning errors', () => {
     const state = setup()
     state.fields.title.value = 'Draft'
@@ -97,15 +127,18 @@ describe('discussion drafts', () => {
     state.draft.restore()
     expect(state.fields.title.value).toBe('New')
   })
-  it('reports storage failure while retaining the unsaved text', () => {
+  it('retains unsaved text on write failure and retries on pagehide', () => {
     const state = setup()
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new Error('quota')
     })
     state.fields.content.value = 'Still here'
     vi.advanceTimersByTime(400)
     expect(state.draft.status.value).toBe('failed')
     expect(state.fields.content.value).toBe('Still here')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(state.draft.status.value).toBe('saved')
+    expect(setup().fields.content.value).toBe('Still here')
   })
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()

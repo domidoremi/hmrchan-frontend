@@ -79,6 +79,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
+  let hasUnsavedChanges = false
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -120,37 +121,41 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
           JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
         )
       else localStorage.removeItem(draftKey(owner))
+      hasUnsavedChanges = false
       status.value = hasDraft.value ? 'saved' : 'idle'
+    } catch {
+      hasUnsavedChanges = true
+      status.value = 'failed'
+    }
+  }
+  function flush() {
+    if (hasUnsavedChanges) save()
+  }
+  function switchOwner(next: string | undefined) {
+    flush()
+    owner = next
+    hasUnsavedChanges = false
+    undoDraft.value = null
+    apply(emptyDraft())
+    status.value = 'idle'
+    if (!owner || typeof window === 'undefined') return
+    try {
+      const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
+      if (draft) {
+        apply(draft)
+        status.value = 'saved'
+      }
     } catch {
       status.value = 'failed'
     }
   }
-  watch(
-    userId,
-    (next) => {
-      if (owner) save()
-      owner = next
-      undoDraft.value = null
-      apply(emptyDraft())
-      status.value = 'idle'
-      if (!owner || typeof window === 'undefined') return
-      try {
-        const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
-        if (draft) {
-          apply(draft)
-          status.value = 'saved'
-        }
-      } catch {
-        status.value = 'failed'
-      }
-    },
-    { immediate: true, flush: 'sync' }
-  )
+  watch(userId, switchOwner, { immediate: true, flush: 'sync' })
   watch(
     value,
     () => {
       if (hydrating || !owner) return
       undoDraft.value = null
+      hasUnsavedChanges = true
       status.value = 'pending'
       cancel()
       timer = setTimeout(save, 350)
@@ -175,21 +180,14 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     undoDraft.value = null
     save()
   }
-  const unregister = registerPrivateSessionReset(() => {
-    save()
-    owner = undefined
-    cancel()
-    apply(emptyDraft())
-    undoDraft.value = null
-    status.value = 'idle'
-  })
-  onMounted(() => window.addEventListener('pagehide', save))
-  onDeactivated(save)
+  const unregister = registerPrivateSessionReset(() => switchOwner(undefined))
+  onMounted(() => window.addEventListener('pagehide', flush))
+  onDeactivated(flush)
   onBeforeUnmount(() => {
-    save()
+    flush()
     cancel()
     unregister()
-    window.removeEventListener('pagehide', save)
+    window.removeEventListener('pagehide', flush)
   })
   return {
     status,
