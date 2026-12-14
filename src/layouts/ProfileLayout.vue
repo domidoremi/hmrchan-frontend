@@ -1,15 +1,33 @@
 <template>
   <div class="profile-layout">
     <RouterView v-slot="{ Component, route: childRoute }">
-      <Transition name="profile-slide" mode="out-in">
+      <Transition
+        v-if="authStore.user?.id"
+        :key="`${authStore.user.id}:${sessionVersion}`"
+        name="profile-slide"
+        mode="out-in"
+      >
         <component :is="Component" :key="childRoute.name ?? childRoute.path" />
       </Transition>
+      <RouterLink v-else :to="buildLoginRedirect(childRoute.fullPath)">
+        {{ $t('auth.loginButton') }}
+      </RouterLink>
     </RouterView>
   </div>
 </template>
 
 <script setup lang="ts">
+import { onScopeDispose, ref } from 'vue'
+import { buildLoginRedirect } from '@/router/routeSecurityPolicy'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { useAuthStore } from '@/stores/auth'
+
 defineOptions({ name: 'ProfileLayout' })
+
+const authStore = useAuthStore()
+// A new session for the same user also resets the stores behind the mounted page.
+const sessionVersion = ref(0)
+onScopeDispose(registerPrivateSessionReset(() => sessionVersion.value++))
 </script>
 
 <style scoped>
