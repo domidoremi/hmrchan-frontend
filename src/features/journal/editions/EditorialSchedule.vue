@@ -69,6 +69,7 @@
             :data-day="day"
             :class="{ active: activeDay === day, today: isToday(day) }"
             :aria-pressed="activeDay === day"
+            :aria-current="isToday(day) ? 'date' : undefined"
             :aria-label="dayLabel(day)"
             @click="$emit('change', 'day', String(day))"
           >

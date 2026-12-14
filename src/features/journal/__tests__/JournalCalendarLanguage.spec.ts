@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import EditorialSchedule from '../editions/EditorialSchedule.vue'
 import ArchiveSchedule from '../editions/ArchiveSchedule.vue'
@@ -36,6 +36,8 @@ const props = {
 }
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -43,6 +45,57 @@ describe.each([
   ['Journal', EditorialSchedule],
   ['Archive', ArchiveSchedule],
 ] as const)('%s calendar language', (edition, component) => {
+  it('moves today at Taipei midnight without moving the selected day', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-14T15:59:59Z'))
+    const i18n = createJournalTestI18n('en')
+    const wrapper = mount(component, {
+      props,
+      global: { plugins: [i18n], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const selected = wrapper.get('[data-day="14"]')
+    expect(selected.classes()).toContain('today')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(selected.classes()).not.toContain('today')
+    expect(selected.attributes('aria-current')).toBeUndefined()
+    expect(selected.attributes('aria-pressed')).toBe('true')
+    const today = wrapper.get('[data-day="15"]')
+    expect(today.classes()).toContain('today')
+    expect(today.attributes('aria-current')).toBe('date')
+    const caption = edition === 'Archive' ? i18n.global.t('schedule.today') : 'Sun'
+    expect(today.get('small').text()).toBe(caption)
+    expect(wrapper.emitted('change')).toBeUndefined()
+  })
+
+  it('refreshes today after a hidden month rollover and stops on unmount', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T15:59:59Z'))
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const wrapper = mount(component, {
+      props,
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    expect(wrapper.get('[data-day="30"]').classes()).toContain('today')
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(0)
+    vi.setSystemTime(new Date('2026-12-01T15:59:59Z'))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    expect(wrapper.find('[data-day].today').exists()).toBe(false)
+    expect(wrapper.emitted('change')).toBeUndefined()
+    await wrapper.setProps({ month: '2026-12' })
+    expect(wrapper.get('[data-day="1"]').classes()).toContain('today')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('[data-day="2"]').classes()).toContain('today')
+    wrappers.pop()?.unmount()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('updates four languages in place without changing the date, reminder, author content or focus', async () => {
     const i18n = createJournalTestI18n('en')
     const wrapper = mount(component, {

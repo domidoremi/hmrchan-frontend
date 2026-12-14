@@ -1,7 +1,36 @@
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
+
+const taipeiDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' })
+const taipeiOffsetMs = 8 * 60 * 60 * 1000
+const dayMs = 24 * 60 * 60 * 1000
+
+function useTaipeiToday() {
+  const today = ref(taipeiDay.format(Date.now()))
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function refresh() {
+    clearTimeout(timer)
+    if (document.hidden) return
+    const now = Date.now()
+    today.value = taipeiDay.format(now)
+    const elapsed = (now + taipeiOffsetMs) % dayMs
+    timer = setTimeout(refresh, dayMs - elapsed)
+  }
+
+  onMounted(() => {
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+  })
+  onBeforeUnmount(() => {
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', refresh)
+  })
+  return today
+}
+
 export interface CalendarProps {
   events: JournalEvent[]
   month: string
@@ -47,8 +76,8 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const weekdayFormatter = computed(
     () => new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'Asia/Taipei' })
   )
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(new Date())
-  const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today
+  const today = useTaipeiToday()
+  const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today.value
   const dayEvents = (day: number) => currentEvents.value.filter((item) => item.day === day)
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>
