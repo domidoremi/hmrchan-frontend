@@ -119,7 +119,6 @@ import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
-import { discussionModel } from './models'
 import type { JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
 
@@ -175,6 +174,7 @@ const {
   posts,
   events,
   discussions,
+  addDiscussion,
   resourceStates,
   loading,
   error,
@@ -462,7 +462,7 @@ function renderComposer() {
   render(vnode, composerHost)
 }
 function created(item: Discussion) {
-  discussionDialog.open(discussionModel(item))
+  discussionDialog.open(addDiscussion(item))
 }
 function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail

@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   data: null as ControlledData | null,
   usedPages: [] as string[],
   load: vi.fn<(more?: boolean) => Promise<void>>(),
+  openDiscussion: vi.fn<(item: JournalDiscussion) => void>(),
+  publish: null as ((item: Discussion) => void) | null,
   router: { push: vi.fn(), replace: vi.fn() },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
   favorites: { items: [] as { post_id: string }[] },
@@ -88,8 +90,21 @@ vi.mock('../useJournalData', async (importOriginal) => {
 vi.mock('../useJournalDialogs', () => ({ journalDialogsKey: Symbol('test-journal-dialogs') }))
 vi.mock('../useJournalEvents', () => ({ journalEventsKey: Symbol('test-journal-events') }))
 vi.mock('../useJournalDiscussion', () => ({
-  useJournalDiscussion: () => ({ open: vi.fn() }),
+  useJournalDiscussion: () => ({ open: mocks.openDiscussion }),
 }))
+vi.mock('@/components/community/DiscussionComposer.vue', async () => {
+  const { defineComponent } = await import('vue')
+  return {
+    __esModule: true,
+    default: defineComponent({
+      emits: ['created'],
+      setup(_, { emit }) {
+        mocks.publish = (item) => emit('created', item)
+        return () => null
+      },
+    }),
+  }
+})
 vi.mock('../useJournalOperationScope', () => ({
   useJournalOperationScope: () => ({ capture: () => () => true }),
 }))
@@ -165,7 +180,12 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
   data.loading.value = false
 }
 
-async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
+async function renderPage(
+  edition: Edition,
+  path: string,
+  data: ControlledData | null,
+  runtime: object | null = null
+) {
   mocks.edition = edition
   mocks.route.path = path
   mocks.route.name =
@@ -178,7 +198,7 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
     global: {
       plugins: [i18n],
       provide: {
-        [journalKey as symbol]: shallowRef(null),
+        [journalKey as symbol]: shallowRef(runtime),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: { remember: vi.fn() },
       },
@@ -243,6 +263,8 @@ beforeEach(() => {
   mocks.usedPages.length = 0
   mocks.route = reactive({ path: '/explore', name: 'explore', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
+  mocks.openDiscussion.mockReset()
+  mocks.publish = null
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
   mocks.auth.user = undefined
@@ -271,6 +293,73 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  async function openComposer() {
+    mocks.auth.user = { id: 'author' }
+    mocks.auth.isAuthenticated = true
+    const { wrapper } = await renderPage(edition, '/community', null, {
+      mount: vi.fn(),
+      UI: { openDialog: (html: string) => document.body.insertAdjacentHTML('beforeend', html) },
+    })
+    await wrapper.get('header button').trigger('click')
+    await vi.waitFor(() => expect(mocks.publish).toBeTypeOf('function'))
+    return wrapper
+  }
+
+  it('keeps a published discussion and its live reply count through a late first page and pagination', async () => {
+    const first = Promise.withResolvers<DiscussionListResponse>()
+    const next = discussionPage('published')
+    next.items.push(...discussionPage('last').items)
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(next)
+    const wrapper = await openComposer()
+    mocks.publish!(discussionPage('published').items[0]!)
+    await nextTick()
+    const ids = () =>
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    expect(ids()).toEqual(['published'])
+    expect(mocks.openDiscussion).toHaveBeenCalledOnce()
+    const opened = mocks.openDiscussion.mock.calls[0]![0]
+    expect(opened.id).toBe('published')
+    opened.replies = 7
+    await nextTick()
+    expect(wrapper.get(rows).get('small').text()).toContain('7')
+
+    const initial = discussionPage('pinned', cursor)
+    initial.items[0]!.is_pinned = true
+    initial.items.push(...discussionPage('older').items)
+    first.resolve(initial)
+    await flushPromises()
+    expect(ids()).toEqual(['pinned', 'published', 'older'])
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20 },
+      { limit: 20, cursor },
+    ])
+    expect(ids()).toEqual(['pinned', 'published', 'older', 'last'])
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('7')
+  })
+
+  it('keeps the current filter and shows the published discussion once the filter matches', async () => {
+    mocks.route.query['q'] = 'existing'
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('existing', cursor))
+    const wrapper = await openComposer()
+    mocks.publish!(discussionPage('published').items[0]!)
+    await nextTick()
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion existing')
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+    delete mocks.route.query['q']
+    await nextTick()
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(wrapper.get(rows).text()).toContain('Discussion published')
+    expect(list).toHaveBeenCalledOnce()
+  })
 
   it('retries a failed discussion continuation with the same cursor and keeps existing rows', async () => {
     const failure = Promise.withResolvers<DiscussionListResponse>()

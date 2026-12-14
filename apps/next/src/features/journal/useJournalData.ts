@@ -1,8 +1,8 @@
-import { ref, computed, watch, onScopeDispose, type Ref } from 'vue'
+import { ref, reactive, computed, watch, onScopeDispose, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { postService } from '@/api/postService'
 import { searchService } from '@/api/searchService'
-import { discussionService } from '@/api/discussionService'
+import { discussionService, type Discussion } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { mergeById } from '@/utils/mergeById'
@@ -37,6 +37,10 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
   }
   cursors.add(next)
   return next
+}
+
+function pinnedFirst(a: JournalDiscussion, b: JournalDiscussion) {
+  return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
 }
 
 export function useJournalData(page: Ref<string>) {
@@ -80,6 +84,13 @@ export function useJournalData(page: Ref<string>) {
     if (next) feedCursors.add(next)
     cursor = next
     hasMore.value = next !== null
+  }
+  function addDiscussion(item: Discussion) {
+    const existing = discussions.value.find(({ id }) => id === item.id)
+    if (existing) return existing
+    const published = reactive(discussionModel(item))
+    discussions.value = [published, ...discussions.value].sort(pinnedFirst)
+    return published
   }
   function syncError() {
     error.value = Object.values(resourceStates.value).includes('error')
@@ -263,10 +274,10 @@ export function useJournalData(page: Ref<string>) {
             if (!valid()) return
             const paginated = page.value === 'community'
             const next = paginated ? readFeedCursor(response, feedCursors) : null
-            discussions.value = mergeById(
-              more ? discussions.value : [],
-              response.items.map(discussionModel)
-            )
+            // A fresh load cleared the list before the request. Any rows now present were just published.
+            const merged = mergeById(discussions.value, response.items.map(discussionModel))
+            discussions.value =
+              !more && discussions.value.length ? merged.sort(pinnedFirst) : merged
             if (paginated) applyFeedCursor(next)
           })
         )
@@ -314,6 +325,7 @@ export function useJournalData(page: Ref<string>) {
     posts,
     events,
     discussions,
+    addDiscussion,
     resourceStates,
     loading,
     error,
