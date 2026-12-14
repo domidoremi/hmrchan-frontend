@@ -87,8 +87,13 @@ export const userService = {
     })
   },
 
-  async deleteAccount(reason?: string): Promise<void> {
+  async deleteAccount(
+    reason?: string,
+    options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
+  ): Promise<void> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('delete_account')
+    options.signal?.throwIfAborted()
     await apiClient.post(
       '/account/delete',
       {
@@ -96,6 +101,7 @@ export const userService = {
         ...(reason ? { reason } : {}),
       },
       {
+        ...options,
         headers: {
           'X-Verification-Token': verificationToken,
         },

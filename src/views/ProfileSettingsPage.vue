@@ -856,24 +856,25 @@ async function exportAccountData() {
 }
 
 async function confirmDeleteAccount() {
-  if (isDeletingAccount.value) return
+  const { signal } = pageController
+  if (signal.aborted || isDeletingAccount.value || accountStatus.value.action !== 'delete') return
 
   isDeletingAccount.value = true
   try {
-    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined)
+    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined, {
+      signal,
+      skipErrorToast: true,
+    })
+    if (signal.aborted) return
     showDeleteAccountDialog.value = false
     deleteAccountReason.value = ''
     toastStore.success(t('profile.deleteAccountSuccess'))
     await Promise.allSettled([fetchDeletionStatus(), fetchDataSummary({ silent: true })])
   } catch (err) {
-    if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (signal.aborted || isVerificationCancelledError(err)) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    isDeletingAccount.value = false
+    if (!signal.aborted) isDeletingAccount.value = false
   }
 }
 

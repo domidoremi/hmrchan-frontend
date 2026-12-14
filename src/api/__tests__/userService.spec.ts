@@ -70,6 +70,29 @@ describe('normalizeAvatarUrl', () => {
     )
   })
 
+  it('does not submit an account deletion if the page closes during verification', async () => {
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    const controller = new AbortController()
+    const pending = userService.deleteAccount(undefined, { signal: controller.signal })
+    controller.abort()
+    verification.resolve('delete-token')
+
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('forwards cancellation and caller-owned feedback without adding an empty reason', async () => {
+    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('delete-token')
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.deleteAccount(undefined, options)
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/account/delete',
+      { confirm: true },
+      expect.objectContaining(options)
+    )
+  })
+
   it('preserves default account-restoration request policies', async () => {
     const data = { identifier: 'fixture', password: 'fixture-password' }
 

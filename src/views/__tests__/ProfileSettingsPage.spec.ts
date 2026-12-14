@@ -841,6 +841,40 @@ describe('ProfileSettingsPage', () => {
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.exportDataSuccess')
   })
 
+  it.each(['unmount', 'session change', 'late failure'])(
+    'ignores an old deletion result without refreshing account data on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+      await wrapper.get('#settings-tab-privacy').trigger('click')
+      await wrapper.get('.account-actions button:last-child').trigger('click')
+      const dialog = wrapper.get('[data-testid="dialog"]')
+      expect(dialog.attributes('data-open')).toBe('true')
+      const confirm = dialog.get('button:last-child')
+      await confirm.trigger('click')
+      await confirm.trigger('click')
+      const signal = profileMocks.deleteAccount.mock.lastCall?.[1]?.signal
+      if (change === 'unmount') wrapper.unmount()
+      else resetPrivateSessionState()
+      if (change === 'late failure') pending.reject(new Error('Offline'))
+      else pending.resolve()
+      await flushPromises()
+
+      expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
+      expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+      expect(signal?.aborted).toBe(true)
+      if (change !== 'unmount') await confirm.trigger('click')
+      expect(profileMocks.deleteAccount).toHaveBeenCalledExactlyOnceWith(undefined, {
+        signal,
+        skipErrorToast: true,
+      })
+    }
+  )
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)
@@ -879,7 +913,11 @@ describe('ProfileSettingsPage', () => {
     await dialogButtons.at(-1)!.trigger('click')
     await flushPromises()
 
-    expect(profileMocks.deleteAccount).toHaveBeenCalledWith('cleanup')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledExactlyOnceWith('cleanup', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(toastStoreState.success).toHaveBeenCalledWith('profile.deleteAccountSuccess')
     expect(authStoreState.logout).not.toHaveBeenCalled()
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
