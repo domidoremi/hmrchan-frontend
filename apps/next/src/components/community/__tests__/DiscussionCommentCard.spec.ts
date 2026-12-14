@@ -345,7 +345,29 @@ describe('DiscussionCommentCard', () => {
     const { wrapper: guestWrapper } = mountDiscussionCommentCard()
     await (guestWrapper.vm as unknown as { handleLike: () => Promise<void> }).handleLike()
     ;(guestWrapper.vm as unknown as { handleReply: () => void }).handleReply()
+    await flushPromises()
     expect(state.toastStore.warning).toHaveBeenCalledWith('comment.loginRequired')
+    expect(guestWrapper.find('.discussion-comment-form-stub').exists()).toBe(false)
+  })
+
+  it('refocuses an open nested reply and only prefills the mention on a fresh form', async () => {
+    const { wrapper } = mountDiscussionCommentCard({ props: { depth: 1, rootId: 'root-1' } })
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
+    await reply.trigger('click')
+    await flushPromises()
+    const form = wrapper.get('.discussion-comment-form-stub').element
+    await reply.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.discussion-comment-form-stub').element).toBe(form)
+    expect(state.replyFormSetContent).toHaveBeenCalledExactlyOnceWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('.cancel-reply-btn').trigger('click')
+    expect(wrapper.find('.discussion-comment-form-stub').exists()).toBe(false)
+    await reply.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenNthCalledWith(2, '@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
   })
 
   it.each(likeActions)(
