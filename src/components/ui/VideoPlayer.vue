@@ -76,6 +76,7 @@
       <div class="vp__bar">
         <!-- Progress -->
         <div
+          ref="progressRef"
           class="vp__progress"
           :class="{ 'is-active': isSeeking || isSeekPending }"
           role="slider"
@@ -85,9 +86,9 @@
           :aria-valuemax="Math.max(duration, 0)"
           :aria-valuenow="Math.max(currentTime, 0)"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
-          @click="seekFromClick"
+          @click="seekFromPoint($event.clientX)"
           @keydown="handleProgressKeydown"
-          @mousedown.prevent="startSeekDrag"
+          @mousedown.left.prevent="startSeekDrag"
           @touchstart.prevent="startSeekDrag"
         >
           <div class="vp__progress-track">
@@ -664,6 +665,7 @@ import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
+import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import {
@@ -714,6 +716,7 @@ const emit = defineEmits<{
 
 const videoRef = useTemplateRef<HTMLVideoElement>('videoRef')
 const playerElement = useTemplateRef<HTMLElement>('playerElement')
+const progressRef = useTemplateRef<HTMLElement>('progressRef')
 const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
 const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
@@ -759,6 +762,7 @@ const showControlHints = ref(true)
 const showSettings = ref(false)
 const showSubtitlePicker = ref(false)
 const isSeeking = ref(false)
+let seekTouchId: number | null = null
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const subtitleOverrides = ref<Record<string, string>>({})
@@ -983,11 +987,11 @@ function clearSeekPending() {
   }
 }
 
-function seekFromClick(event: MouseEvent) {
-  if (!videoRef.value || !event.currentTarget) return
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+function seekFromPoint(clientX: number) {
+  if (!videoRef.value || !progressRef.value) return
+  const rect = progressRef.value.getBoundingClientRect()
   const seek = resolveSeekFromPoint({
-    clientX: event.clientX,
+    clientX,
     rectLeft: rect.left,
     rectWidth: rect.width,
     duration: duration.value,
@@ -1031,42 +1035,33 @@ function seekByKey(event: KeyboardEvent) {
 }
 
 function startSeekDrag(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value) return
+  if (!videoRef.value || isSeeking.value) return
+  if ('changedTouches' in event) {
+    const touch = event.changedTouches[0]
+    if (!touch) return
+    seekTouchId = touch.identifier
+    document.addEventListener('touchmove', updateSeek, { passive: false })
+    document.addEventListener('touchend', stopSeekDrag)
+    document.addEventListener('touchcancel', stopSeekDrag)
+  } else {
+    document.addEventListener('mousemove', updateSeek)
+    document.addEventListener('mouseup', stopSeekDrag)
+  }
   isSeeking.value = true
   showControls.value = true
   updateSeek(event)
-  document.addEventListener('mousemove', updateSeek)
-  document.addEventListener('mouseup', stopSeekDrag)
-  document.addEventListener('touchmove', updateSeek, { passive: false })
-  document.addEventListener('touchend', stopSeekDrag)
-  document.addEventListener('touchcancel', stopSeekDrag)
 }
 
 function updateSeek(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value) return
-  const progress = playerElement.value?.querySelector('.vp__progress') as HTMLElement | null
-  const rect = progress?.getBoundingClientRect()
-  if (!rect) return
-  const clientX = 'touches' in event ? event.touches[0]?.clientX : (event as MouseEvent).clientX
-  if (clientX === undefined) return
-  if ('preventDefault' in event && isSeeking.value) event.preventDefault()
-  const seek = resolveSeekFromPoint({
-    clientX,
-    rectLeft: rect.left,
-    rectWidth: rect.width,
-    duration: duration.value,
-    currentTime: currentTime.value,
-  })
-  if (!seek) return
-  currentTime.value = seek.time
-  markSeekPending(seek.percent * 100)
-  videoRef.value.currentTime = seek.time
-  if (Math.abs(seek.delta) > 0.2) {
-    triggerSeekIndicator(seek.direction, seek.indicatorSeconds)
-  }
+  const point = 'changedTouches' in event ? findChangedTouch(event, seekTouchId) : event
+  if (!point) return
+  event.preventDefault()
+  seekFromPoint(point.clientX)
 }
 
-function stopSeekDrag() {
+function stopSeekDrag(event?: MouseEvent | TouchEvent) {
+  if (event && 'changedTouches' in event && !findChangedTouch(event, seekTouchId)) return
+  seekTouchId = null
   isSeeking.value = false
   document.removeEventListener('mousemove', updateSeek)
   document.removeEventListener('mouseup', stopSeekDrag)

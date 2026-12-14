@@ -15,6 +15,7 @@ function setup(mode: InputMode) {
   const video = document.createElement('video')
   const onSeek = vi.fn<(time: number) => void>()
   const containerVersion = ref(0)
+  const touches = new Map<number, { identifier: number; clientX: number; clientY: number }>()
   let gestures!: ReturnType<typeof useVideoGestures>
   wrapper = mount(
     defineComponent({
@@ -54,9 +55,10 @@ function setup(mode: InputMode) {
       element.dispatchEvent(event)
     } else {
       const event = new Event(`touch${phase}`, { bubbles: true })
-      Object.defineProperty(event, 'touches', {
-        value: phase === 'start' || phase === 'move' ? [{ clientX, clientY }] : [],
-      })
+      const point = { identifier: pointerId, clientX, clientY }
+      if (phase === 'start' || phase === 'move') touches.set(pointerId, point)
+      else touches.delete(pointerId)
+      Object.assign(event, { touches: [...touches.values()].reverse(), changedTouches: [point] })
       element.dispatchEvent(event)
     }
   }
@@ -81,6 +83,21 @@ afterEach(() => {
   if (pointerEventDescriptor) Object.defineProperty(window, 'PointerEvent', pointerEventDescriptor)
   vi.clearAllTimers()
   vi.useRealTimers()
+})
+
+it('accepts a new touch after a fallback mouse press ends outside the video', () => {
+  const { send, onTogglePlay } = setup('touch')
+  const surface = wrapper!.element
+  document.body.appendChild(surface)
+  surface.dispatchEvent(new MouseEvent('mousedown', { buttons: 1, bubbles: true }))
+  document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  vi.advanceTimersByTime(350)
+  expect(onTogglePlay).not.toHaveBeenCalled()
+
+  send('start')
+  send('end')
+  vi.advanceTimersByTime(350)
+  expect(onTogglePlay).toHaveBeenCalledOnce()
 })
 
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
@@ -116,30 +133,51 @@ describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
     send('end')
   })
 
-  it.skipIf(mode !== 'pointer')(
-    'ignores movement from a secondary pointer while preserving the active tap',
-    () => {
-      const { send, onTogglePlay } = setup(mode)
-      send('start', 20, 20, 1)
-      send('move', 60, 90, 2)
-      send('end', 20, 20, 1)
+  it('ignores movement from a secondary pointer while preserving the active tap', () => {
+    const { send, onTogglePlay } = setup(mode)
+    send('start', 20, 20, 1)
+    send('start', 20, 20, 2)
+    send('move', 60, 90, 2)
+    send('end', 20, 20, 1)
+    send('end', 60, 90, 2)
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+  })
+
+  it('does not let a secondary pointer replace or cancel the active input', () => {
+    const { send, onTogglePlay } = setup(mode)
+    send('start', 20, 20, 1)
+    send('start', 20, 20, 2)
+    send('cancel', 20, 20, 2)
+    send('end', 20, 20, 1)
+    vi.advanceTimersByTime(350)
+
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+  })
+
+  it.each(['end', 'cancel'] as const)(
+    'keeps a drag active after a secondary input receives %s',
+    (phase) => {
+      const { send, onTogglePlay, onDoubleTap, video, onSeek } = setup(mode)
+      Object.defineProperty(video, 'duration', { value: 100 })
+      send('start', 20, 20, 0)
+      send('move', 120, 20, 0)
+      expect(onSeek).toHaveBeenCalledExactlyOnceWith(12)
+      video.currentTime = 12
+      send('start', 240, 20, 2)
+      send('move', 170, 20, 0)
+      expect(onSeek).toHaveBeenLastCalledWith(18)
+      video.currentTime = 18
+      send(phase, 240, 20, 2)
       vi.advanceTimersByTime(350)
-
-      expect(onTogglePlay).toHaveBeenCalledOnce()
-    }
-  )
-
-  it.skipIf(mode !== 'pointer')(
-    'does not let a secondary pointer replace or cancel the active input',
-    () => {
-      const { send, onTogglePlay } = setup(mode)
-      send('start', 20, 20, 1)
-      send('start', 20, 20, 2)
-      send('cancel', 20, 20, 2)
-      send('end', 20, 20, 1)
+      expect(onTogglePlay).not.toHaveBeenCalled()
+      send('move', 220, 20, 0)
+      expect(onSeek).toHaveBeenLastCalledWith(24)
+      send('end', 220, 20, 0)
       vi.advanceTimersByTime(350)
-
-      expect(onTogglePlay).toHaveBeenCalledOnce()
+      expect(onTogglePlay).not.toHaveBeenCalled()
+      expect(onDoubleTap).not.toHaveBeenCalled()
     }
   )
 

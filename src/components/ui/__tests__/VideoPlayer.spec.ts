@@ -1307,7 +1307,66 @@ describe('VideoPlayer', () => {
       expect(videoElement.currentTime).toBe(50)
     })
 
-    it.each(['touchend', 'touchcancel'])('stops seeking after %s', async (endEvent) => {
+    it.each(['touchend', 'touchcancel'])(
+      'stops seeking only on %s from the active finger',
+      async (endEvent) => {
+        const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+        const video = wrapper.get('video')
+        const progress = wrapper.get('.vp__progress')
+        Object.defineProperty(video.element, 'duration', { value: 100 })
+        vi.spyOn(progress.element, 'getBoundingClientRect').mockReturnValue(
+          new DOMRect(0, 0, 100, 12)
+        )
+
+        function touch(
+          target: EventTarget,
+          type: string,
+          clientX: number,
+          identifier = 0,
+          other?: number
+        ) {
+          const point = { identifier, clientX }
+          const touches = type === 'touchend' || type === 'touchcancel' ? [] : [point]
+          if (other !== undefined) touches.unshift({ identifier: 1 - identifier, clientX: other })
+          const event = new Event(type, { bubbles: true, cancelable: true })
+          Object.assign(event, { touches, changedTouches: [point] })
+          return target.dispatchEvent(event)
+        }
+
+        try {
+          await video.trigger('loadedmetadata')
+          touch(progress.element, 'touchstart', 20)
+          touch(document.body, 'touchmove', 40)
+          expect(video.element.currentTime).toBe(40)
+
+          touch(document.body, endEvent, 95, 1, 40)
+          touch(document.body, 'touchmove', 50)
+          expect(video.element.currentTime).toBe(50)
+
+          touch(progress.element, 'touchstart', 95, 1, 50)
+          expect(touch(document.body, 'touchmove', 90, 1, 50)).toBe(true)
+          expect(video.element.currentTime).toBe(50)
+          touch(document.body, 'touchmove', 40, 0, 90)
+          expect(video.element.currentTime).toBe(40)
+
+          touch(progress.element, endEvent, 40, 0, 90)
+          expect(touch(document.body, 'touchmove', 95, 1)).toBe(true)
+          expect(touch(document.body, 'touchmove', 80)).toBe(true)
+          expect(video.element.currentTime).toBe(40)
+
+          touch(progress.element, 'touchstart', 60)
+          touch(document.body, 'touchmove', 70)
+          expect(video.element.currentTime).toBe(70)
+          touch(progress.element, endEvent, 70)
+          expect(touch(document.body, 'touchmove', 80)).toBe(true)
+          expect(video.element.currentTime).toBe(70)
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it('keeps a mouse seek independent of unrelated touch events and stops on release', async () => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
       const video = wrapper.get('video')
       const progress = wrapper.get('.vp__progress')
@@ -1315,27 +1374,18 @@ describe('VideoPlayer', () => {
       vi.spyOn(progress.element, 'getBoundingClientRect').mockReturnValue(
         new DOMRect(0, 0, 100, 12)
       )
-
-      function touch(target: EventTarget, type: string, clientX?: number) {
-        const touches = clientX === undefined ? [] : [{ clientX }]
-        const event = new Event(type, { bubbles: true, cancelable: true })
-        Object.defineProperty(event, 'touches', { value: touches })
-        return target.dispatchEvent(event)
-      }
-
       try {
         await video.trigger('loadedmetadata')
-        touch(progress.element, 'touchstart', 20)
-        touch(document.body, 'touchmove', 40)
-        expect(video.element.currentTime).toBe(40)
-
-        touch(progress.element, endEvent)
-        expect(touch(document.body, 'touchmove', 80)).toBe(true)
-        expect(video.element.currentTime).toBe(40)
-
-        touch(progress.element, 'touchstart', 60)
-        touch(document.body, 'touchmove', 70)
-        expect(video.element.currentTime).toBe(70)
+        await progress.trigger('mousedown', { button: 2, clientX: 90 })
+        expect(video.element.currentTime).toBe(0)
+        await progress.trigger('mousedown', { clientX: 20 })
+        expect(video.element.currentTime).toBe(20)
+        document.dispatchEvent(new Event('touchend'))
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }))
+        expect(video.element.currentTime).toBe(50)
+        document.dispatchEvent(new MouseEvent('mouseup'))
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 80 }))
+        expect(video.element.currentTime).toBe(50)
       } finally {
         wrapper.unmount()
       }

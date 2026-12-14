@@ -7,6 +7,7 @@ import {
   onScopeDispose,
   type MaybeRefOrGetter,
 } from 'vue'
+import { findChangedTouch } from '@/utils/touch'
 
 export interface GestureOptions {
   videoRef: MaybeRefOrGetter<HTMLVideoElement | null>
@@ -125,23 +126,19 @@ export function useVideoGestures(options: GestureOptions) {
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
-    if ('pointerId' in event && activePointerId !== null) return
+    if (touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
 
     if ('buttons' in event && event.buttons === 0) return
 
-    const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
-    const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
-
-    if (clientX === undefined || clientY === undefined) return
+    const point = 'changedTouches' in event ? event.changedTouches[0] : event
+    if (!point) return
 
     const rect = container.getBoundingClientRect()
-    const x = clientX - rect.left
-    const y = clientY - rect.top
-
-    if ('pointerId' in event && typeof event.pointerId === 'number') {
-      activePointerId = event.pointerId
-    }
+    const x = point.clientX - rect.left
+    const y = point.clientY - rect.top
+    if ('identifier' in point) activePointerId = point.identifier
+    else if ('pointerId' in event) activePointerId = event.pointerId
 
     touchState.value = {
       startX: x,
@@ -157,17 +154,20 @@ export function useVideoGestures(options: GestureOptions) {
     }
   }
 
-  function handleEnd(event: Event) {
+  function activePoint(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('changedTouches' in event) return findChangedTouch(event, activePointerId)
+    const id = 'pointerId' in event ? event.pointerId : null
+    return id === activePointerId ? event : undefined
+  }
+
+  function handleEnd(event: TouchEvent | MouseEvent | PointerEvent) {
+    if (!touchState.value.isPointerDown || !activePoint(event)) return
     const container = getContainerElement()
     const endedOutsideContainer =
-      event.type === 'pointerup' &&
+      (event.type === 'pointerup' || event.type === 'mouseup') &&
       !(container && event.target instanceof Node && container.contains(event.target))
 
-    if ('pointerId' in event) {
-      if (event.pointerId !== activePointerId) return
-      activePointerId = null
-    }
-    if (!touchState.value.isPointerDown) return
+    activePointerId = null
     const wasDragging = touchState.value.isDragging
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false
@@ -204,19 +204,16 @@ export function useVideoGestures(options: GestureOptions) {
     const container = getContainerElement()
     const videoElement = getVideoElement()
     if (!container || !videoElement) return
-    if ('pointerId' in event && event.pointerId !== activePointerId) return
     if (!touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
     if ('buttons' in event && event.buttons === 0) return
 
-    const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
-    const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
-
-    if (clientX === undefined || clientY === undefined) return
+    const point = activePoint(event)
+    if (!point) return
 
     const rect = container.getBoundingClientRect()
-    const x = clientX - rect.left
-    const y = clientY - rect.top
+    const x = point.clientX - rect.left
+    const y = point.clientY - rect.top
 
     const totalDeltaX = x - touchState.value.startX
     const totalDeltaY = y - touchState.value.startY
@@ -288,7 +285,7 @@ export function useVideoGestures(options: GestureOptions) {
 
     container.addEventListener('mousedown', handleStart as EventListener)
     container.addEventListener('mousemove', handleMove as EventListener)
-    container.addEventListener('mouseup', handleEnd)
+    document.addEventListener('mouseup', handleEnd)
   }
 
   function clearTransientState() {
@@ -326,7 +323,7 @@ export function useVideoGestures(options: GestureOptions) {
 
     container.removeEventListener('mousedown', handleStart as EventListener)
     container.removeEventListener('mousemove', handleMove as EventListener)
-    container.removeEventListener('mouseup', handleEnd)
+    document.removeEventListener('mouseup', handleEnd)
 
     if ('PointerEvent' in window) {
       container.removeEventListener('pointerdown', handleStart as EventListener)
