@@ -540,7 +540,7 @@ describe('event dialog language', () => {
     )
   })
 
-  it.each(['close', 'replace', 'owner', 'unmount'] as const)(
+  it.each(['close', 'native close', 'replace', 'owner', 'unmount'] as const)(
     'cancels a saved-events load when its dialog context changes through %s',
     async (change) => {
       values = JSON.stringify([id, `${id}-2`, `${id}-3`, `${id}-4`])
@@ -555,7 +555,9 @@ describe('event dialog language', () => {
       expect(signals).toHaveLength(3)
       expect(signals.every((signal) => !signal.aborted)).toBe(true)
 
+      const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
       if (change === 'close') runtime.UI.closeDialog(true)
+      else if (change === 'native close') dialog.close()
       else if (change === 'replace') openEvent({ ...item(), id: `${id}-other` })
       else if (change === 'owner') {
         values = '[]'
@@ -563,11 +565,13 @@ describe('event dialog language', () => {
         await nextTick()
       } else wrapper.unmount()
 
-      expect(signals.every((signal) => signal.aborted)).toBe(true)
+      expect.soft(signals.every((signal) => signal.aborted)).toBe(true)
+      const wasOpen = dialog.open
       const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
       const content = document.querySelector('#dialog-content')!.innerHTML
       finish(detailItem())
       await flushPromises()
+      expect(dialog.open).toBe(wasOpen)
       expect(mocks.getById).toHaveBeenCalledTimes(3)
       expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
       expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)

@@ -236,6 +236,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     document.addEventListener('dialogwillchange', cancelNotificationLoad, {
       signal: lifetime.signal,
     })
+    document.addEventListener('dialogclosed', cancelNotificationLoad, { signal: lifetime.signal })
     window.addEventListener(
       'storage',
       (event) => {
