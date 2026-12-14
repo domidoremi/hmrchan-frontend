@@ -65,7 +65,7 @@
               <button
                 type="button"
                 class="unlike-btn"
-                :disabled="unlikingId === comment.id"
+                :disabled="unlikingId !== null"
                 @click.stop="handleUnlike(comment)"
               >
                 <HeartOff :size="12" />
@@ -329,6 +329,7 @@ function getLikedCommentMemo(comment: LikedComment) {
     comment.reply_count ?? 0,
     comment.post_uuid,
     comment.post_title ?? '',
+    unlikingId.value !== null,
   ]
 }
 
@@ -374,7 +375,7 @@ function goToPost(postUuid: string) {
 
 function handleUnlike(comment: LikedComment) {
   const isCurrent = activeLikesScope
-  if (!isCurrent?.()) return
+  if (!isCurrent?.() || unlikingId.value !== null) return
   pendingUnlikeScope = isCurrent
   pendingUnlikeComment.value = comment
   showConfirmDialog.value = true
@@ -382,14 +383,13 @@ function handleUnlike(comment: LikedComment) {
 
 async function confirmUnlike() {
   const isCurrent = pendingUnlikeScope
-  if (!isCurrent?.()) return
+  if (!isCurrent?.() || unlikingId.value !== null) return
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
-  cancelUnlikeRequest()
   cancelLikesSummary()
   const controller = new AbortController()
   unlikeController = controller
-  const requestToken = unlikeRequestToken
+  const requestToken = ++unlikeRequestToken
   unlikingId.value = comment.id
 
   try {

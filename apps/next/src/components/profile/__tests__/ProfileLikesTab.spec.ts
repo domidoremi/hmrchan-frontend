@@ -113,7 +113,7 @@ function mountWithUnlikeDialog() {
           props: ['isOpen'],
           emits: ['update:isOpen', 'confirm'],
           template:
-            '<button v-if="isOpen" class="confirm-dialog-confirm" @click="$emit(\'confirm\')" />',
+            '<button v-if="isOpen" class="confirm-dialog-confirm" @click="$emit(\'confirm\'); $emit(\'update:isOpen\', false)" />',
         },
       },
     },
@@ -251,7 +251,7 @@ describe('ProfileLikesTab', () => {
             emits: ['update:isOpen', 'confirm'],
             template: `
               <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
+                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
               </div>
             `,
           },
@@ -284,6 +284,69 @@ describe('ProfileLikesTab', () => {
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unlikeSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { target: 'same item', index: 0 },
+    { target: 'another item', index: 1 },
+  ] as const)(
+    'blocks a second unlike for the $target while the first request is pending and restores controls after completion',
+    async ({ index }) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyLikes.mockResolvedValue({
+        items: [
+          {
+            id: 'first-like',
+            content: 'First liked comment',
+            post_uuid: 'post-first',
+            created_at: '2026-04-14T04:00:00.000Z',
+          },
+          {
+            id: 'second-like',
+            content: 'Second liked comment',
+            post_uuid: 'post-second',
+            created_at: '2026-04-14T05:00:00.000Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ likes: 2 })
+      state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      await wrapper.findAll('.unlike-btn')[0]!.trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+
+      expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+      const requestSignal = state.apiDelete.mock.calls[0]?.[1]?.signal
+      const buttons = wrapper.findAll('.unlike-btn')
+      expect(buttons).toHaveLength(2)
+      expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+
+      await buttons[index]!.trigger('click')
+      expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+      expect(requestSignal?.aborted).toBe(false)
+
+      pending.resolve()
+      await flushPromises()
+
+      const remainingButtons = wrapper.findAll('.unlike-btn')
+      expect(remainingButtons.every((button) => button.attributes('disabled') === undefined)).toBe(
+        true
+      )
+      expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+
+      await remainingButtons[0]!.trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+
+      expect(state.apiDelete).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+    }
+  )
 
   it('surfaces unlike failures without also reporting success', async () => {
     state.getMyLikes.mockResolvedValue({
@@ -321,7 +384,7 @@ describe('ProfileLikesTab', () => {
             emits: ['update:isOpen', 'confirm'],
             template: `
               <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
+                <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
               </div>
             `,
           },
@@ -338,6 +401,7 @@ describe('ProfileLikesTab', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+    expect(wrapper.get('.unlike-btn').attributes('disabled')).toBeUndefined()
   })
 
   it.each(['resolve', 'reject'] as const)(
@@ -372,7 +436,7 @@ describe('ProfileLikesTab', () => {
               emits: ['update:isOpen', 'confirm'],
               template: `
                 <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-                  <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm')" />
+                  <button type="button" class="confirm-dialog-confirm" @click="$emit('confirm'); $emit('update:isOpen', false)" />
                 </div>
               `,
             },
