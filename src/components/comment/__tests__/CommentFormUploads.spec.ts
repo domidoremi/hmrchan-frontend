@@ -2,11 +2,11 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, expect, it, vi } from 'vitest'
+import { commentService } from '@/api/commentService'
 import CommentForm from '../CommentForm.vue'
 
-const { addComment, deleteImage, error } = vi.hoisted(() => ({
+const { addComment, error } = vi.hoisted(() => ({
   addComment: vi.fn().mockResolvedValue({ success: true }),
-  deleteImage: vi.fn(),
   error: vi.fn(),
 }))
 
@@ -21,51 +21,85 @@ vi.mock('@/stores', () => ({
   useCommentsStore: () => ({ addComment }),
   useToastStore: () => ({ error, success: vi.fn() }),
 }))
-vi.mock('@/api/commentService', () => ({
-  commentService: {
-    validateImageFiles: () => ({ valid: true }),
-    validateImageFile: () => ({ valid: true }),
-    uploadImage: async (file: File) => ({ id: `remote-${file.name}` }),
-    deleteImage,
-  },
-}))
+vi.mock('@/api/client', () => ({ apiClient: {} }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
+})
+
+async function mountComposer() {
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static override createObjectURL = () => 'blob:preview'
+      static override revokeObjectURL = vi.fn()
+    }
+  )
+  const upload = vi.spyOn(commentService, 'uploadImage').mockImplementation(async (file) => ({
+    id: `remote-${file.name}`,
+    url: `/images/${file.name}`,
+  }))
+  const wrapper = mount(CommentForm, {
+    props: { postId: 'post' },
+    global: {
+      plugins: [
+        createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
+      ],
+      stubs: { AnimatedIcon: true, Avatar: true },
+    },
+  })
+  await wrapper.get('textarea').setValue('My comment')
+  await wrapper.get('[aria-label="comment.toolbar.media"]').trigger('click')
+  async function select(...files: File[]) {
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: files })
+    await input.trigger('change')
+    await flushPromises()
+  }
+  return { wrapper, select, upload }
+}
+
+function image(name: string, sizeMB = 1) {
+  const file = new File(['image'], `${name}.png`, { type: 'image/png' })
+  Object.defineProperty(file, 'size', { value: sizeMB * 1024 * 1024 })
+  return file
+}
+
+it('counts queued and newly accepted images toward the 50 MB limit', async () => {
+  const { wrapper, select, upload } = await mountComposer()
+  await select(image('existing', 10))
+  await select(
+    image('a', 10),
+    image('b', 10),
+    image('c', 10),
+    image('d', 9),
+    image('over', 2),
+    image('fits', 1)
+  )
+  expect(error.mock.calls).toEqual([['comment.image.totalSizeTooLarge']])
+  const accepted = ['existing.png', 'a.png', 'b.png', 'c.png', 'd.png', 'fits.png']
+  expect(upload.mock.calls.map(([file]) => file.name)).toEqual(accepted)
+  await wrapper.get('form').trigger('submit')
+  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+    content: 'My comment',
+    image_ids: accepted.map((name) => `remote-${name}`),
+  })
 })
 
 it.each(['failure', 'success'])(
   'waits for the last image deletion (%s) before submitting',
   async (outcome) => {
-    vi.stubGlobal(
-      'URL',
-      class extends URL {
-        static override createObjectURL = () => 'blob:preview'
-        static override revokeObjectURL = vi.fn()
-      }
-    )
     const first = Promise.withResolvers<void>()
     const second = Promise.withResolvers<void>()
-    deleteImage.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const wrapper = mount(CommentForm, {
-      props: { postId: 'post' },
-      global: {
-        plugins: [
-          createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
-        ],
-        stubs: { AnimatedIcon: true, Avatar: true },
-      },
-    })
-    await wrapper.get('textarea').setValue('My comment')
-    await wrapper.get('[aria-label="comment.toolbar.media"]').trigger('click')
-    const input = wrapper.get('input[type=file]')
-    Object.defineProperty(input.element, 'files', {
-      value: ['a.png', 'b.png'].map((name) => new File(['image'], name, { type: 'image/png' })),
-    })
-    await input.trigger('change')
-    await flushPromises()
+    const deleteImage = vi
+      .spyOn(commentService, 'deleteImage')
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const { wrapper, select } = await mountComposer()
+    await select(image('a'), image('b'))
     const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
     expect(submit.element.disabled).toBe(false)
     for (const button of wrapper.findAll('[aria-label="common.remove"]')) {
