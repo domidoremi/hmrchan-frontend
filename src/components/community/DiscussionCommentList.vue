@@ -369,6 +369,7 @@ function handleRepliesLoaded(payload: {
   replies: DiscussionComment[]
   append: boolean
 }) {
+  let firstAddedId: string | null = null
   const patched = patchCommentById(comments.value, payload.commentId, (item) => {
     const currentReplies = item.replies || []
     const currentById = new Map(currentReplies.map((reply) => [reply.id, reply]))
@@ -382,6 +383,7 @@ function handleRepliesLoaded(payload: {
     }
     for (const reply of payload.replies) {
       if (deletedCommentIds.has(reply.id)) continue
+      if (!currentById.has(reply.id)) firstAddedId ??= reply.id
       if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
       unconfirmedReplyIds.delete(reply.id)
     }
@@ -402,6 +404,7 @@ function handleRepliesLoaded(payload: {
   if (patched.updated) {
     comments.value = patched.items
   }
+  return firstAddedId
 }
 
 provide(discussionCommentTreeContextKey, {

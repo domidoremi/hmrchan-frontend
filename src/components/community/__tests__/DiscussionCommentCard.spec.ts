@@ -774,9 +774,9 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     return createComment({ id, content: id, ...overrides })
   }
 
-  async function mountList(replyCount: number) {
+  async function mountList(replyCount: number, replies: ReturnType<typeof createComment>[] = []) {
     state.discussionService.getComments.mockResolvedValueOnce(
-      replyPage([createComment({ reply_count: replyCount })])
+      replyPage([createComment({ reply_count: replyCount, replies })])
     )
     const wrapper = mount(DiscussionCommentList, {
       attachTo: document.body,
@@ -806,6 +806,63 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     unmountList?.()
     unmountList = undefined
   })
+
+  it('focuses the first preloaded reply when expanding without a request', async () => {
+    const { root } = await mountList(1, [reply('cached')])
+    const action = root.get<HTMLButtonElement>('.show-replies-btn')
+    action.element.focus()
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(root.get('#comment-cached').element)
+  })
+
+  it('focuses newly visible replies and keeps focus on the action for duplicate pages', async () => {
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('a')], 'second'))
+      .mockResolvedValueOnce(replyPage([reply('a')], 'third'))
+      .mockResolvedValueOnce(replyPage([reply('a'), reply('b')]))
+    const { root } = await mountList(2)
+    const action = root.get<HTMLButtonElement>('.show-replies-btn')
+    action.element.focus()
+    await action.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(root.get('#comment-a').element)
+    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.loaded')
+
+    action.element.focus()
+    await action.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(action.element)
+    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.unchanged')
+
+    await action.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(root.get('#comment-b').element)
+    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.finished')
+  })
+
+  it.each([true, false])(
+    'announces an empty last page and respects moved focus (%s)',
+    async (moved) => {
+      const pending = Promise.withResolvers<ReturnType<typeof replyPage>>()
+      state.discussionService.getCommentReplies.mockReturnValueOnce(pending.promise)
+      const { root } = await mountList(1)
+      const action = root.get<HTMLButtonElement>('.show-replies-btn')
+      const menu = root.get<HTMLButtonElement>('.menu-btn')
+      action.element.focus()
+      await action.trigger('click')
+      if (moved) menu.element.focus()
+      pending.resolve(replyPage([]))
+      await flushPromises()
+
+      const status = root.get('[role="status"]')
+      expect(status.text()).toBe('comment.repliesPagination.empty')
+      expect(status.classes()).not.toContain('sr-only')
+      expect(document.activeElement).toBe(moved ? menu.element : status.element)
+    }
+  )
 
   it('keeps a submitted reply through the first page, then places its server echo in page order', async () => {
     const first = Promise.withResolvers<ReturnType<typeof replyPage>>()

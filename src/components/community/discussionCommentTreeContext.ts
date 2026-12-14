@@ -9,7 +9,7 @@ export interface DiscussionCommentTreeContext {
     commentId: string
     replies: DiscussionComment[]
     append: boolean
-  }) => void
+  }) => string | null
 }
 
 export const discussionCommentTreeContextKey: InjectionKey<DiscussionCommentTreeContext> = Symbol(
