@@ -19,6 +19,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     route = useRoute()
   const operations = useJournalOperationScope(() => auth.user?.id)
   const lifetime = new AbortController()
+  const countedReplies = new WeakMap<JournalDiscussion, Set<string>>()
   let version = 0
   function updateMoreLabel(button: Element) {
     const label = button.hasAttribute('data-retry') ? 'common.retry' : 'comment.loadMoreReplies'
@@ -143,6 +144,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               { signal: lifetime.signal, skipErrorToast: true }
             )
             if (!currentSession()) return
+            // The first comments page may include this reply before the POST resolves.
+            const counted = countedReplies.get(item) ?? new Set<string>()
+            if (response.id && !counted.has(response.id)) {
+              counted.add(response.id)
+              countedReplies.set(item, counted)
+              item.replies++
+            }
             const existing = comments.findIndex((comment) => comment.id === response.id)
             if (existing < 0) comments.push(response)
             else comments[existing] = response

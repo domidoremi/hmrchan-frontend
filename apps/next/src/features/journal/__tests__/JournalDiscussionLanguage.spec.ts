@@ -570,7 +570,8 @@ describe('discussion dialog loading', () => {
 
   it('reports a current reply failure and keeps the draft available for retry', async () => {
     mocks.addComment.mockRejectedValueOnce(new Error('Reply temporarily unavailable'))
-    discussion.open(item())
+    const entry = item()
+    discussion.open(entry)
     await flushPromises()
     const current = submitReply()
     await flushPromises()
@@ -582,6 +583,7 @@ describe('discussion dialog loading', () => {
     )
     expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
     expect(current.input.value).toBe(reply.content)
+    expect(entry.replies).toBe(0)
     expect(current.button.disabled).toBe(false)
     expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
       i18n.global.t('comment.error.addFailed')
@@ -640,7 +642,8 @@ describe('discussion dialog loading', () => {
   it('keeps the draft when returning to a hidden reply completed after a same-account session reset', async () => {
     const request = Promise.withResolvers<typeof reply>()
     mocks.addComment.mockReturnValueOnce(request.promise)
-    discussion.open(item())
+    const entry = item()
+    discussion.open(entry)
     await flushPromises()
     submitReply()
     await flushPromises()
@@ -656,6 +659,7 @@ describe('discussion dialog loading', () => {
     request.resolve(reply)
     await flushPromises()
 
+    expect(entry.replies).toBe(0)
     expect(document.querySelector('#dialog-title')).toBe(overlay)
     expect(document.querySelector('#journal-comments')).toBeNull()
     expect(runtime.UI.toast).not.toHaveBeenCalled()
@@ -1006,7 +1010,8 @@ describe('discussion dialog loading', () => {
           finishReply = resolve
         })
       )
-      discussion.open(item())
+      const entry = item()
+      discussion.open(entry)
       await flushPromises()
       submitReply()
       await flushPromises()
@@ -1020,6 +1025,7 @@ describe('discussion dialog loading', () => {
       finishReply(reply)
       await flushPromises()
 
+      expect(entry.replies).toBe(1)
       expect(document.querySelector('#dialog-title')).toBe(currentHeading)
       expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(
         completion === 'before returning' ? 0 : 1
@@ -1059,7 +1065,8 @@ describe('discussion dialog loading', () => {
         finishReply = resolve
       })
     )
-    discussion.open(item())
+    const entry = { ...item(), replies: 4 }
+    discussion.open(entry)
     await flushPromises()
     submitReply()
     await flushPromises()
@@ -1073,6 +1080,7 @@ describe('discussion dialog loading', () => {
 
     finishReply(reply)
     await flushPromises()
+    expect(entry.replies).toBe(5)
     expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
       id,
       { content: reply.content },
@@ -1083,6 +1091,33 @@ describe('discussion dialog loading', () => {
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
     expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(1)
     expect(document.querySelector('#journal-comments p')!.textContent).toBe(reply.content)
+  })
+
+  it('counts each confirmed reply once across delayed snapshots and reopening the same row', async () => {
+    const entry = reactive({ ...item(), replies: 4 })
+    const finishDetails = delayDetails()
+    const page = Promise.withResolvers<{ items: (typeof reply)[]; has_more: boolean }>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.addComment.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply)
+    discussion.open(entry)
+    submitReply()
+    await flushPromises()
+    expect(entry.replies).toBe(5)
+    finishDetails()
+    page.resolve({ items: [reply], has_more: false })
+    await flushPromises()
+    expect(entry.replies).toBe(5)
+    runtime.UI.closeDialog(true)
+    discussion.open(entry)
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledTimes(2)
+    expect(entry.replies).toBe(5)
+    mocks.addComment.mockResolvedValueOnce({ ...reply, id: 'second' })
+    submitReply()
+    await flushPromises()
+    expect(entry.replies).toBe(6)
   })
 
   it('ignores a stale cursor when the first comment page is the last', async () => {
