@@ -380,6 +380,34 @@ describe('ProfileCommentsTab', () => {
       })
     }
 
+    it('disables only the comment being deleted and restores it on failure', async () => {
+      const pending = Promise.withResolvers<void>()
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      const wrapper = mountCommentsTab()
+      await flushPromises()
+      const row = wrapper.get('.timeline-item')
+      const deleteButton = row.get('.delete-btn')
+
+      expect(deleteButton.attributes('disabled')).toBeUndefined()
+      expect(row.classes()).not.toContain('timeline-item--deleting')
+
+      await deleteButton.trigger('click')
+      const operation = invokeSetupMethod(wrapper, 'confirmDelete')
+      await flushPromises()
+
+      expect(deleteButton.attributes('disabled')).toBe('')
+      expect(row.classes()).toContain('timeline-item--deleting')
+      expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(1)
+
+      pending.reject(new Error('Delete failed'))
+      await operation
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(deleteButton.attributes('disabled')).toBeUndefined()
+      expect(row.classes()).not.toContain('timeline-item--deleting')
+    })
+
     it.each(['resolve', 'reject'] as const)(
       'ignores a pending delete after unmount when it %ss',
       async (outcome) => {
@@ -448,6 +476,54 @@ describe('ProfileCommentsTab', () => {
         expect(Reflect.get(wrapper.vm, 'deletingId')).toBeNull()
         expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
         expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each(['resolve', 'reject'] as const)(
+      'keeps the next confirmation available when the previous delete %ss before it is confirmed',
+      async (outcome) => {
+        const previous = Promise.withResolvers<void>()
+        const current = Promise.withResolvers<void>()
+        state.apiDelete.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+        const wrapper = mountCommentsTab()
+        await flushPromises()
+        state.getSummary
+          .mockResolvedValueOnce({ comments: 1 })
+          .mockResolvedValueOnce({ comments: 0 })
+
+        await wrapper.get('.delete-btn').trigger('click')
+        const previousOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+
+        await wrapper.get('.timeline-item:nth-child(2) .delete-btn').trigger('click')
+        expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBe('comment-2')
+
+        if (outcome === 'resolve') previous.resolve()
+        else previous.reject(new Error('Previous delete failed'))
+        await previousOperation
+        await flushPromises()
+
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(outcome === 'resolve' ? 1 : 2)
+        expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBe('comment-2')
+        expect(state.apiDelete).toHaveBeenCalledTimes(1)
+
+        const currentOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+        await flushPromises()
+
+        expect(state.apiDelete).toHaveBeenCalledTimes(2)
+        expect(state.apiDelete.mock.calls[1]?.[0]).toBe('comment-2')
+        expect(Reflect.get(wrapper.vm, 'deletingId')).toBe('comment-2')
+
+        current.resolve()
+        await currentOperation
+        await flushPromises()
+
+        expect(wrapper.text()).not.toContain('Second comment')
+        expect(Reflect.get(wrapper.vm, 'pendingDeleteId')).toBeNull()
+        expect(Reflect.get(wrapper.vm, 'deletingId')).toBeNull()
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(outcome === 'resolve' ? 0 : 1)
+        expect(state.toastStore.success).toHaveBeenCalledTimes(outcome === 'resolve' ? 2 : 1)
+        expect(wrapper.text().includes('First comment')).toBe(outcome === 'reject')
+        expect(state.toastStore.error).toHaveBeenCalledTimes(outcome === 'reject' ? 1 : 0)
       }
     )
   })
@@ -970,6 +1046,7 @@ describe('ProfileCommentsTab', () => {
               state.apiDelete.mockReturnValueOnce(oldDelete.promise)
               await wrapper.get('.delete-btn').trigger('click')
               void invokeSetupMethod(wrapper, 'confirmDelete')
+              await nextTick()
             }
             const previous = publishedCommentsState(wrapper)
             const oldPromise =

@@ -314,6 +314,7 @@ async function refreshCommentsSummary() {
 function getUserCommentMemo(comment: UserComment) {
   return [
     comment.id,
+    deletingId.value === comment.id,
     comment.content,
     comment.created_at,
     comment.likes_count ?? 0,
@@ -372,8 +373,10 @@ async function confirmDelete() {
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
     if (isCurrent() && requestToken === deleteRequestToken) {
-      pendingDeleteId.value = null
-      pendingDeleteScope = null
+      if (pendingDeleteId.value === commentId) {
+        pendingDeleteId.value = null
+        pendingDeleteScope = null
+      }
       deletingId.value = null
       if (deleteController === controller) {
         deleteController = null
