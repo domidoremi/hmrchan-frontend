@@ -18,7 +18,7 @@
       </div>
     </header>
     <div class="editorial-browse-toolbar" data-reveal>
-      <form class="explore-search" @submit.prevent="$emit('change', 'q', search)">
+      <form class="explore-search" @submit.prevent="submitSearch">
         <JournalIcon name="search" /><input
           id="explore-input"
           ref="searchInput"
@@ -26,6 +26,7 @@
           type="search"
           :placeholder="t('search.placeholder')"
           :aria-label="t('journal.search.inputLabel')"
+          v-on="searchEvents"
         /><button type="submit" class="icon-button" :aria-label="t('common.search')">
           <JournalIcon name="arrow" />
         </button>
@@ -144,6 +145,7 @@ import { useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { sourceGroups } from '../presentation'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 const { t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   posts: JournalPost[]
@@ -169,9 +171,11 @@ const emit = defineEmits<{
   retry: []
   explore: []
 }>()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>(),
-  grid = ref<HTMLElement>(),
+const { search, searchInput, searchEvents, submitSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value)
+)
+const grid = ref<HTMLElement>(),
   runtime = useJournal()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
@@ -203,12 +207,6 @@ function focusPost(id: string) {
   button.focus()
   return button.ownerDocument.activeElement === button
 }
-watch(
-  () => props.query,
-  (value) => {
-    search.value = value
-  }
-)
 const views = [
   { key: 'grid', labelKey: 'journal.views.gallery', icon: 'grid' },
   { key: 'wall', labelKey: 'journal.views.wall', icon: 'image' },

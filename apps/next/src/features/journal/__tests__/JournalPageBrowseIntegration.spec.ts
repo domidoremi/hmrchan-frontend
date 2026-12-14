@@ -765,6 +765,36 @@ describe.each(['editorial', 'archive'] as const)(
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it.each([
+    ['/explore', 'compositionstart'],
+    ['/profile/favorites', 'input'],
+  ] as const)(
+    'waits for IME confirmation on %s when composition starts with %s',
+    async (path, start) => {
+      const filters = { platform: 'official', view: 'list' }
+      mocks.route.query = { ...filters, q: 'previous' }
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, path, data)
+      const input = wrapper.get<HTMLInputElement>('#explore-input')
+      await input.setValue('夏')
+      if (start === 'compositionstart') await input.trigger('compositionstart')
+      input.element.value = '夏まつ'
+      input.element.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+
+      input.element.value = '夏祭り'
+      await input.trigger('compositionend')
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        path,
+        query: { ...filters, q: '夏祭り' },
+      })
+    }
+  )
+
+  it.each([
     ['/explore', 'week', 1],
     ['/explore', 'all', 1],
     ['/explore', 'latest', 1],
