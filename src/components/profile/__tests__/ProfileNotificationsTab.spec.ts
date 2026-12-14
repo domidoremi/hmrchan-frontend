@@ -354,6 +354,7 @@ describe('ProfileNotificationsTab', () => {
   it('does not leave old pagination or move focus after switching filters mid-request', async () => {
     const { wrapper, store } = await renderTab()
     const previousPage = Promise.withResolvers<InboxListResponse>()
+    const filteredPage = Promise.withResolvers<InboxListResponse>()
     getInbox.mockReturnValueOnce(previousPage.promise)
     const button = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
     button.element.focus()
@@ -362,14 +363,16 @@ describe('ProfileNotificationsTab', () => {
     document.body.append(filter)
     try {
       filter.focus()
-      getInbox.mockResolvedValueOnce({ items: [message('filtered')], has_more: false })
+      getInbox.mockReturnValueOnce(filteredPage.promise)
       store.setCategory('system')
-      await flushPromises()
+      await wrapper.vm.$nextTick()
       expect(getInbox.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
       expect(getInbox.mock.calls[2]?.[0]).toMatchObject({ category: 'system', cursor: null })
+      expect(wrapper.findAll('article')).toHaveLength(0)
       expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
 
       previousPage.resolve({ items: [message('stale')], has_more: false })
+      filteredPage.resolve({ items: [message('filtered')], has_more: false })
       await flushPromises()
       expect(wrapper.findAll('article')).toHaveLength(1)
       expect(wrapper.get('article').text()).toContain('Notification filtered')

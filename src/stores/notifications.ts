@@ -470,12 +470,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function setStatus(nextStatus: InboxStatus) {
     if (status.value === nextStatus) return
     status.value = nextStatus
+    // A filter change invalidates the currently rendered page. Clear it before
+    // the replacement request settles so rows from the previous filter cannot
+    // be acted on while the new page is loading.
+    items.value = []
     void fetchNotifications(true)
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
     if (category.value === nextCategory) return
     category.value = nextCategory
+    // Keep the list aligned with the newly selected category while it reloads.
+    items.value = []
     void fetchNotifications(true)
   }
 
