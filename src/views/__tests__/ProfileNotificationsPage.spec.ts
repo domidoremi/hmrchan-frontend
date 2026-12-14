@@ -342,6 +342,42 @@ describe('ProfileNotificationsPage', () => {
     }
   )
 
+  it('does not toast a failed preference update after a private session reset', async () => {
+    testState.store.preferencesLoaded = true
+    const pending = Promise.withResolvers<boolean>()
+    testState.store.savePreferences.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-header-actions button').trigger('click')
+    await flushPromises()
+    await wrapper
+      .get('.notification-preference-row__controls label:first-child button')
+      .trigger('click')
+    expect(testState.store.savePreferences).toHaveBeenCalledOnce()
+
+    resetPrivateSessionState()
+    pending.resolve(false)
+    await flushPromises()
+
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not toast a failed stream retry after a private session reset', async () => {
+    testState.store.streamState = 'degraded'
+    const pending = Promise.withResolvers<boolean>()
+    testState.store.retryStream.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-live-pill__retry').trigger('click')
+    expect(testState.store.retryStream).toHaveBeenCalledOnce()
+
+    resetPrivateSessionState()
+    pending.resolve(false)
+    await flushPromises()
+
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each([
     { label: 'profile.markAllRead', storeAction: 'markAllAsRead' as const },
     { label: 'profile.archiveRead', storeAction: 'archiveRead' as const },

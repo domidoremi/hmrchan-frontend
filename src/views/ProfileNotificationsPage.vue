@@ -467,7 +467,7 @@ async function handleArchiveRead() {
 
 async function handleRetryStream() {
   const ok = await notifStore.retryStream()
-  if (!ok && !isUnmounted && notifStore.streamState === 'degraded') {
+  if (!ok && !isUnmounted && !isSessionInvalidated.value && notifStore.streamState === 'degraded') {
     toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
   }
 }
@@ -477,7 +477,7 @@ async function handlePreferenceChange(
   patch: { inbox_enabled: boolean } | { email_enabled: boolean }
 ) {
   const ok = await notifStore.savePreferences(category, patch)
-  if (!ok && !isUnmounted) {
+  if (!ok && !isUnmounted && !isSessionInvalidated.value) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
 }
