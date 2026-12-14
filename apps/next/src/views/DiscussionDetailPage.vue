@@ -10,7 +10,7 @@
         v-if="error && !isUsingFallback"
         :variant="discStore.error === 'common.notFound' ? 'not-found' : 'error'"
         :description="error"
-        @action="fetchDiscussion"
+        @action="retryVersion += 1"
       />
 
       <div v-else>
@@ -88,7 +88,7 @@
           />
         </article>
 
-        <section v-if="discussion" class="discussion-comments">
+        <section v-if="!isLoading && discussion" class="discussion-comments">
           <DiscussionCommentList
             :key="discussion.id"
             :discussion-id="discussion.id"
@@ -145,7 +145,7 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
-let fetchDiscussionToken = 0
+const retryVersion = ref(0)
 let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
@@ -184,32 +184,29 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?: AbortSignal) {
+async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) {
   if (!targetDiscussionId) return
-  const requestToken = ++fetchDiscussionToken
 
   isLoading.value = true
   error.value = null
 
   try {
     await authStore.ensureAuthInitialized()
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
-    await discStore.fetchDiscussion(targetDiscussionId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted) return
+    await discStore.fetchDiscussion(targetDiscussionId, { signal })
+    if (signal.aborted) return
     if (discStore.error) {
       error.value = t(discStore.error)
     }
   } catch (err) {
-    if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted || isAbortError(err)) return
     if (err instanceof ApiError) {
       error.value = err.message
     } else {
       error.value = t('common.error')
     }
   } finally {
-    if (!signal?.aborted && requestToken === fetchDiscussionToken) {
-      isLoading.value = false
-    }
+    if (!signal.aborted) isLoading.value = false
   }
 }
 
@@ -244,12 +241,12 @@ function resetDiscussionActions() {
 }
 
 watch(
-  [discussionId, () => user.value?.id],
+  [discussionId, () => user.value?.id, retryVersion],
   ([nextDiscussionId]) => {
     resetDiscussionActions()
     const controller = new AbortController()
-    void fetchDiscussion(nextDiscussionId, controller.signal)
     onWatcherCleanup(() => controller.abort())
+    void fetchDiscussion(nextDiscussionId, controller.signal)
   },
   { immediate: true }
 )

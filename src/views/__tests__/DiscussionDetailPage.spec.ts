@@ -108,7 +108,11 @@ vi.mock('@/components/ui/Button.vue', () => ({
 }))
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: { template: '<div class="state-indicator-stub" />' },
+  default: {
+    emits: ['action'],
+    template:
+      '<button type="button" class="state-indicator-stub" @click="$emit(\'action\')">retry</button>',
+  },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
@@ -333,11 +337,58 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
   })
 
+  it('does not start a retry if session restoration finishes after unmount', async () => {
+    state.fetchDiscussion.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    const session = Promise.withResolvers<void>()
+    state.authStore.ensureAuthInitialized.mockReturnValueOnce(session.promise)
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+    wrapper.unmount()
+    session.resolve()
+    await flushPromises()
+
+    expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the pending retry on navigation and keeps the next request active', async () => {
+    const retry = Promise.withResolvers<void>()
+    const next = Promise.withResolvers<void>()
+    state.fetchDiscussion
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(retry.promise)
+      .mockReturnValueOnce(next.promise)
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.fetchDiscussion).toHaveBeenNthCalledWith(2, 'discussion-1', {
+      signal: expect.any(AbortSignal),
+    })
+    const signal = state.fetchDiscussion.mock.calls[1]?.[1]?.signal as AbortSignal | undefined
+    expect(signal?.aborted).toBe(false)
+
+    state.route.params.id = 'discussion-2'
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-2', expect.any(Object))
+    retry.reject(new Error('late error'))
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+    next.resolve()
+    await flushPromises()
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(false)
+  })
+
   it('replaces the comment list and composer before a previous discussion submission settles', async () => {
     const { default: DiscussionCommentList } = await vi.importActual<
       typeof import('@/components/community/DiscussionCommentList.vue')
     >('@/components/community/DiscussionCommentList.vue')
     const pendingSubmission = Promise.withResolvers<DiscussionComment>()
+    const nextDiscussion = Promise.withResolvers<void>()
     const makeComment = (discussionId: string): DiscussionComment => ({
       id: `${discussionId}-comment`,
       discussion_id: discussionId,
@@ -354,6 +405,7 @@ describe('DiscussionDetailPage', () => {
       next_cursor: null,
     }))
     state.fetchDiscussion.mockImplementation(async (id: string) => {
+      if (id === 'discussion-2') await nextDiscussion.promise
       state.discussionStore.currentDiscussion = {
         id,
         title: `Title for ${id}`,
@@ -397,6 +449,9 @@ describe('DiscussionDetailPage', () => {
     await flushPromises()
     expect(signal?.aborted).toBe(true)
     expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-2', expect.any(Object))
+    expect(wrapper.find('.discussion-comments').exists()).toBe(false)
+    nextDiscussion.resolve()
+    await flushPromises()
     expect(wrapper.get('.discussion-title').text()).toBe('Title for discussion-2')
     const currentList = wrapper.getComponent(DiscussionCommentList)
     const currentComposer = currentList.getComponent(DiscussionCommentForm)
