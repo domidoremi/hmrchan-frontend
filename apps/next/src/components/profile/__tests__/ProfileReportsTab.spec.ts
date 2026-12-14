@@ -57,9 +57,10 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :disabled="loading" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -195,18 +196,56 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
   })
 
-  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+  it('keeps the reports visible and retries a failed page from its cursor', async () => {
+    const retry = Promise.withResolvers<ReportsPage>()
     state.getMyReports
       .mockResolvedValueOnce(reportPage('initial'))
-      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockRejectedValueOnce(new Error('Page failed'))
+      .mockReturnValueOnce(retry.promise)
+    state.getSummary.mockResolvedValue({ reports: 12 })
+    const wrapper = mountReportsTab()
+    await flushPromises()
+
+    const button = wrapper.get('.load-more-section-stub')
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.report-meta').text()).toContain('#initial')
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    expect(button.attributes('data-error')).toBeUndefined()
+    expect(button.attributes('disabled')).toBe('')
+    expect(state.getMyReports.mock.calls.slice(1).map(([options]) => options)).toEqual([
+      { limit: 20, cursor: 'initial-next' },
+      { limit: 20, cursor: 'initial-next' },
+    ])
+    retry.resolve(reportPage('appended'))
+    await flushPromises()
+    expect(wrapper.findAll('.report-meta').map((item) => item.text())).toEqual([
+      'profile.reportIdLabel #initial',
+      'profile.reportIdLabel #appended',
+    ])
+    expect(button.attributes('data-error')).toBeUndefined()
+  })
+
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    const refresh = Promise.withResolvers<ReportsPage>()
+    state.getMyReports
+      .mockResolvedValueOnce(reportPage('initial'))
+      .mockReturnValueOnce(refresh.promise)
       .mockResolvedValueOnce(reportPage('appended'))
     state.getSummary.mockResolvedValue({ reports: 12 })
     const wrapper = mountReportsTab()
     await flushPromises()
 
     pageSize.value = 30
+    await nextTick()
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    refresh.reject(new Error('Refresh failed'))
     await flushPromises()
     expect(wrapper.get('.report-meta').text()).toContain('#initial')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
 
     await wrapper.get('.load-more-section-stub').trigger('click')
     await flushPromises()
@@ -316,6 +355,7 @@ describe('ProfileReportsTab', () => {
           current.resolve(reportPage('current'))
           await flushPromises()
           expect(publishedState(wrapper).reports).toEqual(['current'])
+          expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
           expect(publishedState(wrapper).total).toBe(12)
           expect(publishedState(wrapper).loading).toBe(false)
         })

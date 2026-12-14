@@ -64,11 +64,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="reports.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -112,6 +113,7 @@ const unsubscribeSession = subscribeAuthSessionScope((session) => {
 const reports = ref<ReportItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -164,6 +166,7 @@ async function fetchReports(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
 
+  paginationFailed.value = false
   error.value = null
   const controller = new AbortController()
   reportsController = controller
@@ -199,7 +202,9 @@ async function fetchReports(reset = true): Promise<boolean> {
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
       return false
-    if (reports.value.length === 0) {
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (reports.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
@@ -279,6 +284,7 @@ watch(
     nextCursor.value = null
     total.value = null
     hasMoreState.value = false
+    paginationFailed.value = false
     error.value = null
     isLoading.value = false
     isLoadingMore.value = false
