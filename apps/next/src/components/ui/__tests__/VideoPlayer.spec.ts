@@ -828,6 +828,31 @@ describe('VideoPlayer', () => {
       }
     })
 
+    it('ignores a media error from the previous source after a source change', async () => {
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      const element = video.element
+      let currentSource = element.src
+      Object.defineProperty(element, 'currentSrc', { get: () => currentSource })
+      Object.defineProperty(element, 'duration', { value: 120 })
+
+      try {
+        await wrapper.setProps({ src: `${src}?next=1` })
+        await video.trigger('error')
+
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+
+        currentSource = element.src
+        await video.trigger('loadedmetadata')
+        await video.trigger('playing')
+
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(wrapper.get('[role="alert"]').text()).toBe('')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each([20, Number.POSITIVE_INFINITY])(
       'starts normally when the new duration (%s) cannot use the saved position',
       async (newDuration) => {

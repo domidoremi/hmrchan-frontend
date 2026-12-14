@@ -49,6 +49,9 @@ export function useVideoPlayback({
   }
 
   function onMediaError() {
+    const element = video.value
+    if (element?.currentSrc && element.currentSrc !== element.src) return
+
     playAttempt += 1
     isPlaying.value = false
     isBuffering.value = false
