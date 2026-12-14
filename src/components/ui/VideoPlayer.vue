@@ -27,6 +27,8 @@
       :preload="preload"
       v-on="mediaEvents"
       @volumechange="onVolumeChange"
+      @enterpictureinpicture="isPiP = true"
+      @leavepictureinpicture="isPiP = false"
       @seeking="onSeeking"
       @seeked="onSeeked"
     >
@@ -176,6 +178,7 @@
               type="button"
               class="vp__btn vp__btn--hide-mobile"
               :aria-label="$t('video.pip')"
+              :aria-pressed="isPiP"
               @click="togglePiP"
             >
               <PictureInPicture :size="20" />
@@ -186,6 +189,7 @@
               type="button"
               class="vp__btn"
               :aria-label="$t('video.fullscreen')"
+              :aria-pressed="isFullscreen"
               @click="toggleFullscreen"
             >
               <Maximize v-if="!isFullscreen" :size="20" />
@@ -749,6 +753,7 @@ const {
 })
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
+const isPiP = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
 const showSettings = ref(false)
@@ -1168,7 +1173,7 @@ function closeAllPanels() {
 async function togglePiP() {
   if (!videoRef.value || !document.pictureInPictureEnabled) return
   try {
-    if (document.pictureInPictureElement) await document.exitPictureInPicture()
+    if (document.pictureInPictureElement === videoRef.value) await document.exitPictureInPicture()
     else await videoRef.value.requestPictureInPicture()
   } catch {
     /* ignore */
@@ -1178,13 +1183,8 @@ async function togglePiP() {
 async function toggleFullscreen() {
   if (!playerElement.value) return
   try {
-    if (!document.fullscreenElement) {
-      await playerElement.value.requestFullscreen()
-      isFullscreen.value = true
-    } else {
-      await document.exitFullscreen()
-      isFullscreen.value = false
-    }
+    if (document.fullscreenElement === playerElement.value) await document.exitFullscreen()
+    else await playerElement.value.requestFullscreen()
   } catch {
     /* ignore */
   }
@@ -1286,7 +1286,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 const handleFullscreenChange = () => {
-  isFullscreen.value = !!document.fullscreenElement
+  isFullscreen.value = document.fullscreenElement === playerElement.value
 }
 
 // --- Lifecycle ---

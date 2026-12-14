@@ -89,6 +89,10 @@ describe('VideoPlayer', () => {
       writable: true,
       value: true,
     })
+    Object.defineProperty(document, 'pictureInPictureElement', {
+      writable: true,
+      value: null,
+    })
     Object.defineProperty(document, 'fullscreenElement', {
       writable: true,
       value: null,
@@ -110,6 +114,76 @@ describe('VideoPlayer', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+  describe('Display modes', () => {
+    it('tracks fullscreen only for the owning player and ignores a late request result', async () => {
+      const first = createWrapper({ src: '/first.mp4' }, document.body)
+      const second = createWrapper({ src: '/second.mp4' }, document.body)
+      const firstPlayer = first.get<HTMLElement>('.vp')
+      const secondPlayer = second.get<HTMLElement>('.vp')
+      const firstButton = first.get('button[aria-label="Fullscreen"]')
+      const secondButton = second.get('button[aria-label="Fullscreen"]')
+      const change = async (element: Element | null) => {
+        Object.defineProperty(document, 'fullscreenElement', { value: element })
+        document.dispatchEvent(new Event('fullscreenchange'))
+        await first.vm.$nextTick()
+      }
+      try {
+        await change(firstPlayer.element)
+        expect(firstPlayer.classes()).toContain('is-fullscreen')
+        expect(secondPlayer.classes()).not.toContain('is-fullscreen')
+        expect(firstButton.attributes('aria-pressed')).toBe('true')
+        expect(secondButton.attributes('aria-pressed')).toBe('false')
+
+        const request = Promise.withResolvers<void>()
+        const enter = vi
+          .spyOn(secondPlayer.element, 'requestFullscreen')
+          .mockReturnValue(request.promise)
+        await secondButton.trigger('click')
+        expect(enter).toHaveBeenCalledOnce()
+        expect(document.exitFullscreen).not.toHaveBeenCalled()
+        await change(secondPlayer.element)
+        expect(firstPlayer.classes()).not.toContain('is-fullscreen')
+        expect(secondPlayer.classes()).toContain('is-fullscreen')
+        await secondButton.trigger('click')
+        expect(document.exitFullscreen).toHaveBeenCalledOnce()
+        await change(null)
+        request.resolve()
+        await flushPromises()
+        expect(secondPlayer.classes()).not.toContain('is-fullscreen')
+      } finally {
+        first.unmount()
+        second.unmount()
+      }
+    })
+
+    it('requests picture-in-picture for this video and exits only its own session', async () => {
+      const wrapper = createWrapper({ src: '/second.mp4' })
+      const video = wrapper.get<HTMLVideoElement>('video').element
+      const button = wrapper.get('button[aria-label="Picture in picture"]')
+      try {
+        Object.defineProperty(document, 'pictureInPictureElement', {
+          value: document.createElement('video'),
+        })
+        await button.trigger('click')
+        expect(video.requestPictureInPicture).toHaveBeenCalledOnce()
+        expect(document.exitPictureInPicture).not.toHaveBeenCalled()
+        expect(button.attributes('aria-pressed')).toBe('false')
+
+        Object.defineProperty(document, 'pictureInPictureElement', { value: video })
+        await wrapper.get('video').trigger('enterpictureinpicture')
+        expect(button.attributes('aria-pressed')).toBe('true')
+        await button.trigger('click')
+        expect(document.exitPictureInPicture).toHaveBeenCalledOnce()
+        expect(video.requestPictureInPicture).toHaveBeenCalledOnce()
+        Object.defineProperty(document, 'pictureInPictureElement', { value: null })
+        await wrapper.get('video').trigger('leavepictureinpicture')
+        expect(button.attributes('aria-pressed')).toBe('false')
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   describe('Volume controls', () => {
