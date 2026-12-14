@@ -18,6 +18,8 @@
       ref="videoRef"
       class="vp__video"
       :style="{ filter: videoFilter }"
+      :defaultPlaybackRate="playbackRate"
+      :playbackRate="playbackRate"
       :src="src"
       :poster="poster"
       :playsinline="playsinline"
@@ -745,7 +747,6 @@ const {
     canplay: clearSeekPending,
   },
 })
-const playbackRate = ref(1)
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
@@ -790,6 +791,7 @@ const {
 
 const volume = computed(() => videoSettings.value.volume)
 const isMuted = computed(() => videoSettings.value.muted)
+const playbackRate = computed(() => videoSettings.value.playbackRate)
 const brightness = computed(() => videoSettings.value.brightness)
 const dimVideo = computed(() => isBuffering.value || isSeekPending.value)
 const videoFilter = computed(() => {
@@ -1088,9 +1090,6 @@ function handleVolumeInput(event: Event) {
 }
 
 function setPlaybackRate(rate: number) {
-  if (!videoRef.value) return
-  videoRef.value.playbackRate = rate
-  playbackRate.value = rate
   updatePlaybackRate(rate)
   showSettings.value = false
 }
@@ -1300,8 +1299,6 @@ onMounted(() => {
   if (videoRef.value) {
     videoRef.value.volume = videoSettings.value.volume
     videoRef.value.muted = videoSettings.value.muted
-    videoRef.value.playbackRate = videoSettings.value.playbackRate
-    playbackRate.value = videoSettings.value.playbackRate
   }
 })
 

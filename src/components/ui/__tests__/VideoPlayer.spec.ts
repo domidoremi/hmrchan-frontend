@@ -10,7 +10,7 @@ const i18n = createI18n({
   locale: 'en',
   messages: {
     en: {
-      common: { loading: 'Loading...', retry: 'Retry' },
+      common: { loading: 'Loading...', retry: 'Retry', close: 'Close' },
       error: { mediaLoadFailed: 'Media failed to load' },
       video: {
         playbackSpeed: 'Playback Speed',
@@ -646,6 +646,40 @@ describe('VideoPlayer', () => {
 
   describe('Playback recovery', () => {
     const src = '/api/v1/media/fixture-video/stream'
+
+    it('keeps the selected speed when reloading the media on retry', async () => {
+      const { settings, setPlaybackRate } = useVideoSettings()
+      const originalRate = settings.value.playbackRate
+      setPlaybackRate(1.5)
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get<HTMLVideoElement>('video')
+      const element = video.element
+      vi.mocked(element.load).mockImplementation(() => {
+        element.playbackRate = element.defaultPlaybackRate
+      })
+      try {
+        expect(element.playbackRate).toBe(1.5)
+        expect(element.defaultPlaybackRate).toBe(1.5)
+        await wrapper.setProps({ src: '/another.mp4' })
+        expect(element.defaultPlaybackRate).toBe(1.5)
+        const settingsButton = wrapper.get('button[aria-label="Settings"]')
+        await settingsButton.trigger('click')
+        const speed = wrapper.findAll('.vp__chip').find((button) => button.text() === '1.25x')
+        expect(speed).toBeDefined()
+        await speed?.trigger('click')
+        expect(element.playbackRate).toBe(1.25)
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        expect(element.load).toHaveBeenCalledOnce()
+        expect(element.playbackRate).toBe(1.25)
+        await video.trigger('playing')
+        await settingsButton.trigger('click')
+        expect(wrapper.get('.vp__panel-chips [aria-pressed="true"]').text()).toBe('1.25x')
+      } finally {
+        wrapper.unmount()
+        setPlaybackRate(originalRate)
+      }
+    })
 
     it('resumes the same video at the last settled position after repeated failures', async () => {
       const wrapper = createWrapper({ src })
