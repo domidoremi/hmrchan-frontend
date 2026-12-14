@@ -88,7 +88,7 @@
           />
         </article>
 
-        <section v-if="discussion" class="discussion-comments">
+        <section v-if="!isLoading && discussion" class="discussion-comments">
           <DiscussionCommentList
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"

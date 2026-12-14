@@ -308,6 +308,39 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.text()).toContain('Discussion title')
   })
 
+  it('unmounts the previous comment list while the next discussion loads', async () => {
+    const first = {
+      id: 'discussion-1',
+      title: 'First discussion',
+      tags: [],
+      author: { id: 'author-1', username: 'alice' },
+    }
+    state.discussionStore.currentDiscussion = first
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    expect(wrapper.get('.discussion-comment-list-stub').text()).toBe('discussion-1::author-1')
+
+    const next = Promise.withResolvers<void>()
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      await next.promise
+      state.discussionStore.currentDiscussion = {
+        ...first,
+        id: 'discussion-2',
+        title: 'Second discussion',
+        author: { id: 'author-2', username: 'bob' },
+      }
+    })
+    state.route.params.id = 'second-discussion-alias'
+    await flushPromises()
+    expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+    expect(wrapper.find('.discussion-comment-list-stub').exists()).toBe(false)
+
+    next.resolve()
+    await flushPromises()
+    expect(wrapper.get('.discussion-title').text()).toBe('Second discussion')
+    expect(wrapper.get('.discussion-comment-list-stub').text()).toBe('discussion-2::author-2')
+  })
+
   it('surfaces the state indicator when the discussion fetch leaves an error state', async () => {
     state.fetchDiscussion.mockImplementation(async () => {
       state.discussionStore.error = 'community.error.loadFailed'
