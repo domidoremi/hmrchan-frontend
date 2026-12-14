@@ -59,15 +59,15 @@
                 @touchcancel="stopDrag"
                 @dblclick="toggleZoom"
               >
-                <div v-if="!isLoaded && !hasError" class="media-loading">
+                <div v-if="loadState === 'loading'" class="media-loading">
                   <span class="spinner spinner-lg" />
                 </div>
 
-                <div v-if="hasError" class="media-error glass-card">
+                <div v-if="loadState === 'error'" class="media-error glass-card">
                   <AnimatedIcon name="sparkle" :fallback-icon="AlertTriangle" size="lg" />
                   <p>{{ $t('error.mediaLoadFailed') || $t('common.loadingFailed') }}</p>
                   <div class="media-error-actions">
-                    <Button size="sm" variant="secondary" @click="retryLoad">
+                    <Button size="sm" variant="secondary" @click="resetMediaLoad">
                       <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                       {{ $t('common.retry') }}
                     </Button>
@@ -79,14 +79,14 @@
 
                 <img
                   v-if="currentMedia.file_type === 'image'"
-                  :key="imageKey"
+                  ref="imageRef"
                   class="lightbox-media"
-                  :class="{ 'is-loaded': isLoaded, 'is-dragging': isDragging }"
+                  :class="{ 'is-loaded': loadState === 'loaded', 'is-dragging': isDragging }"
                   :src="fullSizeUrl"
                   :alt="alt"
                   draggable="false"
-                  @load="onMediaLoad"
-                  @error="onMediaError"
+                  @load="onImageResult"
+                  @error="onImageResult"
                 />
 
                 <VideoPlayer
@@ -95,7 +95,7 @@
                   :src="fullSizeUrl"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
-                  @ready="onMediaLoad"
+                  @ready="loadState = 'loaded'"
                 />
               </div>
             </div>
@@ -233,6 +233,7 @@ const emit = defineEmits<{
 
 const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 
 const isLightboxOpen = computed(() => props.isOpen)
 useFocusTrap(containerRef, isLightboxOpen, {
@@ -247,8 +248,7 @@ function clampMediaIndex(index: number) {
 }
 
 const currentIndex = ref(clampMediaIndex(props.initialIndex))
-const isLoaded = ref(false)
-const hasError = ref(false)
+const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
 const transitionName = ref('lightbox-slide-left')
@@ -290,7 +290,6 @@ const fullSizeUrl = computed(() => {
 const currentMediaKey = computed(
   () => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`
 )
-const imageKey = computed(() => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`)
 
 function warmCurrentImage() {
   if (currentMedia.value?.file_type !== 'image' || !fullSizeUrl.value) return
@@ -315,9 +314,7 @@ watch(
       bindGlobalEvents()
       currentIndex.value = clampMediaIndex(props.initialIndex)
       resetZoom()
-      isLoaded.value = false
-      hasError.value = false
-      imageReloadToken.value += 1
+      resetMediaLoad()
       lockBodyScroll()
       hasScrollLock = true
       shouldFocusShell.value = true
@@ -358,9 +355,7 @@ watch(
 watch(
   [currentIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
   ([idx]) => {
-    isLoaded.value = false
-    hasError.value = false
-    imageReloadToken.value += 1
+    resetMediaLoad()
     resetZoom()
     if (props.isOpen) {
       warmCurrentImage()
@@ -386,18 +381,13 @@ function next() {
   currentIndex.value = (currentIndex.value + 1) % props.mediaList.length
 }
 
-function onMediaLoad() {
-  isLoaded.value = true
-  hasError.value = false
+function onImageResult(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
+  loadState.value = event.type === 'load' ? 'loaded' : 'error'
 }
 
-function onMediaError() {
-  hasError.value = true
-}
-
-function retryLoad() {
-  hasError.value = false
-  isLoaded.value = false
+function resetMediaLoad() {
+  loadState.value = 'loading'
   imageReloadToken.value += 1
 }
 

@@ -316,6 +316,39 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('.zoom-indicator').text()).toBe('200%')
   })
 
+  it.each(['load', 'error'])('ignores a late %s from the previous image', async (event) => {
+    const wrapper = createWrapper()
+    const previous = wrapper.get('img')
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await previous.trigger(event)
+    await vi.advanceTimersByTimeAsync(100)
+
+    const current = wrapper.get('img')
+    expect(current.attributes('src')).toBe('https://cdn.example.com/media/img-2')
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    expect(wrapper.find('.media-error').exists()).toBe(false)
+    expect(current.classes()).not.toContain('is-loaded')
+
+    await current.trigger('load')
+    expect(current.classes()).toContain('is-loaded')
+    expect(wrapper.find('.media-loading').exists()).toBe(false)
+  })
+
+  it('ignores an earlier error after retrying the same image', async () => {
+    const wrapper = createWrapper()
+    const original = wrapper.get('img')
+    await original.trigger('error')
+    await wrapper.get('.media-error-actions button').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    const retry = wrapper.get('img')
+    expect(retry.element).not.toBe(original.element)
+    await retry.trigger('load')
+    await original.trigger('error')
+
+    expect(wrapper.find('.media-error').exists()).toBe(false)
+    expect(retry.classes()).toContain('is-loaded')
+  })
+
   it('does not prefetch replacement media while the viewer is closed', async () => {
     const wrapper = createWrapper({ isOpen: false })
 
