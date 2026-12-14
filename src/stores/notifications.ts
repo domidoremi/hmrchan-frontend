@@ -399,7 +399,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferencesError.value = 'notification.error.preferencesFailed'
+      preferencesError.value = 'common.loadingFailed'
       return false
     } finally {
       if (requestToken === fetchPreferencesToken) {
@@ -418,6 +418,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
       email_enabled?: boolean
     }
   ): Promise<boolean> {
+    if (
+      !preferencesLoaded.value ||
+      isPreferencesLoading.value ||
+      savingPreferences.value[inboxCategory]
+    ) {
+      return false
+    }
+
     const requestSession = writeSession
     const requestSessionVersion = sessionVersion
     const current = preferencesByCategory.value[inboxCategory]
@@ -440,7 +448,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
 
     try {
-      await inboxService.patchInboxPreferences(
+      const { items } = await inboxService.patchInboxPreferences(
         {
           [inboxCategory]: normalized,
         },
@@ -451,6 +459,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
       )
 
       if (requestSession.signal.aborted || requestSessionVersion !== sessionVersion) return false
+      // Another category's save can supersede the refresh. Keep this acknowledgement independently.
+      const confirmed = items.find((item) => item.category === inboxCategory) ?? {
+        category: inboxCategory,
+        ...normalized,
+      }
+      const index = preferences.value.findIndex((item) => item.category === inboxCategory)
+      if (index === -1) preferences.value.push(confirmed)
+      else preferences.value[index] = confirmed
       await fetchPreferences(true)
       return !requestSession.signal.aborted && requestSessionVersion === sessionVersion
     } catch {

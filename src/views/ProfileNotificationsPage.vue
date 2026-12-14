@@ -190,7 +190,7 @@
                   <Switch
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="row.disabled"
                     @update:model-value="
                       handlePreferenceChange(row.category, { inbox_enabled: $event })
                     "
@@ -202,7 +202,7 @@
                   <Switch
                     :model-value="row.preference.email_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="row.disabled"
                     @update:model-value="
                       handlePreferenceChange(row.category, { email_enabled: $event })
                     "
@@ -366,6 +366,10 @@ const preferenceRows = computed(() =>
     category,
     label: t(`profile.notificationCategories.${category}`),
     preference: notifStore.preferencesByCategory[category],
+    disabled:
+      !notifStore.preferencesLoaded ||
+      notifStore.isPreferencesLoading ||
+      notifStore.savingPreferences[category],
   }))
 )
 

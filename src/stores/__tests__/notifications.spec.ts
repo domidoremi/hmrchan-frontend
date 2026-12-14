@@ -412,6 +412,7 @@ describe('useNotificationsStore', () => {
 
   it('normalizes preference payloads before saving', async () => {
     const store = useNotificationsStore()
+    await store.fetchPreferences()
 
     vi.mocked(inboxService.getInboxPreferences)
       .mockResolvedValueOnce({
@@ -460,11 +461,92 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('does not write defaults before the first read succeeds or while refreshing', async () => {
+    const store = useNotificationsStore()
+    const save = () => store.savePreferences('security', { email_enabled: false })
+    const initial = Promise.withResolvers<{ items: [] }>()
+    vi.mocked(inboxService.getInboxPreferences).mockReturnValueOnce(initial.promise)
+    const first = store.fetchPreferences()
+    await expect(save()).resolves.toBe(false)
+    initial.reject(new Error('Offline'))
+    await expect(first).resolves.toBe(false)
+    expect(store.preferencesError).toBe('common.loadingFailed')
+    await expect(save()).resolves.toBe(false)
+
+    await store.fetchPreferences(true)
+    const refresh = store.fetchPreferences(true)
+    await expect(save()).resolves.toBe(false)
+    await refresh
+    expect(inboxService.patchInboxPreferences).not.toHaveBeenCalled()
+    await expect(save()).resolves.toBe(true)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the acknowledged category if reloading preferences fails', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const confirmed = { category: 'security' as const, inbox_enabled: false, email_enabled: false }
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
+      items: [confirmed, { category: 'system', inbox_enabled: false, email_enabled: false }],
+    })
+    vi.mocked(inboxService.getInboxPreferences).mockRejectedValueOnce(new Error('Offline'))
+
+    await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(true)
+    expect(store.preferencesByCategory.security).toEqual(confirmed)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(true)
+    expect(store.preferencesError).toBe('common.loadingFailed')
+    expect(store.savingPreferences.security).toBe(false)
+
+    await store.savePreferences('security', { inbox_enabled: true })
+    expect(inboxService.patchInboxPreferences).toHaveBeenLastCalledWith(
+      { security: { inbox_enabled: true, email_enabled: false } },
+      expect.anything()
+    )
+  })
+
+  it('allows a retry after a failed write without accepting a duplicate in flight', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const pending = Promise.withResolvers<{ items: [] }>()
+    vi.mocked(inboxService.patchInboxPreferences).mockReturnValueOnce(pending.promise)
+    const first = store.savePreferences('security', { email_enabled: false })
+    await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+    expect(store.savingPreferences.security).toBe(true)
+    pending.reject(new Error('Offline'))
+    await expect(first).resolves.toBe(false)
+    expect(store.preferencesByCategory.security.email_enabled).toBe(true)
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(true)
+    expect(store.preferencesError).toBeNull()
+  })
+
+  it('keeps both concurrent updates if one refresh is superseded and the next fails', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const superseded = Promise.withResolvers<{ items: [] }>()
+    vi.mocked(inboxService.getInboxPreferences)
+      .mockReturnValueOnce(superseded.promise)
+      .mockRejectedValueOnce(new Error('Offline'))
+    const first = store.savePreferences('interaction', { email_enabled: true })
+    const second = store.savePreferences('security', { inbox_enabled: false })
+    await expect(second).resolves.toBe(true)
+    superseded.resolve({ items: [] })
+    await expect(first).resolves.toBe(true)
+
+    expect(store.preferencesByCategory.interaction.email_enabled).toBe(true)
+    expect(store.preferencesByCategory.security.inbox_enabled).toBe(false)
+    expect(store.preferencesByCategory.security.email_enabled).toBe(false)
+    expect(store.preferencesError).toBe('common.loadingFailed')
+  })
+
   it('does not refresh preferences after the session resets during a save', async () => {
     const patch = Promise.withResolvers<{ items: [] }>()
     vi.mocked(inboxService.patchInboxPreferences).mockReturnValueOnce(patch.promise)
 
     const store = useNotificationsStore()
+    await store.fetchPreferences()
+    vi.mocked(inboxService.getInboxPreferences).mockClear()
     const pendingSave = store.savePreferences('interaction', { email_enabled: true })
     await vi.waitFor(() => expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce())
 

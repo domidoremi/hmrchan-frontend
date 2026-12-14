@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 
 const testState = vi.hoisted(() => ({
   store: {
@@ -104,22 +105,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/Switch.vue', () => ({
-  default: {
-    props: ['modelValue'],
-    emits: ['update:modelValue'],
-    template: `
-      <button
-        type="button"
-        class="switch-stub"
-        @click="$emit('update:modelValue', !modelValue)"
-      >
-        {{ modelValue }}
-      </button>
-    `,
-  },
-}))
-
 import ProfileNotificationsPage from '../ProfileNotificationsPage.vue'
 
 const globalConfig = {
@@ -148,6 +133,7 @@ describe('ProfileNotificationsPage', () => {
       },
     }
     testState.store.preferencesLoaded = false
+    testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
     testState.store.streamError = null
     testState.store.streamState = 'live'
@@ -203,6 +189,41 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
+  })
+
+  it('keeps switches disabled until a successful read and during a refresh', async () => {
+    const store = reactive(testState.store)
+    const loading = Promise.withResolvers<boolean>()
+    store.fetchPreferences.mockImplementationOnce(() => {
+      store.isPreferencesLoading = true
+      return loading.promise
+    })
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-header-actions button').trigger('click')
+    const switches = wrapper.findAll<HTMLButtonElement>('[role="switch"]')
+    expect(switches).toHaveLength(6)
+    const email = wrapper.get('.notification-preference-row:nth-child(2) label:last-child button')
+    expect(switches.every((control) => control.element.disabled)).toBe(true)
+    await email.trigger('click')
+
+    store.isPreferencesLoading = false
+    store.preferencesError = 'common.loadingFailed'
+    loading.resolve(false)
+    await flushPromises()
+    expect(wrapper.text()).toContain('common.loadingFailed')
+    expect(switches.every((control) => control.element.disabled)).toBe(true)
+    await email.trigger('click')
+    expect(store.savePreferences).not.toHaveBeenCalled()
+
+    store.preferencesError = null
+    store.preferencesLoaded = true
+    await flushPromises()
+    expect(switches.every((control) => !control.element.disabled)).toBe(true)
+    store.isPreferencesLoading = true
+    await flushPromises()
+    expect(switches.every((control) => control.element.disabled)).toBe(true)
+    await email.trigger('click')
+    expect(store.savePreferences).not.toHaveBeenCalled()
   })
 
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
@@ -300,6 +321,7 @@ describe('ProfileNotificationsPage', () => {
   ])(
     'only reports a failed $channel preference change on the current page (unmount $unmount)',
     async ({ channel, patch, unmount }) => {
+      testState.store.preferencesLoaded = true
       const pending = Promise.withResolvers<boolean>()
       testState.store.savePreferences.mockReturnValueOnce(pending.promise)
       const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
