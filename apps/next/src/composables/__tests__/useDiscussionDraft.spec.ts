@@ -6,6 +6,7 @@ import {
   useDiscussionDraft,
   type DiscussionDraft,
 } from '../useDiscussionDraft'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const mounted: Array<ReturnType<typeof mount>> = []
@@ -51,6 +52,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   mounted.splice(0).forEach((wrapper) => wrapper.unmount())
+  transitionAuthSessionScope(null)
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -166,6 +168,40 @@ describe('discussion drafts', () => {
     resetPrivateSessionState()
     expect(state.fields.title.value).toBe('')
     expect(state.draft.canUndo.value).toBe(false)
+  })
+  it.each(['bob', null])('detaches the old draft before the store switches to %s', (next) => {
+    transitionAuthSessionScope('alice')
+    const state = setup()
+    state.fields.title.value = 'Alice draft'
+
+    transitionAuthSessionScope(next)
+    resetPrivateSessionState()
+    expect(state.fields.title.value).toBe('')
+    state.fields.title.value = 'Edit during transition'
+    state.owner.value = next ?? undefined
+    vi.advanceTimersByTime(350)
+
+    expect(state.fields.title.value).toBe('')
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.title
+    ).toBe('Alice draft')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBeNull()
+  })
+  it('keeps the current draft editable when the same account renews its session', () => {
+    transitionAuthSessionScope('alice')
+    const state = setup()
+    state.fields.title.value = 'In progress'
+
+    transitionAuthSessionScope('alice')
+    resetPrivateSessionState()
+
+    expect(state.fields.title.value).toBe('In progress')
+    expect(state.draft.status.value).toBe('saved')
+    state.fields.content.value = 'Next edit'
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({ title: 'In progress', content: 'Next edit' })
   })
   it('clears and restores reactive arrays without cloning errors', () => {
     const state = setup()

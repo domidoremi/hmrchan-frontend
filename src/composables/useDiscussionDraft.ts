@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
+import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 export interface DiscussionDraft {
@@ -184,9 +185,10 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   const unregister = registerPrivateSessionReset(() => {
     save()
+    // The scope changes before the store, and a renewed account ID won't retrigger the watcher.
+    if (owner && owner === captureAuthSessionSnapshot().principalId) return
     owner = undefined
     dirty = false
-    cancel()
     apply(emptyDraft())
     undoDraft.value = null
     status.value = 'idle'

@@ -3,6 +3,7 @@ import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodeDiscussionDraft } from '@/composables/useDiscussionDraft'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -272,8 +273,11 @@ describe.each(['original', 'fallback'] as const)(
           const oldSignal = mocks.create.mock.calls[oldCallCount - 1]?.[1]?.signal as
             AbortSignal | undefined
 
-          if (change === 'session') transitionAuthSessionScope('alice')
-          else if (change === 'owner') auth.user = { id: 'bob' }
+          if (change === 'session') {
+            transitionAuthSessionScope('alice')
+            resetPrivateSessionState()
+            auth.user = { id: 'alice' }
+          } else if (change === 'owner') auth.user = { id: 'bob' }
           else {
             active.value = false
             await nextTick()
@@ -287,6 +291,7 @@ describe.each(['original', 'fallback'] as const)(
           await wrapper.get('input').setValue('An even newer draft')
           vi.advanceTimersByTime(350)
           const saved = localStorage.getItem(`momichan:discussion-draft:v1:${auth.user.id}`)
+          expect(decodeDiscussionDraft(saved)?.title).toBe('An even newer draft')
 
           if (outcome === 'resolve') previous.resolve({ id: 'old-discussion' })
           else
