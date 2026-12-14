@@ -283,6 +283,14 @@ describe('discussionService', () => {
     }
   )
 
+  it('leaves discussion delete errors to the detail page while keeping content verification', async () => {
+    await discussionService.delete('discussion-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/discussion-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
   it('leaves delete errors to the comment card while keeping content verification', async () => {
     await discussionService.deleteComment('comment-1')
     expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/comments/comment-1', {
