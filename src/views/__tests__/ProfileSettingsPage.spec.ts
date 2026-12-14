@@ -640,6 +640,22 @@ describe('ProfileSettingsPage', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 
+  it('releases the avatar preview at session reset before the settings page unmounts', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+
+    resetPrivateSessionState()
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="image-cropper"]').exists()).toBe(false)
+    expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+    wrapper.unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
+  })
+
   it.each(['leave', 'switch account', 'late failure'])(
     'discards an old avatar upload on %s',
     async (change) => {

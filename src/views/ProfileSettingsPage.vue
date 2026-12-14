@@ -596,7 +596,10 @@ function abortSessionRequests() {
   dataSummaryController?.abort()
 }
 
-const unregisterSessionReset = registerPrivateSessionReset(abortSessionRequests)
+const unregisterSessionReset = registerPrivateSessionReset(() => {
+  abortSessionRequests()
+  closeCropper()
+})
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
