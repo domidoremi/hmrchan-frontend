@@ -109,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -150,7 +150,8 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
-const isSubmitting = ref(false)
+const pendingSubmission = ref<symbol | null>(null)
+const isSubmitting = computed(() => pendingSubmission.value !== null)
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -201,10 +202,38 @@ const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value && !isUploadingImages.value
+  return (
+    isAuthenticated.value && validation.valid && !isSubmitting.value && !isUploadingImages.value
+  )
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+function clearDraft() {
+  content.value = ''
+  uploaderRef.value?.clear()
+  attachmentItems.value = []
+  showUploader.value = false
+  autoResize()
+}
+
+watch(
+  [
+    () => props.postId,
+    () => props.replyTo,
+    () => (isAuthenticated.value ? user.value?.id : null),
+    () => commentsStore.commentReadVersion,
+  ],
+  () => {
+    pendingSubmission.value = null
+    clearDraft()
+  },
+  { flush: 'sync' }
+)
+
+onBeforeUnmount(() => {
+  pendingSubmission.value = null
+})
 
 function autoResize() {
   nextTick(() => {
@@ -287,7 +316,8 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 async function handleSubmit() {
   if (!canSubmit.value) return
 
-  isSubmitting.value = true
+  const request = Symbol()
+  pendingSubmission.value = request
 
   const result = await commentsStore.addComment(props.postId, {
     content: content.value,
@@ -295,15 +325,13 @@ async function handleSubmit() {
     ...(props.replyTo ? { parent_id: props.replyTo } : {}),
   })
 
-  isSubmitting.value = false
+  if (pendingSubmission.value !== request) return
+  pendingSubmission.value = null
 
   if (result.success) {
-    content.value = ''
-    uploaderRef.value?.clear()
-    showUploader.value = false
+    clearDraft()
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted')
-    autoResize()
     return
   }
 

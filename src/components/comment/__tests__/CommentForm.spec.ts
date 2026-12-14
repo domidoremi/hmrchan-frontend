@@ -1,10 +1,13 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive, toRefs } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { commentService } from '@/api/commentService'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
-  addComment: vi.fn(),
+  commentsStore: { commentReadVersion: 0, addComment: vi.fn() },
   updateBlocker: vi.fn(),
   applyPlainTextSnippet: vi.fn((value: string) => ({
     value: `formatted:${value}`,
@@ -15,8 +18,8 @@ const state = vi.hoisted(() => ({
     valid: value.trim().length > 0,
   })),
   commentService: {
-    validateImageFiles: vi.fn(() => ({ valid: true })),
-    validateImageFile: vi.fn(() => ({ valid: true })),
+    validateImageFiles: vi.fn<typeof commentService.validateImageFiles>(),
+    validateImageFile: vi.fn<typeof commentService.validateImageFile>(),
     uploadImage: vi.fn(async () => ({
       id: 'image-1',
       url: '/image.png',
@@ -32,6 +35,7 @@ const state = vi.hoisted(() => ({
   },
   authStore: {
     user: {
+      id: 'viewer-1',
       username: 'alice',
     },
     isAuthenticated: true,
@@ -40,7 +44,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string, params?: Record<string, string | number>) => {
+    t: (key: string, params?: { username?: string; seconds?: number }) => {
       if (key === 'comment.replyPlaceholder' && params?.username) {
         return `Reply to @${params.username}`
       }
@@ -59,18 +63,17 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: Record<string, unknown>) => store,
+  storeToRefs: <T extends object>(store: T) => toRefs(store),
 }))
 
 vi.mock('@/stores', () => {
   const authStore = reactive(state.authStore)
   state.authStore = authStore as typeof state.authStore
+  state.commentsStore = reactive(state.commentsStore)
 
   return {
     useAuthStore: () => authStore,
-    useCommentsStore: () => ({
-      addComment: state.addComment,
-    }),
+    useCommentsStore: () => state.commentsStore,
     useToastStore: () => state.toastStore,
   }
 })
@@ -123,8 +126,8 @@ vi.mock('@/components/ui/Textarea.vue', () => ({
         el: null as HTMLTextAreaElement | null,
       }
     },
-    mounted() {
-      this.el = this.$el as HTMLTextAreaElement
+    mounted(this: { el: HTMLTextAreaElement | null; $el: HTMLTextAreaElement }) {
+      this.el = this.$el
     },
     template: `
       <textarea
@@ -220,7 +223,8 @@ function mountCommentForm(props: Record<string, unknown> = {}) {
 describe('CommentForm', () => {
   beforeEach(() => {
     state.routerPush.mockReset()
-    state.addComment.mockReset()
+    state.commentsStore.addComment.mockReset()
+    state.commentsStore.commentReadVersion = 0
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
     state.validateComment.mockClear()
@@ -232,12 +236,12 @@ describe('CommentForm', () => {
     state.uploaderClear.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.authStore.user = { username: 'alice' }
+    state.authStore.user = { id: 'viewer-1', username: 'alice' }
     state.authStore.isAuthenticated = true
   })
 
   it('renders reply placeholders and submits a reply successfully', async () => {
-    state.addComment.mockResolvedValue({ success: true })
+    state.commentsStore.addComment.mockResolvedValue({ success: true })
 
     const wrapper = mountCommentForm({
       replyTo: 'comment-1',
@@ -251,7 +255,7 @@ describe('CommentForm', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.addComment).toHaveBeenCalledWith('post-1', {
+    expect(state.commentsStore.addComment).toHaveBeenCalledWith('post-1', {
       content: 'hello reply',
       image_ids: [],
       parent_id: 'comment-1',
@@ -271,6 +275,79 @@ describe('CommentForm', () => {
     await buttons[1]!.trigger('click')
     expect(state.routerPush).toHaveBeenNthCalledWith(1, '/login')
     expect(state.routerPush).toHaveBeenNthCalledWith(2, '/register')
+  })
+
+  it.each(['viewer', 'logout', 'session', 'post', 'reply'] as const)(
+    'clears the previous draft and attachments on a change of %s',
+    async (change) => {
+      const wrapper = mountCommentForm()
+      await wrapper.get('.textarea-stub').setValue('previous draft')
+      await wrapper.get('.toolbar-media-btn').trigger('click')
+      await wrapper.get('.uploader-success-btn').trigger('click')
+      state.authStore.user = { id: 'viewer-1', username: 'updated' }
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('.textarea-stub').element.value).toBe(
+        'previous draft'
+      )
+      expect(wrapper.text()).toContain('1 / 9')
+
+      if (change === 'viewer') state.authStore.user = { id: 'viewer-2', username: 'bob' }
+      if (change === 'session') state.commentsStore.commentReadVersion++
+      if (change === 'logout') {
+        state.authStore.isAuthenticated = false
+        await nextTick()
+        state.authStore.isAuthenticated = true
+      }
+      if (change === 'post') await wrapper.setProps({ postId: 'post-2' })
+      if (change === 'reply') await wrapper.setProps({ replyTo: 'reply-2' })
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('.textarea-stub').element.value).toBe('')
+      expect(wrapper.find('.uploader-stub').exists()).toBe(false)
+      expect(wrapper.text()).toContain('0 / 9')
+      expect(state.uploaderClear).toHaveBeenCalled()
+      expect(state.commentService.deleteImage).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps a new viewer’s submission pending when the old submission succeeds', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>()
+    const second = Promise.withResolvers<{ success: boolean }>()
+    state.commentsStore.addComment
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const wrapper = mountCommentForm()
+    const editor = wrapper.get<HTMLTextAreaElement>('.textarea-stub')
+    await editor.setValue('old draft')
+    await wrapper.get('form').trigger('submit')
+    state.authStore.user = { id: 'viewer-2', username: 'bob' }
+    await nextTick()
+    expect(editor.element.disabled).toBe(false)
+    await editor.setValue('new draft')
+    await wrapper.get('form').trigger('submit')
+    first.resolve({ success: true })
+    await flushPromises()
+    expect(editor.element.disabled).toBe(true)
+    expect(editor.element.value).toBe('new draft')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+
+    second.resolve({ success: true })
+    await flushPromises()
+    expect(editor.element.disabled).toBe(false)
+    expect(editor.element.value).toBe('')
+    expect(wrapper.emitted('submitted')).toHaveLength(1)
+  })
+
+  it('ignores a late submission failure after unmount', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.commentsStore.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountCommentForm()
+    await wrapper.get('.textarea-stub').setValue('draft')
+    await wrapper.get('form').trigger('submit')
+    wrapper.unmount()
+    pending.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('opens the uploader for media actions and handles toolbar snippet actions', async () => {
@@ -382,7 +459,7 @@ describe('CommentForm', () => {
   })
 
   it('shows rate-limit errors and keyed submission failures', async () => {
-    state.addComment.mockResolvedValue({
+    state.commentsStore.addComment.mockResolvedValue({
       success: false,
       error: 'comment.error.addFailed',
       remainingSeconds: 12,
@@ -394,7 +471,7 @@ describe('CommentForm', () => {
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('Rate limited: 12')
 
-    state.addComment.mockResolvedValue({
+    state.commentsStore.addComment.mockResolvedValue({
       success: false,
       error: 'comment.error.addFailed',
     })
@@ -406,8 +483,8 @@ describe('CommentForm', () => {
   })
 
   it('uses root-mode defaults and falls back to generic upload/submission errors', async () => {
-    state.authStore.user = { username: '   ' }
-    state.addComment.mockResolvedValue({ success: false })
+    state.authStore.user = { id: 'viewer-1', username: '   ' }
+    state.commentsStore.addComment.mockResolvedValue({ success: false })
 
     const wrapper = mountCommentForm({ postId: 'post-root' })
     expect(wrapper.find('.composer-subtitle').text()).toBe('comment.placeholder')
@@ -434,7 +511,7 @@ describe('CommentForm', () => {
     await wrapper.find('.textarea-stub').setValue('root comment')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
-    expect(state.addComment).toHaveBeenCalledWith('post-root', {
+    expect(state.commentsStore.addComment).toHaveBeenCalledWith('post-root', {
       content: 'root comment',
       image_ids: [],
     })
