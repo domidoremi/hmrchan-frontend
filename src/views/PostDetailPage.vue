@@ -513,8 +513,7 @@ const handleScroll = throttleRAF(() => {
 
 const isSwitchingPost = ref(false)
 const wheelAccumulator = ref(0)
-const touchStartX = ref<number | null>(null)
-const touchStartY = ref<number | null>(null)
+let touchStart: { identifier: number; x: number; y: number } | null = null
 const lastWheelTime = ref(0)
 
 const peekDirection = ref<'left' | 'right' | null>(null)
@@ -563,7 +562,13 @@ const textOnlyPostText = computed(() => resolvePostDetailText(post.value))
 
 const isImageSequence = computed(() => mediaState.value.isImageSequence)
 
-const canSwipeNavigate = computed(() => settings.value.enableSwipeNavigation)
+const canSwipeNavigate = computed(
+  () =>
+    settings.value.enableSwipeNavigation &&
+    !isSwitchingPost.value &&
+    !isLightboxOpen.value &&
+    !isTextModalOpen.value
+)
 
 const activeMediaViewerStyle = computed<Record<string, string>>(() =>
   buildActiveMediaViewerStyle(activeMedia.value)
@@ -841,8 +846,21 @@ function showPostNavHint(direction: 'left' | 'right') {
   }, 900)
 }
 
+function resetStageGestures() {
+  cancelTouch()
+  wheelAccumulator.value = 0
+  lastWheelTime.value = 0
+  pendingPostNav.value = null
+  peekDirection.value = null
+  postNavHint.value = null
+  if (peekTimer !== null) window.clearTimeout(peekTimer)
+  if (postNavHintTimer !== null) window.clearTimeout(postNavHintTimer)
+  peekTimer = null
+  postNavHintTimer = null
+}
+
 function navigateToOffset(offset: 1 | -1) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value) return
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
@@ -887,8 +905,7 @@ function applyPostNavigationDirection(direction: 1 | -1) {
 }
 
 function handleWheel(event: WheelEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
+  if (!canSwipeNavigate.value) return
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
@@ -907,34 +924,32 @@ function handleWheel(event: WheelEvent) {
   applyPostNavigationDirection(wheelIntent.direction)
 }
 
+function cancelTouch() {
+  touchStart = null
+}
+
 function handleTouchStart(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
-  if (event.touches.length !== 1) return
+  cancelTouch()
+  if (!canSwipeNavigate.value || event.touches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
-  touchStartX.value = event.touches[0]?.clientX ?? null
-  touchStartY.value = event.touches[0]?.clientY ?? null
+  const touch = event.touches[0]
+  if (touch) touchStart = { identifier: touch.identifier, x: touch.clientX, y: touch.clientY }
 }
 
 function handleTouchEnd(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
+  const start = touchStart
+  cancelTouch()
+  if (!start || !canSwipeNavigate.value) return
+  if (event.touches.length !== 0 || event.changedTouches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
-  const startX = touchStartX.value
-  const startY = touchStartY.value
-  if (startX === null || startY === null) return
-
-  touchStartX.value = null
-  touchStartY.value = null
+  const touch = event.changedTouches[0]
+  if (!touch || touch.identifier !== start.identifier) return
 
   const direction = resolvePostDetailTouchNavigationDirection({
-    start: { x: startX, y: startY },
-    end: {
-      x: event.changedTouches[0]?.clientX ?? startX,
-      y: event.changedTouches[0]?.clientY ?? startY,
-    },
+    start,
+    end: { x: touch.clientX, y: touch.clientY },
   })
   if (!direction) return
 
@@ -1152,6 +1167,7 @@ onUnmounted(() => {
 
 watch(postId, (nextId, prevId) => {
   cancelPostDetailIdleWork()
+  resetStageGestures()
   isSwitchingPost.value = false
   isLightboxOpen.value = false
   releaseTextModalBindings()
@@ -1185,6 +1201,10 @@ watch(
 
 watch([hasMultipleMedia, isImageSequence, isLightboxOpen], syncAutoPlay)
 
+watch(canSwipeNavigate, (enabled) => {
+  if (!enabled) resetStageGestures()
+})
+
 watch(activeImageSrc, (nextSrc) => {
   if (nextSrc) void warmDecodedImage(nextSrc)
 })
@@ -1203,10 +1223,12 @@ function attachStageListeners() {
     stageRef.value.addEventListener('wheel', handleWheel, { passive: false })
     stageRef.value.addEventListener('touchstart', handleTouchStart, { passive: true })
     stageRef.value.addEventListener('touchend', handleTouchEnd, { passive: true })
+    stageRef.value.addEventListener('touchcancel', cancelTouch, { passive: true })
   }
 }
 
 function detachStageListeners() {
+  resetStageGestures()
   cancelIdleStageListenerArming?.()
   cancelIdleStageListenerArming = null
   clearPendingStageListenerArming?.()
@@ -1220,6 +1242,7 @@ function detachStageListeners() {
     stageRef.value.removeEventListener('wheel', handleWheel)
     stageRef.value.removeEventListener('touchstart', handleTouchStart)
     stageRef.value.removeEventListener('touchend', handleTouchEnd)
+    stageRef.value.removeEventListener('touchcancel', cancelTouch)
   }
 }
 
@@ -1287,16 +1310,6 @@ onUnmounted(() => {
   resetAutoPlay()
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
-
-  if (peekTimer) {
-    window.clearTimeout(peekTimer)
-    peekTimer = null
-  }
-
-  if (postNavHintTimer) {
-    window.clearTimeout(postNavHintTimer)
-    postNavHintTimer = null
-  }
 
   optionalSessionStorage.removeItem(`post-thumbnail-${postId.value}`)
 })

@@ -320,6 +320,19 @@ async function flushAnimationFrame() {
   await flushPromises()
 }
 
+function dispatchStageTouch(
+  target: Element,
+  type: 'touchstart' | 'touchend' | 'touchcancel',
+  touches: number[],
+  changed: number[] = []
+) {
+  const points = (coordinates: number[]) =>
+    coordinates.map((clientX, identifier) => ({ clientX, clientY: 100, identifier }))
+  const event = new Event(type, { bubbles: true })
+  Object.assign(event, { touches: points(touches), changedTouches: points(changed) })
+  target.dispatchEvent(event)
+}
+
 const PostCommentListHarness = defineComponent({
   name: 'PostCommentListHarness',
   template: `
@@ -1050,6 +1063,81 @@ describe('PostDetailPage', () => {
     await flushPromises()
     expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
     expect(wrapper.find('.post-text-close').exists()).toBe(true)
+  })
+
+  it.each(['cancel', 'pinch', 'remaining finger', 'post change'])(
+    'discards an interrupted swipe after %s and accepts the next single touch',
+    async (interruption) => {
+      mocks.settingsRef.value.enableSwipeNavigation = true
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      window.dispatchEvent(new PointerEvent('pointerdown'))
+      const stage = wrapper.get('.post-stage').element
+      dispatchStageTouch(stage, 'touchstart', [200])
+      if (interruption === 'cancel') dispatchStageTouch(stage, 'touchcancel', [], [200])
+      if (interruption === 'pinch') dispatchStageTouch(stage, 'touchstart', [200, 300])
+      if (interruption === 'remaining finger') dispatchStageTouch(stage, 'touchend', [300], [80])
+      if (interruption === 'post change') {
+        mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
+        await flushPromises()
+      }
+      dispatchStageTouch(stage, 'touchend', [], [80])
+      await flushPromises()
+      expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+
+      dispatchStageTouch(stage, 'touchstart', [200])
+      dispatchStageTouch(stage, 'touchend', [], [80])
+      await flushPromises()
+      expect(wrapper.get('.post-nav-hint').attributes('data-direction')).toBe('left')
+    }
+  )
+
+  it('leaves touch and wheel gestures inside the full text dialog to the reader', async () => {
+    mocks.settingsRef.value.enableSwipeNavigation = true
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, description: 'long description '.repeat(40) },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    await wrapper.get('.post-description-more').trigger('click')
+    const body = wrapper.get('.post-text-body').element
+    dispatchStageTouch(body, 'touchstart', [200])
+    dispatchStageTouch(body, 'touchend', [], [80])
+    const wheel = new WheelEvent('wheel', { deltaX: 160, bubbles: true, cancelable: true })
+    body.dispatchEvent(wheel)
+    await flushPromises()
+    expect(wheel.defaultPrevented).toBe(false)
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+  })
+
+  it('requires a fresh confirmation after disabling and re-enabling swipe navigation', async () => {
+    mocks.settingsRef.value.enableSwipeNavigation = true
+    mocks.getPostNavigationContextMock.mockReturnValue({
+      ids: [basePost.id, 'post-2'],
+      index: 0,
+      timestamp: Date.now(),
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const swipe = () => {
+      dispatchStageTouch(stage, 'touchstart', [200])
+      dispatchStageTouch(stage, 'touchend', [], [80])
+    }
+    swipe()
+    await wrapper.vm.$nextTick()
+    mocks.settingsRef.value.enableSwipeNavigation = false
+    await wrapper.vm.$nextTick()
+    mocks.settingsRef.value.enableSwipeNavigation = true
+    await wrapper.vm.$nextTick()
+    swipe()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    swipe()
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith('/post/post-2')
   })
 
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
