@@ -577,7 +577,6 @@ const isDeletingAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 const pageController = new AbortController()
-const unregisterSessionReset = registerPrivateSessionReset(() => pageController.abort())
 const isUploadingAvatar = ref(false)
 const cropImageSrc = ref('')
 const isProfileBusy = computed(
@@ -590,6 +589,14 @@ let deletionStatusController: AbortController | null = null
 let deletionStatusToken = 0
 let dataSummaryController: AbortController | null = null
 let dataSummaryToken = 0
+function abortSessionRequests() {
+  pageController.abort()
+  profileFetchController?.abort()
+  deletionStatusController?.abort()
+  dataSummaryController?.abort()
+}
+
+const unregisterSessionReset = registerPrivateSessionReset(abortSessionRequests)
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -953,12 +960,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unregisterSessionReset()
-  pageController.abort()
-  profileFetchController?.abort()
+  abortSessionRequests()
   profileFetchController = null
-  deletionStatusController?.abort()
   deletionStatusController = null
-  dataSummaryController?.abort()
   dataSummaryController = null
 })
 </script>

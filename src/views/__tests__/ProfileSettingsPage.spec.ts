@@ -523,7 +523,7 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.text()).toContain('profile.accountDeletionPending')
     expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['9', '4'])
 
-    staleStatus.resolve({ is_deleted: false, can_restore: false, days_remaining: null })
+    staleStatus.resolve({ is_deleted: true, can_restore: true, days_remaining: 5 })
     staleSummary.resolve({ data_counts: { favorites: 1, comments: 2 } })
     await flushPromises()
 
@@ -531,6 +531,44 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['9', '4'])
     expect(wrapper.text()).not.toContain('profile.dataSummaryUnavailable')
     wrapper.unmount()
+  })
+
+  it('aborts private account reads and ignores stale results on session reset', async () => {
+    const staleProfile = Promise.withResolvers<typeof baseProfile>()
+    const staleStatus = Promise.withResolvers<{
+      is_deleted: boolean
+      can_restore: boolean
+      days_remaining: number | null
+    }>()
+    const staleSummary = Promise.withResolvers<Record<string, unknown>>()
+    const wrapper = createWrapper()
+    await flushPromises()
+    profileMocks.getProfile.mockReturnValueOnce(staleProfile.promise)
+    profileMocks.getDeletionStatus.mockReturnValueOnce(staleStatus.promise)
+    profileMocks.getDataSummary.mockReturnValueOnce(staleSummary.promise)
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    const profileSignal = profileMocks.getProfile.mock.lastCall?.[0].signal as AbortSignal
+    const statusSignal = profileMocks.getDeletionStatus.mock.lastCall?.[0].signal as AbortSignal
+    const summarySignal = profileMocks.getDataSummary.mock.lastCall?.[0].signal as AbortSignal
+
+    resetPrivateSessionState()
+
+    expect(profileSignal.aborted).toBe(true)
+    expect(statusSignal.aborted).toBe(true)
+    expect(summarySignal.aborted).toBe(true)
+    staleProfile.resolve({ ...baseProfile, full_name: 'Previous account' })
+    staleStatus.resolve({ is_deleted: false, can_restore: false, days_remaining: null })
+    staleSummary.resolve({ data_counts: { favorites: 40, comments: 30 } })
+    await flushPromises()
+
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe(
+      baseProfile.full_name
+    )
+    expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['2', '3'])
+    expect(wrapper.get('.account-status-card').text()).not.toContain(
+      'profile.accountDeletionPendingHint'
+    )
   })
 
   it('waits for a confirmed account status and retries a failed read independently', async () => {
