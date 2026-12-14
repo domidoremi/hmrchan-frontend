@@ -682,12 +682,17 @@ function onMediaLoad() {
   }
 }
 
-function startAutoPlay() {
-  if (!hasMultipleMedia.value || !isImageSequence.value || isAutoPlayPaused.value) return
+function syncAutoPlay() {
   stopAutoPlay()
-  autoPlayTimer.value = window.setInterval(() => {
-    advanceMedia()
-  }, 4500)
+  if (
+    !hasMultipleMedia.value ||
+    !isImageSequence.value ||
+    isLightboxOpen.value ||
+    isAutoPlayPaused.value
+  ) {
+    return
+  }
+  autoPlayTimer.value = window.setInterval(advanceMedia, 4500)
 }
 
 function stopAutoPlay() {
@@ -705,8 +710,9 @@ function scheduleAutoPlayResume() {
   if (!hasMultipleMedia.value || !isImageSequence.value) return
   if (autoPlayResumeTimer.value !== null) window.clearTimeout(autoPlayResumeTimer.value)
   autoPlayResumeTimer.value = window.setTimeout(() => {
+    autoPlayResumeTimer.value = null
     isAutoPlayPaused.value = false
-    startAutoPlay()
+    syncAutoPlay()
   }, 3000)
 }
 
@@ -1174,19 +1180,7 @@ watch(
   { flush: 'post' }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen], () => {
-  if (isLightboxOpen.value) {
-    stopAutoPlay()
-    return
-  }
-  if (!hasMultipleMedia.value || !isImageSequence.value) {
-    stopAutoPlay()
-    return
-  }
-  if (!isAutoPlayPaused.value) {
-    startAutoPlay()
-  }
-})
+watch([hasMultipleMedia, isImageSequence, isLightboxOpen], syncAutoPlay)
 
 watch(
   [activeImageSrc, () => activeMedia.value?.file_type ?? null],
@@ -1272,7 +1266,7 @@ onActivated(() => {
   stageListenersWanted = true
   scheduleStageListeners()
   resumeTextModalBindings()
-  if (!isLightboxOpen.value) startAutoPlay()
+  syncAutoPlay()
 })
 
 onDeactivated(() => {

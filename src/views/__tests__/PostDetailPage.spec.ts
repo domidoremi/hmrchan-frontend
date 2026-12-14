@@ -1,9 +1,11 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
+
+enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => {
   const DEFAULT_POST_ID = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
@@ -127,6 +129,10 @@ vi.mock('@/utils/performance', () => ({
 
 vi.mock('@/composables/useViewTracking', () => ({
   trackPostView: vi.fn(),
+}))
+
+vi.mock('@/utils/cache/smartPrefetch', () => ({
+  recordAccess: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('@/utils/postNavigation', () => ({
@@ -281,7 +287,8 @@ function mountDetailPage(options?: {
         },
         MediaLightbox: {
           props: ['isOpen'],
-          template: '<div class="media-lightbox-stub" :data-open="String(isOpen)" />',
+          emits: ['update:isOpen'],
+          template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" @click="$emit('update:isOpen', false)" />`,
         },
       },
       mocks: {
@@ -439,6 +446,7 @@ describe('PostDetailPage', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     vi.clearAllMocks()
@@ -794,6 +802,34 @@ describe('PostDetailPage', () => {
 
     await wrapper.get('.post-back-fab').trigger('click')
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'media-1', file_type: 'image' },
+          { id: 'media-2', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.media-lightbox-stub').trigger('click')
+    await vi.advanceTimersByTimeAsync(4499)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
   })
 
   it('supports media selection, lightbox opening, and full-text modal dismissal flows', async () => {
