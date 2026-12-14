@@ -1451,18 +1451,19 @@ describe('comments store', () => {
     })
   })
 
-  it('keeps a confirmed reply when an earlier first-page snapshot arrives', async () => {
+  it('keeps a confirmed reply through a stale first page and restores server reply order', async () => {
     const store = useCommentsStore()
     const page = Promise.withResolvers<CommentListResponse>()
     const previews = [1, 2, 3].map((index) =>
-      commentFixture(`reply-${index}`, `Existing reply ${index}`, { parent_id: 'root' })
+      commentFixture(`R${index}`, `Existing reply ${index}`, { parent_id: 'root' })
     )
     const parent = commentFixture('root', 'Cached root', {
       reply_count: 4,
       replies_count: 4,
       replies: previews,
     })
-    const submitted = commentFixture('reply-4', 'Confirmed reply', { parent_id: 'root' })
+    const fourth = commentFixture('R4', 'Older missing reply', { parent_id: 'root' })
+    const submitted = commentFixture('R5', 'Confirmed reply', { parent_id: 'root' })
     store.comments.set('post-1', [parent])
     apiMocks.get.mockReturnValueOnce(page.promise)
     apiMocks.post.mockResolvedValueOnce(submitted)
@@ -1491,6 +1492,14 @@ describe('comments store', () => {
       reply_count: 5,
       replies_count: 5,
       replies: [...previews, submitted],
+    })
+
+    apiMocks.get.mockResolvedValueOnce({ items: [...previews, fourth, submitted], has_more: false })
+    await expect(store.fetchReplies('root', 'post-1')).resolves.toMatchObject({ success: true })
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 5,
+      replies_count: 5,
+      replies: [...previews, fourth, submitted],
     })
   })
 

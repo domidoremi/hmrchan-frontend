@@ -180,7 +180,10 @@ export const useCommentsStore = defineStore('comments', () => {
       }
       for (const [replyId, reply] of confirmed?.replies ?? []) {
         if (read.deletedIds.has(replyId) || seen.has(replyId)) continue
-        mergedReplies.push(normalizeCommentTree(reply, read.confirmedInteractions))
+        // A reply missing from the preview still needs its position from the replies page.
+        const pending = normalizeCommentTree(reply, read.confirmedInteractions)
+        repliesAwaitingPosition.add(pending)
+        mergedReplies.push(pending)
       }
 
       const replyCount = Math.max(
