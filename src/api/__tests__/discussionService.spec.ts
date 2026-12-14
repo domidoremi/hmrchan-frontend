@@ -206,6 +206,29 @@ describe('discussionService', () => {
     })
   })
 
+  it('forwards request config when liking and unliking a discussion comment', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.likeComment('comment-1', config)
+    await discussionService.unlikeComment('comment-1', config)
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/comments/comment-1/like',
+      null,
+      config
+    )
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/comments/comment-1/like', config)
+  })
+
+  it('forwards comment deletion config without overriding content verification', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.deleteComment('comment-1', { ...config, verificationAction: 'other' })
+
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/comments/comment-1', {
+      ...config,
+      verificationAction: 'delete_content',
+    })
+  })
+
   it('forwards report cancellation and keeps errors owned by the reporting form', async () => {
     const signal = new AbortController().signal
     await discussionService.reportComment('comment-1', 'spam', 'duplicate', {
