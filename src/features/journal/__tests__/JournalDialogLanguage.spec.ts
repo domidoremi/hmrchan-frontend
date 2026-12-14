@@ -186,6 +186,30 @@ describe('search input composition', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   })
 
+  it('keeps the open search query and debounce when invoking the shortcut again', async () => {
+    dialogs.openSearch('original query')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited query'
+    input.dispatchEvent(new Event('input'))
+    const event = new KeyboardEvent('keydown', {
+      key: 'k',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    document.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('#global-search')).toBe(input)
+    expect(input.value).toBe('edited query')
+    expect(document.activeElement).toBe(input)
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual([
+      'original query',
+      'edited query',
+    ])
+  })
+
   it.each([true, false])(
     'searches only the committed text with a trailing input event: %s',
     async (trailing) => {
