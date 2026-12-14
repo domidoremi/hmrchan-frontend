@@ -195,6 +195,32 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
   })
 
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    state.getMyReports
+      .mockResolvedValueOnce(reportPage('initial'))
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce(reportPage('appended'))
+    state.getSummary.mockResolvedValue({ reports: 12 })
+    const wrapper = mountReportsTab()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.report-meta').text()).toContain('#initial')
+
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyReports.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null },
+      { limit: 30, cursor: null },
+      { limit: 30, cursor: 'initial-next' },
+    ])
+    expect(wrapper.findAll('.report-meta').map((item) => item.text())).toEqual([
+      'profile.reportIdLabel #initial',
+      'profile.reportIdLabel #appended',
+    ])
+  })
+
   describe('session changes', () => {
     beforeEach(() => {
       state.getMyReports.mockResolvedValue(reportPage('initial'))
