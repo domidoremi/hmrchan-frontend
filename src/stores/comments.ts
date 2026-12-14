@@ -15,6 +15,7 @@ const reactionErrors = {
   unfavoriteComment: 'comment.error.unfavoriteFailed',
 } as const
 type CommentReaction = keyof typeof reactionErrors
+type ReactionChange = Partial<Pick<Comment, 'is_liked' | 'is_favorited'>>
 
 interface CommentPagination {
   sort: CommentSort
@@ -27,6 +28,7 @@ interface FirstPageRead {
   signal: AbortSignal | undefined
   confirmedRootIds: Set<string>
   confirmedReplyIds: Set<string>
+  confirmedReactions: Map<string, ReactionChange>
   deletedIds: Set<string>
 }
 
@@ -121,12 +123,15 @@ export const useCommentsStore = defineStore('comments', () => {
     return comment.reply_count ?? comment.replies_count ?? comment.replies?.length ?? 0
   }
 
-  function normalizeCommentTree(comment: Comment): Comment {
-    const replies = comment.replies?.map(normalizeCommentTree)
+  function normalizeCommentTree(
+    comment: Comment,
+    reactions?: ReadonlyMap<string, ReactionChange>
+  ): Comment {
+    const replies = comment.replies?.map((reply) => normalizeCommentTree(reply, reactions))
     const likeCount = getCommentLikeCount(comment)
     const replyCount = comment.reply_count ?? comment.replies_count ?? replies?.length ?? 0
 
-    return {
+    const normalized = {
       ...comment,
       like_count: likeCount,
       likes_count: likeCount,
@@ -134,6 +139,9 @@ export const useCommentsStore = defineStore('comments', () => {
       replies_count: replyCount,
       replies,
     }
+    const change = reactions?.get(comment.id)
+    if (change) applyReaction(normalized, change)
+    return normalized
   }
 
   function reconcileReplyPreview(parent: Comment, current: Comment, confirmedIds: Set<string>) {
@@ -160,7 +168,7 @@ export const useCommentsStore = defineStore('comments', () => {
     for (const item of data) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
-      serverItems.push(normalizeCommentTree(item))
+      serverItems.push(normalizeCommentTree(item, read.confirmedReactions))
     }
 
     for (const id of read.deletedIds) serverItems = updateCommentTree(serverItems, id, 'delete')
@@ -249,6 +257,7 @@ export const useCommentsStore = defineStore('comments', () => {
       signal,
       confirmedRootIds: new Set(),
       confirmedReplyIds: new Set(),
+      confirmedReactions: new Map(),
       deletedIds: new Set(),
     }
     firstPageRead = read
@@ -596,13 +605,12 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  function applyReaction(comment: Comment, action: CommentReaction) {
-    if (action === 'favoriteComment' || action === 'unfavoriteComment') {
-      comment.is_favorited = action === 'favoriteComment'
-      return
-    }
-    comment.is_liked = action === 'likeComment'
-    const count = Math.max(0, getCommentLikeCount(comment) + (comment.is_liked ? 1 : -1))
+  function applyReaction(comment: Comment, change: ReactionChange) {
+    if (change.is_favorited !== undefined) comment.is_favorited = change.is_favorited
+    if (change.is_liked === undefined || comment.is_liked === change.is_liked) return
+
+    comment.is_liked = change.is_liked
+    const count = Math.max(0, getCommentLikeCount(comment) + (change.is_liked ? 1 : -1))
     comment.like_count = count
     comment.likes_count = count
   }
@@ -617,7 +625,11 @@ export const useCommentsStore = defineStore('comments', () => {
     }
     if (version !== commentReadVersion.value) return { success: false, error: 'aborted' } as const
 
-    updateCachedReactions(commentId, action)
+    const change =
+      action === 'favoriteComment' || action === 'unfavoriteComment'
+        ? { is_favorited: action === 'favoriteComment' }
+        : { is_liked: action === 'likeComment' }
+    updateCachedReactions(commentId, change)
     return { success: true } as const
   }
 
@@ -659,20 +671,20 @@ export const useCommentsStore = defineStore('comments', () => {
   function updateCommentTree(
     list: Comment[],
     commentId: string,
-    action: CommentReaction | 'delete'
+    change: ReactionChange | 'delete'
   ): Comment[] {
     for (const [index, comment] of list.entries()) {
       let updated: Comment
       if (String(comment.id) === String(commentId)) {
-        if (action === 'delete') return list.toSpliced(index, 1)
+        if (change === 'delete') return list.toSpliced(index, 1)
         updated = { ...comment }
-        applyReaction(updated, action)
+        applyReaction(updated, change)
       } else {
         if (!comment.replies?.length) continue
-        const replies = updateCommentTree(comment.replies, commentId, action)
+        const replies = updateCommentTree(comment.replies, commentId, change)
         if (replies === comment.replies) continue
         updated = { ...comment, replies }
-        if (action === 'delete') {
+        if (change === 'delete') {
           const count = Math.max(0, getCommentReplyCount(comment) - 1)
           updated.reply_count = count
           updated.replies_count = count
@@ -684,11 +696,13 @@ export const useCommentsStore = defineStore('comments', () => {
     return list
   }
 
-  function updateCachedReactions(commentId: string, action: CommentReaction) {
+  function updateCachedReactions(commentId: string, change: ReactionChange) {
     let hasUpdated = false
     comments.value.forEach((postComments, postId) => {
-      const updated = updateCommentTree(postComments, commentId, action)
+      const updated = updateCommentTree(postComments, commentId, change)
       if (updated !== postComments) {
+        const confirmed = activeFirstPageRead(postId)?.confirmedReactions
+        if (confirmed) confirmed.set(commentId, { ...confirmed.get(commentId), ...change })
         comments.value.set(postId, updated)
         hasUpdated = true
       }

@@ -1067,6 +1067,91 @@ describe('comments store', () => {
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
   })
 
+  it.each(['likeComment', 'unlikeComment'] as const)(
+    'does not count %s twice when a sorted page already includes it',
+    async (action) => {
+      const store = useCommentsStore()
+      const liked = action === 'likeComment'
+      const initial = commentFixture('root', 'Root', { like_count: 5, is_liked: !liked })
+      const current = { ...initial, is_liked: liked, like_count: liked ? 6 : 4 }
+      const reaction = Promise.withResolvers<void>()
+      commentServiceMocks[action].mockReturnValueOnce(reaction.promise)
+      apiMocks.get
+        .mockResolvedValueOnce({ items: [initial], has_more: false })
+        .mockResolvedValueOnce({ items: [current], has_more: false })
+      await store.fetchComments('post-1')
+      const sending = store[action](initial.id)
+      await store.fetchComments('post-1', 'popular')
+      reaction.resolve()
+      await expect(sending).resolves.toEqual({ success: true })
+      expect(store.getCommentsByPostId('post-1')).toMatchObject([
+        { ...current, likes_count: current.like_count },
+      ])
+    }
+  )
+
+  it('keeps reactions confirmed during a sort without replacing fresh fields or later reads', async () => {
+    const store = useCommentsStore()
+    const reply = commentFixture('reply', 'Reply', {
+      parent_id: 'root',
+      like_count: 5,
+      is_liked: true,
+      is_favorited: true,
+    })
+    const root = commentFixture('root', 'Root', { replies: [reply], reply_count: 1 })
+    const newerReply = { ...reply, content: 'Updated reply', like_count: 10 }
+    const newerRoot = { ...root, content: 'Updated root', like_count: 8, replies: [newerReply] }
+    const page = Promise.withResolvers<CommentListResponse>()
+    apiMocks.get
+      .mockResolvedValueOnce({ items: [root], has_more: false })
+      .mockReturnValueOnce(page.promise)
+      .mockResolvedValueOnce({ items: [newerRoot], has_more: false })
+    await store.fetchComments('post-1')
+    const reactions = Promise.all([
+      store.likeComment(root.id),
+      store.favoriteComment(root.id),
+      store.unfavoriteComment(reply.id),
+      store.unlikeComment(reply.id),
+    ])
+    const sorting = store.fetchComments('post-1', 'popular')
+    await reactions
+
+    page.resolve({ items: [newerRoot], has_more: false })
+    await expect(sorting).resolves.toMatchObject({ success: true })
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([
+      {
+        ...newerRoot,
+        is_liked: true,
+        is_favorited: true,
+        like_count: 9,
+        likes_count: 9,
+        replies: [
+          { ...newerReply, is_liked: false, is_favorited: false, like_count: 9, likes_count: 9 },
+        ],
+      },
+    ])
+
+    await store.fetchComments('post-1', 'oldest')
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([newerRoot])
+  })
+
+  it('keeps server totals and other flags when a sort already reflects a confirmed like', async () => {
+    const store = useCommentsStore()
+    const root = commentFixture('root', 'Root')
+    const current = { ...root, is_liked: true, like_count: 12, is_favorited: true }
+    const page = Promise.withResolvers<CommentListResponse>()
+    apiMocks.get
+      .mockResolvedValueOnce({ items: [root], has_more: false })
+      .mockReturnValueOnce(page.promise)
+    await store.fetchComments('post-1')
+    const sending = store.likeComment(root.id)
+    const sorting = store.fetchComments('post-1', 'popular')
+    await sending
+    page.resolve({ items: [current], has_more: false })
+    await sorting
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([{ ...current, likes_count: 12 }])
+  })
+
   it.each([
     ['likeComment', 'comment.error.likeFailed'],
     ['unlikeComment', 'comment.error.unlikeFailed'],
