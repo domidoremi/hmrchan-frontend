@@ -282,6 +282,21 @@ describe('CommentCard', () => {
     state.toastStore.success.mockReset()
   })
 
+  it('shows the body and gallery without actions or replies in a shared preview', () => {
+    const { wrapper } = mountCommentCard({
+      props: { sharedPreview: true },
+      comment: createComment({
+        replies: createReplies(1),
+        images: [{ id: 'image-1', url: '/full.png', thumbnail_url: '/thumb.png' }],
+      }),
+    })
+    expect(wrapper.text()).toContain('comment.sharedPreview')
+    expect(wrapper.get('.comment-copy').text()).toBe('Hello world')
+    expect(wrapper.get('.comment-gallery__image').attributes('src')).toBe('/thumb.png')
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.find('.replies-section').exists()).toBe(false)
+  })
+
   it('renders badges, reply indicator, and gallery content branches', () => {
     const { wrapper } = mountCommentCard({
       comment: createComment({

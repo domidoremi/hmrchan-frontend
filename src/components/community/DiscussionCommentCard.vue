@@ -10,6 +10,9 @@
       :is-reply="isReply"
     >
       <template #badges>
+        <Badge v-if="sharedPreview" variant="secondary" size="sm">{{
+          $t('comment.sharedPreview')
+        }}</Badge>
         <Badge v-if="isThreadOwner" variant="success" size="sm">
           {{ $t('comment.threadOwner') }}
         </Badge>
@@ -21,7 +24,7 @@
         </Badge>
       </template>
 
-      <template #menu>
+      <template v-if="!sharedPreview" #menu>
         <div v-click-outside="showMenu ? closeMenu : undefined" class="comment-menu">
           <button
             type="button"
@@ -60,7 +63,7 @@
         <p class="comment-copy">{{ comment.content }}</p>
       </div>
 
-      <template #actions>
+      <template v-if="!sharedPreview" #actions>
         <button
           type="button"
           class="action-btn"
@@ -92,7 +95,7 @@
         </button>
       </template>
 
-      <template #reply>
+      <template v-if="!sharedPreview" #reply>
         <Transition name="slide-down">
           <div v-if="showReplyForm" class="reply-form-wrapper">
             <DiscussionCommentForm
@@ -272,6 +275,7 @@ interface Props {
   comment: DiscussionComment
   discussionId: string
   discussionAuthorId?: string | undefined
+  sharedPreview?: boolean
   isReply?: boolean
   depth?: number
   rootId?: string
@@ -296,7 +300,9 @@ const pendingActions = shallowReactive(new Map<'like' | 'delete', AbortControlle
 const showReplyForm = ref(false)
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
-const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+const canShowNestedReplies = computed(
+  () => !props.sharedPreview && currentDepth.value < MAX_NESTING_DEPTH
+)
 const showReplies = useReplyExpansion(
   'discussion-detail',
   () => props.discussionId,

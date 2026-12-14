@@ -726,6 +726,8 @@
     "reply": "Reply",
     "replies": "replies",
     "share": "Share",
+    "sharedPreview": "Shared comment",
+    "sharedUnavailable": "The shared comment is unavailable. You can still browse other comments.",
     "report": "Report",
     "empty": "No comments yet",
     "loaded": "Comments loaded.",

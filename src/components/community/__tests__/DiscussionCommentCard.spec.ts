@@ -13,6 +13,7 @@ const state = vi.hoisted(() => {
     ApiError: MockApiError,
     discussionService: {
       getComments: vi.fn(),
+      getCommentThread: vi.fn(),
       likeComment: vi.fn().mockResolvedValue(undefined),
       unlikeComment: vi.fn().mockResolvedValue(undefined),
       deleteComment: vi.fn().mockResolvedValue(undefined),
@@ -797,6 +798,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     state.authStore.isAuthenticated = true
     state.authStore.user = { id: 'viewer-1', is_admin: false, roles: [] }
     state.discussionService.getComments.mockReset()
+    state.discussionService.getCommentThread.mockReset()
     state.discussionService.getCommentReplies.mockReset()
     state.discussionService.likeComment.mockReset().mockResolvedValue(undefined)
     state.discussionService.unlikeComment.mockReset().mockResolvedValue(undefined)
@@ -807,6 +809,107 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     unmountList?.()
     unmountList = undefined
   })
+
+  const discussionId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+  const sharedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+
+  async function mountSharedDiscussion(page = replyPage([reply('first')], 'next')) {
+    state.discussionService.getComments.mockResolvedValueOnce(page)
+    const route = reactive({
+      name: 'discussion-detail',
+      params: { id: discussionId },
+      hash: `#comment-${sharedId}`,
+    })
+    const wrapper = mount(DiscussionCommentList, {
+      props: { discussionId },
+      global: {
+        directives: { clickOutside: {} },
+        mocks: { $t: (key: string) => key },
+        provide: { [routeLocationKey as symbol]: route },
+      },
+    })
+    unmountList = () => wrapper.unmount()
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shows a read-only shared root until the normal discussion page contains it', async () => {
+    const target = reply(sharedId, { discussion_id: discussionId, reply_count: 2 })
+    state.discussionService.getCommentThread.mockResolvedValueOnce({
+      discussion_id: discussionId,
+      root_comment: target,
+      thread: [],
+    })
+    const wrapper = await mountSharedDiscussion()
+    expect(state.discussionService.getCommentThread).toHaveBeenCalledExactlyOnceWith(
+      discussionId,
+      sharedId,
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    const preview = wrapper.get(`#comment-${sharedId}`)
+    expect(preview.text()).toContain('comment.sharedPreview')
+    expect(preview.find('button').exists()).toBe(false)
+    expect(wrapper.get('header').attributes('count')).toBe('1')
+    state.discussionService.getComments.mockResolvedValueOnce(replyPage([target]))
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll(`#comment-${sharedId}`)).toHaveLength(1)
+    expect(wrapper.get(`#comment-${sharedId} .menu-btn`).exists()).toBe(true)
+    expect(wrapper.get('header').attributes('count')).toBe('2')
+    expect(wrapper.text()).not.toContain('comment.sharedPreview')
+  })
+
+  it('omits the empty state when only the shared discussion comment is visible', async () => {
+    state.discussionService.getCommentThread.mockResolvedValueOnce({
+      discussion_id: discussionId,
+      thread: [reply(sharedId, { discussion_id: discussionId })],
+    })
+    const wrapper = await mountSharedDiscussion(replyPage([]))
+    expect(wrapper.get(`#comment-${sharedId}`).text()).toContain('comment.sharedPreview')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+  })
+
+  it('ignores the previous viewer’s pending thread after an account change', async () => {
+    const previous = Promise.withResolvers<unknown>()
+    state.discussionService.getCommentThread
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce({ discussion_id: discussionId, thread: [] })
+    const wrapper = await mountSharedDiscussion()
+    const signal = state.discussionService.getCommentThread.mock.calls[0]![2].signal as AbortSignal
+    state.authStore.user.id = 'viewer-2'
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    previous.resolve({
+      discussion_id: discussionId,
+      thread: [reply(sharedId, { discussion_id: discussionId })],
+    })
+    await flushPromises()
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.get(`#comment-${sharedId}`).text()).toContain('comment.sharedUnavailable')
+  })
+
+  it.each(['wrong discussion', 'mismatched item', 'failed request'])(
+    'keeps the discussion available when the linked preview has a %s',
+    async (failure) => {
+      if (failure === 'failed request') {
+        state.discussionService.getCommentThread.mockRejectedValueOnce(new Error('unavailable'))
+      } else {
+        state.discussionService.getCommentThread.mockResolvedValueOnce({
+          discussion_id: failure === 'wrong discussion' ? 'other' : discussionId,
+          thread: [
+            reply(sharedId, {
+              discussion_id: failure === 'mismatched item' ? 'other' : discussionId,
+            }),
+          ],
+        })
+      }
+      const wrapper = await mountSharedDiscussion()
+      expect(wrapper.text()).toContain('comment.sharedUnavailable')
+      expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+      expect(wrapper.get('#comment-first').text()).toContain('first')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+    }
+  )
 
   it('reveals only the linked discussion reply without fetching a page or moving focus', async () => {
     state.discussionService.getComments.mockResolvedValueOnce(

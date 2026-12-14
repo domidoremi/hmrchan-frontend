@@ -30,13 +30,13 @@
     <div
       class="comment-read-feedback"
       :class="{
-        'empty-state': isEmpty,
-        'sr-only': isReady && !isEmpty,
+        'empty-state': showEmptyState,
+        'sr-only': isReady && !showEmptyState,
       }"
     >
       <div v-if="isLoading" class="spinner" aria-hidden="true" />
       <AnimatedIcon
-        v-else-if="isEmpty"
+        v-else-if="showEmptyState"
         name="explore"
         :fallback-icon="MessageSquare"
         size="xl"
@@ -49,7 +49,7 @@
         class="comment-read-status"
         role="status"
         aria-atomic="true"
-        :tabindex="isEmpty ? -1 : undefined"
+        :tabindex="showEmptyState ? -1 : undefined"
       >
         {{ t(readStatusKey) }}
       </p>
@@ -65,6 +65,18 @@
         {{ t('common.retry') }}
       </ControlButton>
     </div>
+
+    <CommentCard
+      v-if="isReady && preview"
+      :key="preview.id"
+      class="linked-comment-preview"
+      :comment="preview"
+      :post-id="postId"
+      shared-preview
+    />
+    <p v-else-if="isReady && unavailableId" :id="`comment-${unavailableId}`" role="status">
+      {{ t('comment.sharedUnavailable') }}
+    </p>
 
     <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
       <CommentCard
@@ -116,6 +128,8 @@ import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useCommentsStore } from '@/stores'
+import { commentService } from '@/api/commentService'
+import { useLinkedCommentPreview } from './shared/useLinkedCommentPreview'
 import type { Comment } from '@/types'
 import CommentCard from './CommentCard.vue'
 import CommentForm from './CommentForm.vue'
@@ -167,7 +181,19 @@ const commentsCount = computed(() => {
 
 const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
+const { preview, unavailableId } = useLinkedCommentPreview({
+  routeName: 'post-detail',
+  resourceId: () => props.postId,
+  viewerId: () => authStore.user?.id,
+  ready: () => isReady.value,
+  comments: () => comments.value,
+  async load(postId, id, signal) {
+    const response = await commentService.getCommentThread(id, { signal, skipErrorToast: true })
+    return response.post_id === postId ? response : null
+  },
+})
 const isEmpty = computed(() => isReady.value && comments.value.length === 0)
+const showEmptyState = computed(() => isEmpty.value && !preview.value)
 const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
 const hasMore = computed(
   () =>
@@ -203,7 +229,7 @@ const pageStatusKey = computed(() => {
 const readStatusKey = computed(() => {
   if (isLoading.value) return 'common.loading'
   if (readState.value === 'failed') return 'comment.error.fetchFailed'
-  return isEmpty.value ? 'comment.empty' : 'comment.loaded'
+  return showEmptyState.value ? 'comment.empty' : 'comment.loaded'
 })
 
 function retryComments() {

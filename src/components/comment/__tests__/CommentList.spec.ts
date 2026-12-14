@@ -2,13 +2,17 @@
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CommentList from '../CommentList.vue'
 
-const { fetchCommentsMock, loadMoreCommentsMock } = vi.hoisted(() => ({
+const { fetchCommentsMock, loadMoreCommentsMock, getThread } = vi.hoisted(() => ({
   fetchCommentsMock: vi.fn(),
   loadMoreCommentsMock: vi.fn(),
+  getThread: vi.fn(),
 }))
+
+vi.mock('@/api/commentService', () => ({ commentService: { getCommentThread: getThread } }))
 
 const authState = ref(true)
 const commentState = reactive({
@@ -84,8 +88,15 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   },
 }))
 
-function mountList(postId = 'post-1') {
-  return mount(CommentList, { props: { postId }, attachTo: document.body })
+function mountList(
+  postId = 'post-1',
+  route = reactive({ name: 'post-detail', params: { id: postId }, hash: '' })
+) {
+  return mount(CommentList, {
+    props: { postId },
+    attachTo: document.body,
+    global: { provide: { [routeLocationKey as symbol]: route } },
+  })
 }
 
 function loaded(comments: typeof commentState.comments = [], nextCursor: string | null = null) {
@@ -113,6 +124,131 @@ describe('CommentList', () => {
     commentState.comments = []
     fetchCommentsMock.mockReset()
     loadMoreCommentsMock.mockReset()
+    getThread.mockReset()
+  })
+
+  const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+  const linkedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+  const linked = {
+    id: linkedId,
+    content: 'Shared text',
+    user: { username: 'Alice' },
+    created_at: '2026-04-14T00:00:00Z',
+  }
+
+  function linkedRoute(hash = `#comment-${linkedId}`) {
+    return reactive({ name: 'post-detail', params: { id: postId }, hash })
+  }
+
+  it('previews a shared comment outside the first page without counting it or changing page order', async () => {
+    const first = Promise.withResolvers<ReturnType<typeof loaded>>()
+    fetchCommentsMock.mockReturnValueOnce(first.promise)
+    getThread.mockResolvedValueOnce({ post_id: postId, thread: [{ id: 'parent' }, linked] })
+    loadMoreCommentsMock.mockImplementationOnce(async () => appended([{ id: 'middle' }, linked]))
+    const wrapper = mountList(postId, linkedRoute())
+    expect(getThread).not.toHaveBeenCalled()
+    first.resolve(loaded([{ id: 'first' }], 'next'))
+    await flushPromises()
+
+    expect(getThread).toHaveBeenCalledExactlyOnceWith(linkedId, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(wrapper.get('.linked-comment-preview').text()).toBe(linkedId)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.findAll('.comment-card-stub').map((card) => card.text())).toEqual([
+      'first',
+      'middle',
+      linkedId,
+    ])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+    expect(getThread).toHaveBeenCalledOnce()
+  })
+
+  it('does not announce an empty list alongside a shared comment', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded())
+    getThread.mockResolvedValueOnce({ post_id: postId, thread: [linked] })
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+
+    expect(wrapper.get('.linked-comment-preview').text()).toBe(linkedId)
+    expect(wrapper.text()).not.toContain('comment.empty')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-sort').exists()).toBe(false)
+    expect(wrapper.find('.comments-list').exists()).toBe(false)
+  })
+
+  it('skips invalid anchors, loaded replies and loaded root comments', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () =>
+      loaded([{ id: postId, replies: [linked] }])
+    )
+    const route = linkedRoute('#comment-not-an-id')
+    mountList(postId, route)
+    await flushPromises()
+    route.hash = `#comment-${linkedId}`
+    await flushPromises()
+    route.hash = `#comment-${postId}`
+    await flushPromises()
+    expect(getThread).not.toHaveBeenCalled()
+  })
+
+  it('cancels an in-flight preview when a page includes the reply and never resurrects a deletion', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }], 'next'))
+    const pending = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(pending.promise)
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+    const signal = getThread.mock.calls[0]![1].signal as AbortSignal
+    appended([{ id: 'parent', replies: [linked] }])
+    await nextTick()
+    expect(signal.aborted).toBe(true)
+    loaded([{ id: 'first' }])
+    pending.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+
+    expect(getThread).toHaveBeenCalledOnce()
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('comment.sharedUnavailable')
+  })
+
+  it.each([
+    { post_id: 'other', thread: [linked] },
+    { post_id: postId, thread: [{ ...linked, post_id: 'other' }] },
+    { post_id: postId, thread: [{ ...linked, id: 'unrelated' }] },
+    { post_id: postId, thread: [{ id: linkedId }] },
+  ])('keeps the normal list usable when a shared thread does not match %#', async (response) => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }], 'next'))
+    getThread.mockResolvedValueOnce(response)
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.text()).toContain('comment.sharedUnavailable')
+    expect(wrapper.get('.comments-list').text()).toBe('first')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+  })
+
+  it('discards a late preview after following another link and cancels on unmount', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }]))
+    const pending = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(pending.promise).mockReturnValueOnce(new Promise(() => {}))
+    const route = linkedRoute()
+    const wrapper = mountList(postId, route)
+    await flushPromises()
+    const signal = getThread.mock.calls[0]![1].signal as AbortSignal
+    route.hash = `#comment-${postId}`
+    await nextTick()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    const nextSignal = getThread.mock.calls[1]![1].signal as AbortSignal
+    wrapper.unmount()
+    expect(nextSignal.aborted).toBe(true)
   })
 
   it('renders the empty state after the initial fetch resolves with no comments', async () => {

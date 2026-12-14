@@ -21,13 +21,26 @@
     />
 
     <div
-      v-else-if="comments.length === 0"
+      v-else-if="comments.length === 0 && !preview"
       class="empty-state"
       :class="{ 'empty-state--guest': !isAuthenticated }"
     >
       <AnimatedIcon name="explore" :fallback-icon="MessageSquare" size="xl" class="empty-icon" />
       <h4 class="empty-title">{{ $t('comment.empty') }}</h4>
     </div>
+
+    <DiscussionCommentCard
+      v-if="preview"
+      :key="preview.id"
+      class="linked-comment-preview"
+      :comment="preview"
+      :discussion-id="discussionId"
+      :discussion-author-id="discussionAuthorId"
+      shared-preview
+    />
+    <p v-else-if="unavailableId" :id="`comment-${unavailableId}`" role="status">
+      {{ $t('comment.sharedUnavailable') }}
+    </p>
 
     <TransitionGroup v-if="comments.length > 0" name="list" tag="div" class="comments-list">
       <DiscussionCommentCard
@@ -91,6 +104,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { CommentThreadHeader } from '@/components/comment/shared'
+import { useLinkedCommentPreview } from '@/components/comment/shared/useLinkedCommentPreview'
 
 interface Props {
   discussionId: string
@@ -426,6 +440,21 @@ watch(
   },
   { immediate: true }
 )
+
+const { preview, unavailableId } = useLinkedCommentPreview({
+  routeName: 'discussion-detail',
+  resourceId: () => props.discussionId,
+  viewerId: () => authStore.user?.id,
+  ready: () => !isLoading.value && !error.value,
+  comments: () => comments.value,
+  async load(discussionId, id, signal) {
+    const response = await discussionService.getCommentThread(discussionId, id, {
+      signal,
+      skipErrorToast: true,
+    })
+    return response.discussion_id === discussionId ? response : null
+  },
+})
 
 onUnmounted(() => {
   latestFetchId += 1

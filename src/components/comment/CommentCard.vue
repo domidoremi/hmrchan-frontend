@@ -10,6 +10,9 @@
       :is-reply="isReply"
     >
       <template #badges>
+        <Badge v-if="sharedPreview" variant="secondary" size="sm">{{
+          t('comment.sharedPreview')
+        }}</Badge>
         <Badge v-if="comment.is_thread_owner" variant="success" size="sm">
           {{ t('comment.threadOwner') }}
         </Badge>
@@ -22,12 +25,8 @@
         </Badge>
       </template>
 
-      <template #menu>
-        <div
-          v-if="showActions"
-          v-click-outside="showMenu ? closeMenu : undefined"
-          class="comment-menu"
-        >
+      <template v-if="showActions && !sharedPreview" #menu>
+        <div v-click-outside="showMenu ? closeMenu : undefined" class="comment-menu">
           <button
             type="button"
             class="menu-btn"
@@ -102,7 +101,7 @@
         </div>
       </div>
 
-      <template v-if="showActions" #actions>
+      <template v-if="showActions && !sharedPreview" #actions>
         <button
           type="button"
           class="action-btn"
@@ -129,7 +128,7 @@
         </button>
       </template>
 
-      <template #reply>
+      <template v-if="!sharedPreview" #reply>
         <Transition name="slide-down">
           <div v-if="showReplyForm" class="reply-form-wrapper">
             <CommentForm
@@ -307,6 +306,7 @@ interface Props {
   postId: string
   isReply?: boolean
   showActions?: boolean
+  sharedPreview?: boolean
   depth?: number
   rootId?: string
 }
@@ -322,7 +322,9 @@ const props = withDefaults(defineProps<Props>(), {
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
-const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+const canShowNestedReplies = computed(
+  () => !props.sharedPreview && currentDepth.value < MAX_NESTING_DEPTH
+)
 
 const { t } = useI18n()
 const authStore = useAuthStore()

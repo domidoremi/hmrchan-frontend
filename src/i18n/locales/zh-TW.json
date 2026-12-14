@@ -726,6 +726,8 @@
     "reply": "回覆",
     "replies": "回覆",
     "share": "分享",
+    "sharedPreview": "分享的評論",
+    "sharedUnavailable": "無法顯示分享的評論。你仍可以瀏覽其他評論。",
     "report": "檢舉",
     "empty": "暫無評論",
     "loaded": "評論已載入。",

@@ -726,6 +726,8 @@
     "reply": "返信",
     "replies": "返信",
     "share": "共有",
+    "sharedPreview": "共有されたコメント",
+    "sharedUnavailable": "共有されたコメントを表示できません。他のコメントは引き続き閲覧できます。",
     "report": "報告",
     "empty": "コメントはまだありません",
     "loaded": "コメントを読み込みました。",

@@ -726,6 +726,8 @@
     "reply": "回复",
     "replies": "回复",
     "share": "分享",
+    "sharedPreview": "分享的评论",
+    "sharedUnavailable": "无法显示分享的评论。你仍可以浏览其他评论。",
     "report": "举报",
     "empty": "暂无评论",
     "loaded": "评论已加载。",
