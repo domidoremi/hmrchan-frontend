@@ -45,6 +45,43 @@ describe.each([
   ['Journal', EditorialSchedule],
   ['Archive', ArchiveSchedule],
 ] as const)('%s calendar language', (edition, component) => {
+  it('keeps same-day order and other date counts when switching days and reminders', async () => {
+    const i18n = createJournalTestI18n('en')
+    const later = { ...event, id: 'later', day: 15, date: '2026-11-15' }
+    const second = { ...event, id: 'second' }
+    const third = { ...event, id: 'third' }
+    const wrapper = mount(component, {
+      props: { ...props, events: [later, event, second, third], selectedDay: 'all' },
+      global: { plugins: [i18n], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const listed = () =>
+      wrapper.findAll('[data-event]').map((item) => item.attributes('data-event'))
+    const day = wrapper.get('[data-day="14"]')
+    const label = () =>
+      edition === 'Archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
+    const caption = (count: number) =>
+      i18n.global.t('journal.calendar.dayLabel', {
+        date: journalDateLabel(event.date, 'en'),
+        count,
+      })
+    const sameDay = [event.id, second.id, third.id]
+    expect(listed()).toEqual(
+      edition === 'Archive' ? [later.id, ...sameDay] : [...sameDay, later.id]
+    )
+    await wrapper.setProps({ selectedDay: '15' })
+    expect(listed()).toEqual([later.id])
+    expect(label()).toBe(caption(3))
+    await wrapper.setProps({ savedOnly: true, reminders: new Set([third.id, event.id]) })
+    expect(listed()).toEqual([])
+    expect(label()).toBe(caption(2))
+    await wrapper.setProps({ selectedDay: '14' })
+    expect(listed()).toEqual([event.id, third.id])
+    await wrapper.setProps({ events: [later, second] })
+    expect(listed()).toEqual([])
+    expect(label()).toBe(caption(0))
+  })
+
   it('moves today at Taipei midnight without moving the selected day', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-14T15:59:59Z'))

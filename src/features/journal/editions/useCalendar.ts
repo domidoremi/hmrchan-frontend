@@ -54,19 +54,30 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
   const countsKnown = computed(() => !props.loading && !props.error)
   const currentEvents = computed(() =>
-    props.events.filter((item) => !props.savedOnly || props.reminders.has(item.id))
+    props.savedOnly ? props.events.filter((item) => props.reminders.has(item.id)) : props.events
   )
+  const eventsByDay = computed(() => {
+    const byDay = new Map<number, JournalEvent[]>()
+    for (const event of currentEvents.value) {
+      const { day } = event
+      const events = byDay.get(day)
+      if (events) events.push(event)
+      else byDay.set(day, [event])
+    }
+    return byDay
+  })
+  const dayEvents = (day: number) => eventsByDay.value.get(day) ?? []
   const visible = computed(() => {
     const day = activeDay.value
-    return day === null
-      ? currentEvents.value
-      : currentEvents.value.filter((item) => item.day === day)
+    return day === null ? currentEvents.value : dayEvents(day)
   })
-  const groups = computed(() =>
-    [...new Set(visible.value.map((item) => item.day))]
-      .sort((a, b) => a - b)
-      .map((day) => ({ day, events: visible.value.filter((item) => item.day === day) }))
-  )
+  const groups = computed(() => {
+    const day = activeDay.value
+    if (day !== null) return visible.value.length ? [{ day, events: visible.value }] : []
+    return Array.from(eventsByDay.value, ([day, events]) => ({ day, events })).sort(
+      (a, b) => a.day - b.day
+    )
+  })
   const date = (day: number) => new Date(Date.UTC(year.value, number.value - 1, day, 4))
   const monthName = computed(() =>
     new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
@@ -78,7 +89,6 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   )
   const today = useTaipeiToday()
   const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today.value
-  const dayEvents = (day: number) => currentEvents.value.filter((item) => item.day === day)
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>
     Array.from({ length: 7 }, (_, index) => weekday(1 + ((7 - offset.value) % 7) + index))
