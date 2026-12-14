@@ -144,11 +144,13 @@
         :aria-invalid="contentTooLong || undefined"
         rows="4"
         @update:modelValue="handleInput"
+        @compositionstart="closeMentions"
+        @selectionchange="checkMentionSelection"
         @keydown="handleKeydown"
       />
       <small v-if="contentTooLong" role="alert">{{ content.length }} / {{ CONTENT_MAX }}</small>
 
-      <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
+      <div v-if="mention" class="mentions-dropdown surface-paper-sketch">
         <div v-if="isSearching" class="mentions-loading">
           <span class="spinner spinner-sm" />
         </div>
@@ -294,11 +296,10 @@ const draft = useDiscussionDraft(() => authStore.user?.id, {
   category,
 })
 
-const showMentions = ref(false)
+const mention = shallowRef<{ start: number; end: number } | null>(null)
 const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
-const mentionStart = ref(-1)
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
 let mentionSearchController: AbortController | null = null
@@ -369,22 +370,24 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   }
 }, 300)
 
-function cancelMentionSearch() {
+function closeMentions() {
+  if (!mention.value) return
+  mention.value = null
   mentionSearchController?.abort()
   mentionSearchController = null
   mentionSearchToken += 1
   debouncedSearchPosts.cancel?.()
   isSearching.value = false
+  searchResults.value = []
 }
 
 function cancelPendingRequests() {
   submitController.value?.abort()
   submitController.value = null
-  cancelMentionSearch()
-  showMentions.value = false
-  searchResults.value = []
+  closeMentions()
 }
 
+watch(content, closeMentions, { flush: 'sync' })
 watch(() => authStore.user?.id, cancelPendingRequests, { flush: 'sync' })
 const unregisterSessionReset = registerPrivateSessionReset(cancelPendingRequests)
 onBeforeUnmount(() => {
@@ -395,38 +398,43 @@ onBeforeUnmount(() => {
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
 
 function handleInput() {
+  closeMentions()
   const textarea = textareaRef.value?.el
-  if (!textarea) return
-
-  const cursorPos = textarea.selectionStart
-  const textBeforeCursor = content.value.slice(0, cursorPos)
-
-  const atMatch = textBeforeCursor.match(/@([^\s@#]*)$/)
-
-  if (atMatch && atMatch[1] !== undefined) {
-    mentionStart.value = cursorPos - atMatch[0].length
-    const query = atMatch[1]
-
-    if (query.length > 0) {
-      cancelMentionSearch()
-      showMentions.value = true
-      searchResults.value = []
-      isSearching.value = true
-      debouncedSearchPosts(query)
-    } else {
-      cancelMentionSearch()
-      showMentions.value = true
-      searchResults.value = []
-    }
-  } else {
-    cancelMentionSearch()
-    showMentions.value = false
-    searchResults.value = []
+  if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return
+  const end = textarea.selectionStart
+  const match = content.value.slice(0, end).match(/@([^\s@#]*)$/)
+  if (!match) return
+  mention.value = { start: end - match[0].length, end }
+  if (match[1]) {
+    isSearching.value = true
+    debouncedSearchPosts(match[1])
   }
 }
 
+function checkMentionSelection() {
+  const textarea = textareaRef.value?.el
+  const range = mention.value
+  if (!range) return
+  if (
+    !textarea ||
+    textarea.selectionStart !== range.end ||
+    textarea.selectionEnd !== range.end ||
+    textarea.value !== content.value
+  ) {
+    closeMentions()
+    return
+  }
+  return range
+}
+
 function handleKeydown(e: KeyboardEvent) {
-  if (!showMentions.value) return
+  if (e.isComposing || e.keyCode === 229 || !checkMentionSelection()) return
+  if (e.key === 'Escape') {
+    closeMentions()
+    return
+  }
+  const selected = searchResults.value[selectedIndex.value]
+  if (!selected) return
 
   if (e.key === 'ArrowDown') {
     e.preventDefault()
@@ -434,12 +442,9 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
     selectedIndex.value = Math.max(selectedIndex.value - 1, 0)
-  } else if (e.key === 'Enter' && searchResults.value.length > 0) {
+  } else if (e.key === 'Enter') {
     e.preventDefault()
-    selectMention(searchResults.value[selectedIndex.value]!)
-  } else if (e.key === 'Escape') {
-    cancelMentionSearch()
-    showMentions.value = false
+    selectMention(selected)
   }
 }
 
@@ -460,21 +465,23 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
+  const range = checkMentionSelection()
+  if (!range || !searchResults.value.includes(post)) return
   if (!selectedPosts.value.some((p) => p.id === post.id)) {
     selectedPosts.value.push(post)
   }
 
-  const textarea = textareaRef.value?.el
-  if (textarea && mentionStart.value >= 0) {
-    const before = content.value.slice(0, mentionStart.value)
-    const after = content.value.slice(textarea.selectionStart)
-    content.value = before + `@${post.title} ` + after
-  }
-
-  cancelMentionSearch()
-  showMentions.value = false
-  selectedIndex.value = 0
-  textareaRef.value?.el?.focus()
+  const before = `${content.value.slice(0, range.start)}@${post.title}`
+  const after = content.value.slice(range.end)
+  const separator = /^\s/.test(after) ? '' : ' '
+  const caret = before.length + (after.startsWith(' ') ? 1 : separator.length)
+  closeMentions()
+  content.value = before + separator + after
+  nextTick(() => {
+    const textarea = textareaRef.value?.el
+    textarea?.focus()
+    textarea?.setSelectionRange(caret, caret)
+  })
 }
 
 function removePost(postId: string) {

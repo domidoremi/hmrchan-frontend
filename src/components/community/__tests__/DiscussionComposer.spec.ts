@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { h, reactive, ref } from 'vue'
+import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
@@ -33,24 +33,6 @@ const makeWrapper = (journal = false) => {
           emits: ['update:modelValue'],
           template:
             '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
-        Textarea: {
-          setup(
-            _props: unknown,
-            {
-              emit,
-              expose,
-            }: { emit: (event: string, value: string) => void; expose: (value: object) => void }
-          ) {
-            const el = ref<HTMLTextAreaElement | null>(null)
-            expose({ el })
-            return () =>
-              h('textarea', {
-                ref: el,
-                onInput: (event: Event) =>
-                  emit('update:modelValue', (event.target as HTMLTextAreaElement).value),
-              })
-          },
         },
         Button: { template: '<button class="submit-draft"><slot /></button>' },
         PlainTextToolbar: true,
@@ -246,6 +228,88 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
     expect(mocks.error).toHaveBeenCalled()
+  })
+
+  async function showSuggestion() {
+    vi.useFakeTimers()
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: '1', title: 'Result' }] })
+    const wrapper = makeWrapper()
+    const field = wrapper.get('textarea')
+    field.element.value = 'abc @old KEEP'
+    field.element.setSelectionRange(8, 8)
+    await field.trigger('input')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.get('.mention-item').text()).toBe('Result')
+    return { wrapper, field }
+  }
+
+  it('does not replace subsequent text when clicking a suggestion after moving the caret', async () => {
+    const { wrapper, field } = await showSuggestion()
+    field.element.setSelectionRange(13, 13)
+    await wrapper.get('.mention-item').trigger('click')
+    expect(field.element.value).toBe('abc @old KEEP')
+    expect(wrapper.find('.selected-posts').exists()).toBe(false)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+  })
+
+  it('closes suggestions when a selection extends past the query', async () => {
+    const { wrapper, field } = await showSuggestion()
+    field.element.setSelectionRange(8, 13)
+    await field.trigger('selectionchange')
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(field.element.selectionEnd).toBe(13)
+  })
+
+  it('inserts a current suggestion at the caret and preserves the remaining text', async () => {
+    const { wrapper, field } = await showSuggestion()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(field.element.value).toBe('abc @Result KEEP')
+    expect(field.element.selectionStart).toBe('abc @Result '.length)
+    expect(wrapper.get('.selected-posts').text()).toContain('@Result')
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+  })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves Enter to the input method for %o',
+    async (composition) => {
+      const { wrapper, field } = await showSuggestion()
+      const enter = new KeyboardEvent('keydown', { ...composition, key: 'Enter', cancelable: true })
+      field.element.dispatchEvent(enter)
+      await wrapper.vm.$nextTick()
+      expect(enter.defaultPrevented).toBe(false)
+      expect(wrapper.find('.selected-posts').exists()).toBe(false)
+    }
+  )
+
+  it('drops the old query during composition and searches only the committed text', async () => {
+    const { wrapper, field } = await showSuggestion()
+    await field.trigger('compositionstart')
+    field.element.value = '@xin'
+    await field.trigger('input', { isComposing: true })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+    field.element.value = '@新'
+    await field.trigger('compositionend')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.lastCall?.[0].q).toBe('新')
+  })
+
+  it('cancels a mention request when the draft is cleared', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(pending.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('textarea').setValue('@pending')
+    await vi.advanceTimersByTimeAsync(300)
+    const signal = mocks.searchPosts.mock.lastCall?.[1].signal
+    await wrapper.get('.draft-strip button').trigger('click')
+    pending.resolve({ items: [{ id: 'old', title: 'Old result' }] })
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(wrapper.get('textarea').element.value).toBe('')
   })
 
   it('ignores an earlier mention result after the query changes', async () => {
