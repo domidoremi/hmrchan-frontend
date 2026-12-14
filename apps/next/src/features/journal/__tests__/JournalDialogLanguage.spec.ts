@@ -868,6 +868,39 @@ describe('imperative dialog language changes', () => {
     expect(button.hasAttribute('aria-busy')).toBe(false)
   })
 
+  it('preserves zoom and keyboard focus when a single photo has no adjacent image', async () => {
+    mocks.getPost.mockResolvedValue({ ...post(), media_files: [] })
+    await dialogs.openPost(post())
+    dialog.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(dialog.querySelectorAll('[data-real-gallery-step]:disabled')).toHaveLength(2)
+    const zoom = dialog.querySelector<HTMLElement>('[data-gallery-zoom]')!
+    zoom.focus()
+    zoom.click()
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      zoom.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(zoom)
+      expect(dialog.classList.contains('gallery-zoomed')).toBe(true)
+      expect(zoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomOut'))
+    }
+  })
+
+  it('preserves zoom when selecting the current gallery thumbnail again', async () => {
+    await dialogs.openPost(post())
+    dialog.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    dialog.querySelector<HTMLElement>('[data-real-gallery-index="1"]')!.click()
+    dialog.querySelector<HTMLElement>('[data-gallery-zoom]')!.click()
+    const thumbnail = dialog.querySelector<HTMLElement>('[data-real-gallery-index="1"]')!
+    thumbnail.focus()
+    thumbnail.click()
+    expect(document.activeElement).toBe(thumbnail)
+    expect(dialog.classList.contains('gallery-zoomed')).toBe(true)
+    expect(dialog.querySelector('[data-gallery-zoom]')!.getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {
     await dialogs.openPost(post())
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()

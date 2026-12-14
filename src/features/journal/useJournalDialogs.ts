@@ -601,11 +601,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         galleryIndex + Number(data['realGalleryStep']),
         `[data-real-gallery-step="${data['realGalleryStep']}"]`
       )
-    if (data['realGalleryIndex'] !== undefined)
-      renderGallery(
-        Number(data['realGalleryIndex']),
-        `[data-real-gallery-index="${data['realGalleryIndex']}"]`
-      )
+    if (data['realGalleryIndex'] !== undefined) {
+      const index = Number(data['realGalleryIndex'])
+      if (index !== galleryIndex) renderGallery(index, `[data-real-gallery-index="${index}"]`)
+    }
     if (data['searchTerm'] !== undefined) {
       const input = document.querySelector<HTMLInputElement>('#global-search')
       if (input) {
@@ -714,6 +713,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'keydown',
       (event) => {
         if (
+          galleryImages.length < 2 ||
           !active('journal-real-gallery') ||
           event.defaultPrevented ||
           event.altKey ||
