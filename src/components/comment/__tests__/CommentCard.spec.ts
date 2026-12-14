@@ -315,6 +315,28 @@ describe('CommentCard', () => {
     expect(wrapper.find('.comment-gallery__image').attributes('src')).toBe('/full.png')
   })
 
+  it('keeps image fallback progress across interactions until attachments change', async () => {
+    const image = { id: 'image-1', url: '/full.png', thumbnail_url: '/thumb.png' }
+    const comment = createComment({ images: [image] })
+    const { wrapper } = mountCommentCard({ comment })
+    const selector = '.comment-gallery__image'
+
+    await wrapper.get(selector).trigger('error')
+    expect(wrapper.get(selector).attributes('src')).toBe('/thumb.png')
+    const liked = { ...comment, is_liked: true }
+    await wrapper.setProps({ comment: liked })
+    expect(wrapper.get(selector).attributes('src')).toBe('/thumb.png')
+
+    await wrapper.get(selector).trigger('error')
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await wrapper.setProps({ comment: { ...liked, is_favorited: true } })
+    expect(wrapper.find(selector).exists()).toBe(false)
+
+    const images = [{ ...image, url: '/replacement.png' }]
+    await wrapper.setProps({ comment: { ...liked, images } })
+    expect(wrapper.get(selector).attributes('src')).toBe('/replacement.png')
+  })
+
   it('drops unsafe backend-provided comment image URLs and falls back to a safe full image', () => {
     const { wrapper } = mountCommentCard({
       comment: createComment({

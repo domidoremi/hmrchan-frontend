@@ -425,8 +425,10 @@ const userLevelBadge = computed(() => {
   return props.comment.user.level ? badges[props.comment.user.level] || null : null
 })
 
+// Keep each image's fallback position when an interaction replaces the comment object.
+const imageAttachments = computed(() => props.comment.images)
 const commentImages = computed(() =>
-  (props.comment.images ?? []).flatMap((image) => {
+  (imageAttachments.value ?? []).flatMap((image) => {
     const url = normalizeHttpUrl(image.url)
     if (!url) return []
 
