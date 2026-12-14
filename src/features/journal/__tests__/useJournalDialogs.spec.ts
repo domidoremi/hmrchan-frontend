@@ -313,6 +313,43 @@ describe('journal dialog requests and real media', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false')
   })
 
+  it.each([true, false])(
+    'skips a write when the detail already confirms the requested like state %s during the account check',
+    async (requested) => {
+      const detail = Promise.withResolvers<JournalPost>()
+      const check = Promise.withResolvers<void>()
+      mocks.getPost.mockReturnValueOnce(detail.promise)
+      mocks.loadAuth.mockReturnValueOnce(check.promise)
+      const opening = dialogs.openPost({ ...post(), liked: !requested })
+      document.querySelector<HTMLButtonElement>('[data-dialog-like]')!.click()
+      expect(mocks.loadAuth).toHaveBeenCalledOnce()
+      detail.resolve({ ...post(), liked: requested, communityLikes: 7 })
+      await opening
+      const button = document.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+      expect(button.getAttribute('aria-pressed')).toBe(String(requested))
+      check.resolve()
+      await flushPromises()
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(mocks.unlikePost).not.toHaveBeenCalled()
+      expect(button.hasAttribute('aria-busy')).toBe(false)
+      expect(button.textContent).toBe('7')
+    }
+  )
+
+  it('still requests an unlike when refreshed detail omits the like state', async () => {
+    const check = Promise.withResolvers<void>()
+    mocks.loadAuth.mockReturnValueOnce(check.promise)
+    mocks.unlikePost.mockResolvedValueOnce({ is_liked: false, community_like_count: 1 })
+    const opening = dialogs.openPost({ ...post(), liked: true })
+    document.querySelector<HTMLButtonElement>('[data-dialog-like]')!.click()
+    await opening
+    check.resolve()
+    await flushPromises()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+    expect(mocks.unlikePost).toHaveBeenCalledWith(id, expect.any(Object))
+    expect(document.querySelector('[data-dialog-like]')?.textContent).toBe('1')
+  })
+
   it('updates the currently rendered like control after detail refresh replaces the clicked button', async () => {
     let finishLike!: (value: unknown) => void
     mocks.likePost.mockReturnValueOnce(

@@ -458,18 +458,18 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (currentSession()) setSaving(id, false)
     }
   }
-  async function toggleLike(id: string) {
+  async function toggleLike(id: string, requested: boolean) {
     if (!isUuidV7String(id) || pendingLikes.has(id)) return
     const currentSession = await account(id)
     if (!currentSession?.() || pendingLikes.has(id)) return
+    if ((liked.get(id)?.active ?? findPost(id)?.liked) === requested) return
     pendingLikes.add(id)
     const selector = `[data-dialog-like="${id}"]`
     document.querySelector(selector)?.setAttribute('aria-busy', 'true')
-    const wasLiked = liked.get(id)?.active ?? findPost(id)?.liked ?? false
     try {
-      const response = await (wasLiked
-        ? postService.unlikePost(id, config())
-        : postService.likePost(id, config()))
+      const response = await (requested
+        ? postService.likePost(id, config())
+        : postService.unlikePost(id, config()))
       if (!currentSession()) return
       liked.set(id, { active: response.is_liked, count: response.community_like_count })
       const post = findPost(id)
@@ -563,7 +563,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
     if (data['dialogSave'])
       void toggleSave(data['dialogSave'], button.getAttribute('aria-pressed') !== 'true')
-    if (data['dialogLike']) void toggleLike(data['dialogLike'])
+    if (data['dialogLike'])
+      void toggleLike(data['dialogLike'], button.getAttribute('aria-pressed') !== 'true')
     if (data['authorQuery'] || data['authorId'])
       void openAuthor(data['authorId'] || '', data['authorQuery'] || '')
     if (data['realGalleryStep'])
