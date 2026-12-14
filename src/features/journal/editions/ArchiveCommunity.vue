@@ -31,7 +31,9 @@
                 : journalCategoryLabel(category, t)
             }}
           </h2>
-          <span class="meta-count">{{ discussions.length }}</span>
+          <span v-if="discussions.length || isEmpty" class="meta-count">{{
+            discussions.length
+          }}</span>
         </div>
         <button
           v-for="item in discussions"
@@ -55,7 +57,7 @@
             ><small>{{ item.replies }} <JournalIcon name="messages" /></small>
           </div></button
         ><slot name="state" />
-        <div v-if="!discussions.length && !loading && !error" class="empty-state">
+        <div v-if="isEmpty" class="empty-state">
           <JournalIcon name="messages" />
           <h3>{{ t('journal.states.noDiscussions') }}</h3>
         </div>
@@ -66,9 +68,9 @@
           :load-more="loadMore"
         />
       </section>
-      <aside class="forum-preview" :aria-label="t('journal.community.preview')">
+      <aside v-if="selected" class="forum-preview" :aria-label="t('journal.community.preview')">
         <Transition name="archive-preview" mode="out-in"
-          ><article v-if="selected" :key="selected.id">
+          ><article :key="selected.id">
             <div class="meta-line">
               <span>{{ journalCategoryLabel(selected.category, t) }}</span><time>{{
                 journalDateLabel(selected.time, locale)
@@ -88,8 +90,7 @@
               {{ t('journal.community.readAndReply') }} <JournalIcon name="arrow-up-right" />
             </button>
           </article>
-          <div v-else class="empty-state">{{ t('journal.states.noDiscussions') }}</div></Transition
-        >
+        </Transition>
       </aside>
     </div>
   </div>
@@ -114,6 +115,9 @@ const props = defineProps<{
 defineEmits<{ category: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈'],
   icons = ['messages', 'users', 'file', 'image', 'flag']
+const isEmpty = computed(
+  () => !props.discussions.length && !props.loading && !props.error && !props.hasMore
+)
 const selectedId = ref('')
 watch(
   () => props.discussions,

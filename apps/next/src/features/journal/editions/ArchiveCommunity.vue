@@ -32,7 +32,9 @@
                 : journalCategoryLabel(category, t)
             }}
           </h2>
-          <span class="meta-count">{{ discussions.length }}</span>
+          <span v-if="discussions.length || isEmpty" class="meta-count">{{
+            discussions.length
+          }}</span>
         </div>
         <div v-for="item in discussions" :key="item.id" class="idol-thread">
           <button
@@ -66,7 +68,7 @@
           </button>
         </div>
         <slot name="state" />
-        <div v-if="!discussions.length && !loading && !error" class="empty-state">
+        <div v-if="isEmpty" class="empty-state">
           <JournalIcon name="messages" />
           <h3>{{ t('journal.states.noDiscussions') }}</h3>
         </div>
@@ -123,6 +125,9 @@ const props = defineProps<{
 defineEmits<{ category: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈'],
   icons = ['messages', 'users', 'file', 'image', 'flag']
+const isEmpty = computed(
+  () => !props.discussions.length && !props.loading && !props.error && !props.hasMore
+)
 const selectedId = ref('')
 watch(
   () => props.discussions,

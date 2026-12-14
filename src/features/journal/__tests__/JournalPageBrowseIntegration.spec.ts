@@ -275,6 +275,8 @@ beforeEach(() => {
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
   const rows = edition === 'archive' ? '.forum-thread' : '.editorial-discussion'
+  const count =
+    edition === 'archive' ? '.forum-threads .meta-count' : '.editorial-page-heading h1 em'
   const cursor = 'discussion-next+/='
 
   function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
@@ -452,6 +454,47 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
   })
 
+  it('waits for later pages before declaring a filtered discussion list empty', async () => {
+    mocks.route.query['category'] = '提问'
+    const last = discussionPage('later')
+    last.items[0]!.category = 'question'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(last)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.findAll(rows)).toHaveLength(0)
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noDiscussions'))
+    expect(wrapper.find(count).exists()).toBe(false)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion later')
+    expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '1' : '01')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="later"]').element)
+    expect(mocks.route.query['category']).toBe('提问')
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
+  it('shows a single empty state only after the search runs out of pages', async () => {
+    mocks.route.query['q'] = 'missing'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.empty-state')).toHaveLength(1)
+    expect(wrapper.get('.empty-state').text()).toContain(
+      i18n.global.t('journal.states.noDiscussions')
+    )
+    expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '0' : '00')
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+  })
+
   it('keeps focus on the continuation control when new discussions do not match the search', async () => {
     mocks.route.query['q'] = 'first'
     const list = vi
@@ -522,6 +565,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const { wrapper } = await renderPage(edition, '/community', null)
     expect(wrapper.findAll(rows)).toHaveLength(0)
     expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find(count).exists()).toBe(false)
 
     await wrapper.get('.journal-state button').trigger('click')
     await flushPromises()
