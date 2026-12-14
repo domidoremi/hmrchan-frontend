@@ -107,13 +107,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: {
-    emits: ['action'],
-    template:
-      '<button type="button" class="state-indicator-stub" @click="$emit(\'action\')">retry</button>',
-  },
-}))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
 }))
@@ -319,22 +312,28 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.text()).toContain('Discussion title')
   })
 
-  it('surfaces the state indicator when the discussion fetch leaves an error state', async () => {
-    state.fetchDiscussion.mockImplementation(async () => {
-      state.discussionStore.error = 'community.error.loadFailed'
+  it('shows the missing discussion message only once', async () => {
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      state.discussionStore.error = 'common.notFound'
     })
-    const wrapper = mount(DiscussionDetailPage, {
-      global: {
-        stubs: {
-          Transition: false,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+
+    expect(wrapper.get('.state-indicator--not-found').text()).toBe('common.notFound')
+  })
+
+  it('keeps the description and retry action for a discussion load failure', async () => {
+    state.fetchDiscussion.mockImplementation(async () => {
+      state.discussionStore.error = 'community.error.fetchFailed'
+    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    const indicator = wrapper.get('.state-indicator--error')
+    expect(indicator.get('.state-indicator__description').text()).toBe(
+      'community.error.fetchFailed'
+    )
+    expect(indicator.get('button').text()).toBe('common.retry')
   })
 
   it('does not start a retry if session restoration finishes after unmount', async () => {
@@ -344,7 +343,7 @@ describe('DiscussionDetailPage', () => {
 
     const session = Promise.withResolvers<void>()
     state.authStore.ensureAuthInitialized.mockReturnValueOnce(session.promise)
-    await wrapper.get('.state-indicator-stub').trigger('click')
+    await wrapper.get('.state-indicator button').trigger('click')
     expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
     wrapper.unmount()
     session.resolve()
@@ -362,7 +361,7 @@ describe('DiscussionDetailPage', () => {
       .mockReturnValueOnce(next.promise)
     const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
-    await wrapper.get('.state-indicator-stub').trigger('click')
+    await wrapper.get('.state-indicator button').trigger('click')
     await flushPromises()
     expect(state.fetchDiscussion).toHaveBeenNthCalledWith(2, 'discussion-1', {
       signal: expect.any(AbortSignal),
@@ -376,7 +375,7 @@ describe('DiscussionDetailPage', () => {
     expect(state.fetchDiscussion).toHaveBeenLastCalledWith('discussion-2', expect.any(Object))
     retry.reject(new Error('late error'))
     await flushPromises()
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator').exists()).toBe(false)
     expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
     next.resolve()
     await flushPromises()

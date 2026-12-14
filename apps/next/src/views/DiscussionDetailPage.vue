@@ -8,8 +8,8 @@
 
       <StateIndicator
         v-if="error && !isUsingFallback"
-        :variant="discStore.error === 'common.notFound' ? 'not-found' : 'error'"
-        :description="error"
+        :variant="isNotFound ? 'not-found' : 'error'"
+        :description="isNotFound ? '' : error"
         @action="retryVersion += 1"
       />
 
@@ -148,6 +148,7 @@ const isDeleting = ref(false)
 const retryVersion = ref(0)
 let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
+const isNotFound = computed(() => discStore.error === 'common.notFound')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
