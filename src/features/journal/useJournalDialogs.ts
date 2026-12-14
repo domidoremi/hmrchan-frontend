@@ -61,6 +61,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   })
   const lifetime = new AbortController()
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
+  let resumeSearch: (() => void) | undefined
   let dialogRead: AbortController | undefined,
     galleryPost: JournalPost | undefined,
     galleryIndex = 0
@@ -138,7 +139,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function cancelSearch() {
     clearTimeout(timer)
+    timer = undefined
     searchRequest?.abort()
+    searchRequest = undefined
   }
   async function search(query: string) {
     cancelSearch()
@@ -151,6 +154,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const cached = searches.get(query)
     if (cached) {
       paintSearch(query, cached)
+      if (searchRequest === controller) searchRequest = undefined
       return
     }
     const container = document.querySelector('#search-results')
@@ -194,6 +198,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         searchState = { kind: 'error', query, count: 0, more: false }
         container.innerHTML = `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
       }
+    } finally {
+      if (searchRequest === controller) searchRequest = undefined
     }
   }
   function openSearch(initial = '') {
@@ -204,18 +210,34 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
+    let composing = false
     const scheduleSearch = (event: Event) => {
       cancelSearch()
       if (searchState.kind === 'results' && searchState.query !== input.value) {
         dialogPosts.clear()
         document.querySelector('#search-results')?.replaceChildren()
       }
-      if (event instanceof InputEvent && event.isComposing) return
+      if (event instanceof InputEvent && event.isComposing) {
+        composing = true
+        return
+      }
+      if (event.type === 'compositionend') composing = false
       query = input.value
-      timer = setTimeout(() => void search(query), 250)
+      timer = setTimeout(() => {
+        timer = undefined
+        void search(query)
+      }, 250)
     }
     input.addEventListener('input', scheduleSearch)
     input.addEventListener('compositionend', scheduleSearch)
+    resumeSearch = () => {
+      if (composing) return
+      query = input.value
+      timer = setTimeout(() => {
+        timer = undefined
+        void search(query)
+      }, 250)
+    }
     void search(initial)
     input.focus({ preventScroll: true })
   }
@@ -667,6 +689,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'dialogwillchange',
       () => {
         dialogPosts.clear()
+        resumeSearch = undefined
         changed()
       },
       { signal: lifetime.signal }
@@ -720,10 +743,15 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   watch(() => route.fullPath, changed)
   watch(
     () => auth.user?.id,
-    (_next, previous) => {
+    (next, previous) => {
+      const restoreSearch =
+        next && !previous && active('search-dialog') && (timer || searchRequest)
+          ? resumeSearch
+          : undefined
       changed()
       searches.clear()
       if (previous) runtime.value?.UI.closeDialog(true)
+      else restoreSearch?.()
     },
     { flush: 'sync' }
   )

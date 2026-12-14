@@ -294,11 +294,96 @@ describe('journal dialog requests and real media', () => {
 
   it('keeps an open dialog during initial session restoration', async () => {
     mocks.auth.user.id = undefined
-    await flushPromises()
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
     dialogs.openSearch()
+    await flushPromises()
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
     mocks.auth.user.id = 'first'
+    mocks.auth.isAuthenticated = true
+    mocks.auth.isInitialized = true
     await flushPromises()
     expect(document.querySelector('#app-dialog')!.hasAttribute('open')).toBe(true)
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+  })
+  it('retries an in-flight recent-post search after initial account restoration', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      const stale = Promise.withResolvers<unknown>()
+      mocks.listPosts.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+        items: [post('Current result')],
+        has_more: false,
+      })
+      dialogs.openSearch()
+      const oldSignal = mocks.listPosts.mock.calls[0]![1].signal as AbortSignal
+      mocks.auth.user.id = 'first'
+      mocks.auth.isAuthenticated = true
+      mocks.auth.isInitialized = true
+      expect(oldSignal.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(250)
+      expect(mocks.listPosts).toHaveBeenCalledTimes(2)
+      stale.resolve({ items: [post('Stale result')], has_more: false })
+      await flushPromises()
+      const results = document.querySelector('#search-results')!.textContent
+      expect(results).toContain('Current result')
+      expect(results).not.toContain('Stale result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('reschedules the current search text without replacing its focused input during session restoration', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      mocks.searchPosts.mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+      dialogs.openSearch()
+      await flushPromises()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'current query'
+      input.dispatchEvent(new Event('input'))
+      mocks.auth.user.id = 'first'
+      mocks.auth.isAuthenticated = true
+      mocks.auth.isInitialized = true
+      expect(document.querySelector('#global-search')).toBe(input)
+      expect(document.activeElement).toBe(input)
+      await vi.advanceTimersByTimeAsync(249)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['current query'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('waits for IME confirmation when session restoration cancels a pending search', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.auth.user.id = undefined
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isInitialized = false
+      mocks.searchPosts.mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+      dialogs.openSearch()
+      await flushPromises()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'draft'
+      input.dispatchEvent(new Event('input'))
+      input.value = 'draft検索'
+      input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      mocks.auth.user.id = 'first'
+      mocks.auth.isAuthenticated = true
+      mocks.auth.isInitialized = true
+      await vi.advanceTimersByTimeAsync(500)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      input.dispatchEvent(new CompositionEvent('compositionend'))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['draft検索'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('uses the confirmed community like count instead of adding to platform likes', async () => {
     mocks.getPost.mockResolvedValue({ ...post(), likes: 200, communityLikes: 3, liked: true })
