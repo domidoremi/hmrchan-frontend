@@ -149,6 +149,38 @@ describe('video settings optional persistence', () => {
   )
 
   it.each([
+    ['muted', 'true', resetPreferences.muted],
+    ['loop', 1, resetPreferences.loop],
+    ['subtitleLanguage', 3, resetPreferences.subtitleLanguage],
+    ['subtitleColor', 'red', resetPreferences.subtitleColor],
+    ['subtitleBgColor', '#12xz00', resetPreferences.subtitleBgColor],
+    ['subtitleShadow', 'glow', resetPreferences.subtitleShadow],
+    ['subtitleAlign', 'justify', resetPreferences.subtitleAlign],
+  ] as const)(
+    'restores the default %s for an invalid persisted value %j',
+    async (field, value, expected) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, [field]: value }))
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value[field]).toBe(expected)
+      expect(state.settings.value.volume).toBe(localPreferences.volume)
+      expect(state.settings.value.subtitleOffset).toBe(localPreferences.subtitleOffset)
+    }
+  )
+
+  it.each(['null', '[]', '"invalid"', '7'])(
+    'uses defaults when persisted settings are not an object: %s',
+    async (value) => {
+      local.values.set(SETTINGS_KEY, value)
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 1 })
+    }
+  )
+
+  it.each([
     { volume: 0, playbackRate: 0.25 },
     { volume: 1, playbackRate: 2 },
   ])('preserves valid media setting boundaries %j', async (preferences) => {
