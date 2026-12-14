@@ -4,7 +4,7 @@
     class="vp"
     :class="{
       'is-fullscreen': isFullscreen,
-      'is-buffering': isBuffering || isSeekPending,
+      'is-buffering': dimVideo,
       'is-idle': !showControls && isPlaying,
     }"
     tabindex="0"
@@ -17,6 +17,7 @@
     <video
       ref="videoRef"
       class="vp__video"
+      :style="{ filter: videoFilter }"
       :src="src"
       :poster="poster"
       :playsinline="playsinline"
@@ -790,6 +791,11 @@ const {
 const volume = computed(() => videoSettings.value.volume)
 const isMuted = computed(() => videoSettings.value.muted)
 const brightness = computed(() => videoSettings.value.brightness)
+const dimVideo = computed(() => isBuffering.value || isSeekPending.value)
+const videoFilter = computed(() => {
+  const level = dimVideo.value ? brightness.value * 0.7 : brightness.value
+  return level === 1 ? undefined : `brightness(${level})`
+})
 const loopEnabled = computed(() => props.loop || videoSettings.value.loop)
 const subtitleOffset = computed(() => videoSettings.value.subtitleOffset)
 const subtitleFontSize = computed(() => videoSettings.value.subtitleFontSize)
@@ -1297,12 +1303,15 @@ onMounted(() => {
     videoRef.value.playbackRate = videoSettings.value.playbackRate
     playbackRate.value = videoSettings.value.playbackRate
   }
-  currentBrightness.value = videoSettings.value.brightness
 })
 
-watch(brightness, (val) => {
-  if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
-})
+watch(
+  brightness,
+  (value) => {
+    currentBrightness.value = value
+  },
+  { immediate: true, flush: 'sync' }
+)
 
 watch(normalizedSubtitles, syncSubtitleSelection)
 

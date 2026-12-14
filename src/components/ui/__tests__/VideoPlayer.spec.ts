@@ -169,6 +169,56 @@ describe('VideoPlayer', () => {
     })
   })
 
+  describe('Brightness controls', () => {
+    beforeEach(() => {
+      const { settings, setBrightness } = useVideoSettings()
+      const { brightness } = settings.value
+      setBrightness(0.5)
+      return () => setBrightness(brightness)
+    })
+
+    it('applies session brightness on mount and restores it after buffering', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' })
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        expect(video.element.style.filter).toBe('brightness(0.5)')
+        await video.trigger('waiting')
+        expect(video.element.style.filter).toBe('brightness(0.35)')
+        await video.trigger('playing')
+        expect(video.element.style.filter).toBe('brightness(0.5)')
+        const { setBrightness } = useVideoSettings()
+        setBrightness(0)
+        await wrapper.vm.$nextTick()
+        expect(video.element.style.filter).toBe('brightness(0)')
+        setBrightness(1)
+        await wrapper.vm.$nextTick()
+        expect(video.element.style.filter).toBe('')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('starts the next swipe from the latest shared brightness setting', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const player = wrapper.get('.vp').element
+        vi.spyOn(player, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 200))
+        const { setBrightness } = useVideoSettings()
+        setBrightness(0.25)
+        await wrapper.vm.$nextTick()
+        const pointer = { bubbles: true, buttons: 1, clientX: 100 }
+        player.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: 100 }))
+        player.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: 120 }))
+        player.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.get('.vp__indicator-val').text()).toBe('13%')
+        expect(wrapper.get<HTMLVideoElement>('video').element.style.filter).toBe('brightness(0.13)')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
   describe('Keyboard shortcuts', () => {
     it.each(['.vp', '.vp__progress'])(
       'accumulates seeks before timeupdate on %s',

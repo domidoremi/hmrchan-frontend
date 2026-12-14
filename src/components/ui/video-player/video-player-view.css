@@ -43,7 +43,6 @@
 }
 
 .vp.is-buffering .vp__video {
-  filter: brightness(0.7);
   transition: filter 0.4s ease;
 }
 
