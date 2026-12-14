@@ -4,6 +4,8 @@ import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
 import type { PostListItem } from '@/api'
+import vClickOutside from '@/directives/clickOutside'
+import en from '@/i18n/locales/en.json'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 const previewModalMocks = vi.hoisted(() => {
@@ -46,6 +48,7 @@ const i18n = createI18n({
   locale: 'en',
   messages: {
     en: {
+      video: en.video,
       common: {
         close: 'Close',
         loading: 'Loading',
@@ -91,6 +94,7 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
     },
     global: {
       plugins: [i18n],
+      directives: { 'click-outside': vClickOutside },
       stubs: {
         teleport: true,
         transition: false,
@@ -101,13 +105,96 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
           template:
             '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
         },
-        VideoPlayer: { template: '<video />' },
       },
     },
   })
 }
 
 describe('PostPreviewModal', () => {
+  it('lets the video settings panel consume Escape before dismissing the preview', async () => {
+    previewModalMocks.loadMock.mockResolvedValueOnce({
+      data: {
+        ...createInitialPost({ media_count: 1 }),
+        description: 'Detail',
+        created_at: '',
+        media_files: [{ id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a336', file_type: 'video' }],
+      },
+      fromCache: false,
+    })
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+    try {
+      const settings = await vi.waitFor(() =>
+        wrapper.get<HTMLButtonElement>(`[aria-label="${en.video.settings}"]`)
+      )
+      settings.element.focus()
+      await settings.trigger('click')
+      expect(settings.attributes('aria-expanded')).toBe('true')
+
+      await settings.trigger('keydown', { key: 'Escape' })
+      expect(settings.attributes('aria-expanded')).toBe('false')
+      expect(back).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+
+      await settings.trigger('keydown', { key: 'Escape' })
+      expect(back).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      back.mockRestore()
+    }
+  })
+
+  it('ignores composing, modified and repeated Escape events', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+
+    try {
+      for (const options of [
+        { isComposing: true },
+        { keyCode: 229 },
+        { repeat: true },
+        { ctrlKey: true },
+        { metaKey: true },
+        { altKey: true },
+        { shiftKey: true },
+      ]) {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, ...options })
+        window.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+      }
+      expect(back).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      back.mockRestore()
+    }
+  })
+
+  it('requests a single history step until the preview closes and can close again on reopen', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+
+    try {
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+      window.dispatchEvent(escape)
+      await wrapper.get('.post-preview-close-icon').trigger('click')
+      expect(back).toHaveBeenCalledTimes(1)
+      expect(escape.defaultPrevented).toBe(true)
+      expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+      await wrapper.setProps({ isOpen: false })
+      await wrapper.setProps({ isOpen: true })
+      await wrapper.get('.post-preview-close-icon').trigger('click')
+      expect(back).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      back.mockRestore()
+    }
+  })
+
   it('does not release another dialog scroll lock when mounted and unmounted closed', () => {
     lockBodyScroll()
     const wrapper = createWrapper(createInitialPost(), null, false)

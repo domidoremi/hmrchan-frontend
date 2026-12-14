@@ -396,11 +396,15 @@ function onSheetPointerDown(e: PointerEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') requestClose()
+  if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+
+  e.preventDefault()
+  requestClose()
 }
 
 const HISTORY_MODAL_KEY = '__postPreviewModal'
-let isClosingFromPopState = false
+let isClosePending = false
 
 function hasModalHistoryEntry() {
   if (typeof window === 'undefined') return false
@@ -410,9 +414,10 @@ function hasModalHistoryEntry() {
 }
 
 function requestClose() {
-  // If we injected a history entry for the modal, remove it first so that "Back" always closes the modal.
-  if (typeof window !== 'undefined' && hasModalHistoryEntry()) {
-    isClosingFromPopState = true
+  if (isClosePending) return
+  // Multiple close gestures can arrive before the browser dispatches popstate.
+  if (hasModalHistoryEntry()) {
+    isClosePending = true
     window.history.back()
     return
   }
@@ -422,7 +427,7 @@ function requestClose() {
 
 function onPopState() {
   if (!props.isOpen) return
-  isClosingFromPopState = true
+  isClosePending = true
   emit('update:isOpen', false)
 }
 
@@ -595,10 +600,7 @@ watch(
         returnFocusTarget.value = null
       })
 
-      // If the modal was closed by popstate, reset the flag.
-      if (isClosingFromPopState) {
-        isClosingFromPopState = false
-      }
+      isClosePending = false
     }
   },
   { immediate: true }
