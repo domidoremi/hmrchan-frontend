@@ -190,6 +190,7 @@ const removingIds = shallowReactive(new Set<string>())
 const { t } = useI18n()
 
 const canUpload = computed(() => props.autoUpload && typeof props.uploadFn === 'function')
+const isRemoving = computed(() => removingIds.size > 0)
 
 function openPicker() {
   inputRef.value?.click()
@@ -443,7 +444,7 @@ function clear() {
   updateQueue([])
 }
 
-defineExpose({ openPicker, clear })
+defineExpose({ openPicker, clear, isRemoving })
 
 onUnmounted(() => {
   clear()

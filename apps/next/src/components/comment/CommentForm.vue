@@ -159,7 +159,7 @@ let activeSubmission: object | null = null
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-const uploaderRef = useTemplateRef<{ openPicker: () => void; clear: () => void }>('uploaderRef')
+const uploaderRef = useTemplateRef<InstanceType<typeof SketchDropUploader>>('uploaderRef')
 const maxLength = 2000
 const maxImages = 9
 
@@ -207,7 +207,11 @@ const uploadHint = computed(() => t('comment.image.tooManyImages'))
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
   return (
-    isAuthenticated.value && validation.valid && !isSubmitting.value && !isUploadingImages.value
+    isAuthenticated.value &&
+    validation.valid &&
+    !isSubmitting.value &&
+    !isUploadingImages.value &&
+    !uploaderRef.value?.isRemoving
   )
 })
 
