@@ -250,13 +250,56 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#dialog-title')!.textContent).toBe('Recovered content')
   })
 
-  it('keeps an open dialog during initial session restoration', async () => {
+  it('resumes an open search during initial session restoration', async () => {
     mocks.auth.user.id = undefined
-    await flushPromises()
+    const guest = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.listPosts.mockReturnValueOnce(guest.promise)
     dialogs.openSearch()
+    const input = document.querySelector('#global-search')
     mocks.auth.user.id = 'first'
     await flushPromises()
     expect(document.querySelector('#app-dialog')!.hasAttribute('open')).toBe(true)
+    expect(document.querySelector('#global-search')).toBe(input)
+    expect(mocks.listPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+
+    guest.resolve({ items: [post('Guest result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+  })
+  it('resumes the edited query during initial session restoration', async () => {
+    mocks.auth.user.id = undefined
+    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+    dialogs.openSearch()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited'
+    input.dispatchEvent(new Event('input'))
+    mocks.auth.user.id = 'first'
+    await flushPromises()
+    expect(input.value).toBe('edited')
+    expect(document.activeElement).toBe(input)
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['edited'])
+    expect(document.querySelector('.search-result')?.textContent).toContain('Current result')
+  })
+  it('waits for composition to finish when restoring a session with guest results', async () => {
+    mocks.auth.user.id = undefined
+    mocks.searchPosts
+      .mockResolvedValueOnce({ items: [post('Guest result')], has_more: false })
+      .mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+    dialogs.openSearch('春')
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '春t'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    mocks.auth.user.id = 'first'
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    input.value = '春'
+    input.dispatchEvent(new Event('compositionend'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('.search-result')?.textContent).toContain('Current result')
+    })
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['春', '春'])
   })
   it('uses the confirmed community like count instead of adding to platform likes', async () => {
     mocks.getPost.mockResolvedValue({ ...post(), likes: 200, communityLikes: 3, liked: true })

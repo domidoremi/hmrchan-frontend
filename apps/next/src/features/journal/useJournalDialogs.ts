@@ -66,6 +66,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   )
   const lifetime = new AbortController()
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
+  let resumeSearch: (() => void) | undefined
   let galleryPost: JournalPost | undefined,
     galleryIndex = 0
   let galleryImages: { src: string; thumb: string }[] = []
@@ -217,6 +218,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
     const current = () => input.isConnected && active('search-dialog') && !lifetime.signal.aborted
+    let refreshAfterComposition = false
     const composition = createSearchComposition(
       () => {
         clearTimeout(timer)
@@ -225,14 +227,20 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       (value, resumed) => {
         const next = value.trim()
         const unchanged = resumed
-          ? searchState.kind !== 'loading' && searchState.query === next
+          ? !refreshAfterComposition && searchState.kind !== 'loading' && searchState.query === next
           : query.trim() === next
+        refreshAfterComposition = false
         query = value
         if (unchanged) return
         clearTimeout(timer)
         timer = setTimeout(() => void search(query), 250)
       }
     )
+    resumeSearch = () => {
+      if (!current()) return
+      if (composition.isComposing()) refreshAfterComposition = true
+      else void search(query)
+    }
     const handle = (event: Event) => {
       if (current()) composition.handle(event)
     }
@@ -673,6 +681,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   const changed = () => {
     cancelViewRead()
+    resumeSearch = undefined
     clearTimeout(timer)
     searchRequest?.abort()
   }
@@ -727,9 +736,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   watch(
     () => auth.user?.id,
     (_next, previous) => {
-      changed()
       searches.clear()
-      if (previous) runtime.value?.UI.closeDialog(true)
+      if (previous) {
+        changed()
+        runtime.value?.UI.closeDialog(true)
+      } else resumeSearch?.()
     },
     { flush: 'sync' }
   )
