@@ -505,6 +505,60 @@ describe('PostDetailPage', () => {
     wrapper.unmount()
   })
 
+  it.each(['.media-viewer-expand', '.post-description-more'])(
+    'closes the overlay opened by %s when navigating to another post',
+    async (opener) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const gallery = {
+        ...basePost,
+        description: 'long description '.repeat(40),
+        media_count: 1,
+        media_files: [{ id: 'first-image', file_type: 'image' }],
+      }
+      mocks.loadCachedPostMock.mockResolvedValueOnce({ data: gallery, fromCache: false })
+      const wrapper = mountDetailPage({ attachToBody: true })
+      await flushPromises()
+      await wrapper.get(opener).trigger('click')
+      const overlay = '.media-lightbox-stub[data-open="true"], .post-text-overlay'
+      expect(wrapper.find(overlay).exists()).toBe(true)
+
+      const nextId = '01900000-0000-7000-8000-000000000042'
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: {
+          ...gallery,
+          id: nextId,
+          title: 'Next post',
+          media_files: [{ id: 'second-image', file_type: 'image' }],
+        },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextId
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(wrapper.get('.post-title').text()).toContain('Next post')
+      expect(wrapper.find(overlay).exists()).toBe(false)
+      expect(document.body.style.position).not.toBe('fixed')
+    }
+  )
+
+  it('shows a failed request after leaving a fallback post', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.getFallbackPostDetailMock.mockReturnValueOnce(basePost)
+    mocks.isServiceUnavailableErrorMock.mockReturnValueOnce(true)
+    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Offline', 503))
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+
+    mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(true)
+    expect(wrapper.find('.post-title').exists()).toBe(false)
+  })
+
   it('ignores a late not-found response after leaving the post route', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)
     const pending = createDeferred<never>()

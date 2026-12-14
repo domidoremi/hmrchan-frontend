@@ -500,7 +500,7 @@ const navigationContext = ref<PostNavigationContext | null>(null)
 let commentsObserver: IntersectionObserver | null = null
 let detachCommentsFallbackListeners: (() => void) | null = null
 let stageListenersAttached = false
-let stageListenersWanted = false
+let isPageActive = false
 let clearPendingStageListenerArming: (() => void) | null = null
 let cancelIdleStageListenerArming: (() => void) | null = null
 let cancelIdlePostViewTracking: (() => void) | null = null
@@ -685,6 +685,7 @@ function onMediaLoad() {
 function syncAutoPlay() {
   stopAutoPlay()
   if (
+    !isPageActive ||
     !hasMultipleMedia.value ||
     !isImageSequence.value ||
     isLightboxOpen.value ||
@@ -1129,7 +1130,7 @@ async function fetchPost(signal?: AbortSignal) {
 }
 
 onMounted(() => {
-  stageListenersWanted = true
+  isPageActive = true
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
@@ -1155,6 +1156,11 @@ watch(postId, (nextId, prevId) => {
 
   cancelPostDetailIdleWork()
   isSwitchingPost.value = false
+  isLightboxOpen.value = false
+  releaseTextModalBindings()
+  resetAutoPlay()
+  post.value = null
+  dataSource.value = 'live'
 
   if (prevId && prevId !== nextId) {
     optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
@@ -1228,7 +1234,7 @@ function detachStageListeners() {
 function scheduleStageListeners() {
   if (
     typeof window === 'undefined' ||
-    !stageListenersWanted ||
+    !isPageActive ||
     stageListenersAttached ||
     clearPendingStageListenerArming
   ) {
@@ -1236,7 +1242,7 @@ function scheduleStageListeners() {
   }
 
   const activate = () => {
-    if (!stageListenersWanted || stageListenersAttached) return
+    if (!isPageActive || stageListenersAttached) return
     cancelIdleStageListenerArming?.()
     cancelIdleStageListenerArming = null
     clearPendingStageListenerArming?.()
@@ -1263,17 +1269,17 @@ function scheduleStageListeners() {
 }
 
 onActivated(() => {
-  stageListenersWanted = true
+  isPageActive = true
   scheduleStageListeners()
   resumeTextModalBindings()
   syncAutoPlay()
 })
 
 onDeactivated(() => {
-  stageListenersWanted = false
+  isPageActive = false
   fetchPostToken += 1
   isLoading.value = false
-  isTextModalOpen.value = false
+  isLightboxOpen.value = false
   cancelPostDetailIdleWork()
   resetAutoPlay()
   detachStageListeners()
@@ -1283,7 +1289,7 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
-  stageListenersWanted = false
+  isPageActive = false
   fetchPostToken += 1
   isLoading.value = false
   cancelPostDetailIdleWork()
@@ -1291,7 +1297,6 @@ onUnmounted(() => {
   resetAutoPlay()
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
-  releaseTextModalBindings()
 
   if (peekTimer) {
     window.clearTimeout(peekTimer)
