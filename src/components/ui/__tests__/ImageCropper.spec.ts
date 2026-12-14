@@ -42,7 +42,6 @@ function createWrapper() {
       plugins: [i18n],
       stubs: {
         AnimatedIcon: { template: '<span aria-hidden="true" />' },
-        ControlButton: { template: '<button><slot name="start" /><slot /></button>' },
       },
     },
   })
@@ -246,6 +245,57 @@ describe('ImageCropper', () => {
     await wrapper.vm.$nextTick()
     expect(confirm.element.disabled).toBe(true)
     expect(wrapper.find('.crop-overlay').exists()).toBe(false)
+  })
+
+  it('locks adjustments and shape selection until a failed export can be edited again', async () => {
+    const { callbacks } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const controls = wrapper.findAll<HTMLInputElement | HTMLButtonElement>(
+      '.cropper-body input, .cropper-body button'
+    )
+    const square = wrapper.get<HTMLButtonElement>('.shape-btn:last-child')
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+
+    expect(controls).toHaveLength(5)
+    for (const control of controls) expect(control.element.disabled).toBe(true)
+    square.element.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.crop-overlay').classes()).toContain('circular')
+
+    callbacks[0]?.(null)
+    await wrapper.vm.$nextTick()
+    for (const control of controls) expect(control.element.disabled).toBe(false)
+    await square.trigger('click')
+    expect(wrapper.get('.crop-overlay').classes()).not.toContain('circular')
+  })
+
+  it('stops active dragging and blocks new resizing while exporting', async () => {
+    const { callbacks } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const box = wrapper.get('.crop-overlay')
+    const corner = wrapper.get('.resize-handle.se')
+    const original = box.attributes('style')
+    dispatchTouchEvent(box.element, 'touchstart', [{ clientX: 50, clientY: 50 }])
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+    dispatchTouchEvent(document, 'touchmove', [{ clientX: 70, clientY: 70 }])
+    dispatchTouchEvent(document, 'touchend', [])
+    await wrapper.vm.$nextTick()
+    expect(box.attributes('style')).toBe(original)
+
+    const resize = async () => {
+      await corner.trigger('mousedown', { clientX: 50, clientY: 50 })
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60 }))
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await wrapper.vm.$nextTick()
+    }
+    await resize()
+    expect(box.attributes('style')).toBe(original)
+    callbacks[0]?.(null)
+    await wrapper.vm.$nextTick()
+    await resize()
+    expect(box.attributes('style')).not.toBe(original)
   })
 
   it('allows only one export at a time and makes a null Blob retryable', async () => {

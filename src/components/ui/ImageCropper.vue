@@ -66,6 +66,7 @@
               max="3"
               step="0.05"
               :aria-label="$t('profile.zoom')"
+              :disabled="isCropping"
               :value="zoom"
               @input="updateZoom"
             />
@@ -78,12 +79,18 @@
               max="180"
               step="1"
               :aria-label="$t('profile.rotate')"
+              :disabled="isCropping"
               :value="rotation"
               @input="updateRotation"
             />
           </label>
           <div class="control-actions">
-            <ControlButton class="ghost-btn" size="compact" @click="resetAdjustments">
+            <ControlButton
+              class="ghost-btn"
+              size="compact"
+              :disabled="isCropping"
+              @click="resetAdjustments"
+            >
               {{ $t('common.reset') }}
             </ControlButton>
           </div>
@@ -94,6 +101,7 @@
             class="shape-btn"
             size="compact"
             :pressed="shape === 'circle'"
+            :disabled="isCropping"
             @click="shape = 'circle'"
           >
             <template #start>
@@ -105,6 +113,7 @@
             class="shape-btn"
             size="compact"
             :pressed="shape === 'square'"
+            :disabled="isCropping"
             @click="shape = 'square'"
           >
             <template #start>
@@ -257,7 +266,7 @@ function updateCropLayout() {
 }
 
 function startDrag(event: MouseEvent | TouchEvent, handle: ResizeHandle | null = null) {
-  if (drag || !isImageReady.value) return
+  if (drag || !isImageReady.value || isCropping.value) return
   const point = 'changedTouches' in event ? event.changedTouches[0] : event
   if (!point) return
   drag = {
@@ -360,6 +369,7 @@ function drawCrop(img: HTMLImageElement) {
 function crop() {
   if (!imageRef.value || !isImageReady.value || isCropping.value) return
 
+  stopDrag()
   const attempt = ++cropAttempt
   cropError.value = null
   isCropping.value = true
