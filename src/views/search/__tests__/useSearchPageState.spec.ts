@@ -591,6 +591,68 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('does not refresh history or notify after a pending delete completes on an unmounted page', async () => {
+    routeState.query = {}
+    routeState.fullPath = '/search'
+    mocks.isAuthenticated.value = true
+    const pendingDelete = Promise.withResolvers<void>()
+    mocks.deleteSearchHistory.mockReturnValueOnce(pendingDelete.promise)
+
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    await flushAsync()
+    mocks.getSearchHistory.mockClear()
+    mocks.getStats.mockClear()
+    const deletion = state.deleteSearchHistoryItem('history-1')
+    wrapper.unmount()
+    pendingDelete.resolve()
+    await deletion
+
+    expect(mocks.getSearchHistory).not.toHaveBeenCalled()
+    expect(mocks.getStats).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('does not refresh history or notify after a pending clear completes on an unmounted page', async () => {
+    routeState.query = {}
+    routeState.fullPath = '/search'
+    mocks.isAuthenticated.value = true
+    const pendingClear = Promise.withResolvers<void>()
+    mocks.clearSearchHistory.mockReturnValueOnce(pendingClear.promise)
+
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    await flushAsync()
+    mocks.getSearchHistory.mockClear()
+    mocks.getStats.mockClear()
+    const clearing = state.clearSearchHistory()
+    wrapper.unmount()
+    pendingClear.resolve()
+    await clearing
+
+    expect(mocks.getSearchHistory).not.toHaveBeenCalled()
+    expect(mocks.getStats).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
   it('cancels history requests when the route switches to a query', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'

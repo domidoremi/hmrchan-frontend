@@ -76,6 +76,7 @@ export function useSearchPageState() {
   let authorsSearchController: AbortController | null = null
   let historyController: AbortController | null = null
   let lastRecordedSearchKey = ''
+  let isDisposed = false
 
   const hasMore = computed(() => nextCursor.value !== null)
   const loadMoreTotal = computed(() =>
@@ -387,32 +388,44 @@ export function useSearchPageState() {
   }
 
   async function deleteSearchHistoryItem(historyId: string) {
-    if (isHistoryMutating.value) return
+    if (isDisposed || isHistoryMutating.value) return
 
     isHistoryMutating.value = true
     try {
       await historyService.deleteSearchHistory(historyId)
+      if (isDisposed) return
       await fetchSearchInsights()
     } catch {
-      toastStore.error(t('common.error'))
+      if (!isDisposed) {
+        toastStore.error(t('common.error'))
+      }
     } finally {
-      isHistoryMutating.value = false
+      if (!isDisposed) {
+        isHistoryMutating.value = false
+      }
     }
   }
 
   async function clearSearchHistory() {
-    if (isHistoryMutating.value) return
+    if (isDisposed || isHistoryMutating.value) return
 
     isHistoryMutating.value = true
     try {
       await historyService.clearSearchHistory()
+      if (isDisposed) return
       searchHistory.value = []
       await fetchSearchInsights()
-      toastStore.success(t('search.historyCleared'))
+      if (!isDisposed) {
+        toastStore.success(t('search.historyCleared'))
+      }
     } catch {
-      toastStore.error(t('common.error'))
+      if (!isDisposed) {
+        toastStore.error(t('common.error'))
+      }
     } finally {
-      isHistoryMutating.value = false
+      if (!isDisposed) {
+        isHistoryMutating.value = false
+      }
     }
   }
 
@@ -516,6 +529,7 @@ export function useSearchPageState() {
   })
 
   onBeforeUnmount(() => {
+    isDisposed = true
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1
