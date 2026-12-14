@@ -38,7 +38,12 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button type="button" class="menu-item" @click="handleFavorite">
+              <button
+                type="button"
+                class="menu-item"
+                :disabled="pendingReactions.has('favorite')"
+                @click="handleFavorite"
+              >
                 <AnimatedIcon
                   name="explore"
                   :fallback-icon="Bookmark"
@@ -98,6 +103,7 @@
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? t('profile.unlike') : t('post.likes')"
           :aria-pressed="comment.is_liked"
+          :aria-disabled="pendingReactions.has('like') || undefined"
           :disabled="!isAuthenticated"
           @click="handleLike"
         >
@@ -239,7 +245,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef, watch } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  nextTick,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -303,6 +319,7 @@ const commentTreeContext = inject(commentTreeContextKey, null)
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const showMenu = ref(false)
+const pendingReactions = shallowReactive(new Map<'like' | 'favorite', symbol>())
 const showReplyForm = ref(false)
 const showReplies = ref(false)
 const isLoadingReplies = ref(false)
@@ -343,6 +360,7 @@ watch(
 watch(
   [() => props.comment.id, () => props.postId, () => user.value?.id, isAuthenticated],
   () => {
+    pendingReactions.clear()
     showReportDialog.value = false
   },
   { flush: 'sync' }
@@ -487,32 +505,38 @@ function closeMenu() {
   showMenu.value = false
 }
 
-async function handleLike() {
+async function submitReaction(
+  action: 'likeComment' | 'unlikeComment' | 'favoriteComment' | 'unfavoriteComment'
+) {
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  if (props.comment.is_liked) {
-    await commentsStore.unlikeComment(props.comment.id)
-  } else {
-    await commentsStore.likeComment(props.comment.id)
+  const kind = action === 'likeComment' || action === 'unlikeComment' ? 'like' : 'favorite'
+  if (pendingReactions.has(kind)) return
+  const request = Symbol()
+  pendingReactions.set(kind, request)
+  try {
+    const result = await commentsStore[action](props.comment.id)
+    if (pendingReactions.get(kind) !== request) return
+    if (!result.success) {
+      if (result.error !== 'aborted') toastStore.error(t(result.error))
+    } else if (action === 'favoriteComment') {
+      toastStore.success(t('comment.favoriteSuccess'))
+    }
+  } finally {
+    if (pendingReactions.get(kind) === request) pendingReactions.delete(kind)
   }
 }
 
-async function handleFavorite() {
-  closeMenu()
-  if (!isAuthenticated.value) {
-    toastStore.warning(t('comment.loginRequired'))
-    return
-  }
+function handleLike() {
+  return submitReaction(props.comment.is_liked ? 'unlikeComment' : 'likeComment')
+}
 
-  if (props.comment.is_favorited) {
-    await commentsStore.unfavoriteComment(props.comment.id)
-  } else {
-    await commentsStore.favoriteComment(props.comment.id)
-    toastStore.success(t('comment.favoriteSuccess'))
-  }
+function handleFavorite() {
+  closeMenu()
+  return submitReaction(props.comment.is_favorited ? 'unfavoriteComment' : 'favoriteComment')
 }
 
 function handleReply() {
@@ -607,6 +631,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  pendingReactions.clear()
   fetchRepliesController?.abort()
   cancelReportSubmission()
 })

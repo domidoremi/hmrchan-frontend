@@ -7,10 +7,10 @@ import { commentTreeContextKey } from '../commentTreeContext'
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
-  likeComment: vi.fn().mockResolvedValue(undefined),
-  unlikeComment: vi.fn().mockResolvedValue(undefined),
-  favoriteComment: vi.fn().mockResolvedValue(undefined),
-  unfavoriteComment: vi.fn().mockResolvedValue(undefined),
+  likeComment: vi.fn(),
+  unlikeComment: vi.fn(),
+  favoriteComment: vi.fn(),
+  unfavoriteComment: vi.fn(),
   deleteComment: vi.fn().mockResolvedValue({ success: true }),
   reportComment: vi.fn().mockResolvedValue({ success: true }),
   fetchReplies: vi.fn().mockResolvedValue({ success: true }),
@@ -261,10 +261,10 @@ describe('CommentCard', () => {
       roles: [],
     }
     state.authStore.isAuthenticated = true
-    state.likeComment.mockReset().mockResolvedValue(undefined)
-    state.unlikeComment.mockReset().mockResolvedValue(undefined)
-    state.favoriteComment.mockReset().mockResolvedValue(undefined)
-    state.unfavoriteComment.mockReset().mockResolvedValue(undefined)
+    state.likeComment.mockReset().mockResolvedValue({ success: true })
+    state.unlikeComment.mockReset().mockResolvedValue({ success: true })
+    state.favoriteComment.mockReset().mockResolvedValue({ success: true })
+    state.unfavoriteComment.mockReset().mockResolvedValue({ success: true })
     state.deleteComment.mockReset().mockResolvedValue({ success: true })
     state.reportComment.mockReset().mockResolvedValue({ success: true })
     state.fetchReplies.mockReset().mockResolvedValue({
@@ -397,6 +397,95 @@ describe('CommentCard', () => {
     await guestWrapper.find('.menu-btn').trigger('click')
     await guestWrapper.findAll('.menu-item')[0]!.trigger('click')
     expect(state.toastStore.warning).toHaveBeenCalledWith('comment.loginRequired')
+  })
+
+  async function clickFavorite(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item:first-child').trigger('click')
+  }
+
+  it.each([
+    ['likeComment', 'comment.error.likeFailed'],
+    ['unlikeComment', 'comment.error.unlikeFailed'],
+    ['favoriteComment', 'comment.error.favoriteFailed'],
+    ['unfavoriteComment', 'comment.error.unfavoriteFailed'],
+  ] as const)('reports %s failure once and allows a retry', async (action, error) => {
+    const { wrapper } = mountCommentCard({
+      comment: createComment({
+        is_liked: action === 'unlikeComment',
+        is_favorited: action === 'unfavoriteComment',
+      }),
+    })
+    const click = () =>
+      action === 'likeComment' || action === 'unlikeComment'
+        ? wrapper.get('[aria-pressed]').trigger('click')
+        : clickFavorite(wrapper)
+    state[action].mockResolvedValueOnce({ success: false, error })
+    await click()
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(error)
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    await click()
+    await flushPromises()
+    expect(state[action]).toHaveBeenCalledTimes(2)
+    expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+    expect(state.toastStore.success).toHaveBeenCalledTimes(action === 'favoriteComment' ? 1 : 0)
+  })
+
+  it('blocks duplicate requests independently and ignores aborted feedback', async () => {
+    const like = Promise.withResolvers<{ success: boolean }>()
+    const favorite = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.likeComment.mockReturnValueOnce(like.promise)
+    state.favoriteComment.mockReturnValueOnce(favorite.promise)
+    const { wrapper } = mountCommentCard()
+    const button = wrapper.get('[aria-pressed]')
+    await button.trigger('click')
+    await button.trigger('click')
+    await clickFavorite(wrapper)
+    await clickFavorite(wrapper)
+    expect(state.likeComment).toHaveBeenCalledTimes(1)
+    expect(state.favoriteComment).toHaveBeenCalledTimes(1)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeDefined()
+
+    favorite.resolve({ success: false, error: 'aborted' })
+    like.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeUndefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps the new viewer’s pending action when the previous one completes', async () => {
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const current = Promise.withResolvers<{ success: boolean }>()
+    state.favoriteComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const { wrapper } = mountCommentCard()
+    await clickFavorite(wrapper)
+    state.authStore.user.id = 'viewer-2'
+    await clickFavorite(wrapper)
+    expect(state.favoriteComment).toHaveBeenCalledTimes(2)
+    old.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeDefined()
+    current.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.favoriteSuccess')
+  })
+
+  it.each(['unmount', 'comment'] as const)('ignores a late like error after %s', async (change) => {
+    const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.likeComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await wrapper.get('[aria-pressed]').trigger('click')
+    if (change === 'unmount') wrapper.unmount()
+    else await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    pending.resolve({ success: false, error: 'comment.error.likeFailed' })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('shares a direct comment link and reports copy failures', async () => {
