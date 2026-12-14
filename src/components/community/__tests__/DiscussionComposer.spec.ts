@@ -28,12 +28,6 @@ const makeWrapper = (journal = false) => {
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
-        Input: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
         Button: { template: '<button class="submit-draft"><slot /></button>' },
         PlainTextToolbar: true,
         ThumbnailImage: true,
@@ -228,6 +222,69 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
     expect(mocks.error).toHaveBeenCalled()
+  })
+
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: ' ', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+  ])('leaves $key to the input method when composing a tag', async (composition) => {
+    const wrapper = makeWrapper()
+    const field = wrapper.get<HTMLInputElement>('.tag-input')
+    await field.setValue('音')
+    await field.trigger('compositionstart')
+    field.element.value = '音yue'
+    await field.trigger('input', { isComposing: true })
+    const confirm = new KeyboardEvent('keydown', { ...composition, cancelable: true })
+    field.element.dispatchEvent(confirm)
+    await wrapper.vm.$nextTick()
+    expect(confirm.defaultPrevented).toBe(false)
+    expect(wrapper.find('.tag-badge').exists()).toBe(false)
+    field.element.value = '音乐'
+    await field.trigger('compositionend')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.tag-badge').text()).toContain('#音乐')
+    expect(field.element.value).toBe('')
+  })
+
+  it('keeps an extra tag editable until a slot opens', async () => {
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('This body is long enough.')
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    const field = wrapper.get<HTMLInputElement>('.tag-input')
+    for (const tag of ['one', 'two', 'three', 'four', 'five', 'six']) {
+      await field.setValue(tag)
+      await field.trigger('keydown', { key: ' ' })
+    }
+    expect(wrapper.findAll('.tag-badge')).toHaveLength(5)
+    expect(field.element.value).toBe('six')
+    expect(field.attributes('aria-invalid')).toBe('true')
+    expect(submit.element.disabled).toBe(true)
+    await wrapper.get('.tag-badge button').trigger('click')
+    expect(field.attributes('aria-invalid')).toBeUndefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.tags-list').text()).toContain('#six')
+    expect(field.element.value).toBe('')
+    expect(submit.element.disabled).toBe(false)
+    await field.setValue('#six')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.findAll('.tag-badge')).toHaveLength(5)
+    expect(field.element.value).toBe('')
+  })
+
+  it('does not block the journal form with a hidden tag input from a shared draft', async () => {
+    const saved = {
+      version: 1,
+      savedAt: Date.now(),
+      title: 'Discussion title',
+      content: 'This body is long enough.',
+      tags: ['one', 'two', 'three', 'four', 'five'],
+      tagInput: 'six',
+    }
+    localStorage.setItem('momichan:discussion-draft:v1:alice', JSON.stringify(saved))
+    const wrapper = makeWrapper(true)
+    expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
   })
 
   async function showSuggestion() {

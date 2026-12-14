@@ -203,8 +203,9 @@
           type="text"
           class="tag-input"
           :placeholder="$t('community.addTags')"
-          @keydown.enter.prevent="addTag"
-          @keydown.space.prevent="addTag"
+          :aria-describedby="tagHintId"
+          :aria-invalid="tagLimitExceeded || undefined"
+          @keydown="handleTagKeydown"
         />
         <div v-if="tags.length > 0" class="tags-list">
           <span v-for="tag in tags" :key="tag" class="tag-badge">
@@ -225,7 +226,7 @@
     <div class="composer-footer">
       <div class="composer-hints">
         <span class="paper-chip">{{ $t('community.mentionHint') }}</span>
-        <span class="paper-chip">{{ $t('community.tagHint') }}</span>
+        <span :id="tagHintId" class="paper-chip">{{ $t('community.tagHint') }}</span>
       </div>
       <Button :disabled="!canSubmit || isSubmitting" @click="handleSubmit">
         <span v-if="isSubmitting" class="spinner spinner-sm" />
@@ -243,6 +244,7 @@ import {
   watch,
   onMounted,
   onBeforeUnmount,
+  useId,
   useTemplateRef,
   nextTick,
 } from 'vue'
@@ -280,6 +282,7 @@ const toastStore = useToastStore()
 
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
 const content = ref('')
+const tagHintId = useId()
 const tagInput = ref('')
 const tags = ref<string[]>([])
 const selectedPosts = ref<PostReference[]>([])
@@ -308,13 +311,20 @@ const TITLE_MIN = 2
 const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
+const TAG_LIMIT = 5
 
 const titleTooLong = computed(() => title.value.length > TITLE_MAX)
 const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
+const tagLimitExceeded = computed(() => {
+  if (props.journal || tags.value.length < TAG_LIMIT) return false
+  const tag = normalizeTag(tagInput.value)
+  return Boolean(tag) && !tags.value.includes(tag)
+})
 const canSubmit = computed(
   () =>
     !titleTooLong.value &&
     !contentTooLong.value &&
+    !tagLimitExceeded.value &&
     title.value.trim().length >= TITLE_MIN &&
     content.value.trim().length >= CONTENT_MIN
 )
@@ -503,11 +513,11 @@ function extractTagsFromContent(text: string): string[] {
   return extracted
 }
 
-function addTag() {
-  if (tags.value.length >= 5) {
-    tagInput.value = ''
-    return
-  }
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  if (tagLimitExceeded.value) return
   const tag = normalizeTag(tagInput.value)
   if (tag && !tags.value.includes(tag)) {
     tags.value.push(tag)
@@ -562,7 +572,7 @@ async function handleSubmit() {
 
   const normalizedTags = tags.value.map(normalizeTag).filter(Boolean)
   const contentTags = extractTagsFromContent(payload.content)
-  const combinedTags = Array.from(new Set([...normalizedTags, ...contentTags])).slice(0, 5)
+  const combinedTags = Array.from(new Set([...normalizedTags, ...contentTags])).slice(0, TAG_LIMIT)
   if (combinedTags.length > 0) {
     payload.tags = combinedTags
   }
