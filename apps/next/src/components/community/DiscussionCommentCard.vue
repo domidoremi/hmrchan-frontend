@@ -33,7 +33,13 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="isDeleting"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ $t('common.delete') }}</span>
               </button>
@@ -259,6 +265,8 @@ const repliesFailed = ref(false)
 const repliesStatusId = `discussion-reply-status-${useId()}`
 const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
+const deleting = useAuthEntryAttempt()
+const isDeleting = deleting.busy
 const showReportDialog = ref(false)
 const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
@@ -277,10 +285,16 @@ watch(
   },
   { flush: 'sync' }
 )
-watch([() => props.comment.id, () => props.discussionId, () => user.value?.id], reporting.cancel, {
+function cancelCardActions() {
+  showDeleteDialog.value = false
+  deleting.cancel()
+  reporting.cancel()
+}
+
+watch([() => props.comment.id, () => props.discussionId, () => user.value?.id], cancelCardActions, {
   flush: 'sync',
 })
-onDeactivated(reporting.cancel)
+onDeactivated(cancelCardActions)
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
@@ -472,16 +486,24 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
+  if (isDeleting.value || !canDelete.value) return
+  const attempt = deleting.begin()
+  if (!attempt) return
+  const commentId = String(props.comment.id)
   try {
-    await discussionService.deleteComment(String(props.comment.id))
+    await discussionService.deleteComment(commentId)
+    if (!attempt.isCurrent()) return
     toastStore.success(t('comment.deleteSuccess'))
-    discussionCommentTreeContext?.onDeleted(String(props.comment.id))
+    discussionCommentTreeContext?.onDeleted(commentId)
   } catch (err) {
+    if (!attempt.isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.deleteFailed'))
     }
+  } finally {
+    attempt.dispose()
   }
 }
 

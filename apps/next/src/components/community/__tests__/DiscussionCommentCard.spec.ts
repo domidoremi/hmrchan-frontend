@@ -134,7 +134,11 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
     emits: ['update:isOpen', 'confirm'],
     template: `
       <div v-if="isOpen" class="confirm-dialog-stub">
-        <button type="button" class="confirm-delete-btn" @click="$emit('confirm')">confirm</button>
+        <button
+          type="button"
+          class="confirm-delete-btn"
+          @click="$emit('confirm'); $emit('update:isOpen', false)"
+        >confirm</button>
       </div>
     `,
   },
@@ -254,6 +258,14 @@ function mountDiscussionCommentCard({
   })
 
   return { wrapper, context }
+}
+
+async function openDeleteDialog() {
+  state.authStore.user.is_admin = true
+  const card = mountDiscussionCommentCard()
+  await card.wrapper.get('.menu-btn').trigger('click')
+  await card.wrapper.get('.menu-item.danger').trigger('click')
+  return card
 }
 
 const likeActions = [
@@ -476,6 +488,65 @@ describe('DiscussionCommentCard', () => {
       if (change !== 'unmount') wrapper.unmount()
     }
   )
+
+  it('closes the delete confirmation when the target changes', async () => {
+    const { wrapper } = await openDeleteDialog()
+    expect(wrapper.find('.confirm-delete-btn').exists()).toBe(true)
+    await wrapper.setProps({ comment: createComment({ id: 'another-comment' }) })
+    expect(wrapper.find('.confirm-delete-btn').exists()).toBe(false)
+    expect(state.discussionService.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it('prevents repeated deletion until a failed request can be retried', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, context } = await openDeleteDialog()
+    const confirm = wrapper.get('.confirm-delete-btn')
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    expect(state.discussionService.deleteComment).toHaveBeenCalledExactlyOnceWith(
+      'discussion-comment-1'
+    )
+
+    await wrapper.get('.menu-btn').trigger('click')
+    const retry = wrapper.get('.menu-item.danger')
+    expect(retry.attributes('disabled')).toBeDefined()
+    pending.reject(new Error('Request failed'))
+    await flushPromises()
+    expect(context.onDeleted).not.toHaveBeenCalled()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.deleteFailed')
+
+    await retry.trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(2)
+    expect(context.onDeleted).toHaveBeenCalledExactlyOnceWith('discussion-comment-1')
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+  })
+
+  it.each(
+    (['same account return', 'unmount', 'different comment'] as const).flatMap((change) =>
+      (['success', 'failure'] as const).map((outcome) => ({ change, outcome }))
+    )
+  )('ignores a stale deletion $outcome after $change', async ({ change, outcome }) => {
+    const pending = Promise.withResolvers<void>()
+    state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, context } = await openDeleteDialog()
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(1)
+    if (change === 'unmount') wrapper.unmount()
+    else if (change === 'different comment') {
+      await wrapper.setProps({ comment: createComment({ id: 'another-comment' }) })
+    } else {
+      transitionAuthSessionScope('viewer-2')
+      transitionAuthSessionScope('viewer-1')
+    }
+    if (outcome === 'success') pending.resolve()
+    else pending.reject(new state.ApiError('delete failed'))
+    await flushPromises()
+    expect(context.onDeleted).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
 
   it('shares, deletes, reports, and propagates request failures', async () => {
     state.authStore.user = {

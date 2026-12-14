@@ -269,6 +269,14 @@ describe('discussionService', () => {
     })
   })
 
+  it('leaves delete errors to the comment card while keeping content verification', async () => {
+    await discussionService.deleteComment('comment-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/comments/comment-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
   it.each([false, true])(
     'forwards optional report request configuration (%s)',
     async (withConfig) => {

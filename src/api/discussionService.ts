@@ -334,6 +334,7 @@ export const discussionService = {
   async deleteComment(commentId: string): Promise<void> {
     await apiClient.delete(`/discussions/comments/${commentId}`, {
       verificationAction: 'delete_content',
+      skipErrorToast: true,
     })
   },
 
