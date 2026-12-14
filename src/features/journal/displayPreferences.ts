@@ -44,13 +44,19 @@ export function setDisplayPreference(key: PreferenceKey, value: string) {
   document.dispatchEvent(new Event('journaldisplaychange'))
 }
 
-export function installDisplayPreferences(signal: AbortSignal) {
+function applyStoredPreferences() {
   applyPreference('textSize', readDisplayPreference('textSize'))
   applyPreference('density', readDisplayPreference('density'))
+}
+
+export function installDisplayPreferences(signal: AbortSignal) {
+  applyStoredPreferences()
   window.addEventListener(
     'storage',
     (event) => {
-      if (event.key === keys.textSize)
+      if (event.storageArea && event.storageArea !== localStorage) return
+      if (event.key === null) applyStoredPreferences()
+      else if (event.key === keys.textSize)
         applyPreference('textSize', readDisplayPreference('textSize'))
       else if (event.key === keys.density)
         applyPreference('density', readDisplayPreference('density'))
