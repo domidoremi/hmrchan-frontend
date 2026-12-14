@@ -347,6 +347,27 @@ describe('CommentCard', () => {
     expect(onReplySubmitted).toHaveBeenCalledWith('root-1')
   })
 
+  it.each([0, 1])('refocuses an open reply without overwriting it at depth %i', async (depth) => {
+    const { wrapper } = mountCommentCard({ props: { depth, rootId: 'root-1' } })
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
+    const prefills = depth === 0 ? [] : [['@alice ']]
+    await reply.trigger('click')
+    await flushPromises()
+    const form = wrapper.get('.comment-form-stub').element
+    await reply.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.comment-form-stub').element).toBe(form)
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+    expect(state.replyFormSetContent.mock.calls).toEqual(prefills)
+
+    await wrapper.get('.cancel-reply-btn').trigger('click')
+    expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+    await reply.trigger('click')
+    await flushPromises()
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
+    expect(state.replyFormSetContent.mock.calls).toEqual([...prefills, ...prefills])
+  })
+
   it('closes the reply form on cancel and keeps reply disabled for unauthenticated users', async () => {
     const { wrapper } = mountCommentCard()
 

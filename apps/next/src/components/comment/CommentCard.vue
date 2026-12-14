@@ -525,6 +525,10 @@ function handleReply() {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
+  if (showReplyForm.value) {
+    replyFormRef.value?.focus()
+    return
+  }
 
   showReplyForm.value = true
   nextTick(() => {
