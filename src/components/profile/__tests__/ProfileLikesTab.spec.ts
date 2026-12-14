@@ -80,8 +80,10 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
+    props: ['loading', 'errorMessage'],
     emits: ['load-more'],
-    template: '<button class="load-more-section-stub" @click="$emit(\'load-more\')" />',
+    template:
+      '<button class="load-more-section-stub" :data-error="errorMessage" :disabled="loading" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -525,6 +527,109 @@ describe('ProfileLikesTab', () => {
     wrapper.unmount()
   })
 
+  describe('pagination retries', () => {
+    const firstPage = {
+      items: [{ id: 'first', content: 'First' }],
+      has_more: true,
+      next_cursor: 'next',
+    }
+
+    beforeEach(() => {
+      state.getMyLikes.mockResolvedValue(firstPage)
+      state.getSummary.mockResolvedValue({ likes: 2 })
+    })
+
+    it('keeps initial failures in the list error state', async () => {
+      state.getMyLikes.mockRejectedValueOnce(new Error('Initial load failed'))
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+
+      expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    })
+
+    it('keeps loaded likes and retries a failed page from the same cursor', async () => {
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      const retry = Promise.withResolvers<unknown>()
+      state.getMyLikes
+        .mockRejectedValueOnce(new Error('Page failed'))
+        .mockReturnValueOnce(retry.promise)
+      const button = wrapper.get('.load-more-section-stub')
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('.comment-text').text()).toBe('First')
+      expect(button.attributes('data-error')).toBe('en:journal.browse.moreRetryHint')
+      expect(button.attributes('disabled')).toBeUndefined()
+
+      await button.trigger('click')
+      expect(button.attributes('data-error')).toBeUndefined()
+      expect(button.attributes('disabled')).toBe('')
+      expect(state.getMyLikes.mock.calls.slice(1).map(([options]) => options)).toEqual([
+        { limit: 20, cursor: 'next' },
+        { limit: 20, cursor: 'next' },
+      ])
+
+      retry.resolve({ items: [{ id: 'second', content: 'Second' }], has_more: false })
+      await flushPromises()
+      expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual([
+        'First',
+        'Second',
+      ])
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    })
+
+    it.each(['resolve', 'reject'] as const)(
+      'hides pagination during refresh and ignores an old page that %ss later',
+      async (outcome) => {
+        const wrapper = mountWithUnlikeDialog()
+        await flushPromises()
+        const older = Promise.withResolvers<typeof firstPage>()
+        const refresh = Promise.withResolvers<typeof firstPage>()
+        state.getMyLikes.mockReturnValueOnce(older.promise).mockReturnValueOnce(refresh.promise)
+        await wrapper.get('.load-more-section-stub').trigger('click')
+        const config: RequestConfig | undefined = state.getMyLikes.mock.calls[1]?.[1]
+        pageSize.value = 30
+        await nextTick()
+
+        expect(config?.signal?.aborted).toBe(true)
+        expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+        expect(Reflect.get(wrapper.vm, 'isLoadingMore')).toBe(false)
+        refresh.resolve({
+          items: [{ id: 'current', content: 'Current' }],
+          has_more: true,
+          next_cursor: 'current-next',
+        })
+        await flushPromises()
+        if (outcome === 'resolve') older.resolve(firstPage)
+        else older.reject(new Error('Aborted page failed'))
+        await flushPromises()
+
+        const button = wrapper.get('.load-more-section-stub')
+        expect(button.attributes('data-error')).toBeUndefined()
+        expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual(['Current'])
+        await button.trigger('click')
+        expect(state.getMyLikes.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: 'current-next' })
+      }
+    )
+
+    it('clears a failed page on session change', async () => {
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      state.getMyLikes.mockRejectedValueOnce(new Error('Page failed'))
+      await wrapper.get('.load-more-section-stub').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeTruthy()
+
+      transitionAuthSessionScope('user-b')
+      authState.user = { id: 'user-b' }
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
+    })
+  })
+
   it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
     state.getMyLikes
       .mockResolvedValueOnce({
@@ -545,6 +650,7 @@ describe('ProfileLikesTab', () => {
     pageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.comment-text').text()).toBe('First')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
 
     await wrapper.get('.load-more-section-stub').trigger('click')
     await flushPromises()

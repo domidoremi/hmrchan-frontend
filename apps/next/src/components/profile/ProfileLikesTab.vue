@@ -77,11 +77,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="comments.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -162,6 +163,7 @@ const showConfirmDialog = ref(false)
 const pendingUnlikeComment = ref<LikedComment | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -223,10 +225,12 @@ async function fetchLikes(reset = true): Promise<boolean> {
     abortLikesRequest()
     cancelLikesSummary()
     isLoading.value = true
+    isLoadingMore.value = false
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
+  paginationFailed.value = false
   error.value = null
   const controller = new AbortController()
   likesController = controller
@@ -266,7 +270,9 @@ async function fetchLikes(reset = true): Promise<boolean> {
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
       return false
-    if (comments.value.length === 0) {
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (comments.value.length === 0) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
@@ -350,6 +356,7 @@ watch(
     nextCursor.value = null
     total.value = null
     hasMoreState.value = false
+    paginationFailed.value = false
     error.value = null
     isLoading.value = false
     isLoadingMore.value = false
