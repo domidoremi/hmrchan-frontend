@@ -59,14 +59,42 @@ describe('LoadMoreSection', () => {
     expect(host.querySelector('.progress-track')).toBeNull()
     expect(host.querySelector('.load-more-btn')).not.toBeNull()
   })
-  it('renders a single manual load-more action and a non-redundant scroll hint', () => {
+  it('offers only the button when scrolling cannot load the next page', () => {
+    const onLoadMore = vi.fn()
+    const host = mountLoadMoreSection({
+      count: 12,
+      hasMore: true,
+      errorMessage: null,
+      'onLoad-more': onLoadMore,
+    })
+
+    expect(host.textContent).not.toContain('Keep scrolling')
+    expect(host.querySelector('.scroll-sentinel')).toBeNull()
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('')
+    host.querySelector<HTMLButtonElement>('.load-more-btn')?.click()
+    expect(onLoadMore).toHaveBeenCalledOnce()
+  })
+
+  it('keeps loading and retry feedback visible without a scroll observer', () => {
+    const busy = mountLoadMoreSection({ count: 12, hasMore: true, loading: true })
+    expect(busy.querySelector('.sentinel-loading')?.textContent).toContain('Loading more...')
+
+    const failed = mountLoadMoreSection({ count: 12, hasMore: true, errorMessage: 'Try again' })
+    expect(failed.querySelector('[role="status"]')?.textContent).toBe('Try again')
+    expect(failed.querySelector('.load-more-btn')?.textContent).toContain('common.retry')
+  })
+
+  it('renders a single manual load-more action and a scroll hint for observed lists', () => {
+    const sentinelRef = vi.fn()
     const host = mountLoadMoreSection({
       count: 12,
       total: 48,
       hasMore: true,
       loading: false,
+      sentinelRef,
     })
 
+    expect(sentinelRef).toHaveBeenCalledWith(host.querySelector('.scroll-sentinel'))
     expect(host.querySelector('.ghost-action')).toBeNull()
     expect(host.querySelectorAll('.load-more-btn')).toHaveLength(1)
     expect(host.textContent).toContain('Keep scrolling')

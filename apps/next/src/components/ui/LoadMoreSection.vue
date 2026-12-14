@@ -19,7 +19,10 @@
 
     <div class="load-more-body">
       <div v-if="hasMore" class="load-more-state">
-        <div :ref="setSentinelRef" class="scroll-sentinel">
+        <div
+          :ref="setSentinelRef"
+          :class="sentinelRef || loading || errorMessage ? 'scroll-sentinel' : 'sr-only'"
+        >
           <p
             v-if="errorMessage !== undefined"
             class="sentinel-error"
@@ -33,7 +36,7 @@
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
             </div>
-            <div v-else class="sentinel-idle">
+            <div v-else-if="sentinelRef" class="sentinel-idle">
               <span class="idle-dot" />
               <span>{{ t('common.scrollToLoad') || t('common.loadMore') }}</span>
             </div>
