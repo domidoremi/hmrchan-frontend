@@ -1669,6 +1669,7 @@
     "actions": {
       "addFavorite": "Add to favorites: {title}",
       "backTo": "Back to {label}",
+      "likePost": "Like this post",
       "open": "Open",
       "openPostNamed": "Open post: {title}",
       "remind": "Save event",
@@ -1841,6 +1842,7 @@
       "favoriteAdded": "Added to favorites",
       "favoriteRemoved": "Removed from favorites",
       "favoriteUnavailable": "Can't save this post right now.",
+      "likeFailed": "Couldn't update your like. Try again.",
       "postFailed": "Couldn't load the full post.",
       "reminderRemoved": "Event removed",
       "saveFailed": "Couldn't save. Try again.",

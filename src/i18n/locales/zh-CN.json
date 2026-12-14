@@ -1669,6 +1669,7 @@
     "actions": {
       "addFavorite": "收藏：{title}",
       "backTo": "返回{label}",
+      "likePost": "为这条动态点赞",
       "open": "打开",
       "openPostNamed": "打开动态：{title}",
       "remind": "记下",
@@ -1841,6 +1842,7 @@
       "favoriteAdded": "已收藏",
       "favoriteRemoved": "已取消收藏",
       "favoriteUnavailable": "暂时无法收藏",
+      "likeFailed": "点赞状态更新失败，请重试",
       "postFailed": "完整内容暂时无法加载",
       "reminderRemoved": "已移除日程",
       "saveFailed": "暂时未能保存，请重试",

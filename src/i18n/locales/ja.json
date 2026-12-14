@@ -1669,6 +1669,7 @@
     "actions": {
       "addFavorite": "お気に入りに追加：{title}",
       "backTo": "{label}に戻る",
+      "likePost": "この投稿にいいねする",
       "open": "開く",
       "openPostNamed": "投稿を開く：{title}",
       "remind": "予定を保存",
@@ -1841,6 +1842,7 @@
       "favoriteAdded": "お気に入りに追加しました",
       "favoriteRemoved": "お気に入りから削除しました",
       "favoriteUnavailable": "この投稿は現在保存できません。",
+      "likeFailed": "いいねの状態を更新できませんでした。もう一度お試しください。",
       "postFailed": "投稿の全文を読み込めませんでした。",
       "reminderRemoved": "保存した予定を削除しました",
       "saveFailed": "保存できませんでした。もう一度お試しください。",

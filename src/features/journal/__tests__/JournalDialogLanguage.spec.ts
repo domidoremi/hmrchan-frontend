@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   },
   ensureAccount: vi.fn(),
   getPost: vi.fn(),
+  unlikePost: vi.fn(),
   listPosts: vi.fn(),
   searchPosts: vi.fn(),
   searchAuthors: vi.fn(),
@@ -34,7 +35,11 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/postService', () => ({
-  postService: { getPost: mocks.getPost, listPosts: mocks.listPosts },
+  postService: {
+    getPost: mocks.getPost,
+    listPosts: mocks.listPosts,
+    unlikePost: mocks.unlikePost,
+  },
 }))
 vi.mock('@/api/searchService', () => ({
   searchService: { searchPosts: mocks.searchPosts, searchAuthors: mocks.searchAuthors },
@@ -205,6 +210,49 @@ describe('imperative dialog language changes', () => {
     await flushPromises()
     expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
     expect(mocks.searchPosts.mock.calls[1]![0].q).toBe('作者の検索')
+  })
+
+  it('keeps the like toggle named and focused when the language changes', async () => {
+    const detail = { ...post(), likes: 7, communityLikes: 3, liked: true }
+    mocks.getPost.mockResolvedValueOnce(detail)
+    await dialogs.openPost(detail)
+    const button = dialog.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    expect(button.getAttribute('aria-label')).toBe('Like this post')
+    expect(document.getElementById(button.getAttribute('aria-describedby')!)?.textContent).toBe('3')
+    button.focus()
+    await language('ja')
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-label')).toBe(i18n.global.t('journal.actions.likePost'))
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('reports a failed unlike in the current language and allows a retry', async () => {
+    const detail = { ...post(), likes: 7, communityLikes: 3, liked: true }
+    mocks.getPost.mockResolvedValueOnce(detail)
+    const removal = Promise.withResolvers<void>()
+    mocks.unlikePost
+      .mockReturnValueOnce(removal.promise)
+      .mockResolvedValueOnce({ is_liked: false, community_like_count: 2 })
+    await dialogs.openPost(detail)
+    const button = dialog.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    button.click()
+    await flushPromises()
+    await language('zh-CN')
+    removal.reject(new Error('offline'))
+    await flushPromises()
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.toast.likeFailed'),
+      undefined,
+      { type: 'error' }
+    )
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.textContent).toBe('3')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.textContent).toBe('2')
+    expect(button.getAttribute('aria-label')).toBe(i18n.global.t('journal.actions.likePost'))
   })
 
   it('keeps a known favorite on check failure and allows a retry to remove it', async () => {

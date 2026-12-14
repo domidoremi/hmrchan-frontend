@@ -54,6 +54,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     refreshSaves()
     for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
       button.setAttribute('aria-pressed', 'false')
+      button.removeAttribute('aria-busy')
     }
   })
   const lifetime = new AbortController()
@@ -243,6 +244,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (label) label.textContent = t(value ? 'journal.actions.saved' : 'post.favorite')
     }
   }
+  function likeButton(post: JournalPost) {
+    if (post.likes === null) return ''
+    const state = liked.get(post.id)
+    const busy = pending.get(post.id) === 'like' ? ' aria-busy="true"' : ''
+    return `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}"${busy} aria-label="${esc(t('journal.actions.likePost'))}" aria-describedby="dialog-like-count" aria-pressed="${state?.active ?? post.liked ?? false}">${icon('heart')}<span id="dialog-like-count">${state?.count ?? post.communityLikes ?? post.likes}</span></button>`
+  }
   function renderPost(post: JournalPost, restore?: () => void) {
     remember([post])
     const media = post.image
@@ -253,7 +260,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${post.image ? '' : ' post-detail--text'}">${media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${post.likes !== null ? `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}" aria-pressed="${liked.get(post.id)?.active ?? post.liked ?? false}">${icon('heart')}<span>${liked.get(post.id)?.count ?? post.communityLikes ?? post.likes}</span></button>` : ''}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      `<div class="post-detail${post.image ? '' : ' post-detail--text'}">${media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
       post.image ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
@@ -454,6 +461,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const currentSession = await account(id)
     if (!currentSession?.() || pending.has(id)) return
     pending.set(id, 'like')
+    const selector = `[data-dialog-like="${id}"]`
+    document.querySelector(selector)?.setAttribute('aria-busy', 'true')
     const wasLiked = liked.get(id)?.active ?? findPost(id)?.liked ?? false
     try {
       const response = await (wasLiked
@@ -467,15 +476,18 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         post.communityLikes = response.community_like_count
       }
       // Content refresh can replace the control while the request is pending.
-      for (const control of document.querySelectorAll(`[data-dialog-like="${id}"]`)) {
+      for (const control of document.querySelectorAll(selector)) {
         control.setAttribute('aria-pressed', String(response.is_liked))
         const count = control.querySelector('span')
         if (count) count.textContent = String(response.community_like_count)
       }
     } catch {
-      if (currentSession()) ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+      if (currentSession()) ui().toast(t('journal.toast.likeFailed'), undefined, { type: 'error' })
     } finally {
-      if (currentSession()) pending.delete(id)
+      if (currentSession()) {
+        pending.delete(id)
+        document.querySelector(selector)?.removeAttribute('aria-busy')
+      }
     }
   }
   async function openAuthor(id: string, name: string) {
@@ -599,6 +611,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     refreshSaves()
     if (active('detail-dialog')) {
       text('.detail-photo-label', t('journal.gallery.open'))
+      root
+        .querySelector('[data-dialog-like]')
+        ?.setAttribute('aria-label', t('journal.actions.likePost'))
       const photo = root.querySelector('[data-dialog-gallery]')
       if (photo) photo.setAttribute('aria-label', t('journal.gallery.open'))
       const platform = root.querySelector<HTMLElement>('.detail-platform-label')

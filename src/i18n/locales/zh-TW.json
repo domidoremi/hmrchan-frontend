@@ -1669,6 +1669,7 @@
     "actions": {
       "addFavorite": "收藏：{title}",
       "backTo": "返回{label}",
+      "likePost": "為這則貼文按讚",
       "open": "開啟",
       "openPostNamed": "開啟貼文：{title}",
       "remind": "記下",
@@ -1841,6 +1842,7 @@
       "favoriteAdded": "已收藏",
       "favoriteRemoved": "已取消收藏",
       "favoriteUnavailable": "暫時無法收藏",
+      "likeFailed": "按讚狀態更新失敗，請重試",
       "postFailed": "完整內容暫時無法載入",
       "reminderRemoved": "已移除日程",
       "saveFailed": "暫時無法儲存，請重試",

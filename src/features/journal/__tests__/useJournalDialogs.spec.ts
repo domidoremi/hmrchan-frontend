@@ -324,12 +324,17 @@ describe('journal dialog requests and real media', () => {
     const oldButton = document.querySelector<HTMLElement>('[data-dialog-like]')!
     oldButton.click()
     await flushPromises()
+    expect(oldButton.getAttribute('aria-busy')).toBe('true')
     await dialogs.openPost(post('Refreshed detail'))
     expect(oldButton.isConnected).toBe(false)
     expect(document.querySelector('[data-dialog-save]')!.hasAttribute('aria-busy')).toBe(false)
+    const button = document.querySelector<HTMLElement>('[data-dialog-like]')!
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    button.click()
     finishLike({ post_id: id, is_liked: true, community_like_count: 1 })
     await flushPromises()
-    const button = document.querySelector<HTMLElement>('[data-dialog-like]')!
+    expect(mocks.likePost).toHaveBeenCalledOnce()
+    expect(button.hasAttribute('aria-busy')).toBe(false)
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.textContent).toBe('1')
   })
