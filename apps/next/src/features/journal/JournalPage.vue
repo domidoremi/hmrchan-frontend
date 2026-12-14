@@ -527,6 +527,7 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
+  document.addEventListener('dialogclosed', unmountComposer)
   window.addEventListener('storage', storage)
   document.addEventListener('journalreminderschange', readReminders)
   document.addEventListener('journalfavoritechange', favoriteChanged)
@@ -537,6 +538,7 @@ onBeforeUnmount(() => {
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
+  document.removeEventListener('dialogclosed', unmountComposer)
   window.removeEventListener('storage', storage)
   document.removeEventListener('journalreminderschange', readReminders)
   document.removeEventListener('journalfavoritechange', favoriteChanged)

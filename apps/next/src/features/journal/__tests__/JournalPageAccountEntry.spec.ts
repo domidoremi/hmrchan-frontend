@@ -1,7 +1,9 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, shallowRef } from 'vue'
+import { decodeDiscussionDraft } from '@/composables/useDiscussionDraft'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import { getActiveUpdateBlockerIds } from '@/utils/app-update/updateBlockers'
 import JournalPage from '../JournalPage.vue'
 import { journalKey } from '../context'
 import { journalDialogsKey } from '../useJournalDialogs'
@@ -20,8 +22,11 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   toast: vi.fn(),
   openDialog: vi.fn(),
+  create: vi.fn(),
+  addDiscussion: vi.fn(),
 }))
 
+vi.mock('@/api', () => ({ discussionService: { create: mocks.create }, searchService: {} }))
 vi.mock('@/config/designEdition', () => ({ designEdition: 'editorial' }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ name: 'home', path: '/', fullPath: '/', query: {} }),
@@ -29,6 +34,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
+  useToastStore: () => ({ success: mocks.toast, error: mocks.toast }),
   useFavoritesStore: () => ({
     items: [],
     checkFavorited: mocks.checkFavorited,
@@ -54,6 +60,7 @@ vi.mock('../useJournalData', async () => {
       posts: ref([]),
       events: ref([]),
       discussions: ref([]),
+      addDiscussion: mocks.addDiscussion,
       resourceStates: ref({ posts: 'ready', events: 'ready', discussions: 'ready' }),
       loading: ref(false),
       error: ref(''),
@@ -126,6 +133,37 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
+  localStorage.removeItem('momichan:discussion-draft:v1:account-a')
+})
+
+it('saves the draft and cancels the pending publish on native dialog close', async () => {
+  const request = Promise.withResolvers<{ id: string }>()
+  mocks.create.mockReturnValueOnce(request.promise)
+  mocks.openDialog.mockImplementationOnce((html: string) => {
+    document.body.insertAdjacentHTML('beforeend', html)
+  })
+  await wrapper!.get('[data-action="compose"]').trigger('click')
+  await vi.waitFor(() => expect(document.querySelector('#discussion-form')).not.toBeNull())
+  const form = new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
+  await form.get('input').setValue('My title')
+  await form.get('textarea').setValue('My unfinished discussion')
+  await form.trigger('submit')
+  const signal = mocks.create.mock.calls[0]![1].signal as AbortSignal
+  expect(signal.aborted).toBe(false)
+  expect(getActiveUpdateBlockerIds()).toContain('discussion-composer:create')
+
+  document.dispatchEvent(new Event('dialogclosed'))
+
+  expect(signal.aborted).toBe(true)
+  expect(document.querySelector('#discussion-form')).toBeNull()
+  expect(getActiveUpdateBlockerIds()).not.toContain('discussion-composer:create')
+  request.resolve({ id: 'late-discussion' })
+  await flushPromises()
+  expect(mocks.addDiscussion).not.toHaveBeenCalled()
+  expect(mocks.toast).not.toHaveBeenCalled()
+  expect(
+    decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:account-a'))
+  ).toMatchObject({ title: 'My title', content: 'My unfinished discussion' })
 })
 
 describe.each(['save', 'compose'] as const)('Journal page %s account entry', (action) => {
