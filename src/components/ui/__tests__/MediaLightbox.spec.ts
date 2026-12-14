@@ -443,6 +443,29 @@ describe('MediaLightbox', () => {
     }
   )
 
+  it.each([
+    { deltaX: 100, deltaY: 0 },
+    { deltaX: -100, deltaY: 2 },
+    { deltaY: 100, shiftKey: true },
+    { deltaY: -100, ctrlKey: true },
+    { deltaY: -100, metaKey: true },
+  ])('leaves horizontal scrolling and browser zoom alone for %j', async (input) => {
+    const wrapper = createWrapper()
+    const event = new WheelEvent('wheel', { ...input, bubbles: true, cancelable: true })
+    wrapper.get('img').element.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('leaves wheel events over the video player available to its controls', () => {
+    const wrapper = createWrapper({ mediaList: [{ id: 'clip', file_type: 'video' }] })
+    const event = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true })
+    wrapper.get('[data-testid="video-player"]').element.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
   it('keeps the point under the cursor fixed on the first zoom step', async () => {
     const wrapper = createWrapper()
     const content = wrapper.get('.lightbox-content')
@@ -451,9 +474,14 @@ describe('MediaLightbox', () => {
     )
     const stage = wrapper.get<HTMLElement>('.media-stage').element
     const wheel = async (deltaY: number) => {
-      content.element.dispatchEvent(
-        new WheelEvent('wheel', { deltaY, clientX: 320, clientY: 170, cancelable: true })
-      )
+      const event = new WheelEvent('wheel', {
+        deltaY,
+        clientX: 320,
+        clientY: 170,
+        cancelable: true,
+      })
+      content.element.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
       await wrapper.vm.$nextTick()
     }
     await wheel(-100)
@@ -485,6 +513,81 @@ describe('MediaLightbox', () => {
       )
     }
   )
+
+  it.each(['touchstart', 'touchmove', 'touchend'])(
+    'discards a swipe when %s reveals another finger',
+    async (type) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get<HTMLElement>('.media-stage').element
+      const start = { clientX: 200, clientY: 10 }
+      const left = { clientX: 50, clientY: 10 }
+      const other = { clientX: 100, clientY: 30 }
+      dispatchTouchEvent(stage, 'touchstart', [start])
+      dispatchTouchEvent(stage, 'touchmove', [left])
+      const interruption = dispatchTouchEvent(
+        stage,
+        type,
+        type === 'touchend' ? [other] : [left, other]
+      )
+      await wrapper.vm.$nextTick()
+      expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
+      if (type !== 'touchend') dispatchTouchEvent(stage, 'touchend', [other])
+      const drift = dispatchTouchEvent(stage, 'touchmove', [{ clientX: 100, clientY: 200 }])
+      dispatchTouchEvent(stage, 'touchend', [])
+      await wrapper.vm.$nextTick()
+
+      expect(interruption.defaultPrevented).toBe(false)
+      expect(drift.defaultPrevented).toBe(false)
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      expect(wrapper.emitted('close')).toBeUndefined()
+
+      dispatchTouchEvent(stage, 'touchstart', [start])
+      dispatchTouchEvent(stage, 'touchmove', [left])
+      dispatchTouchEvent(stage, 'touchend', [])
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    }
+  )
+
+  it('does not close on a two-finger downward swipe', () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get('.media-stage').element
+    const fingers = [
+      { clientX: 30, clientY: 10 },
+      { clientX: 130, clientY: 10 },
+    ]
+    dispatchTouchEvent(stage, 'touchstart', fingers)
+    const move = dispatchTouchEvent(
+      stage,
+      'touchmove',
+      fingers.map((p) => ({ ...p, clientY: 170 }))
+    )
+    dispatchTouchEvent(stage, 'touchend', [])
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(move.defaultPrevented).toBe(false)
+  })
+
+  it.each(['touchstart', 'touchmove'])('stops panning on a two-finger %s', async (type) => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get<HTMLElement>('.media-stage').element
+    const moved = { clientX: 40, clientY: 60 }
+    const other = { clientX: 100, clientY: 120 }
+    dispatchTouchEvent(stage, 'touchstart', [{ clientX: 10, clientY: 20 }])
+    const pan = dispatchTouchEvent(stage, 'touchmove', [moved])
+    expect(pan.defaultPrevented).toBe(true)
+    const interruption = dispatchTouchEvent(type === 'touchstart' ? stage : document, type, [
+      moved,
+      other,
+    ])
+    const drift = dispatchTouchEvent(document, 'touchmove', [other])
+    await wrapper.vm.$nextTick()
+
+    expect(interruption.defaultPrevented).toBe(false)
+    expect(drift.defaultPrevented).toBe(false)
+    expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+    expect(stage.style.transform).toBe('translate(30px, 40px) scale(2)')
+  })
 
   it('ends image panning when a touch is cancelled', async () => {
     const wrapper = createWrapper()

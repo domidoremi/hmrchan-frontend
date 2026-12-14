@@ -47,7 +47,7 @@
               :key="currentMediaKey"
               class="lightbox-content"
               ref="contentRef"
-              @wheel.prevent="handleWheel"
+              @wheel="handleWheel"
             >
               <div
                 class="media-stage"
@@ -437,7 +437,9 @@ function onZoomInput(event: Event) {
 }
 
 function handleWheel(e: WheelEvent) {
-  if (!isImageMedia.value) return
+  if (!isImageMedia.value || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+  e.preventDefault()
   const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
   setScale(scale.value + delta, { x: e.clientX, y: e.clientY })
 }
@@ -451,12 +453,10 @@ function toggleZoom(event: MouseEvent) {
   setScale(2, { x: event.clientX, y: event.clientY })
 }
 
-function startDrag(e: MouseEvent | TouchEvent) {
+function startDrag(point: MouseEvent | Touch) {
   if (!isImageMedia.value) return
   if (scale.value <= 1) return
   isDragging.value = true
-  const point = 'touches' in e ? e.touches[0] : e
-  if (!point) return
 
   dragStart.value = {
     x: point.clientX,
@@ -474,15 +474,15 @@ function startDrag(e: MouseEvent | TouchEvent) {
 function handleStageTouchStart(e: TouchEvent) {
   if (!props.isOpen) return
   if (!isImageMedia.value) return
+  if (e.touches.length !== 1) return stopDrag()
+  const point = e.touches[0]
+  if (!point) return
 
   // When zoomed, drag to pan.
   if (scale.value > 1) {
-    startDrag(e)
+    startDrag(point)
     return
   }
-
-  const point = e.touches[0]
-  if (!point) return
 
   swipeStart.value = { x: point.clientX, y: point.clientY }
   swipeOffsetX.value = 0
@@ -495,6 +495,7 @@ function handleStageTouchMove(e: TouchEvent) {
   if (!isImageMedia.value) return
   if (!swipeStart.value) return
   if (scale.value > 1) return
+  if (e.touches.length !== 1) return stopDrag()
 
   const point = e.touches[0]
   if (!point) return
@@ -527,16 +528,13 @@ function handleStageTouchMove(e: TouchEvent) {
   swipeOffsetY.value = 0
 }
 
-function handleStageTouchEnd() {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
-  if (scale.value > 1) return
+function handleStageTouchEnd(e: TouchEvent) {
+  if (!swipeStart.value) return
 
   const dx = swipeOffsetX.value
   const dy = swipeOffsetY.value
-
-  swipeStart.value = null
-  isSwiping.value = false
+  stopDrag()
+  if (e.touches.length !== 0 || !props.isOpen || !isImageMedia.value || scale.value > 1) return
 
   // Horizontal swipe => prev/next
   if (hasMultiple.value && Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy)) {
@@ -551,18 +549,14 @@ function handleStageTouchEnd() {
   if (dy > 120 && Math.abs(dy) > Math.abs(dx)) {
     close()
   }
-
-  swipeOffsetX.value = 0
-  swipeOffsetY.value = 0
 }
 
 function onDrag(e: MouseEvent | TouchEvent) {
   if (!isDragging.value) return
-  if ('preventDefault' in e) {
-    e.preventDefault()
-  }
+  if ('touches' in e && e.touches.length !== 1) return stopDrag()
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return
+  e.preventDefault()
   const deltaX = point.clientX - dragStart.value.x
   const deltaY = point.clientY - dragStart.value.y
   translateX.value = dragStart.value.translateX + deltaX
