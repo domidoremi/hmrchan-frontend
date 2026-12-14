@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, reactive, ref, toRefs } from 'vue'
+import { defineComponent, nextTick, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
 import DiscussionCommentForm from '@/components/community/DiscussionCommentForm.vue'
@@ -319,7 +319,9 @@ describe('DiscussionDetailPage', () => {
     const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
 
-    expect(wrapper.get('.state-indicator--not-found').text()).toBe('common.notFound')
+    const indicator = wrapper.get('.state-indicator--not-found')
+    expect(indicator.text()).toBe('common.notFound')
+    expect(indicator.attributes('tabindex')).toBe('-1')
   })
 
   it('keeps the description and retry action for a discussion load failure', async () => {
@@ -334,6 +336,62 @@ describe('DiscussionDetailPage', () => {
       'community.error.fetchFailed'
     )
     expect(indicator.get('button').text()).toBe('common.retry')
+  })
+
+  async function startFocusedRetry() {
+    const retry = Promise.withResolvers<void>()
+    state.fetchDiscussion
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = mount(DiscussionDetailPage, {
+      attachTo: document.body,
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    const retryButton = wrapper.get<HTMLButtonElement>('.state-indicator button')
+    expect(document.activeElement).not.toBe(retryButton.element)
+    retryButton.element.focus()
+    await retryButton.trigger('click')
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('.discussion-skeleton').element)
+    return { retry, wrapper }
+  }
+
+  it('moves retry focus through the skeleton to the loaded discussion title', async () => {
+    const { retry, wrapper } = await startFocusedRetry()
+    state.discussionStore.currentDiscussion = {
+      id: 'discussion-1',
+      title: 'Recovered discussion',
+      content: 'Discussion body',
+      created_at: '2026-04-14T00:00:00Z',
+      comments_count: 0,
+      view_count: 1,
+      tags: [],
+      category: 'general',
+      author: { id: 'author-1', username: 'alice' },
+    }
+    retry.resolve()
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.discussion-title').element)
+    expect(wrapper.get('.discussion-title').text()).toBe('Recovered discussion')
+  })
+
+  it('returns focus to the new retry button after another failure', async () => {
+    const { retry, wrapper } = await startFocusedRetry()
+    retry.reject(new Error('still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.state-indicator button').element)
+  })
+
+  it('does not reclaim focus after it moves during a retry', async () => {
+    const { retry, wrapper } = await startFocusedRetry()
+    const other = wrapper.get<HTMLButtonElement>('.back-btn').element
+    other.focus()
+    retry.reject(new Error('still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(other)
+    expect(wrapper.find('.state-indicator button').exists()).toBe(true)
   })
 
   it('does not start a retry if session restoration finishes after unmount', async () => {

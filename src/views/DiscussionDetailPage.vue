@@ -1,5 +1,5 @@
 <template>
-  <div class="discussion-detail-page">
+  <div ref="page" class="discussion-detail-page">
     <div class="container">
       <Button variant="ghost" size="sm" class="back-btn" @click="goBack">
         <AnimatedIcon name="explore" :fallback-icon="ArrowLeft" size="sm" />
@@ -10,11 +10,20 @@
         v-if="error && !isUsingFallback"
         :variant="isNotFound ? 'not-found' : 'error'"
         :description="isNotFound ? '' : error"
+        :tabindex="isNotFound ? -1 : undefined"
         @action="retryVersion += 1"
       />
 
       <div v-else>
-        <div v-if="isLoading" class="discussion-skeleton empty-surface">
+        <div
+          v-if="isLoading"
+          ref="discussionSkeleton"
+          class="discussion-skeleton empty-surface"
+          tabindex="-1"
+          role="status"
+          :aria-label="$t('common.loading')"
+          aria-busy="true"
+        >
           <Skeleton variant="title" width="60%" />
           <Skeleton width="40%" height="1rem" />
           <Skeleton width="100%" height="7.5rem" />
@@ -26,7 +35,9 @@
         >
           <header class="discussion-header">
             <div class="title-row">
-              <h1 class="discussion-title">{{ discussion.title }}</h1>
+              <h1 ref="discussionTitle" class="discussion-title" tabindex="-1">
+                {{ discussion.title }}
+              </h1>
               <span v-if="discussion.is_pinned" class="discussion-pin">
                 {{ $t('community.pinned') }}
               </span>
@@ -113,7 +124,15 @@
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup, onScopeDispose } from 'vue'
+import {
+  computed,
+  nextTick,
+  onScopeDispose,
+  onWatcherCleanup,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -149,6 +168,9 @@ const retryVersion = ref(0)
 let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const isNotFound = computed(() => discStore.error === 'common.notFound')
+const page = useTemplateRef<HTMLElement>('page')
+const discussionSkeleton = useTemplateRef<HTMLElement>('discussionSkeleton')
+const discussionTitle = useTemplateRef<HTMLHeadingElement>('discussionTitle')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
@@ -185,11 +207,23 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) {
+function getRetryButton() {
+  return page.value?.querySelector<HTMLButtonElement>('.state-indicator button')
+}
+
+async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal, isRetry: boolean) {
   if (!targetDiscussionId) return
 
+  const retryButton = isRetry ? getRetryButton() : null
   isLoading.value = true
   error.value = null
+
+  if (retryButton?.matches(':focus')) {
+    await nextTick()
+    if (signal.aborted) return
+    const doc = retryButton.ownerDocument
+    if (doc.activeElement === doc.body) discussionSkeleton.value?.focus()
+  }
 
   try {
     await authStore.ensureAuthInitialized()
@@ -209,6 +243,13 @@ async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) 
   } finally {
     if (!signal.aborted) isLoading.value = false
   }
+
+  if (!retryButton || !discussionSkeleton.value?.matches(':focus')) return
+  await nextTick()
+  const doc = retryButton.ownerDocument
+  if (signal.aborted || doc.activeElement !== doc.body) return
+  if (error.value && !isUsingFallback.value) getRetryButton()?.focus()
+  else discussionTitle.value?.focus()
 }
 
 async function handleDeleteDiscussion() {
@@ -243,11 +284,18 @@ function resetDiscussionActions() {
 
 watch(
   [discussionId, () => user.value?.id, retryVersion],
-  ([nextDiscussionId]) => {
+  (
+    [nextDiscussionId, nextUserId, retry],
+    [previousDiscussionId, previousUserId, previousRetry]
+  ) => {
     resetDiscussionActions()
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
-    void fetchDiscussion(nextDiscussionId, controller.signal)
+    const isRetry =
+      nextDiscussionId === previousDiscussionId &&
+      nextUserId === previousUserId &&
+      retry !== previousRetry
+    void fetchDiscussion(nextDiscussionId, controller.signal, isRetry)
   },
   { immediate: true }
 )
