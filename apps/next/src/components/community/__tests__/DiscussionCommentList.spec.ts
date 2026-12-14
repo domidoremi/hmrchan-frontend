@@ -178,18 +178,6 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: {
-    name: 'StateIndicator',
-    emits: ['action'],
-    template: `
-      <div class="state-indicator-stub">
-        <button type="button" class="retry-btn" @click="$emit('action')">retry</button>
-      </div>
-    `,
-  },
-}))
-
 vi.mock('@/components/comment/shared', () => ({
   CommentThreadHeader: {
     name: 'CommentThreadHeader',
@@ -288,7 +276,7 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.find('.comments-list').exists()).toBe(false)
   })
 
-  it('renders an error state for fetch failures and retries via the state indicator action', async () => {
+  it('renders the server error and a retry action after a failed first read', async () => {
     state.getCommentsMock
       .mockRejectedValueOnce(new state.ApiError('load failed'))
       .mockResolvedValueOnce({
@@ -300,13 +288,70 @@ describe('DiscussionCommentList', () => {
     const wrapper = mountDiscussionCommentList('discussion-2')
 
     await flushUi()
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+    expect(wrapper.get('[role="status"]').text()).toBe('load failed')
+    expect(wrapper.get('.retry-btn').text()).toBe('common.retry')
 
     await wrapper.find('.retry-btn').trigger('click')
     await flushUi()
     expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
   })
+
+  it('keeps the retry button focused until the first recovered comment is ready', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('unavailable'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('recovered', 'more'))
+    const wrapper = mountDiscussionCommentList('discussion-retry-focus')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+    button.element.focus()
+    button.element.click()
+    button.element.click()
+    await nextTick()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    await button.trigger('click')
+    expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
+
+    pending.reject(new state.ApiError('still unavailable'))
+    await flushUi()
+    expect(wrapper.get('.retry-btn').element).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    const status = wrapper.get('[role="status"]')
+    expect(status.text()).toBe('still unavailable')
+    expect(button.attributes('aria-describedby')).toBe(status.attributes('id'))
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    await flushUi()
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[data-id="recovered"]').element)
+  })
+
+  it.each([false, true])(
+    'hands off focus after an empty retry unless it moved (%s)',
+    async (moved) => {
+      const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockRejectedValueOnce(new state.ApiError(''))
+        .mockReturnValueOnce(pending.promise)
+      const wrapper = mountDiscussionCommentList('discussion-empty-retry')
+      await flushUi()
+      expect(wrapper.get('[role="status"]').text()).toBe('comment.error.fetchFailed')
+      const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+      const form = wrapper.get<HTMLButtonElement>('.discussion-comment-form-submit-stub')
+      button.element.focus()
+      await button.trigger('click')
+      if (moved) form.element.focus()
+      pending.resolve({ items: [], has_more: false, next_cursor: null })
+      await flushUi()
+      expect(document.activeElement).toBe(
+        moved ? form.element : wrapper.get('.empty-title').element
+      )
+    }
+  )
 
   it.each(['before', 'after'])(
     'keeps a comment submitted %s the initial failure visible through retries',
@@ -336,10 +381,13 @@ describe('DiscussionCommentList', () => {
       retry.reject(new state.ApiError('still unavailable'))
       await flushUi()
       expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
-      await wrapper.get('.retry-btn').trigger('click')
+      const retryButton = wrapper.get<HTMLButtonElement>('.retry-btn')
+      retryButton.element.focus()
+      await retryButton.trigger('click')
       await flushUi()
-      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(wrapper.find('.retry-btn').exists()).toBe(false)
       expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page'])
+      expect(document.activeElement).toBe(wrapper.get('[data-id="first-page"]').element)
       expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
       expect(card.attributes('data-liked')).toBe('true')
       expect(card.attributes('data-replies')).toBe('1')
@@ -350,6 +398,30 @@ describe('DiscussionCommentList', () => {
       expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page', 'second-page'])
     }
   )
+
+  it('cancels the retry and lets the new discussion keep focus when the old page arrives', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('new'))
+    const wrapper = mountDiscussionCommentList('first')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+    button.element.focus()
+    await button.trigger('click')
+    const signal: AbortSignal = state.getCommentsMock.mock.calls[1]?.[2].signal
+    await wrapper.setProps({ discussionId: 'second' })
+    await flushUi()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
+    const form = wrapper.get<HTMLButtonElement>('.discussion-comment-form-submit-stub')
+    form.element.focus()
+    pending.resolve(commentPage('old'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['new'])
+    expect(document.activeElement).toBe(form.element)
+  })
 
   it('keeps deletions across first-page retries and clears them when switching discussions', async () => {
     const page = commentPage('discussion-comment-new')
@@ -520,7 +592,7 @@ describe('DiscussionCommentList', () => {
     expect(
       wrapper.findAll('.discussion-comment-card-stub').map((card) => card.attributes('data-id'))
     ).toEqual(['comment-a'])
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
     expect(status.element).toBe(wrapper.get('[role="status"]').element)
     expect(status.text()).toBe('comment.pagination.failed')
     expect(button.attributes('aria-describedby')).toBe(status.attributes('id'))
@@ -845,7 +917,8 @@ describe('DiscussionCommentList', () => {
       expect(signal.aborted).toBe(true)
       expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(0)
       expect(wrapper.find('.load-more-btn').exists()).toBe(false)
-      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.find('.comment-pagination__status').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe('new discussion unavailable')
       expect(document.activeElement).toBe(formButton.element)
       await wrapper.get('.retry-btn').trigger('click')
       await flushUi()
