@@ -13,18 +13,23 @@ type PostIdSource = {
   post_id?: string | null
 }
 
+type NavigationItem = { id: string; item: PostIdSource }
+type CachedSummary = PostListItem & { cachedAt: number }
+
 const STORAGE_KEY = 'post-navigation-context'
 const SUMMARY_STORAGE_KEY = 'post-navigation-summaries'
 const MAX_IDS = 200
+// Reserve space for the current window and one previous window.
+const MAX_SUMMARIES = MAX_IDS * 2
 const EXPIRY_MS = 30 * 60 * 1000
 
-function extractPostId(item: PostIdSource): string | null {
-  const id = item.id ?? item.uuid ?? item.post_id
-  return typeof id === 'string' ? id : null
-}
-
-function normalizeIds(items: PostIdSource[]): string[] {
-  return items.map((item) => extractPostId(item)).filter((id): id is string => Boolean(id))
+function normalizeNavigationItems(items: PostIdSource[]): NavigationItem[] {
+  const entries: NavigationItem[] = []
+  for (const item of items) {
+    const id = item.id ?? item.uuid ?? item.post_id
+    if (typeof id === 'string' && id.trim()) entries.push({ id, item })
+  }
+  return entries
 }
 
 function normalizeNullableString(value: unknown): string | null | undefined {
@@ -57,10 +62,7 @@ function hasSummaryShape(candidate: Partial<PostListItem>): boolean {
   )
 }
 
-function normalizePostSummary(item: PostIdSource): PostListItem | null {
-  const id = extractPostId(item)
-  if (!id) return null
-
+function normalizePostSummary({ id, item }: NavigationItem): PostListItem | null {
   const candidate = item as Partial<PostListItem>
   if (!hasSummaryShape(candidate)) return null
 
@@ -111,57 +113,60 @@ function normalizePostSummary(item: PostIdSource): PostListItem | null {
   return summary
 }
 
-function clearExpiredNavigationState(): void {
-  sessionStorage.removeItem(STORAGE_KEY)
-  sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
-}
-
-function readStoredPostNavigationSummaries(): {
-  timestamp: number
-  items: Record<string, PostListItem>
-} | null {
+function readStoredPostNavigationSummaries(now: number): Map<string, CachedSummary> {
+  const summaries = new Map<string, CachedSummary>()
   const raw = sessionStorage.getItem(SUMMARY_STORAGE_KEY)
-  if (!raw) return null
+  if (!raw) return summaries
 
-  const parsed = JSON.parse(raw) as {
+  let parsed: {
     timestamp?: number
-    items?: Record<string, PostListItem>
+    items?: Record<string, PostListItem & { cachedAt?: number }>
   }
-  const timestamp = parsed.timestamp ?? Date.now()
-  if (Date.now() - timestamp > EXPIRY_MS) {
-    clearExpiredNavigationState()
-    return null
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    console.warn('[postNavigation] Discarding invalid summary cache')
+    sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+    return summaries
+  }
+  if (typeof parsed?.timestamp !== 'number' || now - parsed.timestamp > EXPIRY_MS) {
+    sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+    return summaries
   }
 
-  return {
-    timestamp,
-    items: parsed.items ?? {},
+  for (const [id, summary] of Object.entries(parsed.items ?? {})) {
+    if (summary?.id !== id) continue
+    // Older sessions stored only a timestamp for the whole list.
+    const cachedAt = summary.cachedAt ?? parsed.timestamp
+    if (Number.isFinite(cachedAt) && now - cachedAt <= EXPIRY_MS) {
+      summaries.set(id, { ...summary, cachedAt })
+    }
   }
+  return summaries
 }
 
-function storePostNavigationSummaries(items: PostIdSource[], timestamp: number): void {
-  const summaries = items.reduce<Record<string, PostListItem>>((acc, item) => {
-    const summary = normalizePostSummary(item)
-    if (!summary) return acc
-    acc[summary.id] = summary
-    return acc
-  }, {})
-
-  if (Object.keys(summaries).length === 0) {
-    return
+function storePostNavigationSummaries(items: NavigationItem[], timestamp: number): void {
+  const history = readStoredPostNavigationSummaries(timestamp)
+  const current = new Map<string, CachedSummary>()
+  for (const entry of items) {
+    const summary = normalizePostSummary(entry)
+    const cached = history.get(entry.id)
+    if (summary) current.set(entry.id, { ...summary, cachedAt: timestamp })
+    else if (cached) current.set(entry.id, cached)
+    history.delete(entry.id)
   }
+  if (!current.size) return
 
-  const existing = readStoredPostNavigationSummaries()
+  const recent = [...history.values()].sort((a, b) => b.cachedAt - a.cachedAt)
+  for (const summary of recent) {
+    if (current.size >= MAX_SUMMARIES) break
+    current.set(summary.id, summary)
+  }
 
   sessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
-    JSON.stringify({
-      timestamp,
-      items: {
-        ...(existing?.items ?? {}),
-        ...summaries,
-      },
-    })
+    JSON.stringify({ timestamp, items: Object.fromEntries(current) })
   )
 }
 
@@ -173,28 +178,25 @@ export function storePostNavigationContext(
   try {
     if (typeof sessionStorage === 'undefined') return
 
-    const ids = normalizeIds(items)
-    if (ids.length === 0) return
-
-    const currentIndex = ids.indexOf(currentId)
+    const entries = normalizeNavigationItems(items)
+    const currentIndex = entries.findIndex(({ id }) => id === currentId)
     if (currentIndex < 0) return
 
     let start = 0
-    let end = ids.length
+    let end = entries.length
 
-    if (ids.length > MAX_IDS) {
+    if (entries.length > MAX_IDS) {
       const halfWindow = Math.floor(MAX_IDS / 2)
       start = Math.max(0, currentIndex - halfWindow)
-      end = Math.min(ids.length, start + MAX_IDS)
+      end = Math.min(entries.length, start + MAX_IDS)
       start = Math.max(0, end - MAX_IDS)
     }
 
-    const trimmedIds = ids.slice(start, end)
-    const trimmedItems = items.slice(start, end)
+    const trimmedItems = entries.slice(start, end)
     const timestamp = Date.now()
 
     const context: PostNavigationContext = {
-      ids: trimmedIds,
+      ids: trimmedItems.map(({ id }) => id),
       index: currentIndex - start,
       ...(source ? { source } : {}),
       timestamp,
@@ -223,7 +225,7 @@ export function getPostNavigationContext(): PostNavigationContext | null {
 
     const timestamp = parsed.timestamp ?? Date.now()
     if (Date.now() - timestamp > EXPIRY_MS) {
-      clearExpiredNavigationState()
+      sessionStorage.removeItem(STORAGE_KEY)
       return null
     }
 
@@ -243,10 +245,8 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
   try {
     if (!postId || typeof sessionStorage === 'undefined') return null
 
-    const stored = readStoredPostNavigationSummaries()
-    if (!stored) return null
-    const summary = stored.items[postId]
-    return summary ? { ...summary } : null
+    const item = readStoredPostNavigationSummaries(Date.now()).get(postId)
+    return item ? normalizePostSummary({ id: postId, item }) : null
   } catch (error) {
     console.warn('[postNavigation] Failed to load summary:', error)
     return null
@@ -275,7 +275,8 @@ export function clearPostNavigationContext(): void {
   try {
     if (typeof sessionStorage === 'undefined') return
 
-    clearExpiredNavigationState()
+    sessionStorage.removeItem(STORAGE_KEY)
+    sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
   } catch (error) {
     console.warn('[postNavigation] Failed to clear context:', error)
   }

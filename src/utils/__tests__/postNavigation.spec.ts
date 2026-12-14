@@ -12,6 +12,13 @@ const posts = [
   { id: 'second', title: 'Second post' },
 ]
 
+function makePosts(start: number, count = 200) {
+  return Array.from({ length: count }, (_, offset) => ({
+    id: String(start + offset),
+    title: `Post ${start + offset}`,
+  }))
+}
+
 describe('post navigation cache', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -46,5 +53,100 @@ describe('post navigation cache', () => {
     clearPostNavigationContext()
     expect(getPostNavigationContext()).toBeNull()
     expect(getPostNavigationSummary('second')).toBeNull()
+  })
+
+  it('uses the same 200 valid posts for navigation and summaries at the end of a list', () => {
+    const results = makePosts(1, 201)
+    storePostNavigationContext([{ id: '' }, ...results], '201', 'search')
+
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: results.slice(1).map(({ id }) => id),
+      index: 199,
+    })
+    expect(getPostNavigationSummary('1')).toBeNull()
+    expect(getPostNavigationSummary('2')?.title).toBe('Post 2')
+    expect(getPostNavigationSummary('201')?.title).toBe('Post 201')
+  })
+
+  it('keeps new navigation when the previous summaries have expired', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    storePostNavigationContext(posts, 'first')
+    clock.mockReturnValue(31 * 60_000)
+    storePostNavigationContext(makePosts(1, 2), '2')
+
+    expect(getPostNavigationContext()).toMatchObject({ ids: ['1', '2'], index: 1 })
+    expect(getPostNavigationSummary('first')).toBeNull()
+    expect(getPostNavigationSummary('2')?.title).toBe('Post 2')
+  })
+
+  it('preserves the deadline of a legacy summary when navigating from favorites', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(20 * 60_000)
+    sessionStorage.setItem(
+      'post-navigation-summaries',
+      JSON.stringify({ timestamp: 0, items: { first: posts[0] } })
+    )
+    storePostNavigationContext([{ post_id: 'first' }], 'first', 'favorites')
+    expect(getPostNavigationSummary('first')).toMatchObject({ title: 'First post' })
+    expect(getPostNavigationSummary('first')).not.toHaveProperty('cachedAt')
+
+    clock.mockReturnValue(31 * 60_000)
+    expect(getPostNavigationSummary('first')).toBeNull()
+    expect(getPostNavigationContext()?.ids).toEqual(['first'])
+  })
+
+  it('replaces a broken summary cache without losing the new navigation', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    sessionStorage.setItem('post-navigation-summaries', '{')
+    storePostNavigationContext(posts, 'second')
+
+    expect(getPostNavigationContext()?.index).toBe(1)
+    expect(getPostNavigationSummary('second')?.title).toBe('Second post')
+  })
+
+  it('expires old summaries without clearing an updated index or renewing unrelated posts', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    storePostNavigationContext(posts, 'first')
+    clock.mockReturnValue(20 * 60_000)
+    storePostNavigationContext(makePosts(1, 2), '1')
+    clock.mockReturnValue(30 * 60_000)
+    expect(getPostNavigationSummary('first')?.title).toBe('First post')
+    updatePostNavigationIndex(1)
+
+    clock.mockReturnValue(31 * 60_000)
+    expect(getPostNavigationSummary('first')).toBeNull()
+    expect(getPostNavigationSummary('2')?.title).toBe('Post 2')
+    clock.mockReturnValue(51 * 60_000)
+    expect(getPostNavigationSummary('2')).toBeNull()
+    expect(getPostNavigationContext()?.index).toBe(1)
+  })
+
+  it('retains the latest two windows even when newer posts have smaller numeric IDs', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    storePostNavigationContext(makePosts(401), '401')
+    clock.mockReturnValue(1000)
+    storePostNavigationContext(makePosts(201), '201')
+    clock.mockReturnValue(2000)
+    storePostNavigationContext(makePosts(1), '1')
+
+    expect(getPostNavigationSummary('600')).toBeNull()
+    expect(getPostNavigationSummary('401')).toBeNull()
+    expect(getPostNavigationSummary('201')?.title).toBe('Post 201')
+    expect(getPostNavigationSummary('1')?.title).toBe('Post 1')
+    expect(getPostNavigationSummary('200')?.title).toBe('Post 200')
+  })
+
+  it('prioritizes existing summaries for ID-only items in the current window', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    storePostNavigationContext(posts, 'first')
+    clock.mockReturnValue(1000)
+    storePostNavigationContext(makePosts(1), '1')
+    clock.mockReturnValue(2000)
+    storePostNavigationContext([{ post_id: 'first' }, ...makePosts(201, 199)], 'first')
+
+    expect(getPostNavigationSummary('first')?.title).toBe('First post')
+    expect(getPostNavigationSummary('second')).toBeNull()
+    storePostNavigationContext([{ post_id: 'first' }], 'first', 'favorites')
+    expect(getPostNavigationSummary('first')?.title).toBe('First post')
+    expect(getPostNavigationContext()?.source).toBe('favorites')
   })
 })
