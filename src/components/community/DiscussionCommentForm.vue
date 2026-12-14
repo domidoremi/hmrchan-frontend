@@ -45,6 +45,7 @@
 
       <div class="form-editor">
         <Textarea
+          :key="user?.id ?? 'anonymous'"
           ref="textareaRef"
           v-model="content"
           class="comment-textarea"
@@ -171,9 +172,17 @@ function handleCancel() {
 }
 
 const stopSessionSubscription = subscribeAuthSessionScope(cancelSubmission)
-watch([() => props.discussionId, () => props.parentId, isAuthenticated], cancelSubmission, {
+watch([() => props.discussionId, () => props.parentId], cancelSubmission, {
   flush: 'sync',
 })
+watch(
+  [isAuthenticated, () => user.value?.id],
+  () => {
+    cancelSubmission()
+    content.value = ''
+  },
+  { flush: 'sync' }
+)
 onBeforeUnmount(() => {
   stopSessionSubscription()
   cancelSubmission()

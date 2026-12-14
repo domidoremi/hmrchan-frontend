@@ -34,6 +34,7 @@ const state = vi.hoisted(() => {
     },
     authStore: {
       user: {
+        id: 'viewer-1',
         username: 'moderator',
       },
       isAuthenticated: true,
@@ -198,7 +199,7 @@ describe('DiscussionCommentForm', () => {
     state.rateLimiter.record.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.authStore.user = { username: 'moderator' }
+    state.authStore.user = { id: 'viewer-1', username: 'moderator' }
     state.authStore.isAuthenticated = true
   })
 
@@ -340,7 +341,7 @@ describe('DiscussionCommentForm', () => {
   })
 
   it('uses root-mode defaults and short-circuits invalid submissions before rate limiting', async () => {
-    state.authStore.user = { username: '   ' }
+    state.authStore.user = { id: 'viewer-1', username: '   ' }
     const wrapper = mountDiscussionCommentForm({
       discussionId: 'discussion-root',
     })
@@ -458,7 +459,58 @@ describe('DiscussionCommentForm', () => {
     })
   })
 
-  it('does not submit a prefilled draft after signing out', async () => {
+  it('keeps text on account refresh and clears it when the viewer changes', async () => {
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.get('textarea').setValue('Unsent comment')
+    transitionAuthSessionScope('viewer-1')
+    state.authStore.user = { id: 'viewer-1', username: 'renamed' }
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Unsent comment')
+
+    transitionAuthSessionScope('viewer-2')
+    state.authStore.user = { id: 'viewer-2', username: 'bob' }
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    expect(state.updateBlocker).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ value: false })
+    )
+  })
+
+  it('discards unconfirmed editor text when the viewer changes', async () => {
+    const wrapper = mountDiscussionCommentForm()
+    const editor = wrapper.get<HTMLTextAreaElement>('textarea').element
+    editor.dispatchEvent(new Event('compositionstart'))
+    editor.value = 'Unconfirmed text'
+    state.authStore.user = { id: 'viewer-2', username: 'bob' }
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+  })
+
+  it('ignores a late account submission after clearing the old editor', async () => {
+    const pending = Promise.withResolvers<{ id: string; content: string }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.get('textarea').setValue('Old account reply')
+    await wrapper.get('form').trigger('submit')
+    const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+
+    transitionAuthSessionScope('viewer-2')
+    state.authStore.user = { id: 'viewer-2', username: 'bob' }
+    await nextTick()
+    await wrapper.get('textarea').setValue('New account reply')
+
+    pending.resolve({ id: 'reply-1', content: 'Old account reply' })
+    await flushPromises()
+
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('New account reply')
+    expect(state.rateLimiter.record).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  it('does not submit or restore a prefilled draft after signing out', async () => {
     const wrapper = mountDiscussionCommentForm()
     wrapper.vm.setContent('prefilled draft')
     state.authStore.isAuthenticated = false
@@ -467,5 +519,8 @@ describe('DiscussionCommentForm', () => {
 
     expect(state.addComment).not.toHaveBeenCalled()
     expect(state.rateLimiter.canProceed).not.toHaveBeenCalled()
+    state.authStore.isAuthenticated = true
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
   })
 })

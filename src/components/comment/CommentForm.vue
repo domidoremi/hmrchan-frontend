@@ -45,6 +45,7 @@
 
       <div class="form-editor">
         <Textarea
+          :key="user?.id ?? 'anonymous'"
           ref="textareaRef"
           v-model="content"
           class="comment-textarea"
@@ -230,13 +231,12 @@ watch([() => props.postId, () => props.replyTo], invalidateSubmission, {
   flush: 'sync',
 })
 watch(
-  isAuthenticated,
-  (authenticated, previousAuthenticated) => {
-    if (authenticated !== previousAuthenticated) invalidateSessionState()
+  [isAuthenticated, () => user.value?.id],
+  () => {
+    invalidateSessionState()
+    content.value = ''
   },
-  {
-    flush: 'sync',
-  }
+  { flush: 'sync' }
 )
 onBeforeUnmount(() => {
   stopSessionSubscription()
