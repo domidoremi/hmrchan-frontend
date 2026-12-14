@@ -39,7 +39,7 @@
             class="crop-overlay"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
-            @mousedown="startDrag"
+            @mousedown.left="startDrag"
             @touchstart.prevent="startDrag"
           >
             <div class="crop-border" />
@@ -47,8 +47,8 @@
               v-for="handle in resizeHandles"
               :key="handle"
               :class="['resize-handle', handle]"
-              @mousedown.stop="startResize($event, handle)"
-              @touchstart.prevent.stop="startResize($event, handle)"
+              @mousedown.left.stop="startDrag($event, handle)"
+              @touchstart.prevent.stop="startDrag($event, handle)"
             />
           </div>
           <div class="crop-grid" aria-hidden="true">
@@ -138,6 +138,7 @@ import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { findChangedTouch } from '@/utils/touch'
 
 interface Props {
   imageSrc: string
@@ -169,12 +170,15 @@ const isCropping = ref(false)
 const cropError = ref<'load' | 'export' | null>(null)
 let cropAttempt = 0
 
-const isDragging = ref(false)
-const isResizing = ref(false)
-const resizeHandle = ref('')
-const dragStart = ref({ x: 0, y: 0, boxX: 0, boxY: 0, boxSize: 0 })
-
-const resizeHandles = ['nw', 'ne', 'sw', 'se']
+const resizeHandles = ['nw', 'ne', 'sw', 'se'] as const
+type ResizeHandle = (typeof resizeHandles)[number]
+let drag: {
+  x: number
+  y: number
+  box: typeof cropBox.value
+  handle: ResizeHandle | null
+  touchId: number | null
+} | null = null
 
 const cropBoxStyle = computed(() => ({
   left: `${imageOffset.value.x + cropBox.value.x}px`,
@@ -189,7 +193,7 @@ const imageTransform = computed(
 
 function resetCropState() {
   cropAttempt += 1
-  onMouseUp()
+  stopDrag()
   cropError.value = null
   isImageReady.value = false
   isCropping.value = false
@@ -241,60 +245,43 @@ function onImageLoad() {
   isImageReady.value = true
 }
 
-function getEventPosition(e: MouseEvent | TouchEvent) {
-  if ('touches' in e && e.touches.length > 0) {
-    return { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY }
+function startDrag(event: MouseEvent | TouchEvent, handle: ResizeHandle | null = null) {
+  if (drag || !isImageReady.value) return
+  const point = 'changedTouches' in event ? event.changedTouches[0] : event
+  if (!point) return
+  drag = {
+    x: point.clientX,
+    y: point.clientY,
+    box: { ...cropBox.value },
+    handle,
+    touchId: 'identifier' in point ? point.identifier : null,
   }
-  return { x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY }
+  if (drag.touchId !== null) {
+    document.addEventListener('touchmove', moveDrag)
+    document.addEventListener('touchend', stopDrag)
+    document.addEventListener('touchcancel', stopDrag)
+  } else {
+    document.addEventListener('mousemove', moveDrag)
+    document.addEventListener('mouseup', stopDrag)
+  }
+  window.addEventListener('blur', stopDrag)
 }
 
-function startDrag(e: MouseEvent | TouchEvent) {
-  if (isResizing.value) return
-  isDragging.value = true
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
-  }
-}
+function moveDrag(event: MouseEvent | TouchEvent) {
+  if (!drag) return
+  const point = 'changedTouches' in event ? findChangedTouch(event, drag.touchId) : event
+  if (!point) return
+  const deltaX = point.clientX - drag.x
+  const deltaY = point.clientY - drag.y
+  const { x: boxX, y: boxY, size: boxSize } = drag.box
+  const { width, height } = imageSize.value
 
-function startResize(e: MouseEvent | TouchEvent, handle: string) {
-  isResizing.value = true
-  resizeHandle.value = handle
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
-  }
-}
-
-function onMouseMove(e: MouseEvent | TouchEvent) {
-  if (!isDragging.value && !isResizing.value) return
-
-  const pos = getEventPosition(e)
-  const deltaX = pos.x - dragStart.value.x
-  const deltaY = pos.y - dragStart.value.y
-
-  if (isDragging.value) {
-    let newX = dragStart.value.boxX + deltaX
-    let newY = dragStart.value.boxY + deltaY
-
-    newX = Math.max(0, Math.min(newX, imageSize.value.width - cropBox.value.size))
-    newY = Math.max(0, Math.min(newY, imageSize.value.height - cropBox.value.size))
-
-    cropBox.value.x = newX
-    cropBox.value.y = newY
-  } else if (isResizing.value) {
-    const { boxX, boxY, boxSize } = dragStart.value
-    const { width, height } = imageSize.value
-    const west = resizeHandle.value.includes('w')
-    const north = resizeHandle.value.includes('n')
+  if (!drag.handle) {
+    cropBox.value.x = Math.max(0, Math.min(boxX + deltaX, width - boxSize))
+    cropBox.value.y = Math.max(0, Math.min(boxY + deltaY, height - boxSize))
+  } else {
+    const west = drag.handle.includes('w')
+    const north = drag.handle.includes('n')
     const anchorX = west ? boxX + boxSize : boxX
     const anchorY = north ? boxY + boxSize : boxY
     const maxSize = Math.min(west ? anchorX : width - anchorX, north ? anchorY : height - anchorY)
@@ -310,9 +297,16 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
   }
 }
 
-function onMouseUp() {
-  isDragging.value = false
-  isResizing.value = false
+function stopDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
+  if (!drag) return
+  if (event && 'changedTouches' in event && !findChangedTouch(event, drag.touchId)) return
+  drag = null
+  document.removeEventListener('mousemove', moveDrag)
+  document.removeEventListener('mouseup', stopDrag)
+  document.removeEventListener('touchmove', moveDrag)
+  document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', stopDrag)
+  window.removeEventListener('blur', stopDrag)
 }
 
 function drawCrop(img: HTMLImageElement) {
@@ -406,23 +400,11 @@ function resetAdjustments() {
   rotation.value = 0
 }
 
-onMounted(() => {
-  lockBodyScroll()
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseup', onMouseUp)
-  document.addEventListener('touchmove', onMouseMove)
-  document.addEventListener('touchend', onMouseUp)
-  document.addEventListener('touchcancel', onMouseUp)
-})
+onMounted(() => lockBodyScroll())
 
 onUnmounted(() => {
   resetCropState()
   unlockBodyScroll()
-  document.removeEventListener('mousemove', onMouseMove)
-  document.removeEventListener('mouseup', onMouseUp)
-  document.removeEventListener('touchmove', onMouseMove)
-  document.removeEventListener('touchend', onMouseUp)
-  document.removeEventListener('touchcancel', onMouseUp)
 })
 </script>
 

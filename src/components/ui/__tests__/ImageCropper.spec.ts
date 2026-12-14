@@ -60,10 +60,11 @@ async function loadImage(wrapper: ReturnType<typeof createWrapper>, width = 640,
 function dispatchTouchEvent(
   target: EventTarget,
   type: string,
-  touches: Array<{ clientX: number; clientY: number }>
+  touches: Array<{ clientX: number; clientY: number; identifier?: number }>,
+  changed = touches[0] ?? { clientX: 0, clientY: 0 }
 ) {
   const event = new Event(type, { bubbles: true, cancelable: true })
-  Object.defineProperty(event, 'touches', { value: touches })
+  Object.assign(event, { touches, changedTouches: [{ identifier: 0, ...changed }] })
   target.dispatchEvent(event)
 }
 
@@ -295,6 +296,53 @@ describe('ImageCropper', () => {
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 251, clientY: 210 }))
     await wrapper.vm.$nextTick()
     expect(parseFloat(box.style.width)).toBeLessThan(initialWidth)
+  })
+
+  it.each(['drag', 'resize'] as const)(
+    'tracks only the finger that started the crop %s',
+    async (gesture) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const box = wrapper.get<HTMLElement>('.crop-overlay').element
+      const corner = wrapper.get('.resize-handle.se').element
+      const moving = gesture === 'drag'
+      const first = { identifier: 0, clientX: 100, clientY: 100 }
+      const other = { identifier: 4, clientX: 230, clientY: 230 }
+      const move = { ...first, clientX: 110, clientY: 110 }
+      dispatchTouchEvent(moving ? box : corner, 'touchstart', [first])
+      dispatchTouchEvent(moving ? corner : box, 'touchstart', [other, first])
+      dispatchTouchEvent(document, 'touchmove', [other, move], move)
+      await wrapper.vm.$nextTick()
+      expect(box.style.left).toBe(moving ? '74px' : '64px')
+      expect(box.style.width).toBe(moving ? '192px' : '202px')
+
+      dispatchTouchEvent(document, 'touchend', [move], other)
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      dispatchTouchEvent(document, 'touchmove', [{ ...first, clientX: 120, clientY: 120 }])
+      await wrapper.vm.$nextTick()
+      expect(box.style.left).toBe(moving ? '84px' : '64px')
+      expect(box.style.width).toBe(moving ? '192px' : '212px')
+    }
+  )
+
+  it('only drags with the primary mouse button and releases the box on window blur', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    const move = async (clientX: number) => {
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX }))
+      await wrapper.vm.$nextTick()
+    }
+    await box.trigger('mousedown', { button: 2, clientX: 0 })
+    await move(20)
+    expect(box.element.style.left).toBe('64px')
+    await box.trigger('mousedown', { clientX: 0 })
+    dispatchTouchEvent(document, 'touchcancel', [])
+    await move(10)
+    expect(box.element.style.left).toBe('74px')
+    window.dispatchEvent(new Event('blur'))
+    await move(30)
+    expect(box.element.style.left).toBe('74px')
   })
 
   it.each(['drag', 'resize'] as const)(
