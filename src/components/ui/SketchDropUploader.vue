@@ -305,6 +305,7 @@ function handleDragLeave(event: DragEvent) {
 }
 
 async function queueFiles(fileList: FileList | File[]) {
+  if (props.disabled || !inputRef.value) return
   const nextItems = createValidatedItems(Array.from(fileList))
   if (nextItems.length === 0) return
 
@@ -317,17 +318,16 @@ async function queueFiles(fileList: FileList | File[]) {
 }
 
 function handleDrop(event: DragEvent) {
-  if (props.disabled) return
   isDragActive.value = false
   if (!event.dataTransfer?.files?.length) return
   void queueFiles(event.dataTransfer.files)
 }
 
-function handleInputChange(event: Event) {
-  const files = (event.target as HTMLInputElement).files
-  if (!files?.length) return
-  void queueFiles(files)
-  ;(event.target as HTMLInputElement).value = ''
+function handleInputChange() {
+  const input = inputRef.value
+  if (!input?.files?.length) return
+  void queueFiles(input.files)
+  input.value = ''
 }
 
 async function startUpload(itemId: string) {

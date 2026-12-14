@@ -12,7 +12,7 @@ beforeEach(() => {
   vi.stubGlobal(
     'URL',
     class extends URL {
-      static override createObjectURL = () => 'blob:owned'
+      static override createObjectURL = vi.fn(() => 'blob:owned')
       static override revokeObjectURL = vi.fn()
     }
   )
@@ -107,6 +107,38 @@ it('returns the selected avatar file and clears its local preview without upload
   await nextTick()
   expect(app.queue()).toEqual([])
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned')
+})
+
+it('ignores late selections and drops while disabled and after unmount', async () => {
+  const upload = vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' })
+  const app = mountUploader(upload)
+  const input = app.wrapper.get<HTMLInputElement>('input[type=file]').element
+  const dropzone = app.wrapper.get('.sketch-uploader__dropzone').element
+  const file = png('late')
+
+  async function dispatchLateEvents() {
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    const drop = Object.assign(new Event('drop'), { dataTransfer: { files: [file] } })
+    dropzone.dispatchEvent(drop)
+    await flushPromises()
+  }
+
+  await app.wrapper.setProps({ disabled: true })
+  await dispatchLateEvents()
+  expect(URL.createObjectURL).not.toHaveBeenCalled()
+  expect(upload).not.toHaveBeenCalled()
+  expect(app.queue()).toEqual([])
+
+  await app.wrapper.setProps({ disabled: false })
+  await app.select(file)
+  expect(upload).toHaveBeenCalledExactlyOnceWith(file, expect.any(AbortSignal))
+
+  app.wrapper.unmount()
+  await dispatchLateEvents()
+  expect(URL.createObjectURL).toHaveBeenCalledOnce()
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:owned')
+  expect(upload).toHaveBeenCalledOnce()
 })
 
 it('locks queue actions while disabled and restores them afterward', async () => {
