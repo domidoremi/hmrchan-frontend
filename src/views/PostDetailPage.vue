@@ -157,7 +157,7 @@
 
             <div v-else class="post-media-empty">
               <img
-                v-if="post?.thumbnail_url"
+                v-if="fallbackMediaSrc"
                 class="post-image"
                 :src="fallbackMediaSrc"
                 :srcset="fallbackMediaSrcset || undefined"
@@ -169,10 +169,7 @@
                 decoding="async"
                 fetchpriority="high"
               />
-              <div
-                v-else-if="isTextOnlyRenderablePost && textOnlyPostText"
-                class="post-media-text-only"
-              >
+              <div v-else-if="textOnlyPostText" class="post-media-text-only">
                 <p class="post-media-text-only__content">{{ textOnlyPostText }}</p>
               </div>
               <div class="post-image skeleton" v-else />
@@ -343,7 +340,6 @@ import {
   onUnmounted,
   onActivated,
   onDeactivated,
-  onWatcherCleanup,
   useTemplateRef,
   nextTick,
 } from 'vue'
@@ -401,7 +397,6 @@ import {
   buildPublishedMeta,
   computePostDetailScrollProgress,
   getThumbnailPlaceholderCount,
-  hasDetailRenderableMedia,
   isMediaPending as computeIsMediaPending,
   isPostDetailAbortError,
   resolveActiveImageSource,
@@ -465,22 +460,13 @@ const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const detailFetched = ref(false)
-let fetchPostToken = 0
+let postRequest: AbortController | null = null
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
-const { data: cachedPost, load: loadCachedPost } = useCachedPost<PostDetailResponse>(
-  postService.getPost,
-  {
-    onUpdate: () => {
-      if (cachedPost.value) {
-        post.value = cachedPost.value
-        syncPostMeta(cachedPost.value)
-      }
-    },
-    shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-  }
-)
+const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.getPost, {
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+})
 
 const activeMediaIndex = ref(0)
 const mediaTransitionName = ref('media-fade')
@@ -571,7 +557,6 @@ const showMediaNavButtons = computed(() => mediaState.value.showMediaNavButtons)
 
 const isMediaPending = computed(() => computeIsMediaPending(post.value, detailFetched.value))
 
-const isTextOnlyRenderablePost = computed(() => !hasDetailRenderableMedia(post.value))
 const textOnlyPostText = computed(() => resolvePostDetailText(post.value))
 
 const isImageSequence = computed(() => mediaState.value.isImageSequence)
@@ -980,12 +965,12 @@ function cancelPostDetailIdleWork() {
   cancelIdlePostViewTracking = null
 }
 
-function schedulePostViewTracking(currentPostId: string, requestToken: number) {
+function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
   if (typeof window === 'undefined') return
   cancelIdlePostViewTracking?.()
   cancelIdlePostViewTracking = runWhenIdle(() => {
     cancelIdlePostViewTracking = null
-    if (requestToken !== fetchPostToken || postId.value !== currentPostId) return
+    if (signal.aborted || postId.value !== currentPostId) return
     void trackPostView(currentPostId, isAuthenticated.value)
   }, 1500)
 }
@@ -1035,16 +1020,23 @@ async function redirectToPostNotFound(currentPostId: string) {
   })
 }
 
-async function fetchPost(signal?: AbortSignal) {
+function cancelPostRequest() {
+  postRequest?.abort()
+  postRequest = null
+  isLoading.value = false
+}
+
+async function fetchPost() {
+  cancelPostRequest()
   if (!postId.value) return
   if (!getContractResourceId(postId.value)) {
     error.value = null
-    isLoading.value = false
     await redirectToPostNotFound(postId.value)
     return
   }
 
-  const requestToken = ++fetchPostToken
+  postRequest = new AbortController()
+  const { signal } = postRequest
   const currentPostId = postId.value
 
   isLoading.value = true
@@ -1063,40 +1055,29 @@ async function fetchPost(signal?: AbortSignal) {
 
   try {
     const cached = await postCache.getPostEntity(currentPostId)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    if (signal.aborted) return
 
     if (cached) {
       applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
-
       isLoading.value = false
-
-      schedulePostViewTracking(currentPostId, requestToken)
-
-      void loadCachedPost(currentPostId, signal ? { signal } : undefined)
-        .then((result) => {
-          if (signal?.aborted || requestToken !== fetchPostToken) return
-          detailFetched.value = true
-          dataSource.value = result.fromCache ? 'cached' : 'live'
-        })
-        .catch((err) => {
-          if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken)
-            return
-          const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
-          if (fallbackPost) {
-            applyFallbackPost(fallbackPost)
-          }
-        })
-      return
+      schedulePostViewTracking(currentPostId, signal)
     }
 
-    const res = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    const result = await loadCachedPost(currentPostId, { signal })
+    if (signal.aborted) return
 
-    applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
-
-    schedulePostViewTracking(currentPostId, requestToken)
+    const source = result.fromCache ? 'cached' : 'live'
+    if (cached) {
+      post.value = result.data
+      detailFetched.value = true
+      dataSource.value = source
+      syncPostMeta(result.data)
+    } else {
+      applyPostDetailContent(result.data, source)
+      schedulePostViewTracking(currentPostId, signal)
+    }
   } catch (err) {
-    if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken) return
+    if (signal.aborted || isPostDetailAbortError(err)) return
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1123,7 +1104,8 @@ async function fetchPost(signal?: AbortSignal) {
         error.value = t('common.error')
     }
   } finally {
-    if (requestToken === fetchPostToken) {
+    if (!signal.aborted) {
+      postRequest = null
       isLoading.value = false
     }
   }
@@ -1150,10 +1132,6 @@ onUnmounted(() => {
 })
 
 watch(postId, (nextId, prevId) => {
-  fetchPostToken += 1
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
-
   cancelPostDetailIdleWork()
   isSwitchingPost.value = false
   isLightboxOpen.value = false
@@ -1172,7 +1150,7 @@ watch(postId, (nextId, prevId) => {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   syncNavigationContext()
-  void fetchPost(controller.signal)
+  void fetchPost()
 })
 
 watch(
@@ -1277,8 +1255,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   isPageActive = false
-  fetchPostToken += 1
-  isLoading.value = false
+  cancelPostRequest()
   isLightboxOpen.value = false
   cancelPostDetailIdleWork()
   resetAutoPlay()
@@ -1290,8 +1267,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   isPageActive = false
-  fetchPostToken += 1
-  isLoading.value = false
+  cancelPostRequest()
   cancelPostDetailIdleWork()
   detachStageListeners()
   resetAutoPlay()

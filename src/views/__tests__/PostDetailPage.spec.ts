@@ -26,7 +26,8 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
-    loadCachedPostMock: vi.fn(),
+    loadCachedPostMock:
+      vi.fn<(id: string, options?: { signal?: AbortSignal }) => Promise<unknown>>(),
     getPostEntityMock: vi.fn(),
     applyPageMetaMock: vi.fn(),
     getFallbackPostDetailMock: vi.fn(),
@@ -223,7 +224,8 @@ vi.mock('@/utils/cache', () => ({
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     name: 'StateIndicator',
-    template: '<div data-testid="state-indicator" />',
+    emits: ['action'],
+    template: `<button data-testid="state-indicator" @click="$emit('action')" />`,
   },
 }))
 
@@ -476,13 +478,15 @@ describe('PostDetailPage', () => {
     expect(errorHandler).not.toHaveBeenCalled()
   })
 
-  it('redirects to not-found when the detail request returns 404', async () => {
+  it.each([false, true])('redirects on a 404 (cached summary: %s)', async (hasCache) => {
+    mocks.getPostEntityMock.mockResolvedValueOnce(hasCache ? basePost : null)
     mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
 
-    mountDetailPage()
+    const wrapper = mountDetailPage()
 
     await flushPromises()
 
+    expect(wrapper.find('.post-title').exists()).toBe(false)
     expect(mocks.replaceSpy).toHaveBeenCalledWith({
       name: 'not-found',
       params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
@@ -573,6 +577,36 @@ describe('PostDetailPage', () => {
     expect(mocks.replaceSpy).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it.each(['initial load', 'cached refresh', 'manual retry'])(
+    'cancels the pending %s when leaving the post route',
+    async (mode) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+      if (mode === 'cached refresh') mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
+      if (mode === 'manual retry')
+        mocks.loadCachedPostMock.mockRejectedValueOnce(new Error('Offline'))
+      mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      if (mode === 'manual retry') {
+        await wrapper.get('[data-testid="state-indicator"]').trigger('click')
+        await flushPromises()
+      }
+      const request = mocks.loadCachedPostMock.mock.lastCall?.[1]
+      expect(request?.signal?.aborted).toBe(false)
+      mocks.applyPageMetaMock.mockClear()
+
+      mocks.mockedRoute.name = 'user-public-profile'
+      await flushPromises()
+      expect(request?.signal?.aborted).toBe(true)
+      pending.resolve({ data: basePost, fromCache: false })
+      await flushPromises()
+
+      expect(mocks.applyPageMetaMock).not.toHaveBeenCalled()
+      expect(wrapper.find('.post-title').exists()).toBe(false)
+    }
+  )
 
   it('redirects invalid placeholder route ids to not-found instead of explore', async () => {
     mocks.mockedRoute.params.id = 'undefined'
@@ -798,7 +832,7 @@ describe('PostDetailPage', () => {
       media_count: 3,
       media_files: [],
       media_type: 'image',
-      thumbnail_url: 'https://cdn.example.com/thumb.jpg',
+      thumbnail_url: 'https://cdn.example.com/cached.jpg',
     })
     mocks.loadCachedPostMock.mockReturnValue(deferredRefresh.promise)
 
@@ -811,7 +845,8 @@ describe('PostDetailPage', () => {
     deferredRefresh.resolve({
       data: {
         ...basePost,
-        media_count: 0,
+        title: 'Refreshed post',
+        media_count: 1,
         media_files: [],
         thumbnail_url: 'https://cdn.example.com/thumb.jpg',
       },
@@ -819,7 +854,35 @@ describe('PostDetailPage', () => {
     })
     await flushPromises()
 
+    expect(wrapper.get('.post-title').text()).toContain('Refreshed post')
+    expect(mocks.applyPageMetaMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Refreshed post' })
+    )
     expect(wrapper.find('.post-image').attributes('src')).toContain('thumb.jpg?resolved=1')
+    expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+  })
+
+  it('displays text when a refresh reports zero media but still includes a thumbnail URL', async () => {
+    mocks.getPostEntityMock.mockResolvedValueOnce({
+      ...basePost,
+      media_type: 'image',
+      media_count: 3,
+      thumbnail_url: 'https://cdn.example.com/thumb.jpg',
+    })
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_type: 'image',
+        media_count: 0,
+        thumbnail_url: 'https://cdn.example.com/thumb.jpg',
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    expect(wrapper.find('img.post-image').exists()).toBe(false)
+    expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
   })
 
