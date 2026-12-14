@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
 
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
@@ -14,7 +14,8 @@ export function usePostDetailTextModal({
   textModalPanelRef,
 }: UsePostDetailTextModalOptions) {
   const isTextModalOpen = ref(false)
-  const textModalReturnFocus = ref<HTMLElement | null>(null)
+  let textModalReturnFocus: HTMLElement | null = null
+  let bindingsActive = false
   const shouldShowReadFullText = computed(() =>
     computeShouldShowReadFullText(detailDescription.value)
   )
@@ -33,38 +34,43 @@ export function usePostDetailTextModal({
   }
 
   function resumeTextModalBindings() {
-    if (!isTextModalOpen.value || typeof window === 'undefined') return
+    if (bindingsActive || !isTextModalOpen.value || typeof window === 'undefined') return
+    bindingsActive = true
     lockBodyScroll()
     window.addEventListener('keydown', onTextModalKeydown)
   }
 
-  function releaseTextModalBindings() {
-    isTextModalOpen.value = false
+  function removeTextModalBindings() {
+    if (!bindingsActive) return
+    bindingsActive = false
     unlockBodyScroll()
-    if (typeof window !== 'undefined') window.removeEventListener('keydown', onTextModalKeydown)
+    window.removeEventListener('keydown', onTextModalKeydown)
   }
 
-  watch(
-    isTextModalOpen,
-    async (open) => {
-      if (typeof window === 'undefined') return
-      if (open) {
-        textModalReturnFocus.value =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null
-        lockBodyScroll()
-        window.addEventListener('keydown', onTextModalKeydown)
-        await nextTick()
-        textModalPanelRef.value?.focus({ preventScroll: true })
-      } else {
-        unlockBodyScroll()
-        window.removeEventListener('keydown', onTextModalKeydown)
-        await nextTick()
-        textModalReturnFocus.value?.focus({ preventScroll: true })
-        textModalReturnFocus.value = null
-      }
-    },
-    { immediate: true }
-  )
+  function releaseTextModalBindings() {
+    isTextModalOpen.value = false
+    textModalReturnFocus = null
+    removeTextModalBindings()
+  }
+
+  onScopeDispose(releaseTextModalBindings)
+
+  watch(isTextModalOpen, async (open) => {
+    if (typeof window === 'undefined') return
+    if (open) {
+      textModalReturnFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      resumeTextModalBindings()
+      await nextTick()
+      if (isTextModalOpen.value) textModalPanelRef.value?.focus({ preventScroll: true })
+    } else {
+      removeTextModalBindings()
+      await nextTick()
+      if (isTextModalOpen.value) return
+      textModalReturnFocus?.focus({ preventScroll: true })
+      textModalReturnFocus = null
+    }
+  })
 
   return {
     isTextModalOpen,

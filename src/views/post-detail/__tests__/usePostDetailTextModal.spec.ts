@@ -30,9 +30,6 @@ function createTextModalSubject(description = 'x'.repeat(281)) {
 
   if (!modal) throw new Error('failed to create post detail text modal subject')
 
-  vi.mocked(lockBodyScroll).mockClear()
-  vi.mocked(unlockBodyScroll).mockClear()
-
   return {
     detailDescription,
     modal,
@@ -76,6 +73,7 @@ describe('usePostDetailTextModal', () => {
 
     expect(subject.modal.isTextModalOpen.value).toBe(false)
     expect(lockBodyScroll).not.toHaveBeenCalled()
+    expect(unlockBodyScroll).not.toHaveBeenCalled()
   })
 
   it('locks scroll, focuses the panel, and closes on Escape', async () => {
@@ -99,18 +97,41 @@ describe('usePostDetailTextModal', () => {
     expect(document.activeElement).toBe(subject.trigger)
   })
 
-  it('releases lifecycle bindings when the page is deactivated', async () => {
+  it('balances repeated activation and release without taking focus from the next page', async () => {
     const subject = createTextModalSubject()
     scopes.push(subject.scope)
+    const nextPage = document.createElement('button')
+    document.body.appendChild(nextPage)
 
     subject.modal.openTextModal()
     await nextTick()
-    vi.mocked(unlockBodyScroll).mockClear()
+    subject.modal.resumeTextModalBindings()
+    subject.modal.resumeTextModalBindings()
 
     subject.modal.releaseTextModalBindings()
+    subject.modal.releaseTextModalBindings()
+    nextPage.focus()
+    await nextTick()
     await nextTick()
 
     expect(subject.modal.isTextModalOpen.value).toBe(false)
-    expect(unlockBodyScroll).toHaveBeenCalled()
+    expect(lockBodyScroll).toHaveBeenCalledOnce()
+    expect(unlockBodyScroll).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(nextPage)
+  })
+
+  it('does not focus a panel that was closed before its render completed', async () => {
+    const subject = createTextModalSubject()
+    scopes.push(subject.scope)
+    const focus = vi.spyOn(subject.panel, 'focus')
+
+    subject.modal.openTextModal()
+    await nextTick()
+    subject.modal.closeTextModal()
+    await nextTick()
+    await nextTick()
+
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(subject.trigger)
   })
 })
