@@ -776,9 +776,15 @@ export const homeService = {
   },
 
   async loadHomepageBootstrap(config?: RequestConfig): Promise<HomeBootstrapResult> {
+    const throwIfAborted = () => {
+      if (config?.signal?.aborted) throw config.signal.reason
+    }
+
+    throwIfAborted()
     const cachedSnapshot = await getPublicSnapshot<HomeAggregateResponse>(
       HOME_BOOTSTRAP_SNAPSHOT_SCOPE
     )
+    throwIfAborted()
 
     const buildUnavailableResult = async (reason: string | null): Promise<HomeBootstrapResult> => {
       if (cachedSnapshot) {
@@ -791,8 +797,11 @@ export const homeService = {
         }
       }
 
+      const payload = await loadHomepageBootstrapFallback()
+      throwIfAborted()
+
       return {
-        payload: await loadHomepageBootstrapFallback(),
+        payload,
         visibility: DEFAULT_PUBLIC_VISIBILITY_SCOPE,
         etag: null,
         source: 'fallback',
@@ -802,13 +811,17 @@ export const homeService = {
 
     try {
       const result = await this.getHome(config)
+      throwIfAborted()
       await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, result.payload)
+      throwIfAborted()
       return {
         ...result,
         source: 'aggregate',
         reason: null,
       }
     } catch (aggregateError) {
+      throwIfAborted()
+
       if (isServiceUnavailableError(aggregateError)) {
         return buildUnavailableResult(resolveBootstrapFallbackReason(aggregateError))
       }
@@ -828,6 +841,8 @@ export const homeService = {
         this.getScheduleHighlights(6, config),
         this.getCommunityHighlights(6, config),
       ])
+
+      throwIfAborted()
 
       if (
         featuredResult.status !== 'fulfilled' ||
@@ -849,6 +864,7 @@ export const homeService = {
         community: communityHighlightsResult.value.payload,
       })
       await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, payload)
+      throwIfAborted()
 
       return {
         payload,
