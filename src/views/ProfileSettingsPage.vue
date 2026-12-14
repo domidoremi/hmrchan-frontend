@@ -265,7 +265,7 @@
                     </div>
 
                     <div class="form-actions">
-                      <Button type="submit" :disabled="isProfileBusy">
+                      <Button type="submit" :disabled="isProfileBusy || !profileChanges">
                         <span v-if="isSaving" class="spinner spinner-sm" />
                         <AnimatedIcon v-else name="sparkle" :fallback-icon="Save" size="sm" />
                         {{ $t('common.save') }}
@@ -656,10 +656,15 @@ const dataSummaryItems = computed(() => {
   }))
 })
 
-const form = ref({
-  username: '',
-  full_name: '',
-  bio: '',
+const editableFields = ['full_name', 'bio'] as const
+const form = ref({ full_name: '', bio: '' })
+const profileChanges = computed(() => {
+  if (!profile.value) return null
+  const changes: Partial<typeof form.value> = {}
+  for (const field of editableFields) {
+    if (form.value[field] !== (profile.value[field] ?? '')) changes[field] = form.value[field]
+  }
+  return Object.keys(changes).length ? changes : null
 })
 
 const normalizedIdentityProvider = computed(() => {
@@ -689,11 +694,7 @@ async function fetchProfile() {
     })
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
     profile.value = data
-    form.value = {
-      username: data.username,
-      full_name: data.full_name || '',
-      bio: data.bio || '',
-    }
+    for (const field of editableFields) form.value[field] = data[field] ?? ''
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
     if (err instanceof ApiError) {
@@ -777,30 +778,26 @@ async function refreshSettingsData() {
 }
 
 async function saveProfile() {
-  if (isProfileBusy.value) return
+  const { signal } = pageController
+  const changes = profileChanges.value
+  if (signal.aborted || isProfileBusy.value || !changes) return
 
-  const validation = userService.validateUsername(form.value.username)
-  if (!validation.valid) {
-    toastStore.error(t(validation.error!))
-    return
-  }
-
+  const submitted = { ...form.value }
   isSaving.value = true
 
   try {
-    const updated = await userService.updateProfile({
-      username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-      full_name: form.value.full_name || undefined,
-      bio: form.value.bio || undefined,
-    })
+    const updated = await userService.updateProfile(changes, { signal, skipErrorToast: true })
+    if (signal.aborted) return
     profile.value = updated
+    for (const field of editableFields) {
+      const confirmed = updated[field] ?? ''
+      if (authStore.user) authStore.user[field] = confirmed
+      if (form.value[field] === submitted[field]) form.value[field] = confirmed
+    }
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isSaving.value = false
   }

@@ -74,8 +74,11 @@ export const userService = {
     return apiClient.get<UserProfile>('/users/me/profile', config)
   },
 
-  async updateProfile(data: UpdateProfileRequest): Promise<UserProfile> {
-    return apiClient.patch<UserProfile>('/users/me/profile', data)
+  async updateProfile(
+    data: UpdateProfileRequest,
+    options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
+  ): Promise<UserProfile> {
+    return apiClient.patch<UserProfile>('/users/me/profile', data, options)
   },
 
   async changePassword(data: ChangePasswordRequest): Promise<void> {

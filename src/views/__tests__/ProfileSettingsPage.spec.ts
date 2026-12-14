@@ -60,6 +60,8 @@ const authStoreState = reactive({
   user: {
     identity_provider: 'local',
     avatar_url: '',
+    full_name: '',
+    bio: '',
   },
   logout: vi.fn(),
   fetchCurrentUser: vi.fn(),
@@ -319,6 +321,8 @@ describe('ProfileSettingsPage', () => {
       }
     )
     authStoreState.user.avatar_url = ''
+    authStoreState.user.full_name = baseProfile.full_name
+    authStoreState.user.bio = baseProfile.bio
     profileMocks.push.mockReset()
     profileMocks.replace.mockReset()
     profileMocks.getProfile.mockReset()
@@ -594,8 +598,11 @@ describe('ProfileSettingsPage', () => {
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
 
-    expect(profileMocks.updateProfile).toHaveBeenCalledWith({
-      username: undefined,
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { full_name: 'Updated Domi', bio: 'Updated bio' },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    expect(authStoreState.user).toMatchObject({
       full_name: 'Updated Domi',
       bio: 'Updated bio',
     })
@@ -603,6 +610,132 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
+  })
+
+  it('submits only changed fields and skips validation of the read-only username', async () => {
+    const account = { ...baseProfile, username: 'new-reader' }
+    profileMocks.getProfile.mockResolvedValueOnce(account)
+    profileMocks.validateUsername.mockReturnValue({
+      valid: false,
+      error: 'user.username.invalidFormat',
+    })
+    profileMocks.updateProfile.mockResolvedValueOnce({ ...account, bio: 'New bio' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const form = wrapper.get('form.settings-form')
+    expect(wrapper.get('#username').attributes('disabled')).toBeDefined()
+    expect(form.get('[type="submit"]').attributes('disabled')).toBeDefined()
+    await form.trigger('submit')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+
+    await wrapper.get('#bio').setValue('New bio')
+    expect(form.get('[type="submit"]').attributes('disabled')).toBeUndefined()
+    await form.trigger('submit')
+    await flushPromises()
+    expect(profileMocks.validateUsername).not.toHaveBeenCalled()
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { bio: 'New bio' },
+      expect.anything()
+    )
+    expect(form.get('[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it.each([{ full_name: '' }, { bio: '' }, { full_name: '', bio: '' }])(
+    'sends explicit clears for %o and updates the account display',
+    async (changes) => {
+      profileMocks.updateProfile.mockResolvedValueOnce({
+        ...baseProfile,
+        ...('full_name' in changes ? { full_name: null } : {}),
+        ...('bio' in changes ? { bio: null } : {}),
+      })
+      const wrapper = createWrapper()
+      await flushPromises()
+      for (const field of Object.keys(changes)) await wrapper.get(`#${field}`).setValue('')
+      await wrapper.get('form.settings-form').trigger('submit')
+      await flushPromises()
+      expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(changes, expect.anything())
+      expect(authStoreState.user).toMatchObject(changes)
+      expect(wrapper.get('.settings-overview__title').text()).toBe(
+        'full_name' in changes ? baseProfile.username : baseProfile.full_name
+      )
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    }
+  )
+
+  it.each(['unmount', 'session change', 'late failure'])(
+    'cancels profile saves and ignores stale results on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<typeof baseProfile>()
+      profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+      await wrapper.get('#full_name').setValue('Old account')
+      await wrapper.get('form.settings-form').trigger('submit')
+      const signal = profileMocks.updateProfile.mock.lastCall?.[1]?.signal
+      if (change === 'unmount') wrapper.unmount()
+      else resetPrivateSessionState()
+      authStoreState.user.full_name = 'Current account'
+      if (change === 'late failure') pending.reject(new Error('Offline'))
+      else pending.resolve({ ...baseProfile, full_name: 'Old account' })
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(authStoreState.user.full_name).toBe('Current account')
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps edits after a failed save and uses the confirmed name after retry', async () => {
+    const pending = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: 'New name',
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const name = wrapper.get<HTMLInputElement>('#full_name')
+    const form = wrapper.get('form.settings-form')
+    await name.setValue('  New name  ')
+    await form.trigger('submit')
+    await form.trigger('submit')
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeDefined()
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    expect(name.element.value).toBe('  New name  ')
+    expect(authStoreState.user.full_name).toBe(baseProfile.full_name)
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(name.element.value).toBe('New name')
+    expect(authStoreState.user.full_name).toBe('New name')
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+    expect(form.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps newer edits in the form while the account reflects the confirmed save', async () => {
+    const pending = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    const name = wrapper.get<HTMLInputElement>('#full_name')
+    const form = wrapper.get('form.settings-form')
+    await name.setValue('Sent')
+    await form.trigger('submit')
+    await name.setValue('Still editing')
+    await wrapper.get('#bio').setValue('Draft')
+    pending.resolve({ ...baseProfile, full_name: 'Sent' })
+    await flushPromises()
+    expect(name.element.value).toBe('Still editing')
+    expect(authStoreState.user.full_name).toBe('Sent')
+    expect(form.get('[type="submit"]').attributes('disabled')).toBeUndefined()
+    await form.trigger('submit')
+    expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+      { full_name: 'Still editing', bio: 'Draft' },
+      expect.anything()
+    )
   })
 
   it('treats export and delete as accepted async account operations', async () => {

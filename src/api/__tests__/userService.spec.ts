@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../client', () => ({
   apiClient: {
     get: vi.fn(),
+    patch: vi.fn(),
     post: vi.fn(),
   },
 }))
@@ -110,6 +111,16 @@ describe('normalizeAvatarUrl', () => {
     )
     const data = vi.mocked(apiClient.post).mock.lastCall?.[1]
     expect(data instanceof FormData && data.get('file')).toBe(file)
+  })
+
+  it('forwards profile clears and the caller cancellation signal to PATCH', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.updateProfile({ bio: '' }, options)
+    expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith(
+      '/users/me/profile',
+      { bio: '' },
+      options
+    )
   })
 
   it('requests the account export as a file with a verification header', async () => {
