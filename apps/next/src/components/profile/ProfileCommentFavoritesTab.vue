@@ -55,11 +55,7 @@
               <div v-if="item.post_title" class="card-source">
                 <Bookmark :size="12" class="source-icon" />
                 <span>{{ $t('profile.commentOn') }}</span>
-                <button
-                  type="button"
-                  class="post-link"
-                  @click="goToPost(item.post_uuid || item.post_id)"
-                >
+                <button type="button" class="post-link" @click="goToPost(getSourcePostId(item))">
                   {{ item.post_title }}
                 </button>
               </div>
@@ -328,6 +324,10 @@ async function refreshCommentFavoritesSummary() {
   }
 }
 
+function getSourcePostId(item: MyCommentFavoriteItem) {
+  return item.post_uuid || item.post_id
+}
+
 function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
   return [
     item.id,
@@ -336,7 +336,7 @@ function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
     item.created_at,
     item.likes_count ?? 0,
     item.author_username ?? '',
-    item.post_id ?? item.post_uuid ?? '',
+    getSourcePostId(item),
     item.post_title ?? '',
   ]
 }

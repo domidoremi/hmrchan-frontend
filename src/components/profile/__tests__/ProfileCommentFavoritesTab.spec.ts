@@ -258,6 +258,33 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
+  it('uses the updated source post UUID after refreshing the same favorite', async () => {
+    const page = favoritePage('initial', null)
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478b001'
+    const postUuid = '0195fe30-6f9d-7f31-9e6f-c9a5c478b002'
+    const sourcePage = (uuid: string) => ({
+      ...page,
+      items: page.items.map((item) => ({
+        ...item,
+        post_title: 'Source post',
+        post_id: postId,
+        post_uuid: uuid,
+      })),
+    })
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(sourcePage(''))
+      .mockResolvedValueOnce(sourcePage(postUuid))
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+
+    await wrapper.get('.post-link').trigger('click')
+    pageSize.value = 30
+    await flushPromises()
+    await wrapper.get('.post-link').trigger('click')
+    expect(state.routerPush.mock.calls).toEqual([[`/post/${postId}`], [`/post/${postUuid}`]])
+  })
+
   it('reports unfavorite failures through the error toast only', async () => {
     state.getMyCommentFavorites.mockResolvedValue({
       items: [
