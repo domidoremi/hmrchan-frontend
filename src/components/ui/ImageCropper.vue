@@ -35,6 +35,7 @@
             @error="onImageError"
           />
           <div
+            v-if="isImageReady"
             class="crop-overlay"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
@@ -290,35 +291,22 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
     cropBox.value.x = newX
     cropBox.value.y = newY
   } else if (isResizing.value) {
-    const handle = resizeHandle.value
-    let newSize = dragStart.value.boxSize
-    let newX = dragStart.value.boxX
-    let newY = dragStart.value.boxY
+    const { boxX, boxY, boxSize } = dragStart.value
+    const { width, height } = imageSize.value
+    const west = resizeHandle.value.includes('w')
+    const north = resizeHandle.value.includes('n')
+    const anchorX = west ? boxX + boxSize : boxX
+    const anchorY = north ? boxY + boxSize : boxY
+    const maxSize = Math.min(west ? anchorX : width - anchorX, north ? anchorY : height - anchorY)
+    const minSize = Math.min(50, Math.min(width, height) / 2)
+    const delta = ((west ? -deltaX : deltaX) + (north ? -deltaY : deltaY)) / 2
+    const size = Math.min(maxSize, Math.max(minSize, boxSize + delta))
 
-    const delta = Math.max(Math.abs(deltaX), Math.abs(deltaY))
-    const sign =
-      (handle.includes('e') ? deltaX : -deltaX) > 0 || (handle.includes('s') ? deltaY : -deltaY) > 0
-        ? 1
-        : -1
-
-    newSize = dragStart.value.boxSize + delta * sign
-
-    newSize = Math.max(
-      50,
-      Math.min(newSize, Math.min(imageSize.value.width, imageSize.value.height))
-    )
-
-    if (handle.includes('w')) {
-      newX = dragStart.value.boxX + dragStart.value.boxSize - newSize
+    cropBox.value = {
+      x: west ? anchorX - size : anchorX,
+      y: north ? anchorY - size : anchorY,
+      size,
     }
-    if (handle.includes('n')) {
-      newY = dragStart.value.boxY + dragStart.value.boxSize - newSize
-    }
-
-    newX = Math.max(0, Math.min(newX, imageSize.value.width - newSize))
-    newY = Math.max(0, Math.min(newY, imageSize.value.height - newSize))
-
-    cropBox.value = { x: newX, y: newY, size: newSize }
   }
 }
 

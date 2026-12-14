@@ -45,11 +45,11 @@ function createWrapper() {
   })
 }
 
-async function loadImage(wrapper: ReturnType<typeof createWrapper>) {
+async function loadImage(wrapper: ReturnType<typeof createWrapper>, width = 640, height = 480) {
   const image = wrapper.get<HTMLImageElement>('img')
   Object.defineProperties(image.element, {
-    naturalWidth: { value: 640, configurable: true },
-    naturalHeight: { value: 480, configurable: true },
+    naturalWidth: { value: width, configurable: true },
+    naturalHeight: { value: height, configurable: true },
   })
   vi.spyOn(wrapper.get('.crop-container').element, 'getBoundingClientRect').mockReturnValue(
     new DOMRect(0, 0, 320, 320)
@@ -87,7 +87,7 @@ function stubCanvas() {
   const toBlob = vi
     .spyOn(HTMLCanvasElement.prototype, 'toBlob')
     .mockImplementation((callback) => callbacks.push(callback))
-  return { callbacks, toBlob, getContext, drawImage: context.drawImage }
+  return { callbacks, toBlob, getContext, drawImage: context.drawImage, scale: context.scale }
 }
 
 describe('ImageCropper', () => {
@@ -136,6 +136,7 @@ describe('ImageCropper', () => {
     const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
 
     expect(confirm.element.disabled).toBe(true)
+    expect(wrapper.find('.crop-overlay').exists()).toBe(false)
     await confirm.trigger('click')
     expect(toBlob).not.toHaveBeenCalled()
 
@@ -147,6 +148,7 @@ describe('ImageCropper', () => {
 
     await wrapper.setProps({ imageSrc: 'replacement.png' })
     expect(confirm.element.disabled).toBe(true)
+    expect(wrapper.find('.crop-overlay').exists()).toBe(false)
     await loadImage(wrapper)
     expect(confirm.element.disabled).toBe(false)
 
@@ -238,6 +240,61 @@ describe('ImageCropper', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('crop')).toBeUndefined()
+  })
+
+  it.each([
+    ['nw', -400, -400, '40px', '40px'],
+    ['ne', 400, -400, '64px', '40px'],
+    ['sw', -400, 400, '40px', '64px'],
+    ['se', 400, 400, '64px', '64px'],
+  ] as const)(
+    'keeps the opposite corner fixed when dragging %s past the edge',
+    async (handle, x, y, left, top) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const box = wrapper.get<HTMLElement>('.crop-overlay').element
+      await wrapper.get(`.resize-handle.${handle}`).trigger('mousedown', { clientX: 0, clientY: 0 })
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y }))
+      await wrapper.vm.$nextTick()
+
+      expect(box.style.left).toBe(left)
+      expect(box.style.top).toBe(top)
+      expect(box.style.width).toBe('216px')
+      expect(box.style.height).toBe('216px')
+    }
+  )
+
+  it('keeps the crop inside a tiny image when resizing and exporting', async () => {
+    const { scale } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper, 32, 24)
+    const box = wrapper.get<HTMLElement>('.crop-overlay').element
+    const initialWidth = parseFloat(box.style.width)
+    const handle = wrapper.get('.resize-handle.se').element
+    dispatchTouchEvent(handle, 'touchstart', [{ clientX: 170, clientY: 170 }])
+    dispatchTouchEvent(document, 'touchmove', [{ clientX: 160, clientY: 160 }])
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.style.width)).toBeLessThanOrEqual(initialWidth)
+    expect(parseFloat(box.style.width)).toBeGreaterThan(0)
+
+    dispatchTouchEvent(document, 'touchmove', [{ clientX: 250, clientY: 250 }])
+    dispatchTouchEvent(document, 'touchend', [])
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.style.top) + parseFloat(box.style.height)).toBeCloseTo(172)
+    expect(parseFloat(box.style.width)).toBeCloseTo(21.6)
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+    expect(scale).toHaveBeenNthCalledWith(1, expect.closeTo(256 / 21.6), expect.closeTo(256 / 21.6))
+  })
+
+  it('shrinks when a corner is pulled inward with slight sideways drift', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const box = wrapper.get<HTMLElement>('.crop-overlay').element
+    const initialWidth = parseFloat(box.style.width)
+    await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 250, clientY: 250 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 251, clientY: 210 }))
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.style.width)).toBeLessThan(initialWidth)
   })
 
   it.each(['drag', 'resize'] as const)(
