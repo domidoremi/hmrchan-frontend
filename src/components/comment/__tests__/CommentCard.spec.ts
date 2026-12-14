@@ -122,7 +122,11 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
     emits: ['update:isOpen', 'confirm'],
     template: `
       <div v-if="isOpen" class="confirm-dialog-stub">
-        <button type="button" class="confirm-delete-btn" @click="$emit('confirm')">confirm</button>
+        <button
+          type="button"
+          class="confirm-delete-btn"
+          @click="$emit('confirm'); $emit('update:isOpen', false)"
+        >confirm</button>
       </div>
     `,
   },
@@ -241,6 +245,14 @@ function mountCommentCard({
   if (attachToBody) onTestFinished(() => wrapper.unmount())
 
   return { wrapper, onDeleted, onReplySubmitted }
+}
+
+async function openDeleteDialog() {
+  state.authStore.user.is_admin = true
+  const card = mountCommentCard()
+  await card.wrapper.get('.menu-btn').trigger('click')
+  await card.wrapper.get('.menu-item.danger').trigger('click')
+  return card
 }
 
 function createReplies(count: number) {
@@ -507,6 +519,62 @@ describe('CommentCard', () => {
     await failureWrapper.find('.confirm-delete-btn').trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
+  })
+
+  it('blocks repeated delete confirmations while pending and allows retry after failure', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, onDeleted } = await openDeleteDialog()
+    const confirm = wrapper.get('.confirm-delete-btn')
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    expect(state.deleteComment).toHaveBeenCalledExactlyOnceWith('post-1', 'comment-1')
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+
+    await wrapper.get('.menu-btn').trigger('click')
+    const deleteButton = wrapper.get('.menu-item.danger')
+    expect(deleteButton.attributes('disabled')).toBeDefined()
+    pending.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.deleteFailed')
+    expect(onDeleted).not.toHaveBeenCalled()
+
+    await deleteButton.trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.deleteComment).toHaveBeenCalledTimes(2)
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('comment-1')
+  })
+
+  it.each(
+    (['account switch', 'same account return'] as const).flatMap((change) =>
+      (['success', 'failure'] as const).map((outcome) => ({ change, outcome }))
+    )
+  )('ignores a stale delete $outcome after $change', async ({ change, outcome }) => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, onDeleted } = await openDeleteDialog()
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.deleteComment).toHaveBeenCalledExactlyOnceWith('post-1', 'comment-1')
+
+    transitionAuthSessionScope('viewer-2')
+    if (change === 'same account return') transitionAuthSessionScope('viewer-1')
+    pending.resolve({ success: outcome === 'success' })
+    await flushPromises()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    expect(onDeleted).not.toHaveBeenCalled()
+  })
+
+  it('keeps the success toast when deleting removes the card before the call returns', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = await openDeleteDialog()
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    wrapper.unmount()
+    pending.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
   })
 
   it('submits reports successfully and surfaces report failures', async () => {

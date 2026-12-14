@@ -47,7 +47,13 @@
                 />
                 <span>{{ comment.is_favorited ? t('post.unfavorite') : t('post.favorite') }}</span>
               </button>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="isDeleting"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ t('common.delete') }}</span>
               </button>
@@ -322,6 +328,7 @@ const replyList = useTemplateRef<HTMLDivElement>('replyList')
 const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
+const isDeleting = ref(false)
 const showReportDialog = ref(false)
 const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
@@ -553,12 +560,22 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
-  const result = await commentsStore.deleteComment(props.postId, String(props.comment.id))
-  if (result.success) {
-    toastStore.success(t('comment.deleteSuccess'))
-    commentTreeContext?.onDeleted(String(props.comment.id))
-  } else {
-    toastStore.error(t('comment.error.deleteFailed'))
+  if (isDeleting.value || !canDelete.value) return
+  const session = captureAuthSessionSnapshot()
+  const commentId = String(props.comment.id)
+  isDeleting.value = true
+  try {
+    const result = await commentsStore.deleteComment(props.postId, commentId)
+    // A successful deletion can unmount this card before the store returns.
+    if (!isAuthSessionSnapshotCurrent(session)) return
+    if (result.success) {
+      toastStore.success(t('comment.deleteSuccess'))
+      commentTreeContext?.onDeleted(commentId)
+    } else {
+      toastStore.error(t('comment.error.deleteFailed'))
+    }
+  } finally {
+    isDeleting.value = false
   }
 }
 
