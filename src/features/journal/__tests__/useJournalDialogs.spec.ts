@@ -1,7 +1,7 @@
 import { createJournalTestI18n } from './journalTestI18n'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { useJournalDialogs } from '../useJournalDialogs'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   unlikePost: vi.fn(),
   savedFeedback: vi.fn(),
   push: vi.fn(),
-  toast: vi.fn(),
+  toast: vi.fn<JournalRuntime['UI']['toast']>(),
   loadAuth: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/stores', () => ({
@@ -695,6 +695,54 @@ describe('journal dialog requests and real media', () => {
       expect(button.hasAttribute('aria-busy')).toBe(false)
     }
   )
+  it('can save and undo a favorite while a like is pending', async () => {
+    const like = Promise.withResolvers<{ is_liked: boolean; community_like_count: number }>()
+    mocks.likePost.mockReturnValueOnce(like.promise)
+    await dialogs.openPost(post())
+    const heart = document.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    const save = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    heart.click()
+    await flushPromises()
+    save.click()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+    expect(save.getAttribute('aria-pressed')).toBe('true')
+    const undo = mocks.toast.mock.calls.at(-1)?.[1]
+    assert.isDefined(undo)
+    await undo.run()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(save.getAttribute('aria-pressed')).toBe('false')
+    expect(heart.getAttribute('aria-busy')).toBe('true')
+    heart.click()
+    like.resolve({ is_liked: true, community_like_count: 3 })
+    await flushPromises()
+    expect(mocks.likePost).toHaveBeenCalledOnce()
+    expect(heart.getAttribute('aria-pressed')).toBe('true')
+    expect(heart.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('can like a post without releasing its pending favorite', async () => {
+    const saving = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.addFavorite.mockReturnValueOnce(saving.promise)
+    mocks.likePost.mockResolvedValueOnce({ is_liked: true, community_like_count: 3 })
+    await dialogs.openPost(post())
+    const heart = document.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    const save = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    save.click()
+    await flushPromises()
+    heart.click()
+    await flushPromises()
+    expect(mocks.likePost).toHaveBeenCalledOnce()
+    expect(heart.getAttribute('aria-pressed')).toBe('true')
+    expect(save.getAttribute('aria-busy')).toBe('true')
+    save.click()
+    saving.resolve({ success: true })
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+    expect(save.getAttribute('aria-pressed')).toBe('true')
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+  })
+
   it('keeps favorite progress and feedback on the refreshed detail control', async () => {
     const detail = Promise.withResolvers<JournalPost>()
     const save = Promise.withResolvers<{ success: boolean }>()

@@ -42,11 +42,13 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   // The feed can evict or replace posts while their dialog controls are still visible.
   const dialogPosts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
-  const pending = new Map<string, 'save' | 'like'>(),
-    liked = new Map<string, { active: boolean; count: number | undefined }>()
+  const pendingSaves = new Set<string>()
+  const pendingLikes = new Set<string>()
+  const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, boolean>()
   const operations = useJournalAccount(runtime, 'dialog', () => {
-    pending.clear()
+    pendingSaves.clear()
+    pendingLikes.clear()
     liked.clear()
     confirmed.clear()
     for (const post of posts.values()) delete post.liked
@@ -222,14 +224,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function saveButton(post: JournalPost, dark = true) {
     const value = saved(post.id)
-    const busy = pending.get(post.id) === 'save' ? ' aria-busy="true"' : ''
+    const busy = pendingSaves.has(post.id) ? ' aria-busy="true"' : ''
     return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${value ? 'saved' : ''}" data-dialog-save="${esc(post.id)}"${busy} aria-pressed="${value}" aria-label="${esc(t(value ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(value ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
   }
   function refreshSaves() {
     for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-save]')) {
       const id = button.dataset['dialogSave']!
       const value = saved(id)
-      if (pending.get(id) === 'save') button.setAttribute('aria-busy', 'true')
+      if (pendingSaves.has(id)) button.setAttribute('aria-busy', 'true')
       else button.removeAttribute('aria-busy')
       button.classList.toggle('saved', value)
       button.setAttribute('aria-pressed', String(value))
@@ -247,7 +249,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   function likeButton(post: JournalPost) {
     if (post.likes === null) return ''
     const state = liked.get(post.id)
-    const busy = pending.get(post.id) === 'like' ? ' aria-busy="true"' : ''
+    const busy = pendingLikes.has(post.id) ? ' aria-busy="true"' : ''
     return `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}"${busy} aria-label="${esc(t('journal.actions.likePost'))}" aria-describedby="dialog-like-count" aria-pressed="${state?.active ?? post.liked ?? false}">${icon('heart')}<span id="dialog-like-count">${state?.count ?? post.communityLikes ?? post.likes}</span></button>`
   }
   function renderPost(post: JournalPost, restore?: () => void) {
@@ -391,14 +393,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         (active('detail-dialog') || active('journal-real-gallery'))
     )
   function setSaving(id: string, saving: boolean) {
-    if (saving) pending.set(id, 'save')
-    else pending.delete(id)
+    if (saving) pendingSaves.add(id)
+    else pendingSaves.delete(id)
     refreshSaves()
   }
   async function toggleSave(id: string, requested: boolean) {
-    if (!isUuidV7String(id) || pending.has(id)) return
+    if (!isUuidV7String(id) || pendingSaves.has(id)) return
     const currentSession = await account(id)
-    if (!currentSession?.() || pending.has(id)) return
+    if (!currentSession?.() || pendingSaves.has(id)) return
     setSaving(id, true)
     try {
       const previous = await favorites.getFavoriteStatus(id)
@@ -430,7 +432,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           label: t('spatial.undo'),
           run: async () => {
             if (!currentSession()) return
-            if (pending.has(id)) throw new Error('journal-action-busy')
+            if (pendingSaves.has(id)) throw new Error('journal-action-busy')
             setSaving(id, true)
             try {
               const result = previous
@@ -457,10 +459,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   async function toggleLike(id: string) {
-    if (!isUuidV7String(id) || pending.has(id)) return
+    if (!isUuidV7String(id) || pendingLikes.has(id)) return
     const currentSession = await account(id)
-    if (!currentSession?.() || pending.has(id)) return
-    pending.set(id, 'like')
+    if (!currentSession?.() || pendingLikes.has(id)) return
+    pendingLikes.add(id)
     const selector = `[data-dialog-like="${id}"]`
     document.querySelector(selector)?.setAttribute('aria-busy', 'true')
     const wasLiked = liked.get(id)?.active ?? findPost(id)?.liked ?? false
@@ -485,7 +487,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (currentSession()) ui().toast(t('journal.toast.likeFailed'), undefined, { type: 'error' })
     } finally {
       if (currentSession()) {
-        pending.delete(id)
+        pendingLikes.delete(id)
         document.querySelector(selector)?.removeAttribute('aria-busy')
       }
     }
