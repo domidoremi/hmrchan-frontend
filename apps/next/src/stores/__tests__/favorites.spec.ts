@@ -259,6 +259,85 @@ describe('favorites store', () => {
     expect(await store.checkFavorited(original.post_id)).toBe(true)
   })
 
+  it.each(['resolve', 'reject'] as const)(
+    'keeps a confirmed removal when an older reset summary later %ss',
+    async (outcome) => {
+      const original = favoriteFixture(10, 1)
+      const store = await seedFavorites([original])
+      const summary = Promise.withResolvers<{ total: number }>()
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [original],
+        next_cursor: null,
+        has_more: false,
+      })
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+
+      expect(await store.fetchFavorites(true)).toBe(true)
+      expect(store.total).toBe(1)
+      expect(await store.removeFavorite(original.id)).toEqual({ success: true })
+      expect(store.total).toBe(0)
+
+      if (outcome === 'resolve') summary.resolve({ total: 1 })
+      else summary.reject(new Error('Summary became unavailable'))
+      await summary.promise.catch(() => undefined)
+      await Promise.resolve()
+
+      expect(store.total).toBe(0)
+    }
+  )
+
+  it('keeps the newer reset summary when the older one arrives last', async () => {
+    const store = useFavoritesStore()
+    const older = Promise.withResolvers<{ total: number }>()
+    favoriteServiceMocks.list.mockResolvedValue({ items: [], next_cursor: null, has_more: false })
+    favoriteServiceMocks.getSummary
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce({ total: 8 })
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(store.total).toBe(8)
+    older.resolve({ total: 3 })
+    await older.promise
+    expect(store.total).toBe(8)
+  })
+
+  it.each(['add', 'removeByPost'] as const)(
+    'keeps a confirmed %s when an older restore summary arrives last',
+    async (action) => {
+      const original = favoriteFixture(10, 1)
+      const other = favoriteFixture(11, 2)
+      const store = await seedFavorites(action === 'add' ? [] : [other])
+      const summary = Promise.withResolvers<{ total: number }>()
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+      favoriteServiceMocks.create.mockResolvedValueOnce(original).mockResolvedValueOnce(other)
+      const restore = store.restoreFavorite(original)
+      await Promise.resolve()
+      expect(favoriteServiceMocks.getSummary).toHaveBeenCalledTimes(2)
+      const restoredTotal = action === 'add' ? 1 : 2
+      expect(store.total).toBe(restoredTotal)
+
+      const result = await (action === 'add'
+        ? store.addFavorite(other.post_id)
+        : store.removeFavoriteByPostId(other.post_id))
+      expect(result.success).toBe(true)
+      summary.resolve({ total: restoredTotal })
+      expect(await restore).toEqual({ success: true })
+      expect(store.total).toBe(action === 'add' ? 2 : 1)
+    }
+  )
+
+  it('keeps the confirmed total when the restore summary fails on a partial list', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([favoriteFixture(11, 2)])
+    store.total = 7
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    favoriteServiceMocks.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+
+    expect(await store.restoreFavorite(original)).toEqual({ success: true })
+    expect(store.total).toBe(8)
+  })
+
   it('isolates pending checks across reset even when an old check settles first', async () => {
     const original = favoriteFixture(10, 1)
     const store = await seedFavorites([])
