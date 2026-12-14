@@ -95,10 +95,10 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['count', 'total', 'loading'],
+    props: ['count', 'total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :disabled="loading" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -464,6 +464,80 @@ describe('ProfileCommentFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])(
+    'retries a failed page from the same cursor after removing the last visible favorite: %s',
+    async (removeLast) => {
+      const retry = deferred<FavoritesPage>()
+      state.getMyCommentFavorites
+        .mockResolvedValueOnce(favoritePage())
+        .mockRejectedValueOnce(new Error('Page failed'))
+        .mockReturnValueOnce(retry.promise)
+      state.getSummary
+        .mockResolvedValueOnce({ commentFavorites: 2 })
+        .mockResolvedValue({ commentFavorites: 1 })
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+      if (removeLast) {
+        state.apiDelete.mockResolvedValueOnce(undefined)
+        await wrapper.get('.unfav-btn').trigger('click')
+        await wrapper.get('.confirm-dialog-confirm').trigger('click')
+        await flushPromises()
+      }
+
+      expect(wrapper.find('.timeline-item').exists()).toBe(!removeLast)
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      const button = wrapper.get('.load-more-section-stub')
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(publishedState(wrapper).items).toEqual(removeLast ? [] : [favoriteIds.initial])
+      expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+      expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      expect(button.attributes('data-error')).toBeUndefined()
+      expect(button.attributes('disabled')).toBe('')
+      expect(state.getMyCommentFavorites.mock.calls.slice(1).map(([options]) => options)).toEqual([
+        { limit: 20, cursor: 'next-page' },
+        { limit: 20, cursor: 'next-page' },
+      ])
+
+      retry.resolve(favoritePage('last', null))
+      await flushPromises()
+      expect(wrapper.findAll('.card-text').map((item) => item.text())).toEqual(
+        removeLast ? ['Favorite last'] : ['Favorite initial', 'Favorite last']
+      )
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    }
+  )
+
+  it('hides pagination during refresh and ignores a late failure from the old page', async () => {
+    const older = deferred<FavoritesPage>()
+    const refresh = deferred<FavoritesPage>()
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(favoritePage())
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(refresh.promise)
+    state.getSummary.mockResolvedValue({ commentFavorites: 2 })
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    const config: RequestConfig | undefined = state.getMyCommentFavorites.mock.lastCall?.[1]
+
+    pageSize.value = 30
+    await nextTick()
+    expect(config?.signal?.aborted).toBe(true)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    refresh.resolve(favoritePage('remaining', 'current-next'))
+    await flushPromises()
+    older.reject(new Error('Old page failed'))
+    await flushPromises()
+
+    expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+    expect(publishedState(wrapper).cursor).toBe('current-next')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
+  })
+
   it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
     state.getMyCommentFavorites
       .mockResolvedValueOnce(favoritePage())
@@ -476,6 +550,7 @@ describe('ProfileCommentFavoritesTab', () => {
     pageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-text').text()).toBe('Favorite initial')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
 
     await wrapper.get('.load-more-section-stub').trigger('click')
     await flushPromises()
@@ -488,6 +563,38 @@ describe('ProfileCommentFavoritesTab', () => {
       'Favorite initial',
       'Favorite last',
     ])
+  })
+
+  it('keeps the next page accessible after refreshing an empty visible list fails', async () => {
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce(favoritePage())
+      .mockRejectedValueOnce(new Error('Page failed'))
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce(favoritePage('last', null))
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    state.apiDelete.mockResolvedValueOnce(undefined)
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+    await wrapper.get('.unfav-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    const button = wrapper.get('.load-more-section-stub')
+    expect(button.attributes('data-error')).toBeUndefined()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.lastCall?.[0]).toEqual({
+      limit: 30,
+      cursor: 'next-page',
+    })
+    expect(wrapper.get('.card-text').text()).toBe('Favorite last')
   })
 
   it.each(['success', 'failure'] as const)(
@@ -736,6 +843,20 @@ describe('ProfileCommentFavoritesTab', () => {
       transitionAuthSessionScope(owner)
       state.authStore.user = { id: owner }
     }
+
+    it('clears the pagination retry hint on a new session', async () => {
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+      state.getMyCommentFavorites.mockRejectedValueOnce(new Error('Page failed'))
+      await wrapper.get('.load-more-section-stub').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeTruthy()
+
+      changeSession('same account session')
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
+    })
 
     describe.each(['another account', 'same account session'] as const)(
       'after %s',

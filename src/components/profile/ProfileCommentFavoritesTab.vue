@@ -21,12 +21,12 @@
 
     <template v-else>
       <StateIndicator
-        v-if="items.length === 0"
+        v-if="isEmpty"
         variant="empty"
         :description="$t('profile.noCommentFavorites')"
       />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="items.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(item, idx) in items"
           :key="item.id"
@@ -80,11 +80,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="items.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -152,6 +153,7 @@ const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -170,6 +172,7 @@ let unfavoriteRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => items.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (items.value.length || undefined))
 
 function captureFavoritesScope() {
@@ -214,6 +217,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
+  paginationFailed.value = false
   error.value = null
   const controller = new AbortController()
   commentFavoritesController = controller
@@ -258,7 +262,9 @@ async function fetchFavorites(reset = true): Promise<boolean> {
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)
       return false
-    if (items.value.length === 0) {
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (isEmpty.value) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
@@ -354,6 +360,7 @@ watch(
     nextCursor.value = null
     total.value = null
     hasMoreState.value = false
+    paginationFailed.value = false
     error.value = null
     isLoading.value = false
     isLoadingMore.value = false
@@ -370,7 +377,7 @@ watch(
 )
 
 watch(pageSize, () => {
-  if (items.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchFavorites(true)
 })
 
