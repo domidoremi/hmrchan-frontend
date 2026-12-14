@@ -1,4 +1,5 @@
 import { ref, watch } from 'vue'
+import { PLAYBACK_SPEEDS } from '@/config/video'
 import { safeJsonParse } from '@/utils/security'
 
 export type SubtitleShadowPreset = 'none' | 'outline' | 'drop-shadow' | 'raised'
@@ -56,6 +57,10 @@ function normalizeUnitSetting(value: unknown, fallback: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
+function normalizePlaybackRate(value: unknown, fallback: number): number {
+  return PLAYBACK_SPEEDS.find((speed) => speed === value) ?? fallback
+}
+
 function loadSettings(): VideoSettings {
   try {
     if (typeof localStorage === 'undefined') return { ...defaultSettings }
@@ -69,6 +74,7 @@ function loadSettings(): VideoSettings {
       ...defaultSettings,
       ...(parsed || {}),
       volume: normalizeUnitSetting(parsed?.volume, defaultSettings.volume),
+      playbackRate: normalizePlaybackRate(parsed?.playbackRate, defaultSettings.playbackRate),
       brightness: normalizeUnitSetting(brightness, defaultSettings.brightness),
     }
   } catch (error) {
@@ -113,7 +119,7 @@ export function useVideoSettings() {
   }
 
   function setPlaybackRate(rate: number) {
-    settings.value.playbackRate = rate
+    settings.value.playbackRate = normalizePlaybackRate(rate, settings.value.playbackRate)
   }
 
   function setLoop(loop: boolean) {

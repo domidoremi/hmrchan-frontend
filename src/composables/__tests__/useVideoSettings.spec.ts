@@ -76,6 +76,28 @@ describe('useVideoSettings', () => {
     }
   )
 
+  it.each([null, 'fast', true, 0, -1, 100])(
+    'uses normal playback speed for an unsupported saved rate %s',
+    async (playbackRate) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ playbackRate, volume: 0.35 }))
+      const { settings } = await loadSettings()
+      expect(settings.value.playbackRate).toBe(1)
+      expect(settings.value.volume).toBe(0.35)
+    }
+  )
+
+  it('keeps the last supported playback speed when an invalid rate is set', async () => {
+    const { settings, setPlaybackRate } = await loadSettings()
+    setPlaybackRate(0.25)
+    setPlaybackRate(Number.NaN)
+    expect(settings.value.playbackRate).toBe(0.25)
+    setPlaybackRate(2)
+    setPlaybackRate(0)
+    await nextTick()
+    expect(settings.value.playbackRate).toBe(2)
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({ playbackRate: 2 })
+  })
+
   it.each([
     ['-0.25', 0],
     ['1.25', 1],
