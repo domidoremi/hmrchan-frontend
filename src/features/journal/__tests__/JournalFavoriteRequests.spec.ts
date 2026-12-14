@@ -131,6 +131,24 @@ function saveButton() {
 }
 
 describe('journal dialog favorite request ordering', () => {
+  it('keeps a loaded favorite removable when both status checks fail', async () => {
+    favorites.items = [favorite]
+    mocks.favoriteApi.check.mockRejectedValue(new Error('Favorite check failed'))
+
+    await dialogs.openPost(post)
+    expect.soft(saveButton().getAttribute('aria-pressed')).toBe('true')
+    saveButton().click()
+    await flushPromises()
+
+    expect(mocks.favoriteApi.check).toHaveBeenCalledTimes(2)
+    expect(mocks.favoriteApi.create).not.toHaveBeenCalled()
+    expect(mocks.favoriteApi.removeByPostId).toHaveBeenCalledExactlyOnceWith(
+      postId,
+      journalFavoriteFeedback
+    )
+    expect(saveButton().getAttribute('aria-pressed')).toBe('false')
+  })
+
   it.each([
     { action: 'addition', initiallySaved: false, settlement: 'resolves' },
     { action: 'addition', initiallySaved: false, settlement: 'rejects' },

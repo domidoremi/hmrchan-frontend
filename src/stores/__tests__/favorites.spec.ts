@@ -130,6 +130,36 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  it.each([true, false])(
+    'uses a concurrent check result of %s over the loaded list when an older check fails',
+    async (saved) => {
+      const original = favoriteFixture(10, 1)
+      const store = await seedFavorites(saved ? [] : [original])
+      const older = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.check
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({ is_favorited: saved })
+
+      const read = store.checkFavorited(original.post_id)
+      expect(await store.checkFavorited(original.post_id)).toBe(saved)
+      older.reject(new Error('Earlier check failed'))
+      expect(await read).toBe(saved)
+    }
+  )
+
+  it('does not read favorites from a new session when an old check fails', async () => {
+    const store = useFavoritesStore()
+    const original = favoriteFixture(10, 1)
+    const older = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check.mockReturnValueOnce(older.promise)
+    const read = store.checkFavorited(original.post_id)
+
+    store.$reset()
+    store.items = [original]
+    older.reject(new Error('Earlier check failed'))
+    expect(await read).toBe(false)
+  })
+
   it.each([
     { action: 'add', settle: 'success', expected: true },
     { action: 'add', settle: 'failure', expected: true },

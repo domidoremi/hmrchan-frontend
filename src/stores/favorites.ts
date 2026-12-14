@@ -290,7 +290,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
       rememberCheckedPost(postId, res.is_favorited)
       return res.is_favorited
     } catch {
-      return sessionVersion === restoreSessionVersion ? (read.confirmedValue ?? false) : false
+      if (sessionVersion !== restoreSessionVersion) return false
+      return (
+        read.confirmedValue ??
+        checkedPosts.value.get(postId) ??
+        items.value.some((item) => item.post_id === postId)
+      )
     } finally {
       checks.delete(read)
       if (!checks.size && pendingChecks.get(postId) === checks) pendingChecks.delete(postId)
