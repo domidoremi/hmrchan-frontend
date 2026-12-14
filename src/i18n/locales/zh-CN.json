@@ -1056,6 +1056,8 @@
     "passwordMismatch": "两次输入的密码不一致",
     "passwordTooShort": "密码至少需要8个字符",
     "cropAvatar": "裁剪头像",
+    "avatarLoadFailed": "无法打开这张图片。请取消裁剪，换一张图片。",
+    "avatarCropFailed": "裁剪失败。请重试或换一张图片。",
     "summary": "账户概览",
     "activity": "近期动态",
     "activityHint": "管理你的收藏与互动记录",

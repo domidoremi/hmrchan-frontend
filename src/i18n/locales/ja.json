@@ -1056,6 +1056,8 @@
     "passwordMismatch": "パスワードが一致しません",
     "passwordTooShort": "パスワードは8文字以上で入力できます",
     "cropAvatar": "アバターをトリミング",
+    "avatarLoadFailed": "画像を開けません。キャンセルして別の画像を選んでください。",
+    "avatarCropFailed": "トリミングに失敗しました。もう一度試すか、別の画像を選んでください。",
     "summary": "アカウント概要",
     "activity": "最近のアクティビティ",
     "activityHint": "保存済みコンテンツと操作履歴を管理",

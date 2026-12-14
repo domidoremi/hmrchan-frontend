@@ -16,10 +16,13 @@ const i18n = createI18n({
         confirm: 'Confirm',
         cropPreview: 'Crop preview',
         reset: 'Reset',
+        retry: 'Retry',
       },
       profile: {
         circleShape: 'Circle',
         cropAvatar: 'Crop avatar',
+        avatarLoadFailed: 'Choose another image.',
+        avatarCropFailed: 'Could not crop the image. Try again.',
         rotate: 'Rotate',
         squareShape: 'Square',
         zoom: 'Zoom',
@@ -77,14 +80,14 @@ function stubCanvas() {
     drawImage: vi.fn(),
     restore: vi.fn(),
   }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
-    context as unknown as CanvasRenderingContext2D
-  )
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(context as unknown as CanvasRenderingContext2D)
   const callbacks: BlobCallback[] = []
   const toBlob = vi
     .spyOn(HTMLCanvasElement.prototype, 'toBlob')
     .mockImplementation((callback) => callbacks.push(callback))
-  return { callbacks, toBlob }
+  return { callbacks, toBlob, getContext, drawImage: context.drawImage }
 }
 
 describe('ImageCropper', () => {
@@ -149,6 +152,17 @@ describe('ImageCropper', () => {
 
     await wrapper.get('img').trigger('error')
     expect(confirm.element.disabled).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toBe('Choose another image.')
+    expect(wrapper.get('.cropper-body').isVisible()).toBe(false)
+    expect(
+      wrapper.get<HTMLButtonElement>('.cropper-footer button:first-child').element.disabled
+    ).toBe(false)
+
+    await wrapper.setProps({ imageSrc: 'valid.png' })
+    await loadImage(wrapper)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('.cropper-body').isVisible()).toBe(true)
+    expect(confirm.element.disabled).toBe(false)
   })
 
   it('allows only one export at a time and makes a null Blob retryable', async () => {
@@ -169,14 +183,44 @@ describe('ImageCropper', () => {
     expect(wrapper.emitted('crop')).toBeUndefined()
     expect(confirm.element.disabled).toBe(false)
     expect(confirm.attributes('aria-busy')).toBeUndefined()
+    expect(wrapper.get('[role="alert"]').text()).toBe('Could not crop the image. Try again.')
+    expect(confirm.text()).toBe('Retry')
 
     await confirm.trigger('click')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     const blob = new Blob(['avatar'], { type: 'image/png' })
     callbacks[1]!(blob)
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('crop')).toEqual([[blob]])
     expect(confirm.element.disabled).toBe(false)
   })
+
+  it.each(['missing context', 'drawing exception', 'encoding exception'])(
+    'allows retry after a canvas %s',
+    async (failure) => {
+      const { callbacks, getContext, drawImage, toBlob } = stubCanvas()
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const fail = () => {
+        throw new Error('Canvas unavailable')
+      }
+      if (failure === 'missing context') getContext.mockReturnValueOnce(null)
+      if (failure === 'drawing exception') drawImage.mockImplementationOnce(fail)
+      if (failure === 'encoding exception') toBlob.mockImplementationOnce(fail)
+      const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
+      await confirm.trigger('click')
+      expect(wrapper.emitted('crop')).toBeUndefined()
+      expect(wrapper.get('[role="alert"]').text()).toBe('Could not crop the image. Try again.')
+      expect(confirm.element.disabled).toBe(false)
+      expect(confirm.attributes('aria-busy')).toBeUndefined()
+      await confirm.trigger('click')
+      const blob = new Blob(['avatar'], { type: 'image/png' })
+      callbacks[0]?.(blob)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('crop')).toEqual([[blob]])
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    }
+  )
 
   it.each(['cancel', 'replacement'])('ignores the pending export after %s', async (action) => {
     const { callbacks } = stubCanvas()

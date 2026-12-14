@@ -23,7 +23,7 @@
         </ControlButton>
       </header>
 
-      <div class="cropper-body">
+      <div v-show="cropError !== 'load'" class="cropper-body">
         <div class="crop-container" ref="containerRef">
           <img
             ref="imageRef"
@@ -32,7 +32,7 @@
             class="crop-image"
             :style="{ '--image-transform': imageTransform }"
             @load="onImageLoad"
-            @error="resetCropState"
+            @error="onImageError"
           />
           <div
             class="crop-overlay"
@@ -114,12 +114,15 @@
         </div>
       </div>
 
+      <p v-if="cropError" class="cropper-error" role="alert">
+        {{ cropError === 'load' ? $t('profile.avatarLoadFailed') : $t('profile.avatarCropFailed') }}
+      </p>
       <footer class="cropper-footer">
         <Button variant="secondary" @click="cancel">
           {{ $t('common.cancel') }}
         </Button>
         <Button :disabled="!isImageReady" :loading="isCropping" @click="crop">
-          {{ $t('common.confirm') }}
+          {{ cropError === 'export' ? $t('common.retry') : $t('common.confirm') }}
         </Button>
       </footer>
     </div>
@@ -162,6 +165,7 @@ const zoom = ref(1)
 const rotation = ref(0)
 const isImageReady = ref(false)
 const isCropping = ref(false)
+const cropError = ref<'load' | 'export' | null>(null)
 let cropAttempt = 0
 
 const isDragging = ref(false)
@@ -184,11 +188,18 @@ const imageTransform = computed(
 
 function resetCropState() {
   cropAttempt += 1
+  onMouseUp()
+  cropError.value = null
   isImageReady.value = false
   isCropping.value = false
 }
 
 watch(() => props.imageSrc, resetCropState)
+
+function onImageError() {
+  resetCropState()
+  cropError.value = 'load'
+}
 
 function onImageLoad() {
   if (!imageRef.value || !containerRef.value) return
@@ -316,16 +327,13 @@ function onMouseUp() {
   isResizing.value = false
 }
 
-function crop() {
-  if (!imageRef.value || !isImageReady.value || isCropping.value) return
-
+function drawCrop(img: HTMLImageElement) {
   const canvas = document.createElement('canvas')
   canvas.width = props.outputSize
   canvas.height = props.outputSize
   const ctx = canvas.getContext('2d')
-  if (!ctx) return
+  if (!ctx) return null
 
-  const img = imageRef.value
   const cropLeft = imageOffset.value.x + cropBox.value.x
   const cropTop = imageOffset.value.y + cropBox.value.y
   const scaleToOutput = props.outputSize / cropBox.value.size
@@ -353,20 +361,29 @@ function crop() {
     imageSize.value.height
   )
   ctx.restore()
+  return canvas
+}
+
+function crop() {
+  if (!imageRef.value || !isImageReady.value || isCropping.value) return
 
   const attempt = ++cropAttempt
+  cropError.value = null
   isCropping.value = true
-  canvas.toBlob(
-    (blob) => {
-      if (attempt !== cropAttempt) return
-      isCropping.value = false
-      if (blob) {
-        emit('crop', blob)
-      }
-    },
-    'image/png',
-    0.95
-  )
+  function finish(blob: Blob | null) {
+    if (attempt !== cropAttempt) return
+    isCropping.value = false
+    if (blob) emit('crop', blob)
+    else cropError.value = 'export'
+  }
+
+  try {
+    const canvas = drawCrop(imageRef.value)
+    if (!canvas) return finish(null)
+    canvas.toBlob(finish, 'image/png', 0.95)
+  } catch {
+    finish(null)
+  }
 }
 
 function cancel() {
@@ -469,7 +486,13 @@ onUnmounted(() => {
 .cropper-body {
   flex: 1;
   padding: var(--spacing-4);
-  overflow: hidden;
+  overflow-y: auto;
+}
+
+.cropper-error {
+  margin: 0;
+  padding: var(--spacing-4);
+  color: var(--color-error);
 }
 
 .crop-container {
