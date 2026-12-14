@@ -150,7 +150,10 @@ export function useInfiniteScroll(
     const activeSentinel = observerState.observedElement
     if (!activeSentinel) return
 
-    const entry = entries.find((current) => current.target === activeSentinel)
+    let entry: IntersectionObserverEntry | undefined
+    for (const current of entries) {
+      if (current.target === activeSentinel) entry = current
+    }
     if (!entry) return
 
     observerState.lastIsIntersecting = Boolean(entry?.isIntersecting)

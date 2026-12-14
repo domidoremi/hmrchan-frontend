@@ -19,13 +19,20 @@ class MockIntersectionObserver {
   }
 
   trigger(entry: Partial<IntersectionObserverEntry> = {}) {
-    const payload = {
-      isIntersecting: false,
-      target: document.createElement('div'),
-      ...entry,
-    } as IntersectionObserverEntry
+    this.triggerMany([entry])
+  }
 
-    this.callback([payload], this as unknown as IntersectionObserver)
+  triggerMany(entries: Partial<IntersectionObserverEntry>[]) {
+    const payload = entries.map(
+      (entry) =>
+        ({
+          isIntersecting: false,
+          target: document.createElement('div'),
+          ...entry,
+        }) as IntersectionObserverEntry
+    )
+
+    this.callback(payload, this as unknown as IntersectionObserver)
   }
 }
 
@@ -121,6 +128,24 @@ describe('useInfiniteScroll', () => {
 
     expect(loadMore).toHaveBeenCalledTimes(1)
 
+    wrapper.unmount()
+  })
+
+  it.each([
+    { changes: [true, false], shouldLoad: false },
+    { changes: [false, true], shouldLoad: true },
+  ])('同一回调包含多次相交状态变更时应采用最后状态：$changes', async ({ changes, shouldLoad }) => {
+    const loadMore = vi.fn()
+    const wrapper = mountHost(loadMore, true)
+    await nextTick()
+
+    const observer = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+
+    observer.triggerMany(changes.map((isIntersecting) => ({ target: sentinel, isIntersecting })))
+    await Promise.resolve()
+
+    expect(loadMore).toHaveBeenCalledTimes(shouldLoad ? 1 : 0)
     wrapper.unmount()
   })
 
