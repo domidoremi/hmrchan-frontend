@@ -24,6 +24,9 @@ const i18n = createI18n({
       profile: {
         circleShape: 'Circle',
         cropAvatar: 'Crop avatar',
+        cropArea: 'Crop area',
+        cropKeyboardHint: 'Move with arrow keys. Hold Shift to move faster. Resize with + or -.',
+        cropPosition: 'Left {x}%, top {y}%, size {size}%',
         avatarLoadFailed: 'Choose another image.',
         avatarCropFailed: 'Could not crop the image. Try again.',
         rotate: 'Rotate',
@@ -171,6 +174,61 @@ describe('ImageCropper', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.get('.cropper-body').isVisible()).toBe(true)
     expect(confirm.element.disabled).toBe(false)
+  })
+
+  it('moves and resizes the focused crop area by keyboard and exports that region', async () => {
+    const { translate, scale } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    expect(box.element.tabIndex).toBe(0)
+    expect(box.attributes('aria-label')).toBe('Crop area')
+    const hint = document.getElementById(box.attributes('aria-describedby') ?? '')
+    expect(hint?.textContent).toContain('arrow keys')
+    box.element.focus()
+    expect(document.activeElement).toBe(box.element)
+
+    await box.trigger('keydown', { key: 'ArrowRight', shiftKey: true })
+    await box.trigger('keydown', { key: 'ArrowDown' })
+    await box.trigger('keydown', { key: '+' })
+    expect(box.element.style.left).toBe('73px')
+    expect(box.element.style.top).toBe('64px')
+    expect(box.element.style.width).toBe('194px')
+    expect(box.get('[role="status"]').text()).toBe('Left 23%, top 10%, size 81%')
+
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+    expect(translate).toHaveBeenNthCalledWith(1, -73, -64)
+    expect(scale).toHaveBeenNthCalledWith(1, 256 / 194, 256 / 194)
+    expect(box.element.tabIndex).toBe(-1)
+    await box.trigger('keydown', { key: 'ArrowLeft' })
+    expect(box.element.style.left).toBe('73px')
+  })
+
+  it('keeps keyboard changes in bounds and leaves system shortcuts alone', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper, 20, 10)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    const keydown = (key: string, options: KeyboardEventInit = {}) =>
+      box.element.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true, ...options }))
+
+    expect(keydown('ArrowLeft', { altKey: true })).toBe(true)
+    expect(keydown('+', { ctrlKey: true })).toBe(true)
+    expect(keydown('Tab')).toBe(true)
+    expect(keydown('ArrowUp', { shiftKey: true })).toBe(false)
+    expect(keydown('ArrowLeft', { shiftKey: true })).toBe(false)
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.top).toBe('155px')
+    expect(box.element.style.left).toBe('150px')
+    expect(box.element.style.width).toBe('8px')
+
+    for (let i = 0; i < 3; i++) keydown('-')
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.width).toBe('5px')
+    for (let i = 0; i < 4; i++) keydown('+')
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.width).toBe('10px')
+    expect(box.element.style.top).toBe('155px')
+    expect(box.element.style.left).toBe('150px')
   })
 
   it('keeps the selected image region through a resize and exports the updated preview', async () => {

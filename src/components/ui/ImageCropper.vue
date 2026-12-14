@@ -37,11 +37,20 @@
           <div
             v-if="isImageReady"
             class="crop-overlay"
+            role="group"
+            :tabindex="isCropping ? -1 : 0"
+            :aria-disabled="isCropping"
+            :aria-label="$t('profile.cropArea')"
+            :aria-describedby="cropHintId"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
+            @keydown="adjustCropByKeyboard"
             @mousedown.left="startDrag"
             @touchstart.prevent="startDrag"
           >
+            <span class="sr-only" role="status">{{
+              $t('profile.cropPosition', cropPosition)
+            }}</span>
             <div class="crop-border" />
             <div
               v-for="handle in resizeHandles"
@@ -56,6 +65,9 @@
             <span v-for="line in 2" :key="`h-${line}`" class="grid-line horizontal" />
           </div>
         </div>
+        <p v-if="isImageReady" :id="cropHintId" class="crop-keyboard-hint">
+          {{ $t('profile.cropKeyboardHint') }}
+        </p>
 
         <div class="cropper-controls">
           <label class="control-label">
@@ -168,6 +180,7 @@ const containerRef = useTemplateRef<HTMLDivElement>('containerRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const dialogRef = useTemplateRef<HTMLElement>('dialogRef')
 const titleId = `${useId()}-title`
+const cropHintId = `${useId()}-crop-hint`
 const shape = ref<'circle' | 'square'>('circle')
 
 const imageSize = ref({ width: 0, height: 0 })
@@ -198,6 +211,20 @@ const cropBoxStyle = computed(() => ({
   width: `${cropBox.value.size}px`,
   height: `${cropBox.value.size}px`,
 }))
+
+const cropPosition = computed(() => {
+  const { x, y, size } = cropBox.value
+  const { width, height } = imageSize.value
+  return {
+    x: Math.round((x / width) * 100),
+    y: Math.round((y / height) * 100),
+    size: Math.round((size / Math.min(width, height)) * 100),
+  }
+})
+
+const minCropSize = computed(() =>
+  Math.min(50, Math.min(imageSize.value.width, imageSize.value.height) / 2)
+)
 
 const imageTransform = computed(
   () => `translate(-50%, -50%) scale(${zoom.value}) rotate(${rotation.value}deg)`
@@ -287,6 +314,56 @@ function startDrag(event: MouseEvent | TouchEvent, handle: ResizeHandle | null =
   window.addEventListener('blur', stopDrag)
 }
 
+function placeCrop(x: number, y: number, size: number) {
+  cropBox.value = {
+    x: Math.max(0, Math.min(x, imageSize.value.width - size)),
+    y: Math.max(0, Math.min(y, imageSize.value.height - size)),
+    size,
+  }
+}
+
+function adjustCropByKeyboard(event: KeyboardEvent) {
+  if (
+    isCropping.value ||
+    drag ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  )
+    return
+  const { x, y, size } = cropBox.value
+  const step = event.shiftKey ? 10 : 1
+  switch (event.key) {
+    case 'ArrowLeft':
+      placeCrop(x - step, y, size)
+      break
+    case 'ArrowRight':
+      placeCrop(x + step, y, size)
+      break
+    case 'ArrowUp':
+      placeCrop(x, y - step, size)
+      break
+    case 'ArrowDown':
+      placeCrop(x, y + step, size)
+      break
+    case '+':
+    case '-': {
+      const next =
+        event.key === '+'
+          ? Math.min(size + 2, imageSize.value.width, imageSize.value.height)
+          : Math.max(size - 2, Math.min(minCropSize.value, size))
+      const offset = (size - next) / 2
+      placeCrop(x + offset, y + offset, next)
+      break
+    }
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+}
+
 function moveDrag(event: MouseEvent | TouchEvent) {
   if (!drag) return
   const point = 'changedTouches' in event ? findChangedTouch(event, drag.touchId) : event
@@ -297,17 +374,15 @@ function moveDrag(event: MouseEvent | TouchEvent) {
   const { width, height } = imageSize.value
 
   if (!drag.handle) {
-    cropBox.value.x = Math.max(0, Math.min(boxX + deltaX, width - boxSize))
-    cropBox.value.y = Math.max(0, Math.min(boxY + deltaY, height - boxSize))
+    placeCrop(boxX + deltaX, boxY + deltaY, boxSize)
   } else {
     const west = drag.handle.includes('w')
     const north = drag.handle.includes('n')
     const anchorX = west ? boxX + boxSize : boxX
     const anchorY = north ? boxY + boxSize : boxY
     const maxSize = Math.min(west ? anchorX : width - anchorX, north ? anchorY : height - anchorY)
-    const minSize = Math.min(50, Math.min(width, height) / 2)
     const delta = ((west ? -deltaX : deltaX) + (north ? -deltaY : deltaY)) / 2
-    const size = Math.min(maxSize, Math.max(minSize, boxSize + delta))
+    const size = Math.min(maxSize, Math.max(minCropSize.value, boxSize + delta))
 
     cropBox.value = {
       x: west ? anchorX - size : anchorX,
@@ -530,6 +605,17 @@ onUnmounted(() => {
 
 .crop-overlay.circular {
   border-radius: 50%;
+}
+
+.crop-overlay:focus-visible {
+  outline-offset: -4px;
+  outline: 2px solid var(--color-primary);
+}
+
+.crop-keyboard-hint {
+  margin-block: var(--spacing-2) 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
 }
 
 .crop-border {
