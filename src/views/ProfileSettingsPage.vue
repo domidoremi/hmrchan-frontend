@@ -19,7 +19,7 @@
         </template>
       </ProfileSubPageHeader>
 
-      <StateIndicator v-if="error" variant="error" :description="error" @action="fetchProfile" />
+      <StateIndicator v-if="error" variant="error" :description="error" @action="fetchProfile()" />
 
       <template v-else-if="isLoading">
         <div class="settings-skeleton">
@@ -266,7 +266,7 @@
                         type="button"
                         variant="ghost"
                         :disabled="isProfileBusy"
-                        @click="fetchProfile"
+                        @click="fetchProfile({ resetForm: true })"
                       >
                         <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                         {{ $t('common.reset') }}
@@ -692,7 +692,14 @@ const authSourceSummaryLabel = computed(() => {
   return t(resolveAuthSourceSummaryKey(normalizedIdentityProvider.value))
 })
 
-async function fetchProfile() {
+async function fetchProfile(options: { resetForm?: boolean } = {}) {
+  const { resetForm = false } = options
+  const profileAtStart = profile.value
+  const preservedFields = resetForm
+    ? new Set<(typeof editableFields)[number]>()
+    : new Set(
+        editableFields.filter((field) => form.value[field] !== (profileAtStart?.[field] ?? ''))
+      )
   profileFetchController?.abort()
   const controller = new AbortController()
   profileFetchController = controller
@@ -708,7 +715,9 @@ async function fetchProfile() {
     })
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
     profile.value = data
-    for (const field of editableFields) form.value[field] = data[field] ?? ''
+    for (const field of editableFields) {
+      if (!preservedFields.has(field)) form.value[field] = data[field] ?? ''
+    }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
     if (err instanceof ApiError) {

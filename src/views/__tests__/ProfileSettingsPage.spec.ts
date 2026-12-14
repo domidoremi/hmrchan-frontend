@@ -461,6 +461,41 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
   })
 
+  it('preserves changed fields on dashboard refresh and resets them on explicit form reset', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: 'Updated on server',
+      bio: 'Saved bio',
+    })
+
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Updated on server')
+    expect((wrapper.get('#bio').element as HTMLTextAreaElement).value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { bio: '' },
+      expect.anything()
+    )
+
+    await wrapper.get('#bio').setValue('Unsaved edit')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: 'Latest server name',
+      bio: 'Latest server bio',
+    })
+    await wrapper.get('.form-actions button:last-child').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Latest server name')
+    expect((wrapper.get('#bio').element as HTMLTextAreaElement).value).toBe('Latest server bio')
+  })
+
   it('aborts stale account status and summary reads when refreshing settings data', async () => {
     const staleStatus = Promise.withResolvers<{
       is_deleted: boolean
