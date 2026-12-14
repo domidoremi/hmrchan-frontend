@@ -1,8 +1,11 @@
-import { computed, reactive, ref, toRefs, toValue } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { computed, nextTick, reactive, ref, toRefs, toValue } from 'vue'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -106,7 +109,16 @@ vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     props: ['variant'],
-    template: '<div class="state-indicator-stub" :data-variant="variant" />',
+    emits: ['action'],
+    template: `
+      <div class="state-indicator-stub" :data-variant="variant">
+        <button
+          v-if="variant === 'error'"
+          data-testid="retry-favorites"
+          @click="$emit('action')"
+        >Retry</button>
+      </div>
+    `,
   },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
@@ -144,6 +156,7 @@ function createFavorites(count: number, start = 1) {
 
 describe('ProfileFavoritesTab', () => {
   beforeEach(() => {
+    transitionAuthSessionScope('alice')
     const router = useRouter()
     router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/profile' }
     state.routerPush.mockReset()
@@ -229,7 +242,6 @@ describe('ProfileFavoritesTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith(
       '/post/post-1?mediaId=123e4567-e89b-12d3-a456-426614174000'
     )
-    wrapper.unmount()
   })
 
   it('filters loaded favorites by author and switches to a list', async () => {
@@ -243,8 +255,34 @@ describe('ProfileFavoritesTab', () => {
     await wrapper.get('.collection-tools input').setValue('no match')
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
     expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(true)
-    wrapper.unmount()
   })
+
+  it.each(['bob', 'alice'])(
+    'clears the previous search when a new session starts for %s',
+    async (owner) => {
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('input[type="search"]').setValue('alice')
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+
+      state.favoritesStore.$reset.mockImplementationOnce(() => {
+        state.favoritesStore.items = []
+      })
+      state.favoritesStore.fetchFavorites.mockImplementationOnce(async () => {
+        state.favoritesStore.items = createFavorites(1, 42)
+        return true
+      })
+      state.authStore.user.id = owner
+      transitionAuthSessionScope(owner)
+      await flushPromises()
+
+      expect(state.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(true)
+      expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe('')
+      expect(wrapper.get('.favorite-card').text()).toContain('Post 42')
+    }
+  )
 
   it('offers undo only after deletion succeeds and restores at the original position', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
@@ -263,7 +301,6 @@ describe('ProfileFavoritesTab', () => {
     await action.onClick()
     expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledTimes(1)
     expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledWith(original, 0)
-    wrapper.unmount()
   })
 
   it('does not restore a prior account favorite after switching users', async () => {
@@ -274,7 +311,95 @@ describe('ProfileFavoritesTab', () => {
     state.authStore.user.id = 'bob'
     await state.toastStore.info.mock.calls[0]![2].action.onClick()
     expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
-    wrapper.unmount()
+  })
+
+  it('reuses the pending bootstrap when retry is clicked', async () => {
+    let resolveAuth: ((ready: boolean) => void) | undefined
+    state.ensureProtectedPageReady.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAuth = resolve
+        })
+    )
+    state.favoritesStore.items = []
+    state.favoritesStore.error = 'common.error'
+
+    const wrapper = mount(ProfileFavoritesTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await nextTick()
+
+    expect(state.ensureProtectedPageReady).toHaveBeenCalledTimes(1)
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="retry-favorites"]').trigger('click')
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    resolveAuth?.(true)
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
+  })
+
+  it('does not run an undo action after the same account starts a new session', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.find('.remove-btn').trigger('click')
+    await flushPromises()
+
+    const action = state.toastStore.info.mock.calls[0]![2].action
+    transitionAuthSessionScope('alice')
+    await action.onClick()
+
+    expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
+  })
+
+  it('reloads the new account when an earlier bootstrap is still pending', async () => {
+    let resolveAliceReady: ((ready: boolean) => void) | undefined
+    state.ensureProtectedPageReady
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveAliceReady = resolve
+          })
+      )
+      .mockResolvedValue(true)
+
+    mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await Promise.resolve()
+    expect(state.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+    state.favoritesStore.items = []
+    state.authStore.user.id = 'bob'
+    transitionAuthSessionScope('bob')
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+    resolveAliceReady?.(true)
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a completed removal from an earlier session with the same account', async () => {
+    let resolveRemoval: ((result: { success: boolean }) => void) | undefined
+    state.favoritesStore.removeFavorite.mockImplementationOnce(
+      () =>
+        new Promise<{ success: boolean }>((resolve) => {
+          resolveRemoval = resolve
+        })
+    )
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    await wrapper.find('.remove-btn').trigger('click')
+    transitionAuthSessionScope('alice')
+    resolveRemoval?.({ success: true })
+    await flushPromises()
+
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('reports removal failure without showing an undo action', async () => {
@@ -285,7 +410,6 @@ describe('ProfileFavoritesTab', () => {
     await flushPromises()
     expect(state.toastStore.info).not.toHaveBeenCalled()
     expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
-    wrapper.unmount()
   })
 
   it('reveals one batch after network pagination succeeds', async () => {
@@ -304,7 +428,6 @@ describe('ProfileFavoritesTab', () => {
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(40)
     expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
   })
 
   it.each([0, 20])('pauses auto-loading and retries with %i favorites', async (count) => {
@@ -342,7 +465,6 @@ describe('ProfileFavoritesTab', () => {
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(count + 20)
     expect(button.attributes('data-error')).toBeUndefined()
     expect(toValue(enabled)).toBe(true)
-    wrapper.unmount()
   })
 
   it('reveals local batches before offering a page retry', async () => {
@@ -369,7 +491,6 @@ describe('ProfileFavoritesTab', () => {
     expect(state.favoritesStore.loadMore).not.toHaveBeenCalled()
     expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
     expect(toValue(enabled)).toBe(false)
-    wrapper.unmount()
   })
 
   it('distinguishes an empty collection from a failed first page without a cursor', async () => {
@@ -383,7 +504,6 @@ describe('ProfileFavoritesTab', () => {
     await flushPromises()
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
     expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(false)
-    wrapper.unmount()
   })
 
   it.each(['search', 'route', 'owner'] as const)(
@@ -420,7 +540,6 @@ describe('ProfileFavoritesTab', () => {
 
       expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(20)
       expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
-      wrapper.unmount()
     }
   )
 })

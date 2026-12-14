@@ -354,13 +354,11 @@ watch(
     activeFavoritesScope = null
     bootstrapPromise = null
     bootstrapScope = null
-    if (!authenticated) {
-      favStore.$reset()
-      return
-    }
-    if (wasObserved) {
+    if (!authenticated || wasObserved) {
+      favoriteSearch.value = ''
       favStore.$reset()
     }
+    if (!authenticated) return
     activeFavoritesScope = captureFavoritesScope()
     void bootstrapFavorites(favStore.items.length === 0, activeFavoritesScope)
   },
