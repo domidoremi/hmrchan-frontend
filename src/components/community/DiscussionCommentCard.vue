@@ -109,13 +109,17 @@
       <template
         v-if="
           canShowNestedReplies &&
-          (replyCount > 0 || loadedRepliesCount > 0 || canReadReplies || isLoadingReplies)
+          (replyCount > 0 ||
+            loadedRepliesCount > 0 ||
+            canReadReplies ||
+            isLoadingReplies ||
+            replyFeedback)
         "
         #replies
       >
         <div class="replies-section">
           <Transition name="slide-down">
-            <div v-if="showReplies && loadedRepliesCount > 0" class="replies-list">
+            <div v-if="showReplies && loadedRepliesCount > 0" ref="replyList" class="replies-list">
               <DiscussionCommentCard
                 v-for="reply in comment.replies"
                 :key="reply.id"
@@ -125,11 +129,14 @@
                 :is-reply="true"
                 :depth="currentDepth + 1"
                 :root-id="rootId || String(comment.id)"
+                :class="{ 'reply-focus-anchor': reply.id === replyFocusId }"
+                :tabindex="reply.id === replyFocusId ? -1 : undefined"
               />
             </div>
           </Transition>
           <button
             v-if="!showReplies || canReadReplies || isLoadingReplies"
+            ref="repliesAction"
             type="button"
             :class="showReplies ? 'load-more-replies' : 'show-replies-btn'"
             :aria-disabled="isLoadingReplies || undefined"
@@ -144,8 +151,16 @@
             />
             <span>{{ repliesActionLabel }}</span>
           </button>
-          <div :id="repliesStatusId" :class="{ 'sr-only': !repliesFailed }" role="status">
-            {{ repliesFailed ? $t('comment.error.fetchRepliesFailed') : '' }}
+          <div
+            :id="repliesStatusId"
+            ref="replyStatus"
+            class="reply-status"
+            :class="{ 'sr-only': !replyFeedback || replyFeedback === 'loaded' }"
+            role="status"
+            aria-atomic="true"
+            :tabindex="replyFeedback === 'finished' ? -1 : undefined"
+          >
+            {{ replyStatusMessage }}
           </div>
         </div>
       </template>
@@ -258,7 +273,12 @@ const isLiking = liking.busy
 const isLoadingReplies = ref(false)
 const repliesNextCursor = ref<string | null>(null)
 const repliesCursorReady = ref(false)
-const repliesFailed = ref(false)
+const replyFeedback = ref<'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
+const repliesFailed = computed(() => replyFeedback.value === 'failed')
+const replyFocusId = ref<string | null>(null)
+const replyList = useTemplateRef<HTMLDivElement>('replyList')
+const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
+const replyStatus = useTemplateRef<HTMLDivElement>('replyStatus')
 const repliesStatusId = `discussion-reply-status-${useId()}`
 const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
@@ -312,6 +332,15 @@ const repliesActionLabel = computed(() => {
   return showReplies.value
     ? t('comment.loadMoreReplies')
     : t('comment.showReplies', { count: replyCount.value })
+})
+const replyStatusMessage = computed(() => {
+  if (isLoadingReplies.value) return t('common.loading')
+  if (!replyFeedback.value) return ''
+  if (repliesFailed.value) return t('comment.error.fetchRepliesFailed')
+  if (replyFeedback.value === 'finished' && !loadedRepliesCount.value) {
+    return t('comment.repliesPagination.empty')
+  }
+  return t(`comment.repliesPagination.${replyFeedback.value}`)
 })
 
 const replyParentId = computed(() => props.rootId || String(props.comment.id))
@@ -423,12 +452,33 @@ function handleReplySubmitted(newComment: DiscussionComment) {
   })
 }
 
+async function revealReplies() {
+  const button = repliesAction.value
+  const focusedButton = button?.ownerDocument.activeElement === button ? button : null
+  const visibleIds = new Set(showReplies.value ? props.comment.replies?.map(({ id }) => id) : [])
+  showReplies.value = true
+
+  // The list merges local submissions and filters deleted replies before updating our props.
+  await nextTick()
+  const firstNew = props.comment.replies?.find(({ id }) => !visibleIds.has(id))
+  replyFeedback.value = !repliesNextCursor.value ? 'finished' : firstNew ? 'loaded' : 'unchanged'
+  if (!focusedButton || replyFeedback.value === 'unchanged') return
+
+  replyFocusId.value = firstNew?.id ?? null
+  await nextTick()
+  const doc = focusedButton.ownerDocument
+  if (doc.activeElement !== (focusedButton.isConnected ? focusedButton : doc.body)) return
+  const anchor = replyList.value?.querySelector<HTMLElement>('.reply-focus-anchor')
+  const target = anchor ?? replyStatus.value
+  target?.focus()
+}
+
 async function handleRepliesAction() {
   if (isLoadingReplies.value) return
   if (canReadReplies.value) {
     await loadReplies()
   } else {
-    showReplies.value = true
+    await revealReplies()
   }
 }
 
@@ -437,7 +487,7 @@ async function loadReplies() {
   const controller = new AbortController()
   fetchRepliesController = controller
   const requestToken = ++fetchRepliesToken
-  repliesFailed.value = false
+  replyFeedback.value = null
   isLoadingReplies.value = true
   try {
     const res = await discussionService.getCommentReplies(
@@ -465,10 +515,10 @@ async function loadReplies() {
     repliesNextCursor.value = next ?? null
     if (next) seenReplyCursors.add(next)
     repliesCursorReady.value = true
-    showReplies.value = true
   } catch (err) {
     if (controller.signal.aborted || isAbortError(err) || requestToken !== fetchRepliesToken) return
-    repliesFailed.value = true
+    replyFeedback.value = 'failed'
+    return
   } finally {
     if (requestToken === fetchRepliesToken) {
       isLoadingReplies.value = false
@@ -477,6 +527,7 @@ async function loadReplies() {
       }
     }
   }
+  await revealReplies()
 }
 
 function handleDelete() {
@@ -684,6 +735,19 @@ onUnmounted(abortFetchReplies)
 
 .show-replies-btn:hover {
   background: color-mix(in srgb, var(--ui-compat-surface-interactive) 88%, transparent);
+}
+
+.show-replies-btn:focus-visible,
+.load-more-replies:focus-visible,
+.reply-focus-anchor:focus,
+.reply-status:focus {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 0.125rem;
+}
+
+.reply-status {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
 }
 
 .replies-list {

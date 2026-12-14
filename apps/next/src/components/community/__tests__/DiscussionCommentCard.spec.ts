@@ -815,9 +815,9 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     return createComment({ id, content: id, ...overrides })
   }
 
-  async function mountList(replyCount: number) {
+  async function mountList(replyCount: number, replies: DiscussionComment[] = []) {
     state.discussionService.getComments.mockResolvedValueOnce(
-      replyPage([createComment({ reply_count: replyCount })])
+      replyPage([createComment({ reply_count: replyCount, replies })])
     )
     const wrapper = mount(DiscussionCommentList, {
       attachTo: document.body,
@@ -846,6 +846,73 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
   afterEach(() => {
     unmountList?.()
     unmountList = undefined
+  })
+
+  it('focuses the first preloaded reply on expansion', async () => {
+    const { root } = await mountList(2, [reply('a'), reply('b')])
+    const button = root.get<HTMLButtonElement>('.show-replies-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(root.get('#comment-a').element)
+    expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('focuses new replies unless focus moved (%s)', async (moved) => {
+    const page = Promise.withResolvers<ReturnType<typeof replyPage>>()
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('a')], 'next'))
+      .mockReturnValueOnce(page.promise)
+    const { root } = await mountList(3)
+    const button = root.get<HTMLButtonElement>('.show-replies-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(root.get('#comment-a').element)
+
+    const more = root.get<HTMLButtonElement>('.load-more-replies')
+    const other = root.get<HTMLButtonElement>('.menu-btn')
+    more.element.focus()
+    await more.trigger('click')
+    if (moved) other.element.focus()
+    page.resolve(replyPage([reply('a'), reply('b'), reply('c')]))
+    await flushPromises()
+    expect(document.activeElement).toBe(moved ? other.element : root.get('#comment-b').element)
+  })
+
+  it('keeps focus on an unchanged page then focuses completion on the final overlap', async () => {
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('a')], 'second'))
+      .mockResolvedValueOnce(replyPage([reply('a')], 'last'))
+      .mockResolvedValueOnce(replyPage([reply('a')]))
+    const { root } = await mountList(1)
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    const more = root.get<HTMLButtonElement>('.load-more-replies')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(more.element)
+    const status = root.get('[role="status"]')
+    expect(status.text()).toBe('comment.repliesPagination.unchanged')
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(status.element)
+    expect(status.text()).toBe('comment.repliesPagination.finished')
+    expect(status.classes()).not.toContain('sr-only')
+  })
+
+  it('focuses an empty reply status when the first page has no replies', async () => {
+    state.discussionService.getCommentReplies.mockResolvedValueOnce(replyPage([]))
+    const { root } = await mountList(1)
+    const button = root.get<HTMLButtonElement>('.show-replies-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    const status = root.get('[role="status"]')
+    expect(document.activeElement).toBe(status.element)
+    expect(status.text()).toBe('comment.repliesPagination.empty')
+    expect(status.classes()).not.toContain('sr-only')
   })
 
   it('keeps a submitted reply through the first page, then places its server echo in page order', async () => {
@@ -975,6 +1042,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
       expect.any(Object)
     )
     expect(root.get('#comment-reply-a').text()).toContain('reply-a')
+    expect(document.activeElement).toBe(root.get('#comment-reply-a').element)
   })
 
   it('discards a looping continuation and retries with the last valid cursor', async () => {
