@@ -5,6 +5,7 @@ import { searchService } from '@/api/searchService'
 import { discussionService, type Discussion } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { mergeById } from '@/utils/mergeById'
 import { readFeedCursor } from './feedCursor'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
@@ -68,6 +69,12 @@ export function useJournalData(page: Ref<string>) {
   )
   const liveFavorites = computed(() => page.value === 'favorites' && !fixture.value)
   const favoritePosts = useJournalFavoritePosts(liveFavorites)
+  const favoriteSession = ref(0)
+  onScopeDispose(
+    registerPrivateSessionReset(() => {
+      if (liveFavorites.value) favoriteSession.value++
+    })
+  )
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
   const month = computed(() => {
     const value = route.query['month']
@@ -298,7 +305,8 @@ export function useJournalData(page: Ref<string>) {
       () => (['home', 'explore'].includes(page.value) ? query.value : ''),
       () => (page.value === 'home' || page.value === 'schedule' ? month.value : ''),
       fixture,
-      () => (page.value === 'favorites' ? auth.user?.id : undefined),
+      () => (liveFavorites.value ? auth.user?.id : undefined),
+      favoriteSession,
     ],
     () => {
       void load()

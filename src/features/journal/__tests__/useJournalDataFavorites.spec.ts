@@ -4,6 +4,7 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
 import type { FavoriteResponse, ListFavoritesParams } from '@/api/favoriteService'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useFavoritesStore } from '@/stores/favorites'
 import { useSettingsStore } from '@/stores/settings'
 import { assertUuidV7String } from '@/types/publicId'
@@ -284,6 +285,46 @@ describe('journal favorites store synchronization', () => {
     expect(data.resourceStates.value.posts).toBe('ready')
   })
 
+  it.each(['account', 'other'])('reloads once when a new session starts for %s', async (id) => {
+    const previous = heldPage()
+    const current = heldPage()
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'previous-next'))
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const data = start()
+    await flushPromises()
+    const continuation = data.load(true)
+
+    resetPrivateSessionState()
+    mocks.auth.user = { id }
+    await flushPromises()
+    expect(mocks.list.mock.calls[1]![1].signal.aborted).toBe(true)
+    expect(mocks.list).toHaveBeenCalledTimes(3)
+    expect(mocks.list.mock.calls[2]![0].cursor).toBeNull()
+    expect(data.posts.value).toEqual([])
+    expect(data.resourceStates.value.posts).toBe('loading')
+
+    current.complete(favoritePage(1, null, 2))
+    await flushPromises()
+    previous.complete(favoritePage(1, 'stale-next', 1))
+    await continuation
+    await flushPromises()
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(2).post_id])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.hasMore.value).toBe(false)
+  })
+
+  it('does not reload the public feed on a private session reset', async () => {
+    const data = start(ref('explore'))
+    await flushPromises()
+    resetPrivateSessionState()
+    await flushPromises()
+    expect(mocks.posts).toHaveBeenCalledTimes(1)
+    expect(mocks.list).not.toHaveBeenCalled()
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['public'])
+  })
+
   it('clears private pagination and loading on logout during an independent reload', async () => {
     const replacement = heldPage()
     mocks.list
@@ -294,10 +335,11 @@ describe('journal favorites store synchronization', () => {
     useSettingsStore().applyPreferences({ posts_per_page: 10 })
     await flushPromises()
 
+    resetPrivateSessionState()
     mocks.auth.user = undefined
     mocks.auth.isAuthenticated = false
-    useFavoritesStore().$reset()
     await flushPromises()
+    expect(mocks.list).toHaveBeenCalledTimes(2)
     expect(data.posts.value).toEqual([])
     expect(data.hasMore.value).toBe(false)
     expect(data.resourceStates.value.posts).toBe('ready')
