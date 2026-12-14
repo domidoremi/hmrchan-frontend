@@ -79,10 +79,10 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['total'],
+    props: ['total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" :data-total="total" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :data-total="total" :data-error="errorMessage" :disabled="loading" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -764,18 +764,88 @@ describe('ProfileCommentsTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
-  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+  it.each(['retained', 'deleted'] as const)(
+    'retries the failed page from its cursor with the last visible comment %s',
+    async (lastComment) => {
+      const retry = Promise.withResolvers<CommentsResponse>()
+      state.getMyComments
+        .mockResolvedValueOnce(commentsPage('First'))
+        .mockRejectedValueOnce(new Error('Page failed'))
+        .mockReturnValueOnce(retry.promise)
+      state.getSummary.mockResolvedValue({ comments: 3 })
+      const wrapper = mountSessionCommentsTab()
+      await flushPromises()
+
+      if (lastComment === 'deleted') {
+        await wrapper.get('.delete-btn').trigger('click')
+        await invokeSetupMethod(wrapper, 'confirmDelete')
+        await flushPromises()
+      }
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      const retained = lastComment === 'retained' ? ['First'] : []
+      const button = wrapper.get('.load-more-section-stub')
+      await button.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.card-body').map((item) => item.text())).toEqual(retained)
+      expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+      expect(button.attributes('disabled')).toBeUndefined()
+
+      await button.trigger('click')
+      expect(button.attributes('data-error')).toBeUndefined()
+      expect(button.attributes('disabled')).toBe('')
+      expect(state.getMyComments.mock.calls.slice(1).map(([options]) => options)).toEqual([
+        { limit: 20, cursor: 'First-next' },
+        { limit: 20, cursor: 'First-next' },
+      ])
+      retry.resolve(commentsPage('Second', 2))
+      await flushPromises()
+      expect(wrapper.findAll('.card-body').map((item) => item.text())).toEqual([
+        ...retained,
+        'Second',
+      ])
+      expect(button.attributes('data-error')).toBeUndefined()
+    }
+  )
+
+  it('can refresh and resume paging after deleting the last visible comment', async () => {
     state.getMyComments
       .mockResolvedValueOnce(commentsPage('First'))
       .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce(commentsPage('Second', 2))
+    state.getSummary.mockResolvedValue({ comments: 2 })
+    const wrapper = mountSessionCommentsTab()
+    await flushPromises()
+    await wrapper.get('.delete-btn').trigger('click')
+    await invokeSetupMethod(wrapper, 'confirmDelete')
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getMyComments.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: 'First-next' })
+    expect(wrapper.get('.card-body').text()).toBe('Second')
+  })
+
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    const refresh = Promise.withResolvers<CommentsResponse>()
+    state.getMyComments
+      .mockResolvedValueOnce(commentsPage('First'))
+      .mockReturnValueOnce(refresh.promise)
       .mockResolvedValueOnce(commentsPage('Second', 2))
     state.getSummary.mockResolvedValue({ comments: 3 })
     const wrapper = mountSessionCommentsTab()
     await flushPromises()
 
     pageSize.value = 30
+    await nextTick()
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    refresh.reject(new Error('Refresh failed'))
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('First')
+    expect(wrapper.get('.load-more-section-stub').attributes('data-error')).toBeUndefined()
 
     await wrapper.get('.load-more-section-stub').trigger('click')
     await flushPromises()
@@ -905,6 +975,9 @@ describe('ProfileCommentsTab', () => {
               await flushPromises()
               expect(wrapper.text()).toContain('Current comment')
               expect(wrapper.text()).not.toContain('Stale comment')
+              expect(
+                wrapper.get('.load-more-section-stub').attributes('data-error')
+              ).toBeUndefined()
               expect(publishedCommentsState(wrapper).total).toBe(8)
               expect(state.toastStore.error).not.toHaveBeenCalled()
             }
