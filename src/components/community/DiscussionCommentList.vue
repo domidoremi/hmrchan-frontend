@@ -29,7 +29,7 @@
       <h4 class="empty-title">{{ $t('comment.empty') }}</h4>
     </div>
 
-    <TransitionGroup v-else name="list" tag="div" class="comments-list">
+    <TransitionGroup v-if="comments.length > 0" name="list" tag="div" class="comments-list">
       <DiscussionCommentCard
         v-for="comment in comments"
         :key="comment.id"
@@ -221,11 +221,8 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   if (reset) {
     isLoading.value = true
     isLoadingMore.value = false
-    comments.value = []
     nextCursor.value = null
     seenCursors.clear()
-    unconfirmedReplyIds.clear()
-    deletedCommentIds.clear()
     pageAnchorId.value = null
   } else {
     isLoadingMore.value = true
@@ -414,6 +411,9 @@ provide(discussionCommentTreeContextKey, {
 watch(
   () => props.discussionId,
   () => {
+    comments.value = []
+    unconfirmedReplyIds.clear()
+    deletedCommentIds.clear()
     const controller = new AbortController()
     void fetchComments(true, controller.signal)
     onWatcherCleanup(() => controller.abort())

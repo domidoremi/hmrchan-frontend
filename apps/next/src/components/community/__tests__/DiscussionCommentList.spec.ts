@@ -308,6 +308,69 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
   })
 
+  it.each(['before', 'after'])(
+    'keeps a comment submitted %s the initial failure visible through retries',
+    async (timing) => {
+      const initial = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      const retry = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockReturnValueOnce(initial.promise)
+        .mockReturnValueOnce(retry.promise)
+        .mockResolvedValueOnce(commentPage('first-page', 'more'))
+        .mockResolvedValueOnce(commentPage('second-page'))
+      const wrapper = mountDiscussionCommentList('discussion-local-retry')
+      const submit = wrapper.get('.discussion-comment-form-submit-stub')
+      if (timing === 'before') await submit.trigger('click')
+      initial.reject(new state.ApiError('unavailable'))
+      await flushUi()
+      if (timing === 'after') await submit.trigger('click')
+
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+      const card = wrapper.get('[data-id="discussion-comment-new"]')
+      await card.get('.like-btn').trigger('click')
+      await card.get('.reply-submit-btn').trigger('click')
+      await wrapper.get('.retry-btn').trigger('click')
+      expect(wrapper.find('.loading-state').exists()).toBe(true)
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+
+      retry.reject(new state.ApiError('still unavailable'))
+      await flushUi()
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+      await wrapper.get('.retry-btn').trigger('click')
+      await flushUi()
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page'])
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+      expect(card.attributes('data-liked')).toBe('true')
+      expect(card.attributes('data-replies')).toBe('1')
+      expect(wrapper.get('.thread-count').text()).toBe('3')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushUi()
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page', 'second-page'])
+    }
+  )
+
+  it('keeps deletions across first-page retries and clears them when switching discussions', async () => {
+    const page = commentPage('discussion-comment-new')
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('unavailable'))
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(page)
+    const wrapper = mountDiscussionCommentList('discussion-retry')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.retry-btn').trigger('click')
+    await flushUi()
+
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.setProps({ discussionId: 'another-discussion' })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+  })
+
   it.each(
     [null, 'initial-next-page'].flatMap((nextCursor) =>
       [false, true].map((echoesSubmittedComment) => ({ nextCursor, echoesSubmittedComment }))
