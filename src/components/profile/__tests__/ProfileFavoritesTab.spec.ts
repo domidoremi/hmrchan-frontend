@@ -1,7 +1,8 @@
-import { computed, nextTick, reactive, ref, toRefs } from 'vue'
+import { computed, nextTick, reactive, ref, toRefs, toValue } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const state = vi.hoisted(() => ({
@@ -97,10 +98,10 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['count'],
+    props: ['count', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button data-testid="load-more" :data-count="count" @click="$emit(\'load-more\')">More</button>',
+      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" @click="$emit(\'load-more\')">More</button>',
   },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
@@ -108,7 +109,7 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
     props: ['variant'],
     emits: ['action'],
     template: `
-      <div class="state-indicator-stub">
+      <div class="state-indicator-stub" :data-variant="variant">
         <button
           v-if="variant === 'error'"
           data-testid="retry-favorites"
@@ -243,12 +244,16 @@ describe('ProfileFavoritesTab', () => {
   })
 
   it('filters loaded favorites by author and switches to a list', async () => {
+    state.favoritesStore.hasMore = true
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
     await wrapper.find('.collection-tools input').setValue('alice')
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(1)
     await wrapper.findAll('.collection-tools__layouts button')[1]!.trigger('click')
     expect(wrapper.find('.favorites-list').exists()).toBe(true)
+    await wrapper.get('.collection-tools input').setValue('no match')
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+    expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -406,31 +411,82 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
-  it('keeps the visible count when network pagination fails', async () => {
-    state.favoritesStore.items = createFavorites(20)
-    state.favoritesStore.hasMore = true
+  it.each([0, 20])('pauses auto-loading and retries with %i favorites', async (count) => {
+    const store = state.favoritesStore
+    store.items = createFavorites(count)
+    store.hasMore = true
+    store.loadMore
+      .mockImplementationOnce(async () => {
+        store.error = 'favorite.error.fetchFailed'
+        return false
+      })
+      .mockImplementationOnce(async () => {
+        store.error = null
+        store.items.push(...createFavorites(20, count + 1))
+        return true
+      })
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    const button = wrapper.get('[data-testid="load-more"]')
+    expect(toValue(enabled)).toBe(true)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
 
-    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await button.trigger('click')
     await flushPromises()
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(count)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+    expect(toValue(enabled)).toBe(false)
 
-    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(20)
-    expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    await button.trigger('click')
+    await flushPromises()
+    expect(store.loadMore).toHaveBeenCalledTimes(2)
+    expect(store.fetchFavorites).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(count + 20)
+    expect(button.attributes('data-error')).toBeUndefined()
+    expect(toValue(enabled)).toBe(true)
     wrapper.unmount()
   })
 
-  it('reveals already loaded items without requesting another page', async () => {
+  it('reveals local batches before offering a page retry', async () => {
     state.favoritesStore.items = createFavorites(60)
     state.favoritesStore.hasMore = true
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    state.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+    const button = wrapper.get('[data-testid="load-more"]')
+    expect(button.attributes('data-error')).toBeUndefined()
+    expect(toValue(enabled)).toBe(true)
 
-    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await button.trigger('click')
     await flushPromises()
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(40)
+    expect(button.attributes('data-error')).toBeUndefined()
+    expect(toValue(enabled)).toBe(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(60)
     expect(state.favoritesStore.loadMore).not.toHaveBeenCalled()
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+    expect(toValue(enabled)).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('distinguishes an empty collection from a failed first page without a cursor', async () => {
+    state.favoritesStore.items = []
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+    expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(false)
+
+    state.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+    expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

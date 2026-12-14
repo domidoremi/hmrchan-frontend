@@ -48,13 +48,20 @@
       </div>
 
       <StateIndicator
-        v-if="favorites.length === 0"
+        v-if="favorites.length === 0 && !hasMore"
         variant="empty"
         :description="$t('favorites.empty')"
       />
 
-      <StateIndicator v-else-if="visibleFavoriteCards.length === 0" variant="empty" />
-      <div v-else class="posts-masonry" :class="{ 'favorites-list': favoriteLayout === 'list' }">
+      <StateIndicator
+        v-else-if="favorites.length > 0 && visibleFavoriteCards.length === 0"
+        variant="empty"
+      />
+      <div
+        v-else-if="visibleFavoriteCards.length > 0"
+        class="posts-masonry"
+        :class="{ 'favorites-list': favoriteLayout === 'list' }"
+      >
         <ProfilePostPreviewCard
           v-for="{ favorite, preview } in visibleFavoriteCards"
           :key="favorite.id"
@@ -92,6 +99,7 @@
         :total="total"
         :has-more="hasMoreForUi"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
         :sentinel-ref="setSentinelRef"
         @load-more="loadMore"
       />
@@ -162,9 +170,9 @@ const filteredFavorites = computed(() =>
   })
 )
 const isLoading = computed(() => favStore.isLoading)
-const error = computed(() => (favStore.error ? t(favStore.error) : null))
 const total = computed(() => favStore.total ?? (favStore.items.length || undefined))
 const hasMore = computed(() => favStore.hasMore)
+const error = computed(() => (!hasMore.value && favStore.error ? t(favStore.error) : null))
 const isLoadingMore = computed(() => favStore.isLoading && favStore.items.length > 0)
 const preferredPageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 
@@ -205,6 +213,9 @@ const {
 })
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const paginationFailed = computed(
+  () => hasMore.value && !hasMoreToRender.value && Boolean(favStore.error)
+)
 const visibleFavoriteCards = computed(() =>
   visibleFavorites.value.map((favorite) => ({
     favorite,
@@ -288,7 +299,7 @@ async function loadMore(): Promise<boolean> {
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+  enabled: () => hasMoreForUi.value && !isLoading.value && !paginationFailed.value,
 })
 
 async function removeFavorite(favoriteId: string) {
