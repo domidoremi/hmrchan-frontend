@@ -96,8 +96,18 @@ describe('discussion publishing with a saved draft', () => {
     await wrapper.vm.$nextTick()
     expect(body.attributes('aria-invalid')).toBe('true')
     expect(submit.element.disabled).toBe(true)
-    await body.setValue('Shorter content')
-    expect(submit.element.disabled).toBe(false)
+    const edited = body.element.value
+    expect(edited).toContain('https://')
+    wrapper.unmount()
+    const reopened = makeWrapper()
+    const restored = reopened.get('textarea')
+    expect(restored.element.value).toHaveLength(edited.length)
+    expect(restored.element.value).toBe(edited)
+    expect(restored.attributes('aria-invalid')).toBe('true')
+    const restoredSubmit = reopened.get<HTMLButtonElement>('.submit-draft')
+    expect(restoredSubmit.element.disabled).toBe(true)
+    await restored.setValue('Shorter content')
+    expect(restoredSubmit.element.disabled).toBe(false)
   })
 
   it('retains edits made while an earlier version is publishing', async () => {

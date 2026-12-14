@@ -140,6 +140,34 @@ describe('discussion drafts', () => {
     expect(state.draft.status.value).toBe('saved')
     expect(setup().fields.content.value).toBe('Still here')
   })
+  it('keeps the last recoverable draft when the serialized edit exceeds the read limit', () => {
+    const state = setup()
+    state.fields.content.value = 'Saved before the oversized edit'
+    vi.advanceTimersByTime(350)
+    state.fields.content.value = 'x'.repeat(60000)
+    vi.advanceTimersByTime(350)
+    expect(state.draft.status.value).toBe('failed')
+    expect(state.fields.content.value).toHaveLength(60000)
+    expect(setup().fields.content.value).toBe('Saved before the oversized edit')
+    state.fields.content.value = 'Shortened again'
+    vi.advanceTimersByTime(350)
+    expect(state.draft.status.value).toBe('saved')
+    expect(setup().fields.content.value).toBe('Shortened again')
+  })
+  it('saves only the reference fields needed to restore a discussion', () => {
+    const state = setup()
+    const reference = { id: 'post-1', title: 'Post title' }
+    state.fields.content.value = 'Draft with a reference'
+    state.fields.selectedPosts.value = [
+      { ...reference, thumbnail_url: 'x'.repeat(60000), author_name: 'Author' },
+    ]
+    vi.advanceTimersByTime(350)
+    expect(state.draft.status.value).toBe('saved')
+    expect(setup().fields.selectedPosts.value).toEqual([reference])
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).not.toContain(
+      'thumbnail_url'
+    )
+  })
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()
     expect(decodeDiscussionDraft('x'.repeat(60001))).toBeNull()

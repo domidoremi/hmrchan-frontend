@@ -21,12 +21,13 @@ const emptyDraft = (): DiscussionDraft => ({
 })
 const draftKey = (owner: string) => `momichan:discussion-draft:v1:${owner}`
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000
+const MAX_DRAFT_LENGTH = 60000
 
 export function decodeDiscussionDraft(
   raw: string | null,
   now = Date.now()
 ): DiscussionDraft | null {
-  if (!raw || raw.length > 60000) return null
+  if (!raw || raw.length > MAX_DRAFT_LENGTH) return null
   try {
     const value = JSON.parse(raw)
     if (
@@ -39,7 +40,7 @@ export function decodeDiscussionDraft(
     if (typeof value.title !== 'string' || typeof value.content !== 'string') return null
     return {
       title: value.title.slice(0, 200),
-      content: value.content.slice(0, 10000),
+      content: value.content,
       tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
       category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
         ? value.category
@@ -115,12 +116,16 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     cancel()
     if (!owner || typeof window === 'undefined') return
     try {
-      if (hasDraft.value)
-        localStorage.setItem(
-          draftKey(owner),
-          JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
-        )
-      else localStorage.removeItem(draftKey(owner))
+      if (hasDraft.value) {
+        const raw = JSON.stringify({
+          ...value.value,
+          selectedPosts: value.value.selectedPosts.map(({ id, title }) => ({ id, title })),
+          version: 1,
+          savedAt: Date.now(),
+        })
+        if (raw.length > MAX_DRAFT_LENGTH) throw new RangeError('Discussion draft too large')
+        localStorage.setItem(draftKey(owner), raw)
+      } else localStorage.removeItem(draftKey(owner))
       hasUnsavedChanges = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
