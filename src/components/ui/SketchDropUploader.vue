@@ -190,6 +190,7 @@ const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
 const { t } = useI18n()
 
 const canUpload = computed(() => props.autoUpload && typeof props.uploadFn === 'function')
+const isRemoving = computed(() => removingIds.value.size > 0)
 
 function openPicker() {
   inputRef.value?.click()
@@ -429,7 +430,7 @@ function clear() {
   updateQueue([])
 }
 
-defineExpose({ openPicker, clear })
+defineExpose({ openPicker, clear, isRemoving })
 
 onUnmounted(() => {
   clear()
