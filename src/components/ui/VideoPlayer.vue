@@ -878,26 +878,27 @@ function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
   })
 }
 
-function applySubtitleMode() {
-  const textTracks = videoRef.value?.textTracks
-  if (!textTracks) return
-  const target = selectedSubtitleLanguage.value
-
-  // Detach previous cuechange listener
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
+function detachSubtitleTrack() {
+  activeCueTrack?.removeEventListener('cuechange', onCueChange)
+  activeCueTrack = null
   activeCueHtml.value = ''
+}
+
+function applySubtitleMode() {
+  detachSubtitleTrack()
+  const textTracks = videoRef.value?.textTracks
+  if (!textTracks || recovery.value === 'failed') return
+  const target = selectedSubtitleLanguage.value
 
   for (let i = 0; i < textTracks.length; i += 1) {
     const track = textTracks[i]
     if (!track) continue
-    if (target && track.language === target) {
+    if (!activeCueTrack && target && track.language === target) {
       // 'hidden' loads cues without native rendering — we render our own overlay
       track.mode = 'hidden'
       activeCueTrack = track
       track.addEventListener('cuechange', onCueChange)
+      onCueChange()
     } else {
       track.mode = 'disabled'
     }
@@ -933,7 +934,7 @@ const subtitlePreviewStyle = computed(() =>
 
 function resetPlaybackView() {
   showControls.value = true
-  activeCueHtml.value = ''
+  detachSubtitleTrack()
   closeAllPanels()
   stopControlsTimer()
   stopSeekDrag()
@@ -1314,10 +1315,8 @@ watch(normalizedSubtitles, syncSubtitleSelection)
 
 useSubtitleFallback(subtitleFallbackTracks, subtitleOverrides)
 
-watch([selectedSubtitleLanguage, () => videoSettings.value.subtitleLanguage], ([cur, stored]) => {
-  if (cur !== stored) updateSubtitleLanguage(cur)
-  applySubtitleMode()
-})
+watch(selectedSubtitleLanguage, updateSubtitleLanguage)
+watch([normalizedSubtitles, selectedSubtitleLanguage], applySubtitleMode, { flush: 'post' })
 
 watch(
   () => locale.value,
@@ -1325,11 +1324,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  detachSubtitleTrack()
   Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
   document.removeEventListener('keydown', handleKeydown)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   stopControlsTimer()

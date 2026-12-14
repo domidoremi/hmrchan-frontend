@@ -74,6 +74,14 @@ function tapSurface(target: Element) {
   target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
 }
 
+function subtitleTrack(language: string, text = '') {
+  return Object.assign(new EventTarget(), {
+    language,
+    mode: 'disabled',
+    activeCues: text ? [{ text }] : [],
+  })
+}
+
 describe('VideoPlayer', () => {
   let mockPlay: ReturnType<typeof vi.fn>
   let mockPause: ReturnType<typeof vi.fn>
@@ -455,6 +463,80 @@ describe('VideoPlayer', () => {
         expect(video.element.currentTime).toBe(35)
       } finally {
         wrapper.unmount()
+      }
+    })
+  })
+
+  describe('Subtitle tracks', () => {
+    it('rebinds cues after the rendered file changes in the same language', async () => {
+      const { settings, setSubtitleLanguage } = useVideoSettings()
+      const previous = settings.value.subtitleLanguage
+      const wrapper = createWrapper({ src: '/video.mp4' })
+      const video = wrapper.get('video')
+      const first = subtitleTrack('en', 'First caption')
+      const second = subtitleTrack('en')
+      const detachFirst = vi.spyOn(first, 'removeEventListener')
+      const detachSecond = vi.spyOn(second, 'removeEventListener')
+      Object.defineProperty(video.element, 'textTracks', {
+        configurable: true,
+        get() {
+          const src = video.element.querySelector('track')?.getAttribute('src')
+          if (!src) return []
+          return src.endsWith('/first.vtt') ? [first] : [second]
+        },
+      })
+
+      try {
+        await wrapper.setProps({ subtitles: [{ language: 'en', url: '/first.vtt' }] })
+        await video.trigger('loadedmetadata')
+        first.dispatchEvent(new Event('cuechange'))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('First caption')
+        detachFirst.mockClear()
+
+        await wrapper.setProps({ subtitles: [{ language: 'en', url: '/second.vtt' }] })
+        expect(wrapper.find('.vp__subtitle-text').exists()).toBe(false)
+        expect(detachFirst).toHaveBeenCalledWith('cuechange', expect.any(Function))
+        expect(second.mode).toBe('hidden')
+
+        first.dispatchEvent(new Event('cuechange'))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.find('.vp__subtitle-text').exists()).toBe(false)
+        second.activeCues.push({ text: 'Second caption' })
+        second.dispatchEvent(new Event('cuechange'))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('Second caption')
+      } finally {
+        wrapper.unmount()
+        setSubtitleLanguage(previous)
+      }
+      expect(detachSecond).toHaveBeenCalledWith('cuechange', expect.any(Function))
+    })
+
+    it('shows the active cue immediately and stops listening when playback fails', async () => {
+      const { settings, setSubtitleLanguage } = useVideoSettings()
+      const previous = settings.value.subtitleLanguage
+      const wrapper = createWrapper({ src: '/video.mp4' })
+      const video = wrapper.get('video')
+      const track = subtitleTrack('en', 'Current caption')
+      Object.defineProperty(video.element, 'textTracks', { value: [track] })
+
+      try {
+        await video.trigger('loadedmetadata')
+        await wrapper.setProps({ subtitles: [{ language: 'en', url: '/current.vtt' }] })
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('Current caption')
+
+        await video.trigger('error')
+        track.dispatchEvent(new Event('cuechange'))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.find('.vp__subtitle-text').exists()).toBe(false)
+
+        await wrapper.get('.vp__retry').trigger('click')
+        await video.trigger('loadedmetadata')
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('Current caption')
+      } finally {
+        wrapper.unmount()
+        setSubtitleLanguage(previous)
       }
     })
   })
