@@ -422,16 +422,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
   ): Promise<boolean> {
     const { signal } = writeSession
     const current = preferencesByCategory.value[inboxCategory]
+    const inboxEnabled =
+      patch.inbox_enabled ?? (patch.email_enabled === true || current.inbox_enabled)
     const normalized = {
-      inbox_enabled: patch.inbox_enabled ?? current.inbox_enabled,
-      email_enabled: patch.email_enabled ?? current.email_enabled,
-    }
-
-    if (patch.inbox_enabled === false || normalized.inbox_enabled === false) {
-      normalized.inbox_enabled = false
-      normalized.email_enabled = false
-    } else if (normalized.email_enabled) {
-      normalized.inbox_enabled = true
+      inbox_enabled: inboxEnabled,
+      email_enabled: inboxEnabled && (patch.email_enabled ?? current.email_enabled),
     }
 
     preferencesError.value = null

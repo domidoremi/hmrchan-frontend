@@ -499,6 +499,31 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('enables inbox notifications when email is turned on from both channels off', async () => {
+    const store = useNotificationsStore()
+    vi.mocked(inboxService.getInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+    })
+    await store.fetchPreferences()
+
+    await store.savePreferences('system', { email_enabled: true })
+
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledExactlyOnceWith(
+      { system: { inbox_enabled: true, email_enabled: true } },
+      expect.objectContaining({ skipErrorToast: true })
+    )
+  })
+
+  it('prioritizes explicitly disabling inbox over enabling email in the same patch', async () => {
+    const store = useNotificationsStore()
+    await store.savePreferences('system', { inbox_enabled: false, email_enabled: true })
+
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledExactlyOnceWith(
+      { system: { inbox_enabled: false, email_enabled: false } },
+      expect.objectContaining({ skipErrorToast: true })
+    )
+  })
+
   it('reports a refresh failure after a successful preference save without replacing the cached preferences', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences(true)
