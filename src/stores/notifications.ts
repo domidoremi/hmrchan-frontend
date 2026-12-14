@@ -21,6 +21,10 @@ type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
+type FirstPageRefresh = {
+  generation: number
+  promise: Promise<boolean>
+}
 
 const PAGE_LIMIT = 20
 const CONFIRMED_MESSAGE_CACHE_LIMIT = 300
@@ -134,6 +138,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   let fetchNotificationsController: AbortController | null = null
   let fetchNotificationsToken = 0
+  let firstPageRefreshGeneration = 0
+  let latestFirstPageRefresh: FirstPageRefresh | null = null
   let streamRowsDuringFirstPage: Map<string, InboxMessage> | null = null
   let fetchSummaryController: AbortController | null = null
   let fetchSummaryToken = 0
@@ -324,8 +330,39 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
+  function startFirstPageRefresh(): FirstPageRefresh {
+    const generation = ++firstPageRefreshGeneration
+    const refresh = {
+      generation,
+      promise: fetchNotificationPage(true).then((addedIds) => addedIds !== null),
+    }
+    if (!latestFirstPageRefresh || generation > latestFirstPageRefresh.generation) {
+      latestFirstPageRefresh = refresh
+    }
+    return refresh
+  }
+
   async function fetchNotifications(reset = false): Promise<boolean> {
-    return (await fetchNotificationPage(reset)) !== null
+    if (reset) return startFirstPageRefresh().promise
+    return (await fetchNotificationPage(false)) !== null
+  }
+
+  async function refreshStreamData(): Promise<[boolean, boolean]> {
+    let listRefresh = startFirstPageRefresh()
+    const summaryRefresh = fetchSummary(true)
+
+    while (true) {
+      const [notificationsOk, summaryOk] = await Promise.all([listRefresh.promise, summaryRefresh])
+      if (listRefresh.generation === firstPageRefreshGeneration) {
+        return [notificationsOk, summaryOk]
+      }
+
+      const latest = latestFirstPageRefresh
+      if (!latest || latest.generation <= listRefresh.generation) {
+        return [false, summaryOk]
+      }
+      listRefresh = latest
+    }
   }
 
   async function fetchSummary(force = false): Promise<boolean> {
@@ -648,10 +685,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   async function initialize(): Promise<boolean> {
     const lifecycleToken = startStreamLifecycle()
 
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
+    const [notificationsOk, summaryOk] = await refreshStreamData()
     if (!isCurrentStreamLifecycle(lifecycleToken)) return false
 
     if (notificationsOk && summaryOk) {
@@ -677,10 +711,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   async function retryStream(): Promise<boolean> {
     const lifecycleToken = startStreamLifecycle()
 
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
+    const [notificationsOk, summaryOk] = await refreshStreamData()
     if (!isCurrentStreamLifecycle(lifecycleToken)) return false
 
     if (!notificationsOk || !summaryOk) {

@@ -1190,6 +1190,69 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it.each(['initialize', 'retryStream'] as const)(
+    'completes %s with the latest filter request when it replaces the first page',
+    async (start) => {
+      const firstPage = Promise.withResolvers<InboxListResponse>()
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(firstPage.promise)
+        .mockReturnValueOnce(filteredPage.promise)
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      const starting = store[start]()
+      const firstRequestSignal = vi.mocked(inboxService.getInbox).mock.calls[0]?.[1]?.signal
+
+      try {
+        store.setCategory('security')
+        expect(firstRequestSignal?.aborted).toBe(true)
+        firstPage.resolve({ items: [], has_more: false })
+        await flushPromises()
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const filteredMessage = createMessage('filtered-initial-page', { category: 'security' })
+        filteredPage.resolve({ items: [filteredMessage], has_more: false })
+
+        await expect(starting).resolves.toBe(true)
+        await stream
+
+        expect(store.items).toEqual([filteredMessage])
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+        firstPage.resolve({ items: [], has_more: false })
+        filteredPage.resolve({ items: [], has_more: false })
+        await flushPromises()
+      }
+    }
+  )
+
+  it.each(['initialize', 'retryStream'] as const)(
+    'keeps %s degraded when the replacement filter request fails',
+    async (start) => {
+      const firstPage = Promise.withResolvers<InboxListResponse>()
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(firstPage.promise)
+        .mockReturnValueOnce(filteredPage.promise)
+      const store = useNotificationsStore()
+      const starting = store[start]()
+
+      store.setCategory('security')
+      firstPage.resolve({ items: [], has_more: false })
+      filteredPage.reject(new Error('Filtered inbox unavailable'))
+
+      await expect(starting).resolves.toBe(false)
+      expect(store.streamState).toBe('degraded')
+      expect(store.streamError).toBe(
+        start === 'initialize' ? 'notification.error.streamDegraded' : null
+      )
+      expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+      store.stopStream()
+    }
+  )
+
   it('keeps the reset stream idle when an earlier retry fails late', async () => {
     const list = Promise.withResolvers<InboxListResponse>()
     const summary = Promise.withResolvers<InboxSummary>()
