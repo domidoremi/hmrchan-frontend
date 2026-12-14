@@ -22,7 +22,6 @@ const state = vi.hoisted(() => {
     },
     copyToClipboard: vi.fn().mockResolvedValue(true),
     replyFormFocus: vi.fn(),
-    replyFormSetContent: vi.fn(),
     authStore: {
       user: {
         id: 'viewer-1',
@@ -99,13 +98,17 @@ vi.mock('../DiscussionCommentForm.vue', () => ({
   default: {
     props: ['replyToUsername'],
     emits: ['cancel', 'submitted'],
+    data: () => ({ content: '' }),
     methods: {
       focus: state.replyFormFocus,
-      setContent: state.replyFormSetContent,
+      setContent(this: { content: string }, text: string) {
+        this.content = text
+      },
     },
     template: `
       <div class="discussion-comment-form-stub">
         <span class="reply-to-user">{{ replyToUsername }}</span>
+        <textarea v-model="content" />
         <button type="button" class="cancel-reply-btn" @click="$emit('cancel')">cancel</button>
         <button
           type="button"
@@ -264,7 +267,6 @@ describe('DiscussionCommentCard', () => {
     state.authStore.isAuthenticated = true
     state.copyToClipboard.mockReset().mockResolvedValue(true)
     state.replyFormFocus.mockReset()
-    state.replyFormSetContent.mockReset()
     state.toastStore.warning.mockReset()
     state.toastStore.error.mockReset()
     state.toastStore.success.mockReset()
@@ -305,7 +307,7 @@ describe('DiscussionCommentCard', () => {
     expect(menuTexts.some((text) => text.includes('comment.feature'))).toBe(false)
   })
 
-  it('toggles likes, opens reply form, and surfaces guest guards', async () => {
+  it('refocuses an open nested reply without overwriting the draft', async () => {
     const { wrapper, context } = mountDiscussionCommentCard({
       props: {
         depth: 1,
@@ -313,7 +315,35 @@ describe('DiscussionCommentCard', () => {
       },
     })
 
-    await wrapper.findAll('.action-btn')[0]!.trigger('click')
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
+    const draft = () => wrapper.get<HTMLTextAreaElement>('.discussion-comment-form-stub textarea')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
+
+    await draft().setValue('My reply')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('My reply')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('.cancel-reply-btn').trigger('click')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('@alice ')
+
+    await wrapper.get('.submit-reply-btn').trigger('click')
+    expect(wrapper.find('.discussion-comment-form-stub').exists()).toBe(false)
+    expect(context.onReplySubmitted).toHaveBeenCalledWith({
+      parentId: 'root-1',
+      comment: expect.objectContaining({ id: 'discussion-reply-1' }),
+    })
+  })
+
+  it('toggles likes and surfaces guest guards', async () => {
+    const { wrapper, context } = mountDiscussionCommentCard()
+    await wrapper.get('.action-btn[aria-pressed]').trigger('click')
     expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1', {
       signal: expect.any(AbortSignal),
       skipErrorToast: true,
@@ -322,18 +352,6 @@ describe('DiscussionCommentCard', () => {
       commentId: 'discussion-comment-1',
       isLiked: true,
       likeCount: 2,
-    })
-
-    await wrapper.findAll('.action-btn')[1]!.trigger('click')
-    await flushPromises()
-    expect(state.replyFormSetContent).toHaveBeenCalledWith('@alice ')
-    expect(state.replyFormFocus).toHaveBeenCalled()
-
-    await wrapper.find('.submit-reply-btn').trigger('click')
-    await flushPromises()
-    expect(context.onReplySubmitted).toHaveBeenCalledWith({
-      parentId: 'root-1',
-      comment: expect.objectContaining({ id: 'discussion-reply-1' }),
     })
 
     state.authStore.isAuthenticated = false
