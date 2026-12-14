@@ -299,6 +299,7 @@ import Select from '@/components/ui/Select.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import CommentItemShell from '@/components/comment/shared/CommentItemShell.vue'
+import { useReplyExpansion } from './shared/useReplyExpansion'
 import { useReplyPaginationFeedback } from './shared/useReplyPaginationFeedback'
 
 interface Props {
@@ -334,7 +335,11 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 const showMenu = ref(false)
 const pendingReactions = shallowReactive(new Map<'like' | 'favorite', symbol>())
 const showReplyForm = ref(false)
-const showReplies = ref(false)
+const showReplies = useReplyExpansion(
+  'post-detail',
+  () => props.postId,
+  () => (canShowNestedReplies.value ? props.comment.replies : undefined)
+)
 const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const {
   isLoadingReplies,
@@ -357,7 +362,7 @@ const reportReason = ref('spam')
 const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
-let openedFromReplyForm = false
+let focusFirstReplyOnLoad = false
 let reportController: AbortController | null = null
 let unmounted = false
 
@@ -396,7 +401,7 @@ async function handleShowReplies() {
   }
 
   const controller = new AbortController()
-  const isFirstExpansion = nextReplyCursor.value === undefined && !openedFromReplyForm
+  if (!showReplies.value) focusFirstReplyOnLoad = true
   fetchRepliesController = controller
   isLoadingReplies.value = true
   if (loadedRepliesCount.value) showReplies.value = true
@@ -421,7 +426,10 @@ async function handleShowReplies() {
     fetchRepliesController = null
     isLoadingReplies.value = false
   }
-  const focusId = isFirstExpansion ? (props.comment.replies?.[0]?.id ?? firstAddedId) : firstAddedId
+  const focusId = focusFirstReplyOnLoad
+    ? (props.comment.replies?.[0]?.id ?? firstAddedId)
+    : firstAddedId
+  focusFirstReplyOnLoad = false
   await moveReplyFocus(focusId)
 }
 
@@ -552,7 +560,6 @@ function handleReply() {
 
 function handleReplySubmitted() {
   showReplyForm.value = false
-  if (!showReplies.value) openedFromReplyForm = true
   showReplies.value = true
   commentTreeContext?.onReplySubmitted(props.rootId || String(props.comment.id))
 }

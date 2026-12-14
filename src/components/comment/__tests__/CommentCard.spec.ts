@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Comment } from '@/types'
 import { commentTreeContextKey } from '../commentTreeContext'
@@ -217,6 +218,7 @@ function mountCommentCard({
   onDeleted = vi.fn(),
   onReplySubmitted = vi.fn(),
   attachToBody = false,
+  route = reactive({ name: 'post-detail', params: { id: 'post-1' }, hash: '' }),
 } = {}) {
   const wrapper = mount(CommentCard, {
     ...(attachToBody ? { attachTo: document.body } : {}),
@@ -230,6 +232,7 @@ function mountCommentCard({
         clickOutside: {},
       },
       provide: {
+        [routeLocationKey as symbol]: route,
         [commentTreeContextKey as symbol]: {
           onDeleted,
           onReplySubmitted,
@@ -757,6 +760,56 @@ describe('CommentCard', () => {
     pending.resolve({ success: false, error: 'comment.error.reportFailed' })
     await flushPromises()
     expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('opens the linked preview and focuses the new reply on the next manual page', async () => {
+    const replies = createReplies(3)
+    const comment = createComment({ reply_count: 3, replies: replies.slice(0, 2) })
+    const route = reactive({
+      name: 'post-detail',
+      params: { id: 'post-1' },
+      hash: '#comment-reply-2',
+    })
+    const { wrapper } = mountCommentCard({ comment, route, attachToBody: true })
+    expect(wrapper.get('#comment-reply-2').text()).toContain('Reply 2')
+    expect(state.fetchReplies).not.toHaveBeenCalled()
+    const nextPage = Promise.withResolvers<{
+      success: true
+      nextCursor: null
+      firstAddedId: string
+    }>()
+    state.fetchReplies.mockReturnValueOnce(nextPage.promise)
+    const action = wrapper.get<HTMLButtonElement>('.show-replies-btn')
+    expect(action.text()).toContain('comment.loadMoreReplies')
+    action.element.focus()
+    await action.trigger('click')
+    await wrapper.setProps({ comment: { ...comment, replies } })
+    nextPage.resolve({ success: true, nextCursor: null, firstAddedId: 'reply-3' })
+    await flushPromises()
+
+    expect(document.activeElement).toBe(wrapper.get('#comment-reply-3').element)
+  })
+
+  it('opens only the matching reply group when the link changes', async () => {
+    const route = reactive({
+      name: 'post-detail',
+      params: { id: 'other-post' },
+      hash: '#comment-reply-1',
+    })
+    const { wrapper } = mountCommentCard({
+      comment: createComment({ replies: createReplies(1) }),
+      route,
+    })
+    expect(wrapper.find('#comment-reply-1').exists()).toBe(false)
+    route.params.id = 'post-1'
+    route.hash = '#comment-reply-10'
+    await flushPromises()
+    expect(wrapper.find('#comment-reply-1').exists()).toBe(false)
+
+    route.hash = '#comment-reply-1'
+    await flushPromises()
+    expect(wrapper.get('#comment-reply-1').text()).toContain('Reply 1')
+    expect(state.fetchReplies).not.toHaveBeenCalled()
   })
 
   it('completes a partial preview, retries the same cursor in place, and focuses newly loaded replies', async () => {

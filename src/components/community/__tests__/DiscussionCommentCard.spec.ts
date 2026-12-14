@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
@@ -805,6 +806,44 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
   afterEach(() => {
     unmountList?.()
     unmountList = undefined
+  })
+
+  it('reveals only the linked discussion reply without fetching a page or moving focus', async () => {
+    state.discussionService.getComments.mockResolvedValueOnce(
+      replyPage([
+        createComment({ id: 'first', replies: [reply('unrelated')] }),
+        createComment({ id: 'second', reply_count: 2, replies: [reply('linked')] }),
+      ])
+    )
+    const route = reactive({
+      name: 'discussion-detail',
+      params: { id: 'discussion-1' },
+      hash: '#comments',
+    })
+    const wrapper = mount(DiscussionCommentList, {
+      attachTo: document.body,
+      props: { discussionId: 'discussion-1' },
+      global: {
+        directives: { clickOutside: {} },
+        mocks: { $t: (key: string) => key },
+        provide: { [routeLocationKey as symbol]: route },
+      },
+    })
+    unmountList = () => wrapper.unmount()
+    await flushPromises()
+    expect(wrapper.find('#comment-linked').exists()).toBe(false)
+    const other = wrapper.get<HTMLButtonElement>('#comment-first .show-replies-btn').element
+    other.focus()
+    route.hash = '#comment-linked'
+    await flushPromises()
+
+    expect(wrapper.get('#comment-linked').text()).toContain('linked')
+    expect(wrapper.find('#comment-unrelated').exists()).toBe(false)
+    expect(wrapper.get('#comment-second .load-more-replies').text()).toContain(
+      'comment.loadMoreReplies'
+    )
+    expect(document.activeElement).toBe(other)
+    expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
   })
 
   it('focuses the first preloaded reply when expanding without a request', async () => {

@@ -265,6 +265,7 @@ import Select from '@/components/ui/Select.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import { CommentItemShell } from '@/components/comment/shared'
+import { useReplyExpansion } from '@/components/comment/shared/useReplyExpansion'
 import { useReplyPaginationFeedback } from '@/components/comment/shared/useReplyPaginationFeedback'
 
 interface Props {
@@ -293,7 +294,14 @@ const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, nul
 const showMenu = ref(false)
 const pendingActions = shallowReactive(new Map<'like' | 'delete', AbortController>())
 const showReplyForm = ref(false)
-const showReplies = ref(false)
+const currentDepth = computed(() => props.depth || 0)
+const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
+const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+const showReplies = useReplyExpansion(
+  'discussion-detail',
+  () => props.discussionId,
+  () => (canShowNestedReplies.value ? props.comment.replies : undefined)
+)
 const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const {
   isLoadingReplies,
@@ -348,10 +356,6 @@ watch(
   },
   { flush: 'sync' }
 )
-
-const currentDepth = computed(() => props.depth || 0)
-const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
-const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
 
 const likeCount = computed(() => props.comment.like_count ?? props.comment.likes_count ?? 0)
 const replyCount = computed(() => props.comment.reply_count ?? props.comment.replies_count ?? 0)
