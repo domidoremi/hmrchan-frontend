@@ -84,6 +84,7 @@
                   />
 
                   <img
+                    ref="activeImageRef"
                     class="media-viewer-item"
                     :class="{ 'is-loaded': isMediaLoaded }"
                     :src="activeImageSrc"
@@ -480,6 +481,7 @@ const shouldLoadComments = ref(false)
 const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
+const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
 const navigationContext = ref<PostNavigationContext | null>(null)
@@ -659,7 +661,8 @@ function nextMedia(): boolean {
   )
 }
 
-function onMediaLoad() {
+function onMediaLoad(event?: Event) {
+  if (event && event.currentTarget !== activeImageRef.value) return
   isMediaLoaded.value = true
 
   if (allowAdjacentMediaPreload.value) {
@@ -989,6 +992,23 @@ function applyPostDetailContent(postDetail: PostDetailResponse, state: PostDetai
   syncPostMeta(postDetail)
 }
 
+function refreshPostDetail(postDetail: PostDetailResponse) {
+  const selected = activeMedia.value
+  const files = postDetail.media_files ?? []
+  const retainedIndex = selected?.id
+    ? files.findIndex((file) => file.id === selected.id && file.file_type === selected.file_type)
+    : -1
+  if (retainedIndex < 0) {
+    isMediaLoaded.value = false
+    activeMediaIndex.value = Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
+  } else {
+    activeMediaIndex.value = retainedIndex
+  }
+  if (!files.length) isLightboxOpen.value = false
+  post.value = postDetail
+  syncPostMeta(postDetail)
+}
+
 function applyFallbackPost(postDetail: PostDetailResponse) {
   applyPostDetailContent(postDetail, 'fallback')
 }
@@ -1068,10 +1088,9 @@ async function fetchPost() {
 
     const source = result.fromCache ? 'cached' : 'live'
     if (cached) {
-      post.value = result.data
+      refreshPostDetail(result.data)
       detailFetched.value = true
       dataSource.value = source
-      syncPostMeta(result.data)
     } else {
       applyPostDetailContent(result.data, source)
       schedulePostViewTracking(currentPostId, signal)
@@ -1166,14 +1185,9 @@ watch(
 
 watch([hasMultipleMedia, isImageSequence, isLightboxOpen], syncAutoPlay)
 
-watch(
-  [activeImageSrc, () => activeMedia.value?.file_type ?? null],
-  ([nextSrc, mediaType]) => {
-    if (mediaType !== 'image' || !nextSrc) return
-    void warmDecodedImage(nextSrc)
-  },
-  { flush: 'sync' }
-)
+watch(activeImageSrc, (nextSrc) => {
+  if (nextSrc) void warmDecodedImage(nextSrc)
+})
 
 function attachStageListeners() {
   if (stageListenersAttached) return

@@ -921,6 +921,66 @@ describe('PostDetailPage', () => {
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { change: 'reorder', ids: ['second', 'first'], expected: 'second', loaded: true },
+    { change: 'remove', ids: ['first'], expected: 'first', loaded: false },
+    { change: 'replace', ids: ['first', 'third'], expected: 'third', loaded: false },
+  ])(
+    'reconciles the selected image after a cached gallery $change',
+    async ({ ids, expected, loaded }) => {
+      vi.useFakeTimers()
+      const gallery = (images: string[]) => ({
+        ...basePost,
+        media_count: images.length,
+        media_files: images.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<{ data: ReturnType<typeof gallery>; fromCache: boolean }>()
+      mocks.getPostEntityMock.mockResolvedValueOnce(gallery(['first', 'second']))
+      mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await wrapper.get('.media-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      await wrapper.get('.media-viewer-item').trigger('load')
+
+      refresh.resolve({ data: gallery(ids), fromCache: false })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+
+      const image = wrapper.get('.media-viewer-item')
+      expect(image.attributes('src')).toBe(`/media/${expected}/large.jpg`)
+      expect(image.classes().includes('is-loaded')).toBe(loaded)
+      expect(wrapper.find('.media-placeholder').exists()).toBe(!loaded)
+    }
+  )
+
+  it('keeps the new placeholder when the previous image loads after navigation', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'second', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const previous = wrapper.get('.media-viewer-item')
+    await wrapper.get('.media-nav.next').trigger('click')
+    await previous.trigger('load')
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/media/second/medium.jpg')
+    const current = wrapper.get('.media-viewer-item')
+    await current.trigger('load')
+    expect(current.classes()).toContain('is-loaded')
+    expect(wrapper.find('.media-placeholder').exists()).toBe(false)
+  })
+
   it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {
     vi.useFakeTimers()
     mocks.loadCachedPostMock.mockResolvedValue({
