@@ -7,6 +7,7 @@ vi.mock('vue-i18n', () => ({
       if (key === 'common.showing') {
         return `Showing ${params?.['count'] ?? 0} / ${params?.['total'] ?? 0}`
       }
+      if (key === 'common.loadedCount') return `Loaded ${params?.['count'] ?? 0}`
       if (key === 'common.loadMore') return 'Load More'
       if (key === 'common.loadingMore') return 'Loading more...'
       if (key === 'common.scrollToLoad') return 'Keep scrolling'
@@ -59,6 +60,23 @@ describe('LoadMoreSection', () => {
     expect(host.querySelector('.progress-track')).toBeNull()
     expect(host.querySelector('.load-more-btn')).not.toBeNull()
   })
+
+  it.each([0, 12, 24])('keeps the loaded count when a total of %i contradicts hasMore', (total) => {
+    const host = mountLoadMoreSection({ count: 24, total, hasMore: true })
+    expect(host.querySelector('.progress-label')?.textContent).toBe('Loaded 24')
+    expect(host.querySelector('.progress-value')).toBeNull()
+    expect(host.querySelector('.progress-track')).toBeNull()
+  })
+
+  it('reserves 100% for the last page even when rounding near the end', () => {
+    const pending = mountLoadMoreSection({ count: 999, total: 1000, hasMore: true })
+    expect(pending.querySelector('.progress-label')?.textContent).toBe('Showing 999 / 1000')
+    expect(pending.querySelector('.progress-value')?.textContent).toBe('99%')
+
+    const complete = mountLoadMoreSection({ count: 1000, total: 1000, hasMore: false })
+    expect(complete.querySelector('.progress-value')?.textContent).toBe('100%')
+  })
+
   it('offers only the button when scrolling cannot load the next page', () => {
     const onLoadMore = vi.fn()
     const host = mountLoadMoreSection({
