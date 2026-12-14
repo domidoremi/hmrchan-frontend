@@ -5,8 +5,10 @@ import type { JournalPost } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 
 vi.mock('@/utils/modernAPIs', () => ({
-  createVisibilityObserver: (notify: (entries: { isIntersecting: boolean }[]) => void) => ({
-    observe: vi.fn(() => notify([{ isIntersecting: true }])),
+  createVisibilityObserver: (
+    notify: (entries: { target: Element; isIntersecting: boolean }[]) => void
+  ) => ({
+    observe: vi.fn((target: Element) => notify([{ target, isIntersecting: true }])),
     unobserve: vi.fn(),
     disconnect: vi.fn(),
   }),

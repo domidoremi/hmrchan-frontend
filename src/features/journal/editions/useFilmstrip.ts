@@ -179,8 +179,8 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   onMounted(() => {
     resize = createResizeObserver(resizeFilm)
     visibility = createVisibilityObserver(
-      ([entry]) => {
-        visible = Boolean(entry?.isIntersecting)
+      (entries) => {
+        visible = Boolean(entries.at(-1)?.isIntersecting)
         if (visible) schedule()
       },
       { rootMargin: '300px 0px' }

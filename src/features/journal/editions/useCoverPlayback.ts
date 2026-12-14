@@ -151,9 +151,11 @@ export function useCoverPlayback(
     active.value = true
     syncEnvironment()
     observer = createVisibilityObserver(
-      ([entry]) => {
-        visible.value = Boolean(entry?.isIntersecting)
-        root.value?.classList.toggle('motion-offscreen', !visible.value)
+      (entries) => {
+        const entry = entries.findLast((item) => item.target === root.value)
+        if (!entry) return
+        visible.value = entry.isIntersecting
+        entry.target.classList.toggle('motion-offscreen', !visible.value)
         if (visible.value) hasEntered.value = true
       },
       { threshold: 0.2 }
@@ -186,7 +188,10 @@ export function useCoverPlayback(
     )
   })
   watch(root, (element, previous) => {
-    if (previous) observer?.unobserve(previous)
+    if (previous) {
+      observer?.unobserve(previous)
+      visible.value = false
+    }
     if (element) observer?.observe(element)
   })
   onActivated(() => {

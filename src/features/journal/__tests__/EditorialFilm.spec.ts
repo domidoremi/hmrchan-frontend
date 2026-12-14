@@ -6,14 +6,15 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { nextTick, ref } from 'vue'
 import { chapterKey, type ChapterContext } from '../editions/chapterContext'
 
+type VisibilityCallback = (entries: Pick<IntersectionObserverEntry, 'isIntersecting'>[]) => void
+let notifyVisibility: VisibilityCallback
+
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => ({ observe: vi.fn(), disconnect: vi.fn() }),
-  createVisibilityObserver: (
-    onChange: (entries: Pick<IntersectionObserverEntry, 'isIntersecting'>[]) => void
-  ) => ({
-    observe: () => onChange([{ isIntersecting: true }]),
-    disconnect: vi.fn(),
-  }),
+  createVisibilityObserver: (onChange: VisibilityCallback) => {
+    notifyVisibility = onChange
+    return { observe: () => onChange([{ isIntersecting: true }]), disconnect: vi.fn() }
+  },
 }))
 
 const posts: JournalPost[] = ['first', 'second', 'third'].map((id) => ({
@@ -183,6 +184,17 @@ async function renderFilm(chapter?: ChapterContext) {
   await flushPromises()
   return wrapper
 }
+
+it('updates frame styles when the filmstrip re-enters in one visibility batch', async () => {
+  const film = await renderFilm()
+  const frame = film.get<HTMLElement>('.film-frame').element
+  document.body.dataset['motion'] = 'full'
+  notifyVisibility([{ isIntersecting: false }, { isIntersecting: true }])
+  const scheduled = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+  expect(scheduled).toBeDefined()
+  scheduled?.(0)
+  expect(frame.style.getPropertyValue('--film-offset')).not.toBe('')
+})
 
 describe('EditorialFilm without visibility or animation-frame notifications', () => {
   it('follows the chapter timeline without consuming wheel gestures and retains keyboard navigation', async () => {

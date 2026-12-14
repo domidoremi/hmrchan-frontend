@@ -118,13 +118,13 @@ describe('continuous atmosphere progress', () => {
   it('marks offscreen scenes and disposes observers and pending frames', () => {
     const host = render()
     callbacks.visibility?.(
-      [{ isIntersecting: false } as IntersectionObserverEntry],
+      [{ isIntersecting: true }, { isIntersecting: false }] as IntersectionObserverEntry[],
       {} as IntersectionObserver
     )
     expect(host.attributes('data-scene-away')).toBe('')
     expect(callbacks.reads.size).toBe(0)
     callbacks.visibility?.(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
+      [{ isIntersecting: false }, { isIntersecting: true }] as IntersectionObserverEntry[],
       {} as IntersectionObserver
     )
     expect(host.attributes('data-scene-away')).toBeUndefined()

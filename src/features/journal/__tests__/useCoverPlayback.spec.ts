@@ -49,11 +49,14 @@ async function render(chapter?: ChapterContext) {
       global: { provide: chapter ? { [chapterKey as symbol]: chapter } : {} },
     }
   )
+  reportVisibility(wrapper.element, true)
+  await nextTick()
+}
+function reportVisibility(target: Element, ...states: boolean[]) {
   visibility.callbacks[0]!(
-    [{ isIntersecting: true } as IntersectionObserverEntry],
+    states.map((isIntersecting) => ({ target, isIntersecting }) as IntersectionObserverEntry),
     visibility as unknown as IntersectionObserver
   )
-  await nextTick()
 }
 function motion(value: 'full' | 'reduced') {
   document.body.dataset['motion'] = value
@@ -205,19 +208,44 @@ describe('recommendation playback', () => {
     expect(playback.selectedId.value).toBe('second')
   })
 
+  it('uses the last visibility change in a batch when scheduling playback', async () => {
+    await render()
+    const cover = wrapper!.element
+    reportVisibility(cover, true, false)
+    await nextTick()
+    expect(cover.classList.contains('motion-offscreen')).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(playback.selectedId.value).toBe('first')
+    reportVisibility(cover, false, true)
+    await nextTick()
+    expect(cover.classList.contains('motion-offscreen')).toBe(false)
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(playback.selectedId.value).toBe('second')
+  })
+
+  it('waits for the replacement cover and ignores late visibility from the previous one', async () => {
+    await render()
+    const replacement = document.createElement('section')
+    playback.setRoot(replacement)
+    await nextTick()
+    expect(playback.playing.value).toBe(false)
+    reportVisibility(wrapper!.element, true)
+    await nextTick()
+    expect(playback.playing.value).toBe(false)
+    reportVisibility(replacement, true)
+    reportVisibility(wrapper!.element, false)
+    await nextTick()
+    expect(playback.playing.value).toBe(true)
+  })
+
   it('does not run outside the viewport or in a hidden document', async () => {
     await render()
-    visibility.callbacks[0]!(
-      [{ isIntersecting: false } as IntersectionObserverEntry],
-      visibility as unknown as IntersectionObserver
-    )
+    reportVisibility(wrapper!.element, false)
     await nextTick()
     await vi.advanceTimersByTimeAsync(13000)
     expect(playback.selectedId.value).toBe('first')
-    visibility.callbacks[0]!(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
-      visibility as unknown as IntersectionObserver
-    )
+    reportVisibility(wrapper!.element, true)
     hidden = true
     document.dispatchEvent(new Event('visibilitychange'))
     await nextTick()

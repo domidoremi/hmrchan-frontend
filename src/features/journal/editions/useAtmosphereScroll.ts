@@ -60,8 +60,8 @@ export function useAtmosphereScroll(host: Ref<HTMLElement | null>) {
     const target = host.value
     const options = { passive: true, signal: lifetime.signal }
     if (typeof IntersectionObserver !== 'undefined') {
-      visibility = createVisibilityObserver(([entry]) => {
-        visible = Boolean(entry?.isIntersecting)
+      visibility = createVisibilityObserver((entries) => {
+        visible = Boolean(entries.at(-1)?.isIntersecting)
         target.toggleAttribute('data-scene-away', !visible)
         if (visible) schedule()
         else cancel()
