@@ -272,19 +272,21 @@ function resolveStatusLabel(item: UploadQueueItem): string {
 
 function createValidatedItems(files: File[]): UploadQueueItem[] {
   const availableSlots = Math.max(props.maxFiles - items.value.length, 0)
-  if (files.length > availableSlots) {
-    emit('error', t('uploader.errors.queueLimit', { count: props.maxFiles }))
-  }
-
   const accepted: UploadQueueItem[] = []
-  for (const file of files.slice(0, availableSlots)) {
+  const errors = new Set<string>()
+  for (const file of files) {
+    if (accepted.length >= availableSlots) {
+      errors.add(t('uploader.errors.queueLimit', { count: props.maxFiles }))
+      break
+    }
     const customError = props.validateFn?.(file, [...items.value, ...accepted])
     if (customError) {
-      emit('error', customError)
+      errors.add(customError)
       continue
     }
     accepted.push(createItem(file))
   }
+  for (const message of errors) emit('error', message)
   return accepted
 }
 

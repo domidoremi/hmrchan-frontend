@@ -89,6 +89,26 @@ it('counts queued and newly accepted images toward the 50 MB limit', async () =>
   })
 })
 
+it('fills the last attachment slot with the next valid file after rejecting an oversized one', async () => {
+  const { wrapper, select, upload } = await mountComposer()
+  const existing = Array.from({ length: 8 }, (_, index) => image(`existing-${index}`))
+  await select(...existing)
+  const last = image('last')
+  await select(image('oversized', 11), image('also-oversized', 12), last)
+  expect(error.mock.calls).toEqual([['comment.image.fileTooLarge']])
+  const accepted = [...existing, last]
+  expect(upload.mock.calls.map(([file]) => file.name)).toEqual(accepted.map((file) => file.name))
+
+  await select(image('extra-a'), image('extra-b'))
+  expect(error.mock.calls).toEqual([['comment.image.fileTooLarge'], ['uploader.errors.queueLimit']])
+  expect(upload).toHaveBeenCalledTimes(9)
+  await wrapper.get('form').trigger('submit')
+  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+    content: 'My comment',
+    image_ids: accepted.map((file) => `remote-${file.name}`),
+  })
+})
+
 it.each(['failure', 'success'])(
   'waits for the last image deletion (%s) before submitting',
   async (outcome) => {
