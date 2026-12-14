@@ -96,8 +96,12 @@ const busy = computed(() => pending.value || props.state === 'idle' || props.sta
 const phase = computed(() =>
   busy.value ? 'loading' : retryFailed.value || props.state === 'error' ? 'error' : 'empty'
 )
-const visible = computed(() => !props.hasPosts || busy.value || phase.value === 'error')
 const emptyFavorites = computed(() => props.favorites && !props.hasAnyPosts)
+const visible = computed(() => {
+  if (phase.value !== 'empty') return true
+  if (emptyFavorites.value && props.continuation) return false
+  return !props.hasPosts
+})
 const emptyActionKey = computed(() =>
   emptyFavorites.value ? 'journal.nav.posts' : 'journal.browse.adjustSearch'
 )

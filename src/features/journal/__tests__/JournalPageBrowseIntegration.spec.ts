@@ -1311,8 +1311,49 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     finishRequest(data, 'ready')
     request.complete()
     await flushPromises()
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(
+      path === '/explore'
+    )
+    data.hasMore.value = false
+    await nextTick()
     expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('empty')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
     expectCount(wrapper, edition, i18n, 0)
+  })
+
+  it('keeps remaining favorites reachable after removing every loaded favorite', async () => {
+    const data = controlledData()
+    data.posts.value = [post('first')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const request = deferred()
+    mocks.load.mockImplementationOnce((more = false) => {
+      beginRequest(data, more)
+      return request.promise
+    })
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noFavorites'))
+    await wrapper.get('.load-more button').trigger('click')
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+    expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('loading')
+
+    data.posts.value = [post('remaining')]
+    data.hasMore.value = false
+    finishRequest(data, 'ready')
+    request.complete()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Original title remaining')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.get('.browse-state-copy h2').text()).toBe(
+      i18n.global.t('journal.states.noFavorites')
+    )
   })
 
   it('retries an activated continuation even when the first page has no rows', async () => {
