@@ -299,6 +299,7 @@ import Select from '@/components/ui/Select.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import CommentItemShell from '@/components/comment/shared/CommentItemShell.vue'
+import { useReplyPaginationFeedback } from './shared/useReplyPaginationFeedback'
 
 interface Props {
   comment: Comment
@@ -334,16 +335,19 @@ const showMenu = ref(false)
 const pendingReactions = shallowReactive(new Map<'like' | 'favorite', symbol>())
 const showReplyForm = ref(false)
 const showReplies = ref(false)
-const isLoadingReplies = ref(false)
-const replyFeedback = ref<'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
+const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
+const {
+  isLoadingReplies,
+  replyFeedback,
+  replyFocusId,
+  showReplyStatus,
+  replyStatusMessage,
+  moveReplyFocus,
+} = useReplyPaginationFeedback(loadedRepliesCount)
 const nextReplyCursor = ref<string | null>()
 const seenReplyCursors = new Set<string>()
-const replyFocusId = ref<string | null>(null)
 const replyListId = `post-replies-${useId()}`
 const replyStatusId = `${replyListId}-status`
-const replyList = useTemplateRef<HTMLDivElement>('replyList')
-const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
-const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
 const pendingDeletion = ref<symbol>()
 const showReportDialog = ref(false)
@@ -381,23 +385,6 @@ watch(
   },
   { flush: 'sync' }
 )
-
-async function moveReplyFocus(id: string | null) {
-  const button = repliesAction.value
-  const doc = button?.ownerDocument
-  const list = replyList.value
-  if (!button || doc?.activeElement !== button || (!id && replyFeedback.value !== 'finished')) {
-    return
-  }
-
-  replyFocusId.value = id
-  await nextTick()
-  if (!list?.isConnected || !doc) return
-  if (doc.activeElement !== button && (button.isConnected || doc.activeElement !== doc.body)) return
-  const anchor = id ? list.querySelector<HTMLElement>('.reply-focus-anchor') : null
-  const target = anchor ?? replyStatus.value
-  target?.focus()
-}
 
 async function handleShowReplies() {
   if (isLoadingReplies.value) return
@@ -480,7 +467,6 @@ const canDelete = computed(() => {
   return isAdmin.value || user.value.id === props.comment.user.id
 })
 
-const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const actualRepliesCount = computed(() => Math.max(loadedRepliesCount.value, replyCount.value))
 const canReadReplyPage = computed(
   () =>
@@ -495,18 +481,6 @@ const replyActionLabel = computed(() => {
   return showReplies.value
     ? t('comment.loadMoreReplies')
     : t('comment.showReplies', { count: actualRepliesCount.value })
-})
-const showReplyStatus = computed(
-  () => !isLoadingReplies.value && replyFeedback.value !== null && replyFeedback.value !== 'loaded'
-)
-const replyStatusMessage = computed(() => {
-  if (isLoadingReplies.value) return t('common.loading')
-  if (!replyFeedback.value) return ''
-  if (replyFeedback.value === 'failed') return t('comment.error.fetchRepliesFailed')
-  if (replyFeedback.value === 'finished' && !loadedRepliesCount.value) {
-    return t('comment.repliesPagination.empty')
-  }
-  return t(`comment.repliesPagination.${replyFeedback.value}`)
 })
 
 function formatTime(dateStr: string): string {
