@@ -678,11 +678,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         count.textContent = t('author.postCount', { count: Number(count.dataset['count']) })
     }
   }
-  const changed = () => {
-    cancelViewRead()
+  function cancelSearch() {
     resumeSearch = undefined
     clearTimeout(timer)
     searchRequest?.abort()
+  }
+  const changed = () => {
+    cancelViewRead()
+    cancelSearch()
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
@@ -732,7 +735,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
   })
   watch(locale, refreshLocalizedControls, { flush: 'post' })
-  watch(() => route.fullPath, changed)
+  watch(() => route.fullPath, cancelViewRead)
+  // JournalShell keeps global search open across page query and hash changes.
+  watch(() => route.path, cancelSearch)
   watch(
     () => auth.user?.id,
     (_next, previous) => {

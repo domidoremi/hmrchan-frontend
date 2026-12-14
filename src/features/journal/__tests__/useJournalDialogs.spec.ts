@@ -8,6 +8,7 @@ import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
 
 const mocks = vi.hoisted(() => ({
+  route: { path: '/', fullPath: '/', query: {} },
   auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true },
   favorites: {
     items: [] as { post_id: string }[],
@@ -29,7 +30,7 @@ vi.mock('@/stores', () => ({
   useFavoritesStore: () => mocks.favorites,
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, fullPath: '/' }),
+  useRoute: () => mocks.route,
   useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({
@@ -113,6 +114,7 @@ beforeEach(() => {
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
   HTMLElement.prototype.scrollIntoView = vi.fn()
+  mocks.route = reactive({ path: '/', fullPath: '/', query: {} })
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
   mocks.favorites.items = []
   mocks.favorites.checkFavorited.mockResolvedValue(false)
@@ -240,6 +242,61 @@ describe('journal dialog requests and real media', () => {
     mocks.getPost.mockResolvedValueOnce(post('Recovered content'))
     await dialogs.openPost(post('Available preview'))
     expect(document.querySelector('#dialog-title')!.textContent).toBe('Recovered content')
+  })
+
+  it('keeps global search results when history restores a different page query', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.searchPosts.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch('current')
+    mocks.route.query = { q: 'earlier' }
+    mocks.route.fullPath = '/?q=earlier'
+    await flushPromises()
+    pending.resolve({ items: [post('Current result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('#search-results')?.textContent).toContain('Current result')
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a debounced search edit when only the hash changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      mocks.searchPosts.mockResolvedValueOnce({ items: [post('Edited result')], has_more: false })
+      dialogs.openSearch()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'edited'
+      input.dispatchEvent(new Event('input'))
+      mocks.route.fullPath = '/#main-content'
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(document.querySelector('#search-results')?.textContent).toContain('Edited result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels global search when the route path changes', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.listPosts.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch()
+    mocks.route.path = '/explore'
+    mocks.route.fullPath = '/explore'
+    await flushPromises()
+    expect(mocks.listPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    pending.resolve({ items: [post('Stale result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')).toBeNull()
+  })
+
+  it('still cancels detail reads when only the page query changes', async () => {
+    const pending = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(pending.promise)
+    const opening = dialogs.openPost(post('Preview'))
+    mocks.route.query = { sort: 'popular' }
+    mocks.route.fullPath = '/?sort=popular'
+    await flushPromises()
+    pending.resolve(post('Stale detail'))
+    await opening
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('Preview')
   })
 
   it('resumes an open search during initial session restoration', async () => {
