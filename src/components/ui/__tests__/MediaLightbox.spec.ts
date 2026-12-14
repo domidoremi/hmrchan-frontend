@@ -347,6 +347,49 @@ describe('MediaLightbox', () => {
     }
   )
 
+  it('keeps the point under the cursor fixed on the first zoom step', async () => {
+    const wrapper = createWrapper()
+    const content = wrapper.get('.lightbox-content')
+    vi.spyOn(content.element, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(20, 30, 400, 200)
+    )
+    const stage = wrapper.get<HTMLElement>('.media-stage').element
+    const wheel = async (deltaY: number) => {
+      content.element.dispatchEvent(
+        new WheelEvent('wheel', { deltaY, clientX: 320, clientY: 170, cancelable: true })
+      )
+      await wrapper.vm.$nextTick()
+    }
+    await wheel(-100)
+    expect(stage.style.transform).toBe('translate(-25px, -10px) scale(1.25)')
+    await wheel(100)
+    expect(stage.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
+    await wrapper.get('.media-stage').trigger('dblclick', { clientX: 320, clientY: 170 })
+    expect(stage.style.transform).toBe('translate(-100px, -40px) scale(2)')
+  })
+
+  it.each(['reset', 'slider'])(
+    'ends active panning when returning to the original scale via %s',
+    async (method) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get('.media-stage')
+      await stage.trigger('dblclick')
+      await stage.trigger('mousedown', { clientX: 10, clientY: 20 })
+      expect(wrapper.get('img').classes()).toContain('is-dragging')
+
+      if (method === 'reset') await wrapper.get('[aria-label="common.resetZoom"]').trigger('click')
+      else await wrapper.get('input[type="range"]').setValue('1')
+      const move = new MouseEvent('mousemove', { clientX: 100, clientY: 120, cancelable: true })
+      document.dispatchEvent(move)
+      await wrapper.vm.$nextTick()
+      expect(move.defaultPrevented).toBe(false)
+      expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+      expect(wrapper.get<HTMLElement>('.media-stage').element.style.transform).toMatch(
+        /^translate\(0px(?:, 0px)?\) scale\(1\)$/
+      )
+    }
+  )
+
   it('ends image panning when a touch is cancelled', async () => {
     const wrapper = createWrapper()
     await wrapper.get<HTMLInputElement>('input[type="range"]').setValue('2')
