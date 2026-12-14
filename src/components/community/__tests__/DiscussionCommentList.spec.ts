@@ -359,6 +359,35 @@ describe('DiscussionCommentList', () => {
     }
   )
 
+  it('preserves the order, likes and replies when a late submission is already on the page', async () => {
+    const page = commentPage('first')
+    page.items.push(makeComment({ id: 'discussion-comment-new' }))
+    state.getCommentsMock.mockResolvedValueOnce(page)
+    const wrapper = mountDiscussionCommentList('discussion-late-submission')
+    await flushUi()
+
+    await wrapper.get('[data-id="discussion-comment-new"] .like-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual(['first', 'discussion-comment-new'])
+    expect(wrapper.get('.thread-count').text()).toBe('3')
+    const retained = wrapper.get('[data-id="discussion-comment-new"]')
+    expect(retained.attributes('data-liked')).toBe('true')
+    expect(retained.attributes('data-replies')).toBe('1')
+  })
+
+  it('ignores a late submission for a root already deleted from the page', async () => {
+    state.getCommentsMock.mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-deleted-root')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual([])
+    expect(wrapper.get('.thread-count').text()).toBe('0')
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+  })
+
   it('appends paginated comments through load-more using canonical cursor params only', async () => {
     state.getCommentsMock
       .mockResolvedValueOnce({
@@ -602,6 +631,30 @@ describe('DiscussionCommentList', () => {
     expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'comment-b'])
     expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
     expect(wrapper.get('.thread-count').text()).toBe('2')
+  })
+
+  it('skips a root submitted and deleted while the next page is pending', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('comment-a', 'last-page'))
+      .mockReturnValueOnce(pending.promise)
+
+    const wrapper = mountDiscussionCommentList('discussion-deleted-submission')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('button.load-more-btn')
+    await button.trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.get('[data-id="discussion-comment-new"] .delete-root-btn').trigger('click')
+    button.element.focus()
+
+    const page = commentPage('comment-b')
+    page.items.unshift(makeComment({ id: 'discussion-comment-new' }))
+    pending.resolve(page)
+    await flushUi()
+
+    expect(rootIds(wrapper)).toEqual(['comment-a', 'comment-b'])
+    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(document.activeElement).toBe(wrapper.get('[data-id="comment-b"]').element)
   })
 
   it.each([null, 'page-3'])(

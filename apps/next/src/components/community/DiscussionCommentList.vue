@@ -118,7 +118,7 @@ const paginationStatus = useTemplateRef<HTMLElement>('paginationStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
 const seenCursors = new Set<string>()
 const unconfirmedReplyIds = new Set<string>()
-const deletedReplyIds = new Set<string>()
+const deletedCommentIds = new Set<string>()
 let latestFetchId = 0
 let fetchCommentsController: AbortController | null = null
 
@@ -217,8 +217,6 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   }
   const requestSignal = signal ?? controller?.signal
   const fetchId = ++latestFetchId
-  // Keep the IDs that were visible before the request so a late page cannot restore a deletion.
-  const seenRootIds = new Set(reset ? [] : comments.value.map((item) => item.id))
 
   if (reset) {
     isLoading.value = true
@@ -227,7 +225,7 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     nextCursor.value = null
     seenCursors.clear()
     unconfirmedReplyIds.clear()
-    deletedReplyIds.clear()
+    deletedCommentIds.clear()
     pageAnchorId.value = null
   } else {
     isLoadingMore.value = true
@@ -258,10 +256,10 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     }
 
     const currentItems = comments.value
-    for (const item of currentItems) seenRootIds.add(item.id)
+    const seenRootIds = new Set(currentItems.map((item) => item.id))
     const additions: DiscussionComment[] = []
     for (const item of res.items) {
-      if (seenRootIds.has(item.id)) continue
+      if (deletedCommentIds.has(item.id) || seenRootIds.has(item.id)) continue
       seenRootIds.add(item.id)
       additions.push(item)
     }
@@ -314,6 +312,8 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
+  if (deletedCommentIds.has(newComment.id)) return
+  if (comments.value.some((item) => item.id === newComment.id)) return
   comments.value = sortPinnedFirst([newComment, ...comments.value])
 }
 
@@ -324,7 +324,7 @@ function handleReplySubmitted({
   parentId: string
   comment: DiscussionComment
 }) {
-  if (deletedReplyIds.has(comment.id)) return
+  if (deletedCommentIds.has(comment.id)) return
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
     if (existingReplies.some((reply) => reply.id === comment.id)) return item
@@ -348,7 +348,7 @@ function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
   unconfirmedReplyIds.delete(commentId)
-  deletedReplyIds.add(commentId)
+  deletedCommentIds.add(commentId)
   comments.value = sortPinnedFirst(updated.items)
 }
 
@@ -381,7 +381,7 @@ function handleRepliesLoaded(payload: {
       }
     }
     for (const reply of payload.replies) {
-      if (deletedReplyIds.has(reply.id)) continue
+      if (deletedCommentIds.has(reply.id)) continue
       if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
       unconfirmedReplyIds.delete(reply.id)
     }
