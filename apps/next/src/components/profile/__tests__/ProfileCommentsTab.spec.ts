@@ -748,6 +748,29 @@ describe('ProfileCommentsTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
+  it('continues from the loaded cursor with the new page size after a failed refresh', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(commentsPage('First'))
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+      .mockResolvedValueOnce(commentsPage('Second', 2))
+    state.getSummary.mockResolvedValue({ comments: 3 })
+    const wrapper = mountSessionCommentsTab()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('First')
+
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null },
+      { limit: 30, cursor: null },
+      { limit: 30, cursor: 'First-next' },
+    ])
+    expect(wrapper.findAll('.card-body').map((item) => item.text())).toEqual(['First', 'Second'])
+  })
+
   it('updates the rendered content for the same comment after a page-size reset', async () => {
     const comment = {
       id: 'comment-1',

@@ -211,7 +211,6 @@ async function fetchComments(reset = true): Promise<boolean> {
     abortCommentsRequest()
     isLoading.value = true
     isLoadingMore.value = false
-    nextCursor.value = null
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
