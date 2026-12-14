@@ -220,7 +220,12 @@
         <label :for="`${reportFormId}-reason`" class="report-label">{{
           t('comment.reportReasonLabel')
         }}</label>
-        <Select :id="`${reportFormId}-reason`" v-model="reportReason" size="sm">
+        <Select
+          :id="`${reportFormId}-reason`"
+          v-model="reportReason"
+          size="sm"
+          :disabled="isSubmittingReport"
+        >
           <option value="spam">{{ t('comment.reportReason.spam') }}</option>
           <option value="harassment">{{ t('comment.reportReason.harassment') }}</option>
           <option value="inappropriate">{{ t('comment.reportReason.inappropriate') }}</option>
@@ -234,6 +239,7 @@
           :id="`${reportFormId}-description`"
           v-model="reportDescription"
           size="sm"
+          :disabled="isSubmittingReport"
           :maxlength="200"
         />
       </div>

@@ -649,6 +649,28 @@ describe('CommentCard', () => {
     await wrapper.findAll('.menu-item')[2]!.trigger('click')
   }
 
+  it('locks the submitted fields until a report fails and keeps cancellation available', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    const reason = wrapper.get('select')
+    const description = wrapper.get('textarea')
+    await reason.setValue('other')
+    await description.setValue('Details')
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    expect(reason.element.disabled).toBe(true)
+    expect(description.element.disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('.button-stub').element.disabled).toBe(false)
+
+    pending.resolve({ success: false })
+    await flushPromises()
+    expect(reason.element.disabled).toBe(false)
+    expect(description.element.disabled).toBe(false)
+    expect(reason.element.value).toBe('other')
+    expect(description.element.value).toBe('Details')
+  })
+
   it.each(['cancel', 'user', 'logout', 'comment', 'unmount'] as const)(
     'cancels pending report feedback on %s',
     async (change) => {
