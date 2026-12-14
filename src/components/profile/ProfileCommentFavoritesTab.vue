@@ -331,6 +331,7 @@ async function refreshCommentFavoritesSummary() {
 function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
   return [
     item.id,
+    unfavoritingId.value === item.id,
     item.content,
     item.created_at,
     item.likes_count ?? 0,
@@ -417,8 +418,10 @@ async function confirmUnfavorite() {
   } finally {
     if (isCurrent() && requestToken === unfavoriteRequestToken) {
       unfavoritingId.value = null
-      pendingUnfavoriteItem.value = null
-      pendingUnfavoriteScope = null
+      if (pendingUnfavoriteItem.value?.id === item.id) {
+        pendingUnfavoriteItem.value = null
+        pendingUnfavoriteScope = null
+      }
       if (unfavoriteController === controller) {
         unfavoriteController = null
       }

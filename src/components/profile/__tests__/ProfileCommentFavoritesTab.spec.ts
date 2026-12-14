@@ -149,8 +149,12 @@ function mountFavoritesTab() {
         ConfirmDialog: {
           props: ['isOpen'],
           emits: ['update:isOpen', 'confirm'],
-          template:
-            '<div class="confirm-dialog-stub" :data-open="String(isOpen)"><button class="confirm-dialog-confirm" @click="$emit(\'confirm\')" /></div>',
+          template: `
+            <div class="confirm-dialog-stub" :data-open="String(isOpen)">
+              <button v-if="isOpen" class="confirm-dialog-confirm"
+                @click="$emit('confirm'); $emit('update:isOpen', false)" />
+            </div>
+          `,
         },
       },
     },
@@ -437,6 +441,51 @@ describe('ProfileCommentFavoritesTab', () => {
       'Favorite last',
     ])
   })
+
+  it.each(['success', 'failure'] as const)(
+    'keeps the next confirmation usable after the previous unfavorite ends in %s',
+    async (outcome) => {
+      const previous = deferred<void>()
+      state.apiDelete.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(undefined)
+      state.getMyCommentFavorites.mockResolvedValue({
+        ...favoritePage('initial', null),
+        items: [...favoritePage().items, ...favoritePage('remaining').items],
+      })
+      state.getSummary
+        .mockResolvedValueOnce({ commentFavorites: 2 })
+        .mockResolvedValueOnce({ commentFavorites: 1 })
+        .mockResolvedValueOnce({ commentFavorites: 0 })
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+
+      const first = wrapper.get<HTMLButtonElement>('.unfav-btn')
+      const second = wrapper.get<HTMLButtonElement>('.timeline-item:nth-child(2) .unfav-btn')
+      await first.trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      expect.soft(first.element.disabled).toBe(true)
+      expect(second.element.disabled).toBe(false)
+      expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
+
+      await second.trigger('click')
+      if (outcome === 'success') previous.resolve()
+      else previous.reject(new Error('Unfavorite failed'))
+      await flushPromises()
+      expect(wrapper.find('.unfav-btn:disabled').exists()).toBe(false)
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+      expect(state.apiDelete.mock.calls.map(([id]) => id)).toEqual([
+        favoriteIds.initial,
+        favoriteIds.remaining,
+      ])
+      const remaining = outcome === 'success' ? [] : ['Favorite initial']
+      expect(wrapper.findAll('.card-text').map((item) => item.text())).toEqual(remaining)
+      expect(publishedState(wrapper).total).toBe(remaining.length)
+      expect(state.toastStore.success).toHaveBeenCalledTimes(outcome === 'success' ? 2 : 1)
+      expect(state.toastStore.error).toHaveBeenCalledTimes(outcome === 'success' ? 0 : 1)
+    }
+  )
 
   describe('confirmed unfavorites during list requests', () => {
     beforeEach(() => {
