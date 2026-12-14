@@ -103,22 +103,28 @@ describe('dialog refresh and navigation', () => {
   })
 
   it('unlocks and restores focus without waiting for a native close notification', () => {
+    const closed = vi.fn()
+    document.addEventListener('dialogclosed', closed, { signal: lifetime.signal })
     document.querySelector('#outside').focus()
     runtime.UI.openDialog(content('Details'), 'detail-dialog', { key: 'post:one' })
     dialog.close = () => {
       dialog.open = false
     }
     runtime.UI.closeDialog()
+    expect(closed).toHaveBeenCalledOnce()
     expect(document.body.classList.contains('app-dialog-open')).toBe(false)
     expect(document.activeElement.id).toBe('outside')
     const other = document.createElement('button')
     document.body.append(other)
     other.focus()
     dialog.dispatchEvent(new Event('close'))
+    expect(closed).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(other)
   })
 
   it('keeps the scroll lock until animated closing finishes and ignores a late close after reopening', () => {
+    const closed = vi.fn()
+    document.addEventListener('dialogclosed', closed, { signal: lifetime.signal })
     let complete
     runtime.Atelier.closeDialog.mockImplementation((element, _immediate, onClosed) => {
       complete = () => {
@@ -130,18 +136,23 @@ describe('dialog refresh and navigation', () => {
     document.querySelector('#outside').focus()
     runtime.UI.openDialog(content('First'), '', { key: 'post:one' })
     runtime.UI.closeDialog()
+    expect(closed).not.toHaveBeenCalled()
     expect(dialog.open).toBe(true)
     expect(document.body.classList.contains('app-dialog-open')).toBe(true)
     complete()
+    expect(closed).toHaveBeenCalledOnce()
     expect(dialog.open).toBe(false)
     expect(document.body.classList.contains('app-dialog-open')).toBe(false)
     expect(document.activeElement.id).toBe('outside')
     runtime.UI.openDialog(content('Second'), '', { key: 'post:two' })
     const focused = document.activeElement
     dialog.dispatchEvent(new Event('close'))
+    expect(closed).toHaveBeenCalledOnce()
     expect(dialog.open).toBe(true)
     expect(document.body.classList.contains('app-dialog-open')).toBe(true)
     expect(document.activeElement).toBe(focused)
+    dialog.close()
+    expect(closed).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -20,17 +20,23 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const operations = useJournalOperationScope(() => auth.user?.id)
   const lifetime = new AbortController()
   const countedReplies = new WeakMap<JournalDiscussion, Set<string>>()
+  let reads: AbortController | undefined
   let version = 0
+  function cancelReads() {
+    reads?.abort()
+    reads = undefined
+  }
   function updateMoreLabel(button: Element) {
     const label = button.hasAttribute('data-retry') ? 'common.retry' : 'comment.loadMoreReplies'
     button.textContent = t(button.getAttribute('aria-busy') === 'true' ? 'common.loading' : label)
   }
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
-    if (!ui) return
+    if (!ui || lifetime.signal.aborted) return
     const esc = ui.escape
     const cursors = new Set<string>()
-    const config = { signal: lifetime.signal, skipErrorToast: true }
+    reads ??= new AbortController()
+    const config = { signal: reads.signal, skipErrorToast: true }
     let discussion = item,
       comments: DiscussionComment[] = [],
       cursor: string | null = null
@@ -39,7 +45,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let pending: 'reply' | 'page' | null = null
     let completedContent: string | null = null
     let renderedVersion = version
-    const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
+    const isCurrent = () => renderedVersion === version && !config.signal.aborted
     const syncPending = () => {
       if (!isCurrent()) return
       document.querySelector('#comment-form button')?.toggleAttribute('disabled', Boolean(pending))
@@ -83,7 +89,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           requestedCursor ? { limit: 20, cursor: requestedCursor } : { limit: 20 },
           config
         )
-        if (lifetime.signal.aborted) return
+        if (config.signal.aborted) return
         const next = readFeedCursor(page, cursors)
         const start = requestedCursor ? comments.length : 0
         let firstNew = start
@@ -193,7 +199,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     void discussionService
       .get(item.id, config)
       .then((full) => {
-        if (lifetime.signal.aborted) return
+        if (config.signal.aborted) return
         discussion = discussionModel(full)
         if (!isCurrent()) return
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
@@ -236,9 +242,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (submit) submit.textContent = t('comment.reply')
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
-  onMounted(() =>
+  onMounted(() => {
     document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
-  )
-  onBeforeUnmount(() => lifetime.abort())
+    document.addEventListener('dialogclosed', cancelReads, { signal: lifetime.signal })
+  })
+  onBeforeUnmount(() => {
+    lifetime.abort()
+    cancelReads()
+  })
   return { open }
 }

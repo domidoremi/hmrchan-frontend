@@ -281,6 +281,86 @@ describe('discussion dialog loading', () => {
     document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
   }
 
+  it('aborts hidden discussion reads on close and lets an in-flight reply finish', async () => {
+    const finishDetails = delayDetails()
+    const page = Promise.withResolvers<unknown>()
+    const submission = Promise.withResolvers<typeof reply>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.addComment.mockReturnValueOnce(submission.promise)
+    const entry = item()
+    discussion.open(entry)
+    submitReply()
+    await flushPromises()
+    const detailsSignal = mocks.get.mock.calls[0]![1].signal as AbortSignal
+    const pageSignal = mocks.getComments.mock.calls[0]![2].signal as AbortSignal
+    const replySignal = mocks.addComment.mock.calls[0]![2].signal as AbortSignal
+    coverDiscussion()
+    expect(detailsSignal.aborted).toBe(false)
+    expect(pageSignal.aborted).toBe(false)
+    host.dialog.close = () => {
+      host.dialog.open = false
+    }
+    runtime.UI.closeDialog(true)
+    expect(detailsSignal.aborted).toBe(true)
+    expect(pageSignal.aborted).toBe(true)
+    expect(replySignal.aborted).toBe(false)
+
+    discussion.open(entry)
+    host.dialog.dispatchEvent(new Event('close'))
+    expect(mocks.get.mock.calls[1]![1].signal.aborted).toBe(false)
+    expect(mocks.getComments.mock.calls[1]![2].signal.aborted).toBe(false)
+    finishDetails()
+    page.reject(new Error('Aborted'))
+    submission.resolve(reply)
+    await flushPromises()
+    expect(entry.replies).toBe(1)
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(entry.title)
+    expect(document.querySelector('.comment-entry')).toBeNull()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('keeps paging through refresh and back navigation until a native close', async () => {
+    const finishDetails = delayDetails()
+    discussion.open(item())
+    await flushPromises()
+    const page = Promise.withResolvers<unknown>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    const signal = mocks.getComments.mock.calls[1]![2].signal as AbortSignal
+    finishDetails()
+    await flushPromises()
+    coverDiscussion()
+    returnToDiscussion()
+    expect(signal.aborted).toBe(false)
+    host.dialog.close()
+    expect(signal.aborted).toBe(true)
+    page.reject(new Error('Aborted'))
+    await flushPromises()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('aborts discussion reads and the pending reply on unmount', async () => {
+    const finishDetails = delayDetails()
+    const page = Promise.withResolvers<unknown>()
+    const submission = Promise.withResolvers<typeof reply>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.addComment.mockReturnValueOnce(submission.promise)
+    const entry = item()
+    discussion.open(entry)
+    submitReply()
+    await flushPromises()
+    wrapper.unmount()
+    expect(mocks.get.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(mocks.getComments.mock.calls[0]![2].signal.aborted).toBe(true)
+    expect(mocks.addComment.mock.calls[0]![2].signal.aborted).toBe(true)
+    finishDetails()
+    page.reject(new Error('Aborted'))
+    submission.resolve(reply)
+    await flushPromises()
+    expect(entry.replies).toBe(0)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
   it.each(['success', 'failure'] as const)(
     'ignores a same-account session reset while account loading completes with %s and allows retry',
     async (completion) => {
