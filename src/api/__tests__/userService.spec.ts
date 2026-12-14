@@ -96,6 +96,22 @@ describe('normalizeAvatarUrl', () => {
     expect(apiClient.get).toHaveBeenNthCalledWith(2, '/account/data-summary', options)
   })
 
+  it('keeps the avatar file and forwards cancellation and caller-owned feedback', async () => {
+    const file = new File(['avatar'], 'avatar.png', { type: 'image/png' })
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ url: '/avatar.png' })
+
+    await expect(userService.uploadAvatar(file, options)).resolves.toEqual({ url: '/avatar.png' })
+
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/upload/avatar',
+      expect.any(FormData),
+      options
+    )
+    const data = vi.mocked(apiClient.post).mock.lastCall?.[1]
+    expect(data instanceof FormData && data.get('file')).toBe(file)
+  })
+
   it('requests the account export as a file with a verification header', async () => {
     vi.mocked(ensureVerificationToken).mockResolvedValueOnce('export-token')
     vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))

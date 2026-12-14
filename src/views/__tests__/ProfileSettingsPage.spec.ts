@@ -1,6 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
+
+enableAutoUnmount(afterEach)
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -259,30 +262,6 @@ vi.mock('@/components/layout/SettingsPanel.vue', async () => {
   }
 })
 
-vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'SketchDropUploader',
-      props: ['modelValue'],
-      emits: ['update:modelValue', 'selected', 'error'],
-      template: '<div data-testid="uploader" />',
-    }),
-  }
-})
-
-vi.mock('@/components/ui/ImageCropper.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ImageCropper',
-      props: ['imageSrc'],
-      emits: ['crop', 'cancel'],
-      template: '<div data-testid="image-cropper" :data-image-src="imageSrc" />',
-    }),
-  }
-})
-
 import ProfileSettingsPage from '../ProfileSettingsPage.vue'
 
 function createWrapper() {
@@ -294,10 +273,11 @@ function createWrapper() {
         },
         teleport: true,
         transition: false,
-        AsyncComponentWrapper: {
-          props: ['isOpen', 'action', 'targetEmail', 'verificationToken', 'imageSrc'],
-          template:
-            '<div data-testid="async-component-wrapper" :data-open="String(isOpen)" :data-action="action" :data-target-email="targetEmail" :data-token="verificationToken" :data-image-src="imageSrc" />',
+        ImageCropper: {
+          name: 'ImageCropper',
+          props: ['imageSrc'],
+          emits: ['crop', 'cancel'],
+          template: '<div data-testid="image-cropper" :data-image-src="imageSrc" />',
         },
       },
       mocks: {
@@ -306,6 +286,18 @@ function createWrapper() {
     },
   })
 }
+
+async function selectAvatar(wrapper: ReturnType<typeof createWrapper>) {
+  const input = wrapper.get('input[type="file"]')
+  Object.defineProperty(input.element, 'files', {
+    configurable: true,
+    value: [new File(['image'], 'avatar.jpg', { type: 'image/jpeg' })],
+  })
+  await input.trigger('change')
+  return vi.waitFor(() => wrapper.getComponent({ name: 'ImageCropper' }))
+}
+
+const cropped = new Blob(['cropped'], { type: 'image/png' })
 
 const baseProfile = {
   username: 'domidoremi',
@@ -319,6 +311,14 @@ const baseProfile = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static override createObjectURL = vi.fn(() => 'blob:preview')
+        static override revokeObjectURL = vi.fn()
+      }
+    )
+    authStoreState.user.avatar_url = ''
     profileMocks.push.mockReset()
     profileMocks.replace.mockReset()
     profileMocks.getProfile.mockReset()
@@ -418,6 +418,7 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -493,12 +494,102 @@ describe('ProfileSettingsPage', () => {
     wrapper.unmount()
   })
 
+  it('reuses the uploader preview until the crop is dismissed or the page closes', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    expect(cropper.attributes('data-image-src')).toBe('blob:preview')
+    expect(URL.createObjectURL).toHaveBeenCalledOnce()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+    cropper.vm.$emit('cancel')
+    await flushPromises()
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+    expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+    await selectAvatar(wrapper)
+    wrapper.unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['leave', 'switch account', 'late failure'])(
+    'discards an old avatar upload on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<{ url: string }>()
+      profileMocks.uploadAvatar.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+      const cropper = await selectAvatar(wrapper)
+      cropper.vm.$emit('crop', cropped)
+      await flushPromises()
+      const signal = profileMocks.uploadAvatar.mock.lastCall?.[1]?.signal
+      expect(profileMocks.uploadAvatar).toHaveBeenCalledExactlyOnceWith(expect.any(File), {
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      if (change === 'leave') wrapper.unmount()
+      else resetPrivateSessionState()
+      authStoreState.user.avatar_url = '/current.png'
+      if (change === 'late failure') pending.reject(new Error('Offline'))
+      else pending.resolve({ url: '/old.png' })
+      await flushPromises()
+      expect(authStoreState.user.avatar_url).toBe('/current.png')
+      expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+      expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+      expect(signal?.aborted).toBe(true)
+    }
+  )
+
+  it('prevents overlapping avatar uploads and lets the user try again after failure', async () => {
+    const pending = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ url: '/new.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', cropped)
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="status"]').text()).toBe('uploader.status.uploading')
+    expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.form-actions button[type="button"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    expect(toastStoreState.error).toHaveBeenCalledOnce()
+    expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeUndefined()
+    const retry = await selectAvatar(wrapper)
+    retry.vm.$emit('crop', cropped)
+    await flushPromises()
+    expect(authStoreState.user.avatar_url).toBe('/new.png')
+    expect(wrapper.get('img.avatar-preview').attributes('src')).toBe('/new.png')
+    expect(profileMocks.refreshAvatarCache).toHaveBeenCalledOnce()
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+  })
+
+  it('uses the confirmed avatar without depending on another account request', async () => {
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/new.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+    expect(authStoreState.user.avatar_url).toBe('/new.png')
+    expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
   it('saves profile updates without keeping security workflows on the settings page', async () => {
     const wrapper = createWrapper()
     await flushPromises()
 
-    const inputs = wrapper.findAll('input')
-    await inputs[1].setValue('Updated Domi')
+    await wrapper.get('#full_name').setValue('Updated Domi')
     await wrapper.find('textarea').setValue('Updated bio')
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()

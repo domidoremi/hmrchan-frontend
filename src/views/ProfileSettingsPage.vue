@@ -6,7 +6,13 @@
         :subtitle="$t('profile.settingsSubtitle')"
       >
         <template #actions>
-          <Button variant="ghost" size="sm" type="button" @click="refreshSettingsData">
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            :disabled="isProfileBusy"
+            @click="refreshSettingsData"
+          >
             <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
             {{ $t('common.refresh') }}
           </Button>
@@ -156,10 +162,14 @@
                           :multiple="false"
                           :max-files="1"
                           :auto-upload="false"
+                          :disabled="isProfileBusy"
                           :validate-fn="validateAvatarUpload"
                           @error="toastStore.error($event)"
                           @selected="handleAvatarQueueSelected"
                         />
+                        <p v-if="isUploadingAvatar" class="avatar-hint" role="status">
+                          {{ $t('uploader.status.uploading') }}
+                        </p>
                         <div class="avatar-meta">
                           <span>{{ $t('profile.avatarMetaHint') }}</span>
                           <span class="meta-dot" />
@@ -255,7 +265,7 @@
                     </div>
 
                     <div class="form-actions">
-                      <Button type="submit" :disabled="isSaving">
+                      <Button type="submit" :disabled="isProfileBusy">
                         <span v-if="isSaving" class="spinner spinner-sm" />
                         <AnimatedIcon v-else name="sparkle" :fallback-icon="Save" size="sm" />
                         {{ $t('common.save') }}
@@ -263,7 +273,7 @@
                       <Button
                         type="button"
                         variant="ghost"
-                        :disabled="isSaving"
+                        :disabled="isProfileBusy"
                         @click="fetchProfile"
                       >
                         <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
@@ -467,7 +477,7 @@
 
     <Teleport to="body">
       <ImageCropper
-        v-if="showCropper"
+        v-if="cropImageSrc"
         :image-src="cropImageSrc"
         @crop="handleCroppedImage"
         @cancel="closeCropper"
@@ -520,7 +530,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -541,6 +551,7 @@ import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/a
 import { useAuthStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -581,8 +592,13 @@ const isExportingData = ref(false)
 const isDeletingAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
-const showCropper = ref(false)
+const pageController = new AbortController()
+const unregisterSessionReset = registerPrivateSessionReset(() => pageController.abort())
+const isUploadingAvatar = ref(false)
 const cropImageSrc = ref('')
+const isProfileBusy = computed(
+  () => isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
+)
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
@@ -761,7 +777,7 @@ async function refreshSettingsData() {
 }
 
 async function saveProfile() {
-  if (isSaving.value) return
+  if (isProfileBusy.value) return
 
   const validation = userService.validateUsername(form.value.username)
   if (!validation.valid) {
@@ -874,60 +890,41 @@ function validateAvatarUpload(file: File): string | null {
   return null
 }
 
-function openAvatarCropper(file: File) {
-  const validationError = validateAvatarUpload(file)
-  if (validationError) {
-    toastStore.error(validationError)
+function handleAvatarQueueSelected(items: UploadQueueItem[]) {
+  const previewUrl = items[0]?.previewUrl
+  if (!previewUrl) {
+    avatarUploaderRef.value?.clear()
+    toastStore.error(t('common.imageLoadFailed'))
     return
   }
-
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    cropImageSrc.value = e.target?.result as string
-    showCropper.value = true
-  }
-  reader.readAsDataURL(file)
-}
-
-function handleAvatarQueueSelected(items: UploadQueueItem[]) {
-  const selectedItem = items[0]
-  if (!selectedItem) return
-  openAvatarCropper(selectedItem.file)
-  avatarUploaderRef.value?.clear()
+  cropImageSrc.value = previewUrl
 }
 
 function closeCropper() {
-  showCropper.value = false
   cropImageSrc.value = ''
+  avatarUploaderRef.value?.clear()
 }
 
 async function handleCroppedImage(blob: Blob) {
-  showCropper.value = false
-
-  const file = new File([blob], 'avatar.png', { type: 'image/png' })
+  const { signal } = pageController
+  if (!cropImageSrc.value || signal.aborted) return
+  isUploadingAvatar.value = true
+  closeCropper()
 
   try {
-    const result = await userService.uploadAvatar(file)
+    const file = new File([blob], 'avatar.png', { type: 'image/png' })
+    const { url } = await userService.uploadAvatar(file, { signal, skipErrorToast: true })
+    if (signal.aborted) return
 
-    const cleanUrl = result.url
-
-    if (profile.value) {
-      profile.value.avatar_url = cleanUrl
-    }
-    if (authStore.user) {
-      authStore.user.avatar_url = cleanUrl
-    }
-
+    if (profile.value) profile.value.avatar_url = url
+    if (authStore.user) authStore.user.avatar_url = url
     refreshAvatarCache()
-
-    await authStore.fetchCurrentUser()
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+  } finally {
+    isUploadingAvatar.value = false
   }
 }
 
@@ -935,7 +932,9 @@ onMounted(() => {
   void refreshSettingsData()
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  unregisterSessionReset()
+  pageController.abort()
   profileFetchController?.abort()
   profileFetchController = null
   deletionStatusController?.abort()
