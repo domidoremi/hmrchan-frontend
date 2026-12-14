@@ -12,6 +12,8 @@ function setup(mode: InputMode) {
   if (mode === 'touch') Reflect.deleteProperty(window, 'PointerEvent')
   const onTogglePlay = vi.fn()
   const onDoubleTap = vi.fn()
+  const video = document.createElement('video')
+  const onSeek = vi.fn<(time: number) => void>()
   const containerVersion = ref(0)
   let gestures!: ReturnType<typeof useVideoGestures>
   wrapper = mount(
@@ -20,7 +22,8 @@ function setup(mode: InputMode) {
         const container = ref<HTMLElement | null>(null)
         gestures = useVideoGestures({
           containerRef: container,
-          videoRef: document.createElement('video'),
+          videoRef: video,
+          onSeek,
           onTogglePlay,
           onDoubleTap,
         })
@@ -63,7 +66,7 @@ function setup(mode: InputMode) {
     await nextTick()
   }
 
-  return { send, onTogglePlay, onDoubleTap, gestures, replaceContainer }
+  return { send, onTogglePlay, onDoubleTap, gestures, replaceContainer, video, onSeek }
 }
 
 beforeEach(() => {
@@ -81,6 +84,38 @@ afterEach(() => {
 })
 
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
+  it.each([Number.NaN, 0, Number.POSITIVE_INFINITY])(
+    'ignores horizontal swipes for duration %s without treating them as taps',
+    (duration) => {
+      const { send, gestures, video, onSeek, onTogglePlay } = setup(mode)
+      Object.defineProperty(video, 'duration', { value: duration })
+      send('start', 20, 20)
+      send('move', 120, 20)
+      send('end')
+      expect(onSeek).not.toHaveBeenCalled()
+      expect(gestures.showSeekIndicator.value).toBe(false)
+      vi.advanceTimersByTime(350)
+      expect(onTogglePlay).not.toHaveBeenCalled()
+    }
+  )
+
+  it('shows the actual seek distance at the end and ignores movement beyond it', () => {
+    const { send, gestures, video, onSeek } = setup(mode)
+    Object.defineProperty(video, 'duration', { value: 100 })
+    video.currentTime = 98
+    send('start', 20, 20)
+    send('move', 120, 20)
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(100)
+    expect(gestures.indicatorValue.value).toBe(2)
+    video.currentTime = 100
+    send('move', 170, 20)
+    expect(onSeek).toHaveBeenCalledOnce()
+    send('move', 145, 20)
+    expect(onSeek).toHaveBeenLastCalledWith(97)
+    expect(gestures.seekDirection.value).toBe('backward')
+    send('end')
+  })
+
   it.skipIf(mode !== 'pointer')(
     'ignores movement from a secondary pointer while preserving the active tap',
     () => {

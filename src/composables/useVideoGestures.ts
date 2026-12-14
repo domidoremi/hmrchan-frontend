@@ -254,13 +254,16 @@ export function useVideoGestures(options: GestureOptions) {
         showIndicator('volume', Math.round(newVolume * 100))
       }
     } else if (touchState.value.gestureAxis === 'horizontal') {
-      const seekChange = deltaX * SEEK_STEP
-      const currentTime = videoElement.currentTime
-      const newTime = Math.max(0, Math.min(videoElement.duration, currentTime + seekChange))
-      seekDirection.value = seekChange > 0 ? 'forward' : 'backward'
-      onSeek?.(newTime)
-      const indicatorValue = Math.max(1, Math.round(Math.abs(seekChange)))
-      showIndicator('seek', indicatorValue)
+      const { currentTime, duration } = videoElement
+      if (Number.isFinite(duration) && duration > 0) {
+        const newTime = Math.max(0, Math.min(duration, currentTime + deltaX * SEEK_STEP))
+        const change = newTime - currentTime
+        if (change !== 0) {
+          seekDirection.value = change > 0 ? 'forward' : 'backward'
+          onSeek?.(newTime)
+          showIndicator('seek', Math.max(1, Math.round(Math.abs(change))))
+        }
+      }
     }
 
     touchState.value.lastX = x
