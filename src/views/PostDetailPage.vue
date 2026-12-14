@@ -357,6 +357,7 @@ import {
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
+import { getLinkedCommentId } from '@/router/commentAnchor'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
 import { useI18n } from 'vue-i18n'
@@ -1191,9 +1192,13 @@ watch(postId, (nextId, prevId) => {
 })
 
 watch(
-  [commentsSectionRef, () => post.value?.id ?? null, shouldLoadComments],
-  ([section, currentPostId, commentsLoaded]) => {
+  [commentsSectionRef, () => post.value?.id ?? null, shouldLoadComments, () => route.hash],
+  ([section, currentPostId, commentsLoaded, hash]) => {
     if (!section || !currentPostId || commentsLoaded) return
+    if (getLinkedCommentId(hash)) {
+      loadCommentsWhenVisible()
+      return
+    }
     void nextTick(() => {
       observeCommentsSection()
     })

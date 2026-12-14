@@ -18,6 +18,11 @@ import {
   type SecurityLevel,
 } from '@/security/runtimeState'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
+import {
+  cancelPendingCommentScroll,
+  getCommentScrollPosition,
+  getLinkedCommentId,
+} from './commentAnchor'
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
 import {
   buildLoginRedirect,
@@ -549,6 +554,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes,
   scrollBehavior(to, from, savedPosition) {
+    cancelPendingCommentScroll()
     const smoothBehavior: ScrollBehavior =
       typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
         ? 'auto'
@@ -581,6 +587,10 @@ const router = createRouter({
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
       return false
+    }
+    if (to.name === 'post-detail' || to.name === 'discussion-detail') {
+      const commentId = getLinkedCommentId(to.hash)
+      if (commentId) return getCommentScrollPosition(commentId, smoothBehavior)
     }
     if (to.hash) {
       return { el: to.hash, behavior: smoothBehavior }

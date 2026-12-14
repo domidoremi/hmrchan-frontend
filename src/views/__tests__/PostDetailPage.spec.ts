@@ -702,6 +702,28 @@ describe('PostDetailPage', () => {
     )
   })
 
+  it('loads linked comments before scrolling on initial visit', async () => {
+    mocks.mockedRoute.hash = '#comment-target'
+    mocks.loadCachedPostMock.mockResolvedValue({ data: basePost, fromCache: false })
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+
+    expect(wrapper.get('.comment-list-stub').text()).toContain(basePost.id)
+  })
+
+  it('loads linked comments when an empty comment anchor gains a target', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.mockedRoute.hash = '#comment-'
+    mocks.loadCachedPostMock.mockResolvedValue({ data: basePost, fromCache: false })
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+    expect(wrapper.find('.post-comments__placeholder').exists()).toBe(true)
+
+    mocks.mockedRoute.hash = '#comment-target'
+    await flushPromises()
+    expect(wrapper.get('.comment-list-stub').text()).toContain(basePost.id)
+  })
+
   it('loads the comment list branch once the comments section becomes visible', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: basePost,
