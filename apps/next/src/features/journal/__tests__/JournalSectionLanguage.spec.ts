@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import EditorialHome from '../editions/EditorialHome.vue'
@@ -8,6 +8,12 @@ import ArchiveCommunity from '../editions/ArchiveCommunity.vue'
 import EditorialFilm from '../editions/EditorialFilm.vue'
 import type { JournalPost, JournalDiscussion } from '../models'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
+import { journalRouterAt } from './journalTestRouter'
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return { ...actual, createWebHistory: actual.createMemoryHistory }
+})
 
 vi.mock('@/utils/modernAPIs', async () => ({
   ...(await vi.importActual<typeof import('@/utils/modernAPIs')>('@/utils/modernAPIs')),
@@ -60,7 +66,6 @@ const stubs = {
   ArchivePreview: true,
   ArchiveNavigationHint: true,
   ArchiveSelectionDock: true,
-  RouterLink: { template: '<a><slot /></a>' },
 }
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
@@ -73,6 +78,7 @@ describe.each([
 ] as const)('%s home language', (_, component) => {
   it('updates the interface in four languages while retaining the focused source and author records', async () => {
     const i18n = createJournalTestI18n('en')
+    const router = await journalRouterAt('/')
     const wrapper = mount(component, {
       attachTo: document.body,
       props: {
@@ -87,7 +93,7 @@ describe.each([
         sort: 'latest',
         month: '2026-11',
       },
-      global: { plugins: [i18n], stubs },
+      global: { plugins: [i18n, router], stubs },
     })
     wrappers.push(wrapper)
     const source = wrapper.get<HTMLButtonElement>(
@@ -110,8 +116,9 @@ describe.each([
   })
 })
 
-it('keeps the same selected and focused Archive row when its date heading changes language', async () => {
+async function mountArchiveHome() {
   const i18n = createJournalTestI18n('en')
+  const router = await journalRouterAt('/')
   const wrapper = mount(ArchiveHome, {
     attachTo: document.body,
     props: {
@@ -126,9 +133,30 @@ it('keeps the same selected and focused Archive row when its date heading change
       sort: 'latest',
       month: '2026-11',
     },
-    global: { plugins: [i18n], stubs },
+    global: { plugins: [i18n, router], stubs },
   })
   wrappers.push(wrapper)
+  return { wrapper, i18n, router }
+}
+
+it('keeps the Archive all-posts link focused and navigable across languages', async () => {
+  const { wrapper, i18n, router } = await mountArchiveHome()
+  const link = wrapper.get<HTMLAnchorElement>('.idol-feed-more a')
+  link.element.focus()
+  for (const language of languages) {
+    i18n.global.locale.value = language
+    await nextTick()
+    expect(document.activeElement).toBe(link.element)
+    expect(link.text()).toContain(i18n.global.t('journal.home.allPosts'))
+    expect(link.attributes('href')).toBe('/explore')
+  }
+  await link.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/explore')
+})
+
+it('keeps the same selected and focused Archive row when its date heading changes language', async () => {
+  const { wrapper, i18n } = await mountArchiveHome()
   await wrapper.get('.next-view-toggle button:last-child').trigger('click')
   const row = wrapper.get<HTMLButtonElement>('[data-select-post="post-two"]')
   await row.trigger('click')
@@ -150,6 +178,7 @@ it('keeps the Archive home feed focused while linking to the full collection', a
     id: `post-${index + 1}`,
     title: `Original title ${index + 1}`,
   }))
+  const router = await journalRouterAt('/')
   const wrapper = mount(ArchiveHome, {
     attachTo: document.body,
     props: {
@@ -165,7 +194,7 @@ it('keeps the Archive home feed focused while linking to the full collection', a
       month: '2026-11',
       hasMore: true,
     },
-    global: { plugins: [i18n], stubs },
+    global: { plugins: [i18n, router], stubs },
   })
   wrappers.push(wrapper)
 
