@@ -80,12 +80,12 @@
           </PageToolbar>
 
           <StateIndicator
-            v-if="favorites.length === 0"
+            v-if="favorites.length === 0 && !hasMore"
             variant="empty"
             :description="$t('favorites.empty')"
           />
 
-          <div v-else class="posts-masonry">
+          <div v-else-if="favorites.length > 0" class="posts-masonry">
             <ProfilePostPreviewCard
               v-for="{ favorite, preview } in visibleFavoriteCards"
               :key="favorite.id"
@@ -144,6 +144,7 @@
             :total="total"
             :has-more="hasMoreForUi"
             :loading="isLoadingMore"
+            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -254,7 +255,7 @@ const favorites = computed(() => favStore.items)
 const folders = computed(() => favStore.folders)
 const tags = computed(() => favStore.tags)
 const isLoading = computed(() => favStore.isLoading)
-const error = computed(() => (favStore.error ? t(favStore.error) : null))
+const error = computed(() => (favStore.error && !favStore.hasMore ? t(favStore.error) : null))
 const total = computed(() => favStore.total ?? (favStore.items.length || undefined))
 const hasMore = computed(() => favStore.hasMore)
 const isLoadingMore = computed(() => favStore.isLoading && favStore.items.length > 0)
@@ -294,6 +295,7 @@ const {
 })
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const paginationFailed = computed(() => hasMore.value && !!favStore.error && !hasMoreToRender.value)
 const visibleFavoriteCards = computed(() =>
   visibleFavorites.value.map((favorite) => ({
     favorite,
@@ -422,7 +424,7 @@ async function loadMore(): Promise<boolean> {
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
-    isPageActive.value && hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+    isPageActive.value && hasMoreForUi.value && !isLoading.value && !paginationFailed.value,
 })
 
 async function removeFavorite(favoriteId: string) {

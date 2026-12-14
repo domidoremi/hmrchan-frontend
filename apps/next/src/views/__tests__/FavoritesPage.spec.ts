@@ -1,8 +1,9 @@
-import { computed, reactive, ref, toRefs } from 'vue'
+import { computed, reactive, ref, toRefs, toValue } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { favoriteService } from '@/api/favoriteService'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const testState = vi.hoisted(() => {
   let resolveFreshAuthz: ((value: boolean) => void) | null = null
@@ -131,10 +132,10 @@ const stubFactories = vi.hoisted(() => ({
   input: { name: 'Input', template: '<input />' },
   loadMoreSection: {
     name: 'LoadMoreSection',
-    props: ['count'],
+    props: ['count', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button data-testid="load-more" :data-count="count" @click="$emit(\'load-more\')">More</button>',
+      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" @click="$emit(\'load-more\')">More</button>',
   },
   select: {
     name: 'Select',
@@ -143,7 +144,12 @@ const stubFactories = vi.hoisted(() => ({
     template:
       '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
   },
-  stateIndicator: { name: 'StateIndicator', template: '<div><slot /></div>' },
+  stateIndicator: {
+    name: 'StateIndicator',
+    props: ['variant'],
+    emits: ['action'],
+    template: '<button :data-state="variant" @click="$emit(\'action\')"><slot /></button>',
+  },
   skeleton: { name: 'Skeleton', template: '<div />' },
   textarea: { name: 'Textarea', template: '<textarea />' },
   thumbnailImage: {
@@ -463,28 +469,84 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the visible count when network pagination fails', async () => {
-    testState.favoritesStore.items = createFavorites(20)
-    testState.favoritesStore.hasMore = true
+  it('pauses automatic paging and retries in place without losing loaded favorites', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(20)
+    store.hasMore = true
+    store.loadMore
+      .mockImplementationOnce(async () => {
+        store.error = 'favorite.error.fetchFailed'
+        return false
+      })
+      .mockImplementationOnce(async () => {
+        store.error = null
+        store.items.push(...createFavorites(20, 21))
+        return true
+      })
     const wrapper = await mountReadyFavorites()
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    const button = wrapper.get('[data-testid="load-more"]')
+    expect(toValue(enabled)).toBe(true)
 
-    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await button.trigger('click')
     await flushPromises()
-
     expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(20)
-    expect(testState.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+    expect(toValue(enabled)).toBe(false)
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(store.loadMore).toHaveBeenCalledTimes(2)
+    expect(store.fetchFavorites).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(40)
+    expect(button.attributes('data-error')).toBeUndefined()
+    expect(toValue(enabled)).toBe(true)
   })
 
-  it('reveals already loaded items without requesting another page', async () => {
+  it('keeps first-page retry when a failed refresh clears the cursor', async () => {
+    testState.favoritesStore.items = createFavorites(20)
+    const wrapper = await mountReadyFavorites()
+    testState.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(false)
+    await wrapper.get('[data-state="error"]').trigger('click')
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(2)
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(true)
+  })
+
+  it('keeps the page retry available when the last loaded favorite is removed', async () => {
+    testState.favoritesStore.items = createFavorites(1)
+    testState.favoritesStore.hasMore = true
+    const wrapper = await mountReadyFavorites()
+    testState.favoritesStore.items = []
+    testState.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+
+    expect(wrapper.find('[data-state]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="load-more"]').attributes('data-error')).toBe(
+      'journal.browse.moreRetryHint'
+    )
+  })
+
+  it('reveals already loaded items before offering a page retry', async () => {
     testState.favoritesStore.items = createFavorites(60)
     testState.favoritesStore.hasMore = true
     const wrapper = await mountReadyFavorites()
+    testState.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+    const button = wrapper.get('[data-testid="load-more"]')
+    expect(button.attributes('data-error')).toBeUndefined()
 
-    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await button.trigger('click')
     await flushPromises()
 
     expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(40)
+    expect(button.attributes('data-error')).toBeUndefined()
+    await button.trigger('click')
+    expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(60)
     expect(testState.favoritesStore.loadMore).not.toHaveBeenCalled()
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
   })
 
   it.each(['folder', 'tag', 'route', 'owner'] as const)(
