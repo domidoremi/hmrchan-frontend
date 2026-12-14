@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createResizeObserver } from '@/utils/modernAPIs'
 import ImageCropper from '../ImageCropper.vue'
 
 enableAutoUnmount(afterEach)
+
+vi.mock('@/utils/modernAPIs', () => ({ createResizeObserver: vi.fn(() => null) }))
 
 const i18n = createI18n({
   legacy: false,
@@ -45,15 +48,18 @@ function createWrapper() {
   })
 }
 
-async function loadImage(wrapper: ReturnType<typeof createWrapper>, width = 640, height = 480) {
+async function loadImage(
+  wrapper: ReturnType<typeof createWrapper>,
+  width = 640,
+  height = 480,
+  bounds = new DOMRect(0, 0, 320, 320)
+) {
   const image = wrapper.get<HTMLImageElement>('img')
   Object.defineProperties(image.element, {
     naturalWidth: { value: width, configurable: true },
     naturalHeight: { value: height, configurable: true },
   })
-  vi.spyOn(wrapper.get('.crop-container').element, 'getBoundingClientRect').mockReturnValue(
-    new DOMRect(0, 0, 320, 320)
-  )
+  vi.spyOn(wrapper.get('.crop-container').element, 'getBoundingClientRect').mockReturnValue(bounds)
   await image.trigger('load')
 }
 
@@ -88,7 +94,7 @@ function stubCanvas() {
   const toBlob = vi
     .spyOn(HTMLCanvasElement.prototype, 'toBlob')
     .mockImplementation((callback) => callbacks.push(callback))
-  return { callbacks, toBlob, getContext, drawImage: context.drawImage, scale: context.scale }
+  return { callbacks, toBlob, getContext, ...context }
 }
 
 describe('ImageCropper', () => {
@@ -166,6 +172,80 @@ describe('ImageCropper', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.get('.cropper-body').isVisible()).toBe(true)
     expect(confirm.element.disabled).toBe(false)
+  })
+
+  it('keeps the selected image region through a resize and exports the updated preview', async () => {
+    const { scale, translate, drawImage } = stubCanvas()
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    let resize: () => void = vi.fn()
+    vi.mocked(createResizeObserver).mockImplementationOnce((callback) => {
+      resize = () => callback([])
+      return { observe, disconnect, unobserve: vi.fn() }
+    })
+    const wrapper = createWrapper()
+    const bounds = new DOMRect(0, 0, 320, 320)
+    await loadImage(wrapper, 640, 480, bounds)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await box.trigger('mousedown', { clientX: 10, clientY: 10 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 30, clientY: 20 }))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('84px')
+    expect(box.element.style.top).toBe('74px')
+
+    bounds.width = 160
+    resize()
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 90, clientY: 40 }))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('42px')
+    expect(box.element.style.top).toBe('117px')
+    expect(box.element.style.width).toBe('96px')
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+    expect(scale).toHaveBeenNthCalledWith(1, 256 / 96, 256 / 96)
+    expect(translate).toHaveBeenNthCalledWith(1, -42, -117)
+    expect(drawImage).toHaveBeenCalledWith(wrapper.get('img').element, -80, -60, 160, 120)
+    expect(observe).toHaveBeenCalledWith(wrapper.get('.crop-container').element)
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('keeps dragging on unchanged bounds and follows a recentered image at natural size', async () => {
+    const wrapper = createWrapper()
+    const bounds = new DOMRect(0, 0, 320, 320)
+    await loadImage(wrapper, 160, 120, bounds)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await box.trigger('mousedown', { clientX: 10, clientY: 10 })
+    window.dispatchEvent(new Event('resize'))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 25, clientY: 22 }))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('127px')
+
+    bounds.width = 480
+    window.dispatchEvent(new Event('resize'))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('207px')
+    expect(box.element.style.top).toBe('124px')
+    expect(box.element.style.width).toBe('96px')
+  })
+
+  it('recovers from a hidden container and waits for each new image before measuring it', async () => {
+    const wrapper = createWrapper()
+    const bounds = new DOMRect(0, 0, 0, 0)
+    await loadImage(wrapper, 640, 480, bounds)
+    const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
+    expect(confirm.element.disabled).toBe(true)
+    bounds.width = 320
+    bounds.height = 320
+    window.dispatchEvent(new Event('resize'))
+    await wrapper.vm.$nextTick()
+    expect(confirm.element.disabled).toBe(false)
+    expect(wrapper.get<HTMLElement>('.crop-overlay').element.style.width).toBe('192px')
+
+    await wrapper.setProps({ imageSrc: 'another.png' })
+    window.dispatchEvent(new Event('resize'))
+    await wrapper.vm.$nextTick()
+    expect(confirm.element.disabled).toBe(true)
+    expect(wrapper.find('.crop-overlay').exists()).toBe(false)
   })
 
   it('allows only one export at a time and makes a null Blob retryable', async () => {

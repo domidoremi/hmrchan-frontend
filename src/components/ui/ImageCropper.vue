@@ -138,6 +138,7 @@ import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { createResizeObserver } from '@/utils/modernAPIs'
 import { findChangedTouch } from '@/utils/touch'
 
 interface Props {
@@ -168,6 +169,8 @@ const rotation = ref(0)
 const isImageReady = ref(false)
 const isCropping = ref(false)
 const cropError = ref<'load' | 'export' | null>(null)
+let imageLoaded = false
+let resizeObserver: ResizeObserver | null = null
 let cropAttempt = 0
 
 const resizeHandles = ['nw', 'ne', 'sw', 'se'] as const
@@ -194,6 +197,7 @@ const imageTransform = computed(
 function resetCropState() {
   cropAttempt += 1
   stopDrag()
+  imageLoaded = false
   cropError.value = null
   isImageReady.value = false
   isCropping.value = false
@@ -207,14 +211,18 @@ function onImageError() {
 }
 
 function onImageLoad() {
-  if (!imageRef.value || !containerRef.value) return
+  if (!imageRef.value?.naturalWidth || !imageRef.value.naturalHeight) return
+  imageLoaded = true
+  updateCropLayout()
+}
 
+function updateCropLayout() {
   const img = imageRef.value
   const container = containerRef.value
+  if (!imageLoaded || !img || !container) return
 
   const containerRect = container.getBoundingClientRect()
-  if (!img.naturalWidth || !img.naturalHeight || !containerRect.width || !containerRect.height)
-    return
+  if (!containerRect.width || !containerRect.height) return
   const scale = Math.min(
     containerRect.width / img.naturalWidth,
     containerRect.height / img.naturalHeight,
@@ -224,24 +232,27 @@ function onImageLoad() {
   const displayWidth = img.naturalWidth * scale
   const displayHeight = img.naturalHeight * scale
 
-  imageSize.value = {
-    width: displayWidth,
-    height: displayHeight,
-  }
-
-  imageOffset.value = {
+  const offset = {
     x: (containerRect.width - displayWidth) / 2,
     y: (containerRect.height - displayHeight) / 2,
   }
 
-  const minDim = Math.min(displayWidth, displayHeight)
-  const initialSize = Math.min(minDim * 0.8, 200)
-
-  cropBox.value = {
-    x: (displayWidth - initialSize) / 2,
-    y: (displayHeight - initialSize) / 2,
-    size: initialSize,
+  if (isImageReady.value) {
+    const ratio = displayWidth / imageSize.value.width
+    if (ratio === 1 && offset.x === imageOffset.value.x && offset.y === imageOffset.value.y) return
+    stopDrag()
+    const { x, y, size } = cropBox.value
+    cropBox.value = { x: x * ratio, y: y * ratio, size: size * ratio }
+  } else {
+    const size = Math.min(Math.min(displayWidth, displayHeight) * 0.8, 200)
+    cropBox.value = {
+      x: (displayWidth - size) / 2,
+      y: (displayHeight - size) / 2,
+      size,
+    }
   }
+  imageSize.value = { width: displayWidth, height: displayHeight }
+  imageOffset.value = offset
   isImageReady.value = true
 }
 
@@ -400,9 +411,17 @@ function resetAdjustments() {
   rotation.value = 0
 }
 
-onMounted(() => lockBodyScroll())
+onMounted(() => {
+  lockBodyScroll()
+  if (!containerRef.value) return
+  resizeObserver = createResizeObserver(updateCropLayout)
+  if (resizeObserver) resizeObserver.observe(containerRef.value)
+  else window.addEventListener('resize', updateCropLayout)
+})
 
 onUnmounted(() => {
+  resizeObserver?.disconnect()
+  window.removeEventListener('resize', updateCropLayout)
   resetCropState()
   unlockBodyScroll()
 })
