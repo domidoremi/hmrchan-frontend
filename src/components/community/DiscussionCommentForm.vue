@@ -65,7 +65,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              @click="$emit('cancel')"
+              @click="cancelReply"
             >
               {{ t('common.cancel') }}
             </Button>
@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -118,9 +118,9 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
-const isSubmitting = ref(false)
+const submitController = shallowRef<AbortController | null>(null)
+const isSubmitting = computed(() => submitController.value !== null)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-let submitController: AbortController | null = null
 const maxLength = 2000
 
 const { avatarUrl: userAvatar } = useUserAvatar()
@@ -151,10 +151,37 @@ const updateBlockerId = computed(
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value
+  return isAuthenticated.value && validation.valid && !isSubmitting.value
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+function abortSubmission() {
+  submitController.value?.abort()
+  submitController.value = null
+}
+
+function resetDraft() {
+  abortSubmission()
+  content.value = ''
+  autoResize()
+}
+
+function cancelReply() {
+  resetDraft()
+  emit('cancel')
+}
+
+watch(
+  [
+    () => props.discussionId,
+    () => props.parentId,
+    () => (isAuthenticated.value ? user.value?.id : null),
+  ],
+  resetDraft,
+  { flush: 'sync' }
+)
+onBeforeUnmount(abortSubmission)
 
 function autoResize() {
   nextTick(() => {
@@ -207,9 +234,8 @@ async function handleSubmit() {
     return
   }
 
-  isSubmitting.value = true
   const controller = new AbortController()
-  submitController = controller
+  submitController.value = controller
 
   try {
     const newComment = await discussionService.addComment(
@@ -235,15 +261,9 @@ async function handleSubmit() {
       toastStore.error(t('comment.error.addFailed'))
     }
   } finally {
-    if (submitController === controller) submitController = null
-    isSubmitting.value = false
+    if (submitController.value === controller) submitController.value = null
   }
 }
-
-onUnmounted(() => {
-  submitController?.abort()
-  submitController = null
-})
 
 function focus() {
   focusSelection()

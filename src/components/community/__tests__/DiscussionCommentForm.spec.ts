@@ -1,6 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive, toRefs } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => {
   class MockApiError extends Error {}
@@ -30,6 +32,7 @@ const state = vi.hoisted(() => {
     },
     authStore: {
       user: {
+        id: 'viewer-1',
         username: 'moderator',
       },
       isAuthenticated: true,
@@ -40,11 +43,11 @@ const state = vi.hoisted(() => {
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string | number>) => {
-      if (key === 'comment.replyPlaceholder' && params?.username) {
-        return `Reply to @${params.username}`
+      if (key === 'comment.replyPlaceholder' && params?.['username']) {
+        return `Reply to @${params['username']}`
       }
-      if (key === 'comment.error.rateLimitedWithTime' && params?.seconds != null) {
-        return `Rate limited: ${params.seconds}`
+      if (key === 'comment.error.rateLimitedWithTime' && params?.['seconds'] != null) {
+        return `Rate limited: ${params['seconds']}`
       }
       return key
     },
@@ -58,7 +61,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: Record<string, unknown>) => store,
+  storeToRefs: <T extends object>(store: T) => toRefs(store),
 }))
 
 vi.mock('@/stores', () => {
@@ -123,8 +126,8 @@ vi.mock('@/components/ui/Textarea.vue', () => ({
         el: null as HTMLTextAreaElement | null,
       }
     },
-    mounted() {
-      this.el = this.$el as HTMLTextAreaElement
+    mounted(this: { el: HTMLTextAreaElement | null; $el: HTMLTextAreaElement }) {
+      this.el = this.$el
     },
     template: `
       <textarea
@@ -188,7 +191,7 @@ describe('DiscussionCommentForm', () => {
     state.rateLimiter.record.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.authStore.user = { username: 'moderator' }
+    state.authStore.user = { id: 'viewer-1', username: 'moderator' }
     state.authStore.isAuthenticated = true
   })
 
@@ -238,7 +241,81 @@ describe('DiscussionCommentForm', () => {
     await buttons[1]!.trigger('click')
     expect(state.routerPush).toHaveBeenNthCalledWith(1, '/login')
     expect(state.routerPush).toHaveBeenNthCalledWith(2, '/register')
+    wrapper.vm.setContent('guest draft')
+    await wrapper.get('form').trigger('submit')
+    expect(state.addComment).not.toHaveBeenCalled()
   })
+
+  it.each(['viewer', 'logout', 'discussion', 'parent'] as const)(
+    'clears the draft when the %s changes, but preserves it on a profile refresh',
+    async (change) => {
+      const wrapper = mountDiscussionCommentForm({ parentId: 'parent-1' })
+      await wrapper.get('textarea').setValue('previous draft')
+      state.authStore.user = { id: 'viewer-1', username: 'updated' }
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('previous draft')
+
+      if (change === 'viewer') state.authStore.user = { id: 'viewer-2', username: 'bob' }
+      if (change === 'logout') {
+        state.authStore.isAuthenticated = false
+        await nextTick()
+        state.authStore.isAuthenticated = true
+      }
+      if (change === 'discussion') await wrapper.setProps({ discussionId: 'discussion-2' })
+      if (change === 'parent') await wrapper.setProps({ parentId: 'parent-2' })
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    }
+  )
+
+  it('ignores a previous discussion submission without unlocking the new request', async () => {
+    const previous = Promise.withResolvers<{ id: string }>()
+    const current = Promise.withResolvers<{ id: string }>()
+    state.addComment.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const wrapper = mountDiscussionCommentForm()
+    const editor = wrapper.get<HTMLTextAreaElement>('textarea')
+    await editor.setValue('old draft')
+    await wrapper.get('form').trigger('submit')
+    const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+    await wrapper.setProps({ discussionId: 'discussion-2' })
+    expect(signal.aborted).toBe(true)
+    expect(editor.element.disabled).toBe(false)
+    await editor.setValue('new draft')
+    await wrapper.get('form').trigger('submit')
+    previous.resolve({ id: 'old' })
+    await flushPromises()
+    expect(editor.element.disabled).toBe(true)
+    expect(editor.element.value).toBe('new draft')
+    expect(state.rateLimiter.record).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+
+    current.resolve({ id: 'new' })
+    await flushPromises()
+    expect(editor.element.disabled).toBe(false)
+    expect(editor.element.value).toBe('')
+    expect(state.rateLimiter.record).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('submitted')).toEqual([[{ id: 'new' }]])
+  })
+
+  it.each(['cancel', 'viewer'] as const)(
+    'ignores a late reply failure after %s',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      state.addComment.mockReturnValueOnce(pending.promise)
+      const wrapper = mountDiscussionCommentForm({ parentId: 'parent-1' })
+      await wrapper.get('textarea').setValue('old reply')
+      await wrapper.get('form').trigger('submit')
+      const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+      if (change === 'cancel') await wrapper.get('.button-stub[type="button"]').trigger('click')
+      else state.authStore.user = { id: 'viewer-2', username: 'bob' }
+      pending.reject(new state.ApiError('old error'))
+      await flushPromises()
+      expect(signal.aborted).toBe(true)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    }
+  )
 
   it('applies toolbar snippets and exposes focus/setContent helpers', async () => {
     const wrapper = mountDiscussionCommentForm()
@@ -315,7 +392,7 @@ describe('DiscussionCommentForm', () => {
   })
 
   it('uses root-mode defaults and short-circuits invalid submissions before rate limiting', async () => {
-    state.authStore.user = { username: '   ' }
+    state.authStore.user = { id: 'viewer-1', username: '   ' }
     const wrapper = mountDiscussionCommentForm({
       discussionId: 'discussion-root',
     })
