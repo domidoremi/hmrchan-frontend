@@ -155,7 +155,7 @@ export const useCommentsStore = defineStore('comments', () => {
 
   function reconcileFirstPage(data: Comment[], read: FirstPageRead): Comment[] {
     const seen = new Set(read.deletedIds)
-    const serverItems: Comment[] = []
+    let serverItems: Comment[] = []
     const current = getCommentsByPostId(read.postId)
     for (const item of data) {
       if (seen.has(item.id)) continue
@@ -163,7 +163,7 @@ export const useCommentsStore = defineStore('comments', () => {
       serverItems.push(normalizeCommentTree(item))
     }
 
-    for (const id of read.deletedIds) removeComment(serverItems, id)
+    for (const id of read.deletedIds) serverItems = updateCommentTree(serverItems, id, 'delete')
     if (read.confirmedReplyIds.size) {
       for (const parent of serverItems) {
         const cached = current.find(({ id }) => id === parent.id)
@@ -583,9 +583,10 @@ export const useCommentsStore = defineStore('comments', () => {
       for (const read of replyReads.values()) {
         if (read.postId === postId) read.deletedIds.add(commentId)
       }
-      const postComments = comments.value.get(postId)
-      if (postComments && removeComment(postComments, commentId)) {
-        comments.value.set(postId, [...postComments])
+      const postComments = getCommentsByPostId(postId)
+      const updated = updateCommentTree(postComments, commentId, 'delete')
+      if (updated !== postComments) {
+        comments.value.set(postId, updated)
         touchComments()
       }
 
@@ -616,7 +617,7 @@ export const useCommentsStore = defineStore('comments', () => {
     }
     if (version !== commentReadVersion.value) return { success: false, error: 'aborted' } as const
 
-    updateCommentInAll(commentId, (comment) => applyReaction(comment, action))
+    updateCachedReactions(commentId, action)
     return { success: true } as const
   }
 
@@ -654,43 +655,41 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  function findComment(commentList: Comment[], commentId: string): Comment | null {
-    const commentIdStr = String(commentId)
-    for (const comment of commentList) {
-      if (String(comment.id) === commentIdStr) return comment
-      if (comment.replies) {
-        const found = findComment(comment.replies, commentId)
-        if (found) return found
+  // The cache is shallow. Replace the changed card and its ancestors so their props update.
+  function updateCommentTree(
+    list: Comment[],
+    commentId: string,
+    action: CommentReaction | 'delete'
+  ): Comment[] {
+    for (const [index, comment] of list.entries()) {
+      let updated: Comment
+      if (String(comment.id) === String(commentId)) {
+        if (action === 'delete') return list.toSpliced(index, 1)
+        updated = { ...comment }
+        applyReaction(updated, action)
+      } else {
+        if (!comment.replies?.length) continue
+        const replies = updateCommentTree(comment.replies, commentId, action)
+        if (replies === comment.replies) continue
+        updated = { ...comment, replies }
+        if (action === 'delete') {
+          const count = Math.max(0, getCommentReplyCount(comment) - 1)
+          updated.reply_count = count
+          updated.replies_count = count
+        }
       }
+      if (repliesAwaitingPosition.has(comment)) repliesAwaitingPosition.add(updated)
+      return list.with(index, updated)
     }
-    return null
+    return list
   }
 
-  function removeComment(commentList: Comment[], commentId: string): boolean {
-    const commentIdStr = String(commentId)
-    const index = commentList.findIndex((c) => String(c.id) === commentIdStr)
-    if (index !== -1) {
-      commentList.splice(index, 1)
-      return true
-    }
-    for (const comment of commentList) {
-      if (comment.replies && removeComment(comment.replies, commentId)) {
-        const nextReplyCount = Math.max(0, getCommentReplyCount(comment) - 1)
-        comment.reply_count = nextReplyCount
-        comment.replies_count = nextReplyCount
-        return true
-      }
-    }
-    return false
-  }
-
-  function updateCommentInAll(commentId: string, updater: (comment: Comment) => void) {
+  function updateCachedReactions(commentId: string, action: CommentReaction) {
     let hasUpdated = false
     comments.value.forEach((postComments, postId) => {
-      const comment = findComment(postComments, commentId)
-      if (comment) {
-        updater(comment)
-        comments.value.set(postId, [...postComments])
+      const updated = updateCommentTree(postComments, commentId, action)
+      if (updated !== postComments) {
+        comments.value.set(postId, updated)
         hasUpdated = true
       }
     })

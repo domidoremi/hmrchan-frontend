@@ -887,6 +887,8 @@ describe('comments store', () => {
     ).resolves.toMatchObject({ success: true, data: submitted })
     const readReplies = () => store.getCommentsByPostId('post-1')[0]?.replies
     expect(readReplies()).toMatchObject([...previews, submitted])
+    await store.likeComment(submitted.id)
+    const liked = { ...submitted, is_liked: true, like_count: 1 }
 
     const firstPage = await store.fetchReplies('root', 'post-1')
     expect(firstPage).toEqual({
@@ -894,15 +896,13 @@ describe('comments store', () => {
       nextCursor: split ? cursor : null,
       firstAddedId: split ? null : fourth.id,
     })
-    expect(readReplies()).toMatchObject(
-      split ? [...previews, submitted] : [...previews, fourth, submitted]
-    )
+    expect(readReplies()).toMatchObject(split ? [...previews, liked] : [...previews, fourth, liked])
 
     const result = split
       ? await store.fetchReplies('root', 'post-1', { cursor, seenCursors: new Set([cursor]) })
       : firstPage
     expect(result).toEqual({ success: true, nextCursor: null, firstAddedId: fourth.id })
-    expect(readReplies()).toMatchObject([...previews, fourth, submitted])
+    expect(readReplies()).toMatchObject([...previews, fourth, liked])
   })
 
   it('does not restore a reply deleted while its page was in flight', async () => {
