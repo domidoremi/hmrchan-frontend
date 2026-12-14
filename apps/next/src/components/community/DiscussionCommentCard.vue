@@ -216,10 +216,6 @@ import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
-import {
-  captureAuthSessionSnapshot,
-  isAuthSessionSnapshotCurrent,
-} from '@/services/authSessionScope'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -257,7 +253,8 @@ const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, nul
 const showMenu = ref(false)
 const showReplyForm = ref(false)
 const showReplies = ref(false)
-const isLiking = ref(false)
+const liking = useAuthEntryAttempt()
+const isLiking = liking.busy
 const isLoadingReplies = ref(false)
 const repliesNextCursor = ref<string | null>(null)
 const repliesCursorReady = ref(false)
@@ -276,7 +273,6 @@ const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>(
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
-let cardDisposed = false
 
 watch(
   showReportDialog,
@@ -287,6 +283,7 @@ watch(
 )
 function cancelCardActions() {
   showDeleteDialog.value = false
+  liking.cancel()
   deleting.cancel()
   reporting.cancel()
 }
@@ -367,32 +364,34 @@ async function handleLike() {
     return
   }
 
-  const session = captureAuthSessionSnapshot()
+  const attempt = liking.begin()
+  if (!attempt) return
+  const commentId = String(props.comment.id)
   const wasLiked = props.comment.is_liked
-  isLiking.value = true
+  const config = { signal: attempt.signal, skipErrorToast: true }
   try {
     if (wasLiked) {
-      await discussionService.unlikeComment(String(props.comment.id))
+      await discussionService.unlikeComment(commentId, config)
     } else {
-      await discussionService.likeComment(String(props.comment.id))
+      await discussionService.likeComment(commentId, config)
     }
-    if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
+    if (!attempt.isCurrent()) return
     discussionCommentTreeContext?.onLikeUpdated({
-      commentId: String(props.comment.id),
+      commentId,
       isLiked: !wasLiked,
       likeCount: wasLiked
         ? Math.max(0, likeCount.value - (props.comment.is_liked ? 1 : 0))
         : likeCount.value + (props.comment.is_liked ? 0 : 1),
     })
   } catch (err) {
-    if (cardDisposed || !isAuthSessionSnapshotCurrent(session)) return
+    if (!attempt.isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.likeFailed'))
     }
   } finally {
-    isLiking.value = false
+    attempt.dispose()
   }
 }
 
@@ -552,10 +551,7 @@ async function submitReport() {
   }
 }
 
-onUnmounted(() => {
-  cardDisposed = true
-  abortFetchReplies()
-})
+onUnmounted(abortFetchReplies)
 </script>
 
 <style scoped>

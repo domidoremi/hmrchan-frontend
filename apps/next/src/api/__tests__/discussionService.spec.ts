@@ -269,6 +269,20 @@ describe('discussionService', () => {
     })
   })
 
+  it.each([false, true])(
+    'forwards optional comment like and unlike configuration (%s)',
+    async (withConfig) => {
+      const config = withConfig
+        ? { signal: new AbortController().signal, skipErrorToast: true }
+        : undefined
+      await discussionService.likeComment('comment-1', config)
+      await discussionService.unlikeComment('comment-1', config)
+      const endpoint = '/discussions/comments/comment-1/like'
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(endpoint, null, config)
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(endpoint, config)
+    }
+  )
+
   it('leaves delete errors to the comment card while keeping content verification', async () => {
     await discussionService.deleteComment('comment-1')
     expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/comments/comment-1', {

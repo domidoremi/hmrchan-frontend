@@ -332,12 +332,12 @@ export const discussionService = {
     })
   },
 
-  async likeComment(commentId: string): Promise<void> {
-    await apiClient.post(`/discussions/comments/${commentId}/like`, null)
+  async likeComment(commentId: string, config?: RequestConfig): Promise<void> {
+    await apiClient.post(`/discussions/comments/${commentId}/like`, null, config)
   },
 
-  async unlikeComment(commentId: string): Promise<void> {
-    await apiClient.delete(`/discussions/comments/${commentId}/like`)
+  async unlikeComment(commentId: string, config?: RequestConfig): Promise<void> {
+    await apiClient.delete(`/discussions/comments/${commentId}/like`, config)
   },
 
   async getComment(commentId: string): Promise<DiscussionComment> {

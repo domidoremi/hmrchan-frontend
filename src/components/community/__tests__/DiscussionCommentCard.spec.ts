@@ -334,7 +334,10 @@ describe('DiscussionCommentCard', () => {
     })
 
     await wrapper.findAll('.action-btn')[0]!.trigger('click')
-    expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1')
+    expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(context.onLikeUpdated).toHaveBeenCalledWith({
       commentId: 'discussion-comment-1',
       isLiked: true,
@@ -426,7 +429,8 @@ describe('DiscussionCommentCard', () => {
 
       expect(disabledWhilePending).toBe(true)
       expect(state.discussionService[action]).toHaveBeenCalledExactlyOnceWith(
-        'discussion-comment-1'
+        'discussion-comment-1',
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
       )
       expect(context.onLikeUpdated).toHaveBeenCalledTimes(1)
       expect(button.element.disabled).toBe(false)
@@ -460,8 +464,9 @@ describe('DiscussionCommentCard', () => {
 
   it.each(
     likeActions.flatMap((action) =>
-      (['account switch', 'same account return', 'unmount'] as const).flatMap((change) =>
-        (['success', 'failure'] as const).map((outcome) => ({ ...action, change, outcome }))
+      (['account switch', 'same account return', 'unmount', 'different comment'] as const).flatMap(
+        (change) =>
+          (['success', 'failure'] as const).map((outcome) => ({ ...action, change, outcome }))
       )
     )
   )(
@@ -473,9 +478,13 @@ describe('DiscussionCommentCard', () => {
         comment: createComment({ is_liked: initiallyLiked }),
       })
       await wrapper.get('button[aria-pressed]').trigger('click')
+      const signal = state.discussionService[action].mock.calls[0]?.[1]?.signal as
+        AbortSignal | undefined
 
       if (change === 'unmount') wrapper.unmount()
-      else {
+      else if (change === 'different comment') {
+        await wrapper.setProps({ comment: createComment({ id: 'another-comment' }) })
+      } else {
         transitionAuthSessionScope('viewer-2')
         if (change === 'same account return') transitionAuthSessionScope('viewer-1')
       }
@@ -485,6 +494,7 @@ describe('DiscussionCommentCard', () => {
 
       expect(context.onLikeUpdated).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(signal?.aborted).toBe(true)
       if (change !== 'unmount') wrapper.unmount()
     }
   )
@@ -904,7 +914,10 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(like.attributes('aria-pressed')).toBe('true')
     await like.trigger('click')
     await flushPromises()
-    expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b')
+    expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(like.attributes('aria-pressed')).toBe('false')
     expect(root.props('comment').reply_count).toBe(3)
 
