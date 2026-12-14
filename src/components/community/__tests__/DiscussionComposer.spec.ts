@@ -21,8 +21,9 @@ vi.mock('@/stores', () => ({
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 const wrappers: Array<ReturnType<typeof mount>> = []
-const makeWrapper = () => {
+const makeWrapper = (journal = false) => {
   const wrapper = mount(DiscussionComposer, {
+    props: { journal },
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
@@ -71,6 +72,53 @@ afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
+  it.each(['title', 'body'])(
+    'keeps a longer restored %s editable until it fits the journal limit',
+    async (field) => {
+      mocks.create.mockResolvedValue({ id: 'discussion-1' })
+      const title = 'T'.repeat(70)
+      const content = 'C'.repeat(2000)
+      const draft = {
+        version: 1,
+        savedAt: Date.now(),
+        title: field === 'title' ? `${title}!` : title,
+        content: field === 'body' ? `${content}!` : content,
+      }
+      localStorage.setItem('momichan:discussion-draft:v1:alice', JSON.stringify(draft))
+      const wrapper = makeWrapper(true)
+      const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+      const input = wrapper.get<HTMLInputElement | HTMLTextAreaElement>(`[name="${field}"]`)
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(submit.element.disabled).toBe(true)
+      expect(input.element.value).toBe(field === 'title' ? draft.title : draft.content)
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.text()).toContain(field === 'title' ? '71 / 70' : '2001 / 2000')
+
+      await input.setValue(field === 'title' ? title : content)
+      expect(input.attributes('aria-invalid')).toBeUndefined()
+      expect(submit.element.disabled).toBe(false)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ title, content, category: 'general' })
+    }
+  )
+
+  it('blocks a toolbar insertion beyond the full composer limit until the text is shortened', async () => {
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Original title')
+    const body = wrapper.get('textarea')
+    await body.setValue('X'.repeat(10000))
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    expect(submit.element.disabled).toBe(false)
+    wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', 'link')
+    await wrapper.vm.$nextTick()
+    expect(body.attributes('aria-invalid')).toBe('true')
+    expect(submit.element.disabled).toBe(true)
+    await body.setValue('Shorter content')
+    expect(submit.element.disabled).toBe(false)
+  })
+
   it('retains edits made while an earlier version is publishing', async () => {
     let resolve!: (value: unknown) => void
     mocks.create.mockImplementation(

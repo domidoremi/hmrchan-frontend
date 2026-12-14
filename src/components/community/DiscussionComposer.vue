@@ -6,7 +6,8 @@
     </div>
     <form id="discussion-form" class="form-stack" @submit.prevent="handleSubmit">
       <label class="field compose-title"
-        ><span>标题</span
+        ><span
+          >标题 <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
         ><input
           ref="journalTitle"
           v-model="title"
@@ -15,6 +16,7 @@
           placeholder="聊点什么？"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
+          :aria-invalid="titleTooLong || undefined"
           required
           autofocus
       /></label>
@@ -35,6 +37,7 @@
           placeholder="写在这里"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
+          :aria-invalid="contentTooLong || undefined"
           required
         />
       </label>
@@ -111,7 +114,9 @@
         :placeholder="$t('community.discussionTitle')"
         :minlength="TITLE_MIN"
         :maxlength="TITLE_MAX"
+        :aria-invalid="titleTooLong || undefined"
       />
+      <small v-if="titleTooLong" role="alert">{{ title.length }} / {{ TITLE_MAX }}</small>
 
       <div class="category-selector">
         <button
@@ -136,10 +141,12 @@
         :placeholder="$t('community.discussionPlaceholder')"
         :minlength="CONTENT_MIN"
         :maxlength="CONTENT_MAX"
+        :aria-invalid="contentTooLong || undefined"
         rows="4"
         @update:modelValue="handleInput"
         @keydown="handleKeydown"
       />
+      <small v-if="contentTooLong" role="alert">{{ content.length }} / {{ CONTENT_MAX }}</small>
 
       <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
         <div v-if="isSearching" class="mentions-loading">
@@ -290,8 +297,14 @@ const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
 
+const titleTooLong = computed(() => title.value.length > TITLE_MAX)
+const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
 const canSubmit = computed(
-  () => title.value.trim().length >= TITLE_MIN && content.value.trim().length >= CONTENT_MIN
+  () =>
+    !titleTooLong.value &&
+    !contentTooLong.value &&
+    title.value.trim().length >= TITLE_MIN &&
+    content.value.trim().length >= CONTENT_MIN
 )
 const shouldBlockUpdate = computed(() => {
   return (
