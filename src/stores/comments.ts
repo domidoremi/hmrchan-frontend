@@ -26,6 +26,10 @@ interface FirstPageRead {
   deletedIds: Set<string>
 }
 
+type CommentChange =
+  | { type: 'update'; apply: (comment: Comment) => Comment }
+  | { type: 'delete'; read: FirstPageRead | null }
+
 interface ReplyReadOptions extends RequestConfig {
   cursor?: string | null
   seenCursors?: ReadonlySet<string>
@@ -550,35 +554,27 @@ export const useCommentsStore = defineStore('comments', () => {
       if (formData.parent_id) {
         const parentIdStr = String(formData.parent_id)
         const read = activeFirstPageRead(postId)
-        const updateReplies = (commentList: Comment[]): Comment[] => {
-          return commentList.map((comment) => {
-            if (String(comment.id) === parentIdStr) {
-              if (comment.replies?.some(({ id }) => id === normalizedNewComment.id)) return comment
-              repliesAwaitingPosition.add(normalizedNewComment)
-              const replyCount = getCommentReplyCount(comment) + 1
-              if (read) {
-                const confirmed = read.confirmedReplies.get(comment.id)
-                const replies = new Map(confirmed?.replies)
-                replies.set(normalizedNewComment.id, normalizedNewComment)
-                read.confirmedReplies.set(comment.id, { replies, replyCount })
-              }
-              return {
-                ...comment,
-                replies: [...(comment.replies || []), normalizedNewComment],
-                reply_count: replyCount,
-                replies_count: replyCount,
-              }
+        const updated = changeCommentTree(postComments, parentIdStr, {
+          type: 'update',
+          apply(comment) {
+            if (comment.replies?.some(({ id }) => id === normalizedNewComment.id)) return comment
+            repliesAwaitingPosition.add(normalizedNewComment)
+            const replyCount = getCommentReplyCount(comment) + 1
+            if (read) {
+              const confirmed = read.confirmedReplies.get(comment.id)
+              const replies = new Map(confirmed?.replies)
+              replies.set(normalizedNewComment.id, normalizedNewComment)
+              read.confirmedReplies.set(comment.id, { replies, replyCount })
             }
-            if (comment.replies && comment.replies.length > 0) {
-              return {
-                ...comment,
-                replies: updateReplies(comment.replies),
-              }
+            return {
+              ...comment,
+              replies: [...(comment.replies || []), normalizedNewComment],
+              reply_count: replyCount,
+              replies_count: replyCount,
             }
-            return comment
-          })
-        }
-        comments.value.set(postId, updateReplies(postComments))
+          },
+        })
+        if (updated !== postComments) comments.value.set(postId, updated)
       } else {
         const id = normalizedNewComment.id
         const read = activeFirstPageRead(postId)
@@ -619,14 +615,10 @@ export const useCommentsStore = defineStore('comments', () => {
       for (const read of replyReads.values()) {
         if (read.postId === postId) read.deletedIds.add(commentId)
       }
-      const postComments = comments.value.get(postId)
-      const replyParent = postComments ? findCommentParent(postComments, commentId) : null
-      if (postComments && removeComment(postComments, commentId)) {
-        const confirmed = replyParent && read?.confirmedReplies.get(replyParent.id)
-        if (confirmed && replyParent) {
-          confirmed.replyCount = getCommentReplyCount(replyParent)
-        }
-        comments.value.set(postId, [...postComments])
+      const postComments = getCommentsByPostId(postId)
+      const updated = changeCommentTree(postComments, String(commentId), { type: 'delete', read })
+      if (updated !== postComments) {
+        comments.value.set(postId, updated)
         touchComments()
       }
 
@@ -713,46 +705,33 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  function findComment(commentList: Comment[], commentId: string): Comment | null {
-    const commentIdStr = String(commentId)
-    for (const comment of commentList) {
-      if (String(comment.id) === commentIdStr) return comment
-      if (comment.replies) {
-        const found = findComment(comment.replies, commentId)
-        if (found) return found
+  // The cache is shallow. Replace only the changed card and its ancestors so Vue sees new props.
+  function changeCommentTree(list: Comment[], commentId: string, change: CommentChange): Comment[] {
+    for (const [index, comment] of list.entries()) {
+      let updated: Comment
+      if (String(comment.id) === commentId) {
+        if (change.type === 'delete') return [...list.slice(0, index), ...list.slice(index + 1)]
+        updated = change.apply(comment)
+        if (updated === comment) return list
+      } else {
+        if (!comment.replies?.length) continue
+        const replies = changeCommentTree(comment.replies, commentId, change)
+        if (replies === comment.replies) continue
+        updated = { ...comment, replies }
+        if (change.type === 'delete') {
+          const count = Math.max(0, getCommentReplyCount(comment) - 1)
+          updated.reply_count = count
+          updated.replies_count = count
+          const confirmed = change.read?.confirmedReplies.get(comment.id)
+          if (confirmed) confirmed.replyCount = count
+        }
       }
+      if (repliesAwaitingPosition.has(comment)) repliesAwaitingPosition.add(updated)
+      const result = list.slice()
+      result[index] = updated
+      return result
     }
-    return null
-  }
-
-  function findCommentParent(commentList: Comment[], commentId: string): Comment | null {
-    const commentIdStr = String(commentId)
-    for (const comment of commentList) {
-      if (comment.replies?.some(({ id }) => String(id) === commentIdStr)) return comment
-      if (comment.replies) {
-        const found = findCommentParent(comment.replies, commentId)
-        if (found) return found
-      }
-    }
-    return null
-  }
-
-  function removeComment(commentList: Comment[], commentId: string): boolean {
-    const commentIdStr = String(commentId)
-    const index = commentList.findIndex((c) => String(c.id) === commentIdStr)
-    if (index !== -1) {
-      commentList.splice(index, 1)
-      return true
-    }
-    for (const comment of commentList) {
-      if (comment.replies && removeComment(comment.replies, commentId)) {
-        const nextReplyCount = Math.max(0, getCommentReplyCount(comment) - 1)
-        comment.reply_count = nextReplyCount
-        comment.replies_count = nextReplyCount
-        return true
-      }
-    }
-    return false
+    return list
   }
 
   function updateCommentInAll(
@@ -761,18 +740,22 @@ export const useCommentsStore = defineStore('comments', () => {
   ) {
     let hasUpdated = false
     comments.value.forEach((postComments, postId) => {
-      const comment = findComment(postComments, commentId)
-      if (comment) {
-        const patch = updater(comment)
-        Object.assign(comment, patch)
-        const read = activeFirstPageRead(postId)
-        if (read) {
-          read.confirmedInteractions.set(comment.id, {
-            ...read.confirmedInteractions.get(comment.id),
-            ...patch,
-          })
-        }
-        comments.value.set(postId, [...postComments])
+      const updated = changeCommentTree(postComments, String(commentId), {
+        type: 'update',
+        apply(comment) {
+          const patch = updater(comment)
+          const read = activeFirstPageRead(postId)
+          if (read) {
+            read.confirmedInteractions.set(comment.id, {
+              ...read.confirmedInteractions.get(comment.id),
+              ...patch,
+            })
+          }
+          return { ...comment, ...patch }
+        },
+      })
+      if (updated !== postComments) {
+        comments.value.set(postId, updated)
         hasUpdated = true
       }
     })

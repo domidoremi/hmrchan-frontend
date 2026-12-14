@@ -1494,12 +1494,13 @@ describe('comments store', () => {
       replies: [...previews, submitted],
     })
 
+    await expect(store.likeComment(submitted.id)).resolves.toEqual({ success: true })
     apiMocks.get.mockResolvedValueOnce({ items: [...previews, fourth, submitted], has_more: false })
     await expect(store.fetchReplies('root', 'post-1')).resolves.toMatchObject({ success: true })
     expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
       reply_count: 5,
       replies_count: 5,
-      replies: [...previews, fourth, submitted],
+      replies: [...previews, fourth, { ...submitted, is_liked: true, like_count: 1 }],
     })
   })
 
