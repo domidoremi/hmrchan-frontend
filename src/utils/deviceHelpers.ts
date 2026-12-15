@@ -5,6 +5,7 @@
 
 import { Monitor, Smartphone, Tablet } from '@lucide/vue'
 import type { Component } from 'vue'
+import { parseServerDate } from '@/utils/date'
 
 /**
  * Get the appropriate icon component for a device type
@@ -32,7 +33,7 @@ export function formatRelativeTime(
   t: (key: string, params?: Record<string, unknown>) => string
 ): string {
   if (!dateString) return t('devices.time.unknown')
-  const date = new Date(dateString)
+  const date = parseServerDate(dateString)
   if (Number.isNaN(date.getTime())) return t('devices.time.unknown')
   const now = new Date()
   const diff = Math.max(0, now.getTime() - date.getTime())
