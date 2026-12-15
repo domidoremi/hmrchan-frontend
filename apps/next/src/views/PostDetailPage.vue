@@ -1162,6 +1162,11 @@ onUnmounted(() => {
 
 watch(postId, (nextId, prevId) => {
   isLightboxOpen.value = false
+  closeTextModal()
+  if (nextId && nextId !== post.value?.id) {
+    post.value = null
+    dataSource.value = 'live'
+  }
   resetAutoPlay()
   resetPostNavigationGestures()
 

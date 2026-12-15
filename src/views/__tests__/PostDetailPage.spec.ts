@@ -1005,6 +1005,44 @@ describe('PostDetailPage', () => {
     expect(wrapper.find('.post-text-content').text()).toContain('Long fallback body')
   })
 
+  it('clears fallback content and allows retry when the next post fails to load', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const nextPost = { ...basePost, id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a337', title: 'New post' }
+    mocks.isServiceUnavailableErrorMock.mockReturnValueOnce(true)
+    mocks.getFallbackPostDetailMock.mockReturnValueOnce({
+      ...basePost,
+      description: 'Previous post body '.repeat(30),
+    })
+    mocks.loadCachedPostMock
+      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockRejectedValueOnce(new Error('load failed'))
+      .mockResolvedValueOnce({ data: nextPost, fromCache: false })
+    const wrapper = mountDetailPage({ stubTransition: true })
+
+    try {
+      await flushPromises()
+      await wrapper.get('.post-description-more').trigger('click')
+      expect(wrapper.get('.post-text-content').text()).toContain('Previous post body')
+
+      mocks.mockedRoute.params.id = nextPost.id
+      mocks.mockedRoute.path = `/post/${nextPost.id}`
+      await flushPromises()
+      expect.soft(wrapper.find('.post-text-overlay').exists()).toBe(false)
+      expect.soft(unlockBodyScroll).toHaveBeenCalledOnce()
+      expect.soft(wrapper.find('.post-title').exists()).toBe(false)
+      expect.soft(wrapper.find('.post-comments').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(true)
+
+      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      await flushPromises()
+      expect(mocks.loadCachedPostMock).toHaveBeenLastCalledWith(nextPost.id, expect.anything())
+      expect(wrapper.get('.post-title').text()).toContain(nextPost.title)
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('uses cached pending media state first and then refreshes into thumbnail fallback content', async () => {
     const deferredRefresh = createDeferred<{
       data: Omit<typeof basePost, 'thumbnail_url'> & Pick<PostDetailResponse, 'thumbnail_url'>
@@ -1253,7 +1291,9 @@ describe('PostDetailPage', () => {
       mocks.mockedRoute.params.id = nextPost.id
       mocks.mockedRoute.path = `/post/${nextPost.id}`
       await flushPromises()
-      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+      expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
+      expect(wrapper.find('.post-comments').exists()).toBe(false)
+      expect(wrapper.find('.post-shell--skeleton').exists()).toBe(true)
 
       pending.resolve({ data: nextPost, fromCache: false })
       await flushPromises()
