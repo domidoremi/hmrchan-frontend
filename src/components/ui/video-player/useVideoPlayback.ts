@@ -2,6 +2,7 @@ import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
 interface VideoPlaybackOptions {
   source: () => string
+  suspended: () => boolean
   video: Readonly<Ref<HTMLVideoElement | null>>
   player: Readonly<Ref<HTMLElement | null>>
   retryButton: Readonly<Ref<HTMLButtonElement | null>>
@@ -18,6 +19,7 @@ interface VideoPlaybackOptions {
 
 export function useVideoPlayback({
   source,
+  suspended,
   video,
   player,
   retryButton,
@@ -73,13 +75,13 @@ export function useVideoPlayback({
 
   function togglePlay() {
     const element = video.value
-    if (!element || recovery.value) return
+    if (!element || recovery.value || suspended()) return
     if (isPlaying.value) element.pause()
     else void startPlayback(element)
   }
 
   function retryPlayback() {
-    if (!video.value || recovery.value !== 'failed') return
+    if (!video.value || recovery.value !== 'failed' || suspended()) return
     recovery.value = 'retrying'
     resetProgress()
     void startPlayback(video.value, true)
@@ -91,6 +93,10 @@ export function useVideoPlayback({
   }
 
   function onPlay() {
+    if (suspended()) {
+      video.value?.pause()
+      return
+    }
     isPlaying.value = true
     playbackEvents.play()
   }
@@ -139,7 +145,7 @@ export function useVideoPlayback({
   }
 
   function onWaiting() {
-    isBuffering.value = true
+    if (!suspended()) isBuffering.value = true
   }
 
   function onCanPlay() {
@@ -154,6 +160,19 @@ export function useVideoPlayback({
     isBuffering.value = false
     recovery.value = null
     resetProgress()
+    resetView()
+  })
+
+  watch(suspended, (inactive) => {
+    if (!inactive) return
+    playAttempt += 1
+    const element = video.value
+    if (element && (isPlaying.value || !element.paused || recovery.value === 'retrying')) {
+      element.pause()
+    }
+    isPlaying.value = false
+    isBuffering.value = false
+    if (recovery.value === 'retrying') recovery.value = 'failed'
     resetView()
   })
 

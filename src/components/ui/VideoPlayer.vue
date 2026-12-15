@@ -8,6 +8,7 @@
       'is-idle': !showControls && isPlaying,
     }"
     tabindex="0"
+    :inert="isSuspended || undefined"
     role="group"
     :aria-label="$t('video.player')"
     @keydown="handleKeydown"
@@ -635,8 +636,11 @@ import {
   ref,
   computed,
   onMounted,
+  onActivated,
+  onDeactivated,
   onBeforeUnmount,
   watch,
+  watchPostEffect,
   getCurrentInstance,
   useTemplateRef,
 } from 'vue'
@@ -692,6 +696,7 @@ import {
 
 interface Props {
   src: string
+  suspended?: boolean
   poster?: string | undefined
   playsinline?: boolean
   loop?: boolean
@@ -720,6 +725,9 @@ const progressRef = useTemplateRef<HTMLElement>('progressRef')
 const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
 const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
+const deactivated = ref(false)
+const isPiP = ref(false)
+const isSuspended = computed(() => props.suspended || deactivated.value)
 const {
   isPlaying,
   isBuffering,
@@ -732,6 +740,7 @@ const {
   retryPlayback,
 } = useVideoPlayback({
   source: () => props.src,
+  suspended: () => props.suspended || (deactivated.value && !isPiP.value),
   video: videoRef,
   player: playerElement,
   retryButton,
@@ -756,7 +765,6 @@ const {
 })
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
-const isPiP = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
 const showSettings = ref(false)
@@ -829,7 +837,7 @@ const {
   reset: resetGestures,
 } = useVideoGestures({
   videoRef,
-  containerRef: playerElement,
+  containerRef: () => (isSuspended.value ? null : playerElement.value),
   onVolumeChange: (vol) => updateVolume(vol),
   onBrightnessChange: (bright) => updateBrightness(bright),
   onSeek: (time) => {
@@ -892,7 +900,7 @@ function detachSubtitleTrack() {
 function applySubtitleMode() {
   detachSubtitleTrack()
   const textTracks = videoRef.value?.textTracks
-  if (!textTracks || recovery.value === 'failed') return
+  if (!textTracks || recovery.value === 'failed' || isSuspended.value) return
   const target = selectedSubtitleLanguage.value
 
   for (let i = 0; i < textTracks.length; i += 1) {
@@ -1226,6 +1234,7 @@ function startHintTimer() {
 
 function shouldIgnoreShortcut(event: KeyboardEvent) {
   return (
+    isSuspended.value ||
     recovery.value !== null ||
     event.defaultPrevented ||
     event.isComposing ||
@@ -1292,13 +1301,26 @@ const handleFullscreenChange = () => {
 
 onMounted(() => {
   startHintTimer()
-  document.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
 
   if (videoRef.value) {
     videoRef.value.volume = videoSettings.value.volume
     videoRef.value.muted = videoSettings.value.muted
   }
+})
+
+onActivated(() => {
+  deactivated.value = false
+})
+
+onDeactivated(() => {
+  deactivated.value = true
+})
+
+watchPostEffect((onCleanup) => {
+  if (isSuspended.value) return
+  document.addEventListener('keydown', handleKeydown)
+  onCleanup(() => document.removeEventListener('keydown', handleKeydown))
 })
 
 watch(
@@ -1323,12 +1345,13 @@ watch(
 
 useSubtitleFallback(subtitleFallbackTracks, subtitleOverrides)
 
-watch([normalizedSubtitles, selectedSubtitleLanguage], applySubtitleMode, { flush: 'post' })
+watch([normalizedSubtitles, selectedSubtitleLanguage, isSuspended], applySubtitleMode, {
+  flush: 'post',
+})
 
 onBeforeUnmount(() => {
   detachSubtitleTrack()
   Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
-  document.removeEventListener('keydown', handleKeydown)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   stopControlsTimer()
   stopSeekDrag()

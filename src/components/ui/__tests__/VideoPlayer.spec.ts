@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import VideoPlayer from '../VideoPlayer.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
@@ -43,6 +44,7 @@ const i18n = createI18n({
 
 interface VideoPlayerProps {
   src: string
+  suspended?: boolean
   poster?: string
   playsinline?: boolean
   loop?: boolean
@@ -296,6 +298,115 @@ describe('VideoPlayer', () => {
         await wrapper.vm.$nextTick()
         expect(wrapper.get('.vp__indicator-val').text()).toBe('13%')
         expect(wrapper.get<HTMLVideoElement>('video').element.style.filter).toBe('brightness(0.13)')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
+  describe('Background playback', () => {
+    it('pauses behind the lightbox and leaves document shortcuts to the visible video', async () => {
+      const inline = createWrapper({ src: '/inline.mp4' }, document.body)
+      const expanded = createWrapper({ src: '/expanded.mp4' }, document.body)
+      const video = inline.get<HTMLVideoElement>('video')
+      const pressPlay = () =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', cancelable: true }))
+
+      try {
+        video.element.currentTime = 30
+        await video.trigger('play')
+        await inline.setProps({ suspended: true })
+        expect(mockPause).toHaveBeenCalledOnce()
+        expect(mockPause.mock.contexts[0]).toBe(video.element)
+        expect(inline.get('.vp').attributes('inert')).toBeDefined()
+        expect(document.activeElement).toBe(document.body)
+        pressPlay()
+        expect(mockPlay).toHaveBeenCalledOnce()
+        expect(mockPlay.mock.contexts[0]).toBe(expanded.get('video').element)
+
+        expanded.unmount()
+        await inline.setProps({ suspended: false })
+        expect(inline.get('.vp').attributes('inert')).toBeUndefined()
+        expect(video.element.currentTime).toBe(30)
+        expect(mockPlay).toHaveBeenCalledOnce()
+        pressPlay()
+        expect(mockPlay.mock.contexts[1]).toBe(video.element)
+      } finally {
+        expanded.unmount()
+        inline.unmount()
+      }
+    })
+
+    it.each([false, true])(
+      'disables cached page controls and preserves active PiP (PiP: %s)',
+      async (pictureInPicture) => {
+        vi.useFakeTimers({ now: 1_000 })
+        const visible = ref(true)
+        const otherPage = defineComponent({ render: () => h('div') })
+        const host = defineComponent({
+          setup: () => () =>
+            h(KeepAlive, () =>
+              visible.value ? h(VideoPlayer, { src: '/clip.mp4' }) : h(otherPage)
+            ),
+        })
+        const wrapper = mount(host, {
+          attachTo: document.body,
+          global: { plugins: [i18n], directives: { 'click-outside': vClickOutside } },
+        })
+
+        try {
+          const video = wrapper.get('video')
+          await video.trigger('play')
+          if (pictureInPicture) {
+            Object.defineProperty(document, 'pictureInPictureElement', { value: video.element })
+            await video.trigger('enterpictureinpicture')
+          }
+          tapSurface(wrapper.get('.vp').element)
+          visible.value = false
+          await nextTick()
+          await vi.advanceTimersByTimeAsync(350)
+          expect(mockPause).toHaveBeenCalledTimes(pictureInPicture ? 0 : 1)
+          const key = new KeyboardEvent('keydown', { key: 'k', cancelable: true })
+          document.dispatchEvent(key)
+          expect(key.defaultPrevented).toBe(false)
+          expect(mockPlay).not.toHaveBeenCalled()
+
+          if (pictureInPicture) {
+            Object.defineProperty(document, 'pictureInPictureElement', { value: null })
+            await video.trigger('leavepictureinpicture')
+          }
+          expect(mockPause).toHaveBeenCalledOnce()
+
+          visible.value = true
+          await nextTick()
+          expect(wrapper.get('video').element).toBe(video.element)
+          expect(mockPlay).not.toHaveBeenCalled()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', cancelable: true }))
+          expect(mockPlay).toHaveBeenCalledOnce()
+        } finally {
+          wrapper.unmount()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('keeps interrupted retries actionable and ignores their late failures', async () => {
+      const wrapper = createWrapper({ src: '/retry.mp4' }, document.body)
+      const attempt = pendingPlayback()
+      mockPlay.mockReturnValueOnce(attempt.promise)
+
+      try {
+        await wrapper.get('video').trigger('error')
+        const retry = wrapper.get('.vp__recovery button')
+        await retry.trigger('click')
+        await wrapper.setProps({ suspended: true })
+        await wrapper.setProps({ suspended: false })
+        expect(retry.attributes('aria-disabled')).toBeUndefined()
+        await retry.trigger('click')
+        await wrapper.get('video').trigger('playing')
+        attempt.reject(new DOMException('Interrupted', 'AbortError'))
+        await flushPromises()
+        expect(wrapper.find('.vp__recovery button').exists()).toBe(false)
       } finally {
         wrapper.unmount()
       }
