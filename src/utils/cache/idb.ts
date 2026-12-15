@@ -154,37 +154,35 @@ export async function idbPruneByIndex(
   indexName: string,
   maxEntries: number
 ): Promise<number> {
-  const total = await idbCount(store)
-  if (total <= maxEntries) return 0
-
   return withStoreRecovery<number>(store, `Failed to prune ${store}`, 0, async (db) => {
     return new Promise<number>((resolve, reject) => {
       const tx = db.transaction(store, 'readwrite')
       const objectStore = tx.objectStore(store)
-
-      if (!objectStore.indexNames.contains(indexName)) {
-        resolve(0)
-        return
-      }
-
-      const index = objectStore.index(indexName)
-      const toDelete = total - maxEntries
       let deleted = 0
-
-      const request = index.openCursor()
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-        if (!cursor || deleted >= toDelete) {
-          return
-        }
-        objectStore.delete(cursor.primaryKey)
-        deleted++
-        cursor.continue()
-      }
-      request.onerror = () => reject(request.error)
-
       tx.oncomplete = () => resolve(deleted)
       tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+
+      if (!objectStore.indexNames.contains(indexName)) return
+
+      // Shared stores also contain records outside this index, such as view markers.
+      const index = objectStore.index(indexName)
+      const count = index.count()
+      count.onerror = () => reject(count.error)
+      count.onsuccess = () => {
+        const toDelete = count.result - maxEntries
+        if (toDelete <= 0) return
+
+        const request = index.openKeyCursor()
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) return
+          objectStore.delete(cursor.primaryKey)
+          deleted++
+          if (deleted < toDelete) cursor.continue()
+        }
+      }
     })
   })
 }

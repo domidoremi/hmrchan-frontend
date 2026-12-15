@@ -82,6 +82,77 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     return { ...idb, ...database, write }
   }
 
+  async function beginPrune(indexed: number, hasIndex = true) {
+    const { requests } = installIndexedDB()
+    const { idbPruneByIndex } = await import('../idb')
+    const { db, store, tx } = makeDatabase()
+    const count = makeRequest<number>()
+    const keys = makeRequest<{ primaryKey: string; continue: () => void }>()
+    const index = { count: vi.fn(() => count), openKeyCursor: vi.fn(() => keys) }
+    const remove = vi.fn()
+    const countAll = vi.fn()
+    Object.assign(store, {
+      indexNames: { contains: () => hasIndex },
+      index: () => index,
+      delete: remove,
+      count: countAll,
+    })
+
+    const prune = idbPruneByIndex(STORES.META, 'cached_at', 300)
+    const opening = requests[0]!
+    opening.result = db
+    opening.onsuccess?.()
+    await vi.waitFor(() => expect(tx.objectStore).toHaveBeenCalledWith(STORES.META))
+    expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.META, 'readwrite')
+    expect(countAll).not.toHaveBeenCalled()
+    if (hasIndex) {
+      expect(index.count).toHaveBeenCalledOnce()
+      count.result = indexed
+      count.onsuccess?.()
+    }
+    return { tx, prune, index, keys, remove }
+  }
+
+  it('keeps indexed cache entries at capacity even when the store contains view markers', async () => {
+    const { tx, prune, index, remove } = await beginPrune(300)
+    tx.oncomplete?.()
+    await expect(prune).resolves.toBe(0)
+    expect(index.openKeyCursor).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('deletes just the oldest excess keys and reports their count after commit', async () => {
+    const { tx, prune, keys, remove } = await beginPrune(302)
+    const next = vi.fn()
+    for (const primaryKey of ['author:old', 'snapshot:old']) {
+      keys.result = { primaryKey, continue: next }
+      keys.onsuccess?.()
+    }
+    expect(remove.mock.calls).toEqual([['author:old'], ['snapshot:old']])
+    expect(next).toHaveBeenCalledOnce()
+    tx.oncomplete?.()
+    await expect(prune).resolves.toBe(2)
+  })
+
+  it('skips pruning when the index is missing', async () => {
+    const { tx, prune, index, remove } = await beginPrune(301, false)
+    tx.oncomplete?.()
+    await expect(prune).resolves.toBe(0)
+    expect(index.count).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('does not count rolled-back deletions when pruning aborts', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { tx, prune, keys, remove } = await beginPrune(301)
+    keys.result = { primaryKey: 'author:old', continue: vi.fn() }
+    keys.onsuccess?.()
+    expect(remove).toHaveBeenCalledWith('author:old')
+    tx.error = new DOMException('Rolled back', 'AbortError')
+    tx.onabort?.()
+    await expect(prune).resolves.toBe(0)
+  })
+
   it('waits for transaction commit, not request success, with strict durability', async () => {
     const { db, tx, request, write } = await beginWrite()
     const success = vi.fn()
