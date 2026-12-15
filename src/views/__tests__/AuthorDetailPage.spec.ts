@@ -2,7 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
@@ -31,6 +32,7 @@ vi.mock('@/utils/cache', () => ({
   setPublicSnapshot: vi.fn(),
 }))
 vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
+vi.mock('@/utils/clientReporter', () => ({ reportClientError: vi.fn() }))
 const setup = () =>
   mount(AuthorDetailPage, {
     global: {
@@ -77,6 +79,61 @@ beforeEach(() => {
       next_cursor: 'cursor-two',
       has_more: true,
     })
+})
+
+it.each(['author', 'snapshot'] as const)(
+  'shows the live page and permits pagination while the %s write is pending',
+  async (write) => {
+    const pending = Promise.withResolvers<void>()
+    if (write === 'author') vi.mocked(authorCache.setAuthor).mockReturnValueOnce(pending.promise)
+    else vi.mocked(setPublicSnapshot).mockReturnValueOnce(pending.promise)
+    mocks.posts.mockResolvedValueOnce({
+      items: [{ id: 'post-two', title: 'Second item' }],
+      has_more: false,
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'cursor-two', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      pending.resolve()
+      await flushPromises()
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+      expect(setPublicSnapshot).toHaveBeenCalledWith(
+        'author/detail',
+        { id: 'author-one' },
+        expect.objectContaining({ posts: [{ id: 'post-one', title: 'First item' }] })
+      )
+    } finally {
+      pending.resolve()
+      wrapper.unmount()
+    }
+  }
+)
+
+it('keeps a paginated author visible if the snapshot write fails', async () => {
+  const failure = new Error('Snapshot write failed')
+  vi.mocked(setPublicSnapshot).mockRejectedValueOnce(failure)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(reportClientError).toHaveBeenCalledWith('author.cache_write_failed', failure)
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(wrapper.get('.test-post').text()).toBe('First item')
+    expect(wrapper.get('.author-load-more button').attributes('disabled')).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it.each(['author', 'posts'] as const)(

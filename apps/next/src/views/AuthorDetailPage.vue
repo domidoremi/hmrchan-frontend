@@ -95,6 +95,7 @@ import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
 import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
@@ -279,19 +280,24 @@ async function fetchAuthor() {
     applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
     liveAuthorId = targetAuthorId
     syncAuthorMeta(targetAuthorId, authorRes)
+    isLoading.value = false
 
-    await authorCache.setAuthor(targetAuthorId, authorRes)
-    if (signal.aborted) return
-    await setPublicSnapshot(
-      AUTHOR_DETAIL_SNAPSHOT_SCOPE,
-      { id: targetAuthorId },
-      {
-        author: authorRes,
-        posts: firstPagePosts,
-        next_cursor: postsRes.next_cursor ?? null,
-        has_more: Boolean(postsRes.has_more),
-      }
-    )
+    try {
+      await authorCache.setAuthor(targetAuthorId, authorRes)
+      if (signal.aborted) return
+      await setPublicSnapshot(
+        AUTHOR_DETAIL_SNAPSHOT_SCOPE,
+        { id: targetAuthorId },
+        {
+          author: authorRes,
+          posts: firstPagePosts,
+          next_cursor: postsRes.next_cursor ?? null,
+          has_more: Boolean(postsRes.has_more),
+        }
+      )
+    } catch (writeError) {
+      reportClientError('author.cache_write_failed', writeError)
+    }
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
     liveAuthorId = ''
