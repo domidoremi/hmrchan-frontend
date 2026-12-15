@@ -1,5 +1,6 @@
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildSubtitlePreviewStyle } from '@/components/ui/video-player/videoPlayerModel'
 
 const SETTINGS_KEY = 'video-player-settings'
 const BRIGHTNESS_KEY = 'video-player-brightness'
@@ -23,6 +24,46 @@ async function loadSettings() {
 }
 
 describe('useVideoSettings', () => {
+  it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', 'black'])(
+    'uses a renderable subtitle background for invalid saved color %j',
+    async (subtitleBgColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleBgColor, volume: 0.35 }))
+      const { settings } = await loadSettings()
+      const value = settings.value
+
+      expect(
+        buildSubtitlePreviewStyle({
+          color: value.subtitleColor,
+          backgroundColor: value.subtitleBgColor,
+          backgroundOpacity: value.subtitleBgOpacity,
+          shadow: value.subtitleShadow,
+        }).backgroundColor
+      ).toBe('rgba(0, 0, 0, 0.75)')
+      expect(value.volume).toBe(0.35)
+    }
+  )
+
+  it.each(['#abc', '#Ab12EF', '123456'])(
+    'preserves a supported subtitle background %s',
+    async (subtitleBgColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleBgColor }))
+      const { settings } = await loadSettings()
+      expect(settings.value.subtitleBgColor).toBe(subtitleBgColor)
+    }
+  )
+
+  it('keeps the selected subtitle background when a new color is invalid', async () => {
+    const { settings, setSubtitleBgColor } = await loadSettings()
+    setSubtitleBgColor('#123456')
+    setSubtitleBgColor('#zzzzzz')
+    await nextTick()
+
+    expect(settings.value.subtitleBgColor).toBe('#123456')
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({
+      subtitleBgColor: '#123456',
+    })
+  })
+
   it('uses defaults when no volume or brightness is stored', async () => {
     const { settings } = await loadSettings()
 

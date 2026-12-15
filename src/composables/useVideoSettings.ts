@@ -62,6 +62,12 @@ function normalizePlaybackRate(value: unknown, fallback: number): number {
   return PLAYBACK_SPEEDS.find((speed) => speed === value) ?? fallback
 }
 
+function normalizeSubtitleBackgroundColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#?(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)
+    ? value
+    : fallback
+}
+
 function loadSettings(): VideoSettings {
   const stored = optionalLocalStorage.getItem(STORAGE_KEY)
   const parsed = stored ? safeJsonParse<Partial<VideoSettings>>(stored) : null
@@ -88,6 +94,10 @@ function loadSettings(): VideoSettings {
     subtitleBgOpacity: normalizeNumberSetting(
       parsed?.subtitleBgOpacity,
       defaultSettings.subtitleBgOpacity
+    ),
+    subtitleBgColor: normalizeSubtitleBackgroundColor(
+      parsed?.subtitleBgColor,
+      defaultSettings.subtitleBgColor
     ),
   }
 }
@@ -159,7 +169,10 @@ export function useVideoSettings() {
   }
 
   function setSubtitleBgColor(color: string) {
-    settings.value.subtitleBgColor = color
+    settings.value.subtitleBgColor = normalizeSubtitleBackgroundColor(
+      color,
+      settings.value.subtitleBgColor
+    )
   }
 
   function setSubtitleBgOpacity(opacity: number) {
