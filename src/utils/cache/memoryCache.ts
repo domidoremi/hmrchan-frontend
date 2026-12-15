@@ -1,4 +1,5 @@
 import { cacheStats } from './cacheStats'
+import { CACHE_LIMITS } from './config'
 
 interface CacheEntry<T> {
   data: T
@@ -9,7 +10,7 @@ interface CacheEntry<T> {
 class MemoryCache {
   private cache = new Map<string, CacheEntry<unknown>>()
   private readonly pendingReads = new Map<string, Promise<unknown>>()
-  private maxSize = 150
+  private maxSize: number = CACHE_LIMITS.MEMORY_MAX_SIZE
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private readonly CLEANUP_INTERVAL = 60 * 1000
   private readonly MIN_SIZE = 100
@@ -68,6 +69,7 @@ class MemoryCache {
 
     if (hitRate < 0.5 && this.maxSize > this.MIN_SIZE) {
       this.maxSize = Math.max(this.maxSize - 50, this.MIN_SIZE)
+      this.trimToCapacity()
       if (import.meta.env.DEV) {
         console.log(
           `[MemoryCache] Decreased capacity to ${this.maxSize} (hit rate: ${(hitRate * 100).toFixed(1)}%)`
@@ -77,6 +79,14 @@ class MemoryCache {
 
     this.hitCount = 0
     this.missCount = 0
+  }
+
+  private trimToCapacity(): void {
+    while (this.cache.size > this.maxSize) {
+      const oldest = this.cache.keys().next()
+      if (oldest.done) break
+      this.cache.delete(oldest.value)
+    }
   }
 
   get<T>(key: string): T | undefined {
@@ -138,16 +148,13 @@ class MemoryCache {
 
   set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
     this.pendingReads.delete(key)
-    if (this.cache.size >= this.maxSize) {
-      const oldestKey = this.cache.keys().next().value
-      if (oldestKey) this.cache.delete(oldestKey)
-    }
-
+    this.cache.delete(key)
     this.cache.set(key, {
       data,
       timestamp: Date.now(),
       ttl,
     })
+    this.trimToCapacity()
     cacheStats.recordSet('MEMORY')
   }
 
