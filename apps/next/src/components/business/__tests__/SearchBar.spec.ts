@@ -210,6 +210,80 @@ describe('SearchBar keyboard options', () => {
     return input
   }
 
+  function notifyHistoryChange(key: string | null = 'search_history', storageArea = localStorage) {
+    window.dispatchEvent(
+      new StorageEvent('storage', { key, storageArea, newValue: key && storageArea.getItem(key) })
+    )
+    return nextTick()
+  }
+
+  it.each(['search_history', null])(
+    'does not restore history cleared in another tab (%s)',
+    async (key) => {
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      if (key) localStorage.removeItem(key)
+      else localStorage.clear()
+      await notifyHistoryChange(key)
+
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(input.attributes('aria-activedescendant')).toBeUndefined()
+      await input.setValue('fresh')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+        { term: 'fresh', timestamp: Date.now() },
+      ])
+    }
+  )
+
+  it('refreshes history without confirming a replacement at the previous index', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    localStorage.setItem('search_history', JSON.stringify(['new entry']))
+    await notifyHistoryChange('unrelated')
+    await notifyHistoryChange('search_history', sessionStorage)
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(savedTerms[0])
+
+    await notifyHistoryChange()
+    expect(wrapper.get('.item-text').text()).toBe('new entry')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('uses current storage for delayed events and stops syncing after unmount', async () => {
+    const wrapper = mountBar()
+    await wrapper.get('input').trigger('focus')
+    const delayedClear = new StorageEvent('storage', {
+      key: 'search_history',
+      storageArea: localStorage,
+    })
+    localStorage.setItem('search_history', JSON.stringify(['newer search']))
+    window.dispatchEvent(delayedClear)
+    await nextTick()
+    expect(wrapper.get('.item-text').text()).toBe('newer search')
+
+    wrapper.unmount()
+    const legacy = JSON.stringify(['later search'])
+    localStorage.setItem('search_history', legacy)
+    await notifyHistoryChange()
+    expect(localStorage.getItem('search_history')).toBe(legacy)
+  })
+
+  it('preserves the selected suggestion when another tab clears history', async () => {
+    const wrapper = mountBar()
+    const input = await showSuggestions(wrapper)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    localStorage.removeItem('search_history')
+    await notifyHistoryChange()
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(options[0]!.label)
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(JSON.parse(localStorage.getItem('search_history')!)).toHaveLength(1)
+  })
+
   it('selects visible suggestions without walking through hidden history or changing input', async () => {
     const wrapper = mountBar()
     const input = await showSuggestions(wrapper)
@@ -630,6 +704,14 @@ describe('SearchBar keyboard options', () => {
     expect(input.attributes('aria-activedescendant')).toBeUndefined()
     return { wrapper, input, clear }
   }
+
+  it('returns focus when another tab removes the focused clear button', async () => {
+    const { input } = await focusClearHistory()
+    localStorage.removeItem('search_history')
+    await notifyHistoryChange()
+    expect(document.activeElement).toBe(input.element)
+    expect(input.attributes('aria-expanded')).toBe('false')
+  })
 
   it('returns focus to the input after clearing history and accepts new searches', async () => {
     const { wrapper, input, clear } = await focusClearHistory()

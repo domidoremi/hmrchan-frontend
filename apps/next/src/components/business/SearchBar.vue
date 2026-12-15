@@ -55,7 +55,7 @@
 
         <template v-else>
           <div v-if="visibleHistory.length > 0" class="dropdown-section">
-            <div class="search-dropdown__header">
+            <div ref="historyHeader" class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
               <ControlButton
                 class="clear-history-btn"
@@ -175,6 +175,7 @@ const route = useRoute()
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const historyHeader = useTemplateRef<HTMLDivElement>('historyHeader')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
 let searchRevision = 0
@@ -231,9 +232,9 @@ const activeOptionId = computed(() =>
     : undefined
 )
 
-function loadHistory() {
+function loadHistory(saved: string | null) {
+  searchHistory.value = []
   try {
-    const saved = optionalLocalStorage.getItem(HISTORY_KEY)
     if (saved) {
       const parsed: unknown = JSON.parse(saved)
       const now = Date.now()
@@ -260,8 +261,26 @@ function loadHistory() {
       }
     }
   } catch {
-    searchHistory.value = []
     optionalLocalStorage.removeItem(HISTORY_KEY)
+  }
+}
+
+function syncHistory(event: StorageEvent) {
+  if (event.key !== null && event.key !== HISTORY_KEY) return
+  let saved: string | null
+  try {
+    if (event.storageArea !== window.localStorage) return
+    // A newer write may have arrived while this event was queued.
+    saved = event.storageArea.getItem(HISTORY_KEY)
+  } catch {
+    // Keep in-memory history when storage access is unavailable.
+    return
+  }
+  loadHistory(saved)
+  if (hasSearchText.value) return
+  selectedIndex.value = -1
+  if (!searchHistory.value.length && historyHeader.value?.contains(document.activeElement)) {
+    dismissHistory()
   }
 }
 
@@ -480,13 +499,15 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('storage', syncHistory)
   searchRevision += 1
   abortSuggestionRequest()
   clearBlurTimer()
 })
 
 onMounted(() => {
-  loadHistory()
+  loadHistory(optionalLocalStorage.getItem(HISTORY_KEY))
+  window.addEventListener('storage', syncHistory)
 
   // Sync initial query from URL
   const q = route.query['q']
