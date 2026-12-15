@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type {
   InboxListResponse,
   InboxMessage,
@@ -11,6 +11,7 @@ import type {
 } from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useToastStore } from '@/stores/toast'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
@@ -57,7 +58,8 @@ async function renderTab(
     has_more: true,
     next_cursor: cursor,
   },
-  withStream = false
+  withStream = false,
+  errorHandler?: (error: unknown) => void
 ) {
   const pinia = createPinia()
   const store = useNotificationsStore(pinia)
@@ -68,14 +70,15 @@ async function renderTab(
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/', component: { template: '<div />' } },
+      { path: '/', component: ProfileNotificationsTab },
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
     ],
   })
   await router.push('/')
-  const wrapper = mount(ProfileNotificationsTab, {
+  const wrapper = mount(RouterView, {
     attachTo: document.body,
     global: {
+      ...(errorHandler ? { config: { errorHandler } } : {}),
       plugins: [pinia, router, createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: { AnimatedIcon: true },
     },
@@ -113,6 +116,86 @@ beforeEach(() => {
 })
 
 describe('ProfileNotificationsTab', () => {
+  it('keeps a notification unread and available for retry when navigation throws', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const onComponentError = vi.fn()
+    const { wrapper, router, toastStore } = await renderTab(
+      { items: [unread], has_more: false },
+      false,
+      onComponentError
+    )
+    const onRouterError = vi.fn()
+    router.onError(onRouterError)
+    const removeGuard = router.beforeEach(() => {
+      throw new Error('Navigation failed')
+    })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(onRouterError).toHaveBeenCalledOnce()
+    expect(onComponentError).not.toHaveBeenCalled()
+    expect(markInboxRead).not.toHaveBeenCalled()
+    expect(toastStore.toasts).toMatchObject([
+      { type: 'error', title: en.profile.tabs.notifications, message: en.toast.actionFailed },
+    ])
+
+    removeGuard()
+    await wrapper.get('article').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).toHaveBeenCalledOnce()
+  })
+
+  it('shares a pending open and leaves the notification unread when a guard cancels it', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+    const pending = Promise.withResolvers<boolean>()
+    const guard = vi.fn(() => pending.promise)
+    router.beforeEach(guard)
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    await wrapper.get('article').trigger('click')
+    await flushPromises()
+    expect(guard).toHaveBeenCalledOnce()
+    pending.resolve(false)
+    await flushPromises()
+    expect(markInboxRead).not.toHaveBeenCalled()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
+  it.each(['session', 'aggregate'] as const)(
+    'does not acknowledge an old notification after the %s changes during navigation',
+    async (change) => {
+      const unread = { ...message('unread', '/target'), is_read: false }
+      const { wrapper, router, store } = await renderTab({ items: [unread], has_more: false })
+      const pending = Promise.withResolvers<boolean>()
+      router.beforeEach(() => pending.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      if (change === 'session') transitionAuthSessionScope(null)
+      else store.items = [{ ...unread, aggregate_count: 2 }]
+      pending.resolve(true)
+      await flushPromises()
+
+      expect(router.currentRoute.value.fullPath).toBe('/target')
+      expect(markInboxRead).not.toHaveBeenCalled()
+    }
+  )
+
+  it('ignores a rejected navigation after leaving the inbox', async () => {
+    const { wrapper, router, toastStore } = await renderTab()
+    const pending = Promise.withResolvers<boolean>()
+    const onRouterError = vi.fn()
+    router.onError(onRouterError)
+    router.beforeEach(() => pending.promise)
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    pending.reject(new Error('Navigation failed'))
+    await flushPromises()
+    expect(onRouterError).toHaveBeenCalledOnce()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
   it('navigates without waiting for a mark-as-read summary refresh', async () => {
     const unread = { ...message('unread', '/target'), is_read: false }
     const summary: InboxSummary = {
@@ -136,6 +219,7 @@ describe('ProfileNotificationsTab', () => {
 
     expect(markInboxRead).toHaveBeenCalledOnce()
     expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(wrapper.find('.notifications-tab').exists()).toBe(false)
 
     pendingSummary.resolve(summary)
     await flushPromises()

@@ -187,6 +187,10 @@ import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
 import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
 import { resolveAvatarSrc, getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -230,8 +234,10 @@ const emptyDescription = computed(() => {
 
 const pendingReadIds = shallowReactive(new Set<string>())
 const pendingArchiveIds = shallowReactive(new Set<string>())
+let pendingOpen: { id: string } | null = null
 
 onBeforeUnmount(() => {
+  pendingOpen = null
   pendingReadIds.clear()
   pendingArchiveIds.clear()
 })
@@ -365,18 +371,35 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
-  if (!target) return
+  if (!target || pendingOpen?.id === message.id) return
 
-  if (!message.is_read) {
+  const request = { id: message.id }
+  const session = captureAuthSessionSnapshot()
+  pendingOpen = request
+  try {
+    if (target.kind === 'internal') {
+      const failure = await router.push(target.to)
+      if (failure) return
+    } else {
+      window.location.assign(target.to)
+    }
+  } catch {
+    if (pendingOpen === request && isAuthSessionSnapshotCurrent(session)) {
+      toastStore.error(t('toast.actionFailed'), undefined, {
+        title: t('profile.tabs.notifications'),
+      })
+    }
+    return
+  } finally {
+    if (pendingOpen === request) pendingOpen = null
+  }
+
+  // A successful route change can unmount the tab before the navigation promise resolves.
+  if (message.is_read || !isAuthSessionSnapshotCurrent(session)) return
+  const current = notifStore.items.find((row) => row.id === message.id)
+  if (current && !current.is_read && current.aggregate_count === message.aggregate_count) {
     void notifStore.markAsRead(message.id)
   }
-
-  if (target.kind === 'internal') {
-    await router.push(target.to)
-    return
-  }
-
-  window.location.assign(target.to)
 }
 
 function formatDate(dateStr: string): string {
