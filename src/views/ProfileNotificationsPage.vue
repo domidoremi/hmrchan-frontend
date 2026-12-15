@@ -213,7 +213,7 @@
       </Transition>
 
       <section class="notifications-body glass-surface--editorial">
-        <ProfileNotificationsTab />
+        <ProfileNotificationsTab :key="sessionEpoch" />
       </section>
     </div>
   </div>
@@ -386,6 +386,11 @@ const preferenceRows = computed(() =>
 
 onMounted(() => {
   void notifStore.initialize()
+})
+
+// Let the session controller finish resetting private stores before reloading the inbox.
+watch(sessionEpoch, () => {
+  if (captureAuthSessionSnapshot().principalId) void notifStore.initialize()
 })
 
 onBeforeUnmount(() => {

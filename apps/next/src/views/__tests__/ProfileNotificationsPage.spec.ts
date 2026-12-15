@@ -261,6 +261,38 @@ describe('ProfileNotificationsPage', () => {
     expect(wrapper.text()).toContain('profile.notificationCategories.security')
   })
 
+  it('restarts the inbox after the session reset and discards pending row controls', async () => {
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    const tab = '[data-testid="profile-notifications-tab"]'
+    const original = wrapper.get(tab).element
+    transitionAuthSessionScope('user-b')
+    // The session controller resets private stores after notifying its listeners.
+    expect(testState.store.initialize).toHaveBeenCalledTimes(1)
+    await flushPromises()
+    expect(testState.store.initialize).toHaveBeenCalledTimes(2)
+    expect(wrapper.get(tab).element).not.toBe(original)
+
+    transitionAuthSessionScope(null)
+    await flushPromises()
+    expect(testState.store.initialize).toHaveBeenCalledTimes(2)
+    transitionAuthSessionScope('user-b')
+    await flushPromises()
+    expect(testState.store.initialize).toHaveBeenCalledTimes(3)
+  })
+
+  it('initializes only the latest signed-in session while the page is mounted', async () => {
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    transitionAuthSessionScope('user-b')
+    transitionAuthSessionScope('user-a')
+    await flushPromises()
+    expect(testState.store.initialize).toHaveBeenCalledTimes(2)
+    transitionAuthSessionScope('user-b')
+    wrapper.unmount()
+    await flushPromises()
+    expect(testState.store.initialize).toHaveBeenCalledTimes(2)
+    expect(testState.store.stopStream).toHaveBeenCalledTimes(1)
+  })
+
   it('loads preferences lazily when the preferences panel opens', async () => {
     const wrapper = mount(ProfileNotificationsPage, {
       global: globalConfig,
