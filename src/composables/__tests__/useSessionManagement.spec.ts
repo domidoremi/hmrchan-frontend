@@ -107,6 +107,49 @@ describe('useSessionManagement request lifecycle', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    ['2026-12-15T09:00:00+08:00', '2026-12-15T02:00:00Z'],
+    ['2026-12-15T02:00:00Z', '2026-12-15T01:00:00-02:00'],
+    ['2026-12-15T02:00:00', '2026-12-15T02:00:00.500Z'],
+    ['invalid', '2026-12-15T02:00:00Z'],
+  ])('keeps the newer duplicate device for %s and %s', async (olderTime, newerTime) => {
+    const older = { ...otherDevice, fingerprint: 'same-device', last_active_at: olderTime }
+    const newer = {
+      ...device('0195fe30-6f9d-7f31-9e6f-c9a5c478a003'),
+      fingerprint: 'same-device',
+      last_used_at: newerTime,
+    }
+
+    for (const duplicates of [
+      [older, newer],
+      [newer, older],
+    ]) {
+      mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice, ...duplicates] })
+      await state.fetchSessions()
+      expect(state.sessions.value).toEqual([newer, currentDevice])
+      expect(state.otherSessionsCount.value).toBe(1)
+    }
+  })
+
+  it('prefers the current device over a newer record with the same fingerprint', async () => {
+    const current = { ...currentDevice, fingerprint: 'same-device' }
+    const newer = {
+      ...otherDevice,
+      fingerprint: 'same-device',
+      last_active_at: '2026-12-15T02:00:00Z',
+    }
+
+    for (const items of [
+      [current, newer],
+      [newer, current],
+    ]) {
+      mocks.getDevices.mockResolvedValueOnce({ items })
+      await state.fetchSessions()
+      expect(state.sessions.value).toEqual([current])
+      expect(state.otherSessionsCount.value).toBe(0)
+    }
+  })
+
   it('includes the current device returned by the fallback request', async () => {
     mocks.getDevices.mockResolvedValue({ items: [otherDevice] })
     mocks.getCurrentDevice.mockResolvedValue(currentDevice)

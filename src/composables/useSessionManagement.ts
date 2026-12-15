@@ -8,6 +8,7 @@ import { deviceService, type Device } from '@/api'
 import { useToastStore } from '@/stores/toast'
 import { useI18n } from 'vue-i18n'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { parseServerDate } from '@/utils/date'
 
 function deduplicateByDevice(devices: Device[]): Device[] {
   const byFingerprint = new Map<string, Device>()
@@ -29,9 +30,16 @@ function deduplicateByDevice(devices: Device[]): Device[] {
     if (device.is_current) {
       byFingerprint.set(fp, device)
     } else if (!existing.is_current) {
-      const existingTime = existing.last_active_at ?? existing.last_used_at ?? ''
-      const deviceTime = device.last_active_at ?? device.last_used_at ?? ''
-      if (deviceTime > existingTime) {
+      const existingTime = parseServerDate(
+        existing.last_active_at ?? existing.last_used_at ?? ''
+      ).getTime()
+      const deviceTime = parseServerDate(
+        device.last_active_at ?? device.last_used_at ?? ''
+      ).getTime()
+      if (
+        Number.isFinite(deviceTime) &&
+        (!Number.isFinite(existingTime) || deviceTime > existingTime)
+      ) {
         byFingerprint.set(fp, device)
       }
     }
