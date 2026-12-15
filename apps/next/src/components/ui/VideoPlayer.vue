@@ -623,6 +623,8 @@
 import {
   ref,
   computed,
+  onActivated,
+  onDeactivated,
   onMounted,
   onBeforeUnmount,
   watch,
@@ -1274,10 +1276,24 @@ const handleFullscreenChange = () => {
 
 // --- Lifecycle ---
 
-onMounted(() => {
-  startHintTimer()
+function bindPlayerEvents() {
   document.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+}
+
+function unbindPlayerEvents() {
+  document.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  resetGestures()
+  stopSeekDrag()
+  clearSeekPending()
+}
+
+onActivated(bindPlayerEvents)
+onDeactivated(unbindPlayerEvents)
+onMounted(() => {
+  startHintTimer()
+  bindPlayerEvents()
 
   if (videoRef.value) {
     videoRef.value.volume = videoSettings.value.volume
@@ -1328,11 +1344,8 @@ onBeforeUnmount(() => {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
     activeCueTrack = null
   }
-  document.removeEventListener('keydown', handleKeydown)
-  document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  unbindPlayerEvents()
   stopControlsTimer()
-  stopSeekDrag()
-  clearSeekPending()
   if (hintTimeout) {
     clearTimeout(hintTimeout)
     hintTimeout = null

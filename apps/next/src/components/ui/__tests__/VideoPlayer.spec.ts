@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
 import VideoPlayer from '../VideoPlayer.vue'
@@ -1093,6 +1093,48 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
+    it('releases shortcuts and pending taps while cached and restores shortcuts on return', async () => {
+      vi.useFakeTimers()
+      const visible = ref(true)
+      const wrapper = mount(
+        {
+          components: { KeepAlive, VideoPlayer },
+          setup: () => ({ visible }),
+          template: '<KeepAlive><VideoPlayer v-if="visible" src="/fixture.mp4" /></KeepAlive>',
+        },
+        {
+          attachTo: document.body,
+          global: { plugins: [i18n], directives: { 'click-outside': vClickOutside } },
+        }
+      )
+      const pressPlay = () => {
+        const event = new KeyboardEvent('keydown', { key: 'k', cancelable: true })
+        document.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+
+      try {
+        const player = wrapper.get('.vp').element
+        player.dispatchEvent(new PointerEvent('pointerdown', { buttons: 1, bubbles: true }))
+        player.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+        visible.value = false
+        await nextTick()
+        expect(pressPlay()).toBe(false)
+        vi.advanceTimersByTime(350)
+        expect(mockPlay).not.toHaveBeenCalled()
+
+        visible.value = true
+        await nextTick()
+        expect(wrapper.get('.vp').element).toBe(player)
+        expect(pressPlay()).toBe(true)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+      expect(pressPlay()).toBe(false)
+    })
+
     it.each([
       { isComposing: true, keyCode: 27 },
       { isComposing: false, keyCode: 229 },
