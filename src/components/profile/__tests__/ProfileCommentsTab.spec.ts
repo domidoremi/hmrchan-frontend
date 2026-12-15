@@ -231,10 +231,28 @@ describe('ProfileCommentsTab', () => {
     await flushPromises()
     expect(state.getMyComments.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
     expect(wrapper.get('.card-body').text()).toBe('first')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.loadMore')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
     await wrapper.get('.load-more-btn').trigger('click')
     await flushPromises()
     expect(state.getMyComments.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'next' })
     expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+  })
+
+  it('reports a failed page-size refresh when all comments are already visible', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page(['first']))
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+    state.getSummary.mockResolvedValue({ comments: 1 })
+    const wrapper = mountComments()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('first')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
   })
 
   it('renders refreshed comment text even when the metadata is unchanged', async () => {

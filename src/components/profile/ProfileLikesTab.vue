@@ -224,7 +224,12 @@ async function fetchLikes(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    error.value = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (reset && !isEmpty.value) {
+      toastStore.error(message)
+    } else {
+      error.value = message
+    }
     return false
   } finally {
     if (requestToken === likesRequestToken) {
