@@ -166,6 +166,54 @@ it('refreshes the title of an existing result when the page size changes', async
   }
 })
 
+async function mountPaginatedSearch() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=editorial')
+  await router.isReady()
+  return mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+}
+
+it('retries the same cursor after an empty first page of post results', async () => {
+  const cursor = 'posts+/=:%2B'
+  const cursors: Array<string | null> = []
+  get.mockReset().mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/authors') return { items: [] }
+    if (pathname !== '/search/posts' || searchParams.get('q') !== 'editorial') {
+      throw new Error(`Unexpected request: ${endpoint}`)
+    }
+    cursors.push(searchParams.get('cursor'))
+    if (cursors.length === 1) return { items: [], has_more: true, next_cursor: cursor }
+    if (cursors.length === 2) throw new Error('Next page unavailable')
+    return {
+      items: [{ id: 'post-1', title: 'Recovered post' }],
+      has_more: false,
+      next_cursor: null,
+    }
+  })
+
+  const wrapper = await mountPaginatedSearch()
+  try {
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    const retry = wrapper.get('.load-more-btn')
+    expect(retry.text()).toBe('common.retry')
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(cursors).toEqual([null, cursor, cursor])
+    expect(wrapper.get('.posts-masonry__item').text()).toBe('Recovered post')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('loads more authors with the original cursor and counts each author once', async () => {
   const cursor = 'opaque+/=:%2B'
   const cursors: Array<string | null> = []
@@ -186,14 +234,7 @@ it('loads more authors with the original cursor and counts each author once', as
     }
   })
 
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/search', name: 'search', component: SearchPage }],
-  })
-  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
-  await router.push('/search?q=editorial')
-  await router.isReady()
-  const wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  const wrapper = await mountPaginatedSearch()
   try {
     await flushPromises()
     const authorsTab = wrapper.get('.filter-tab:last-child')

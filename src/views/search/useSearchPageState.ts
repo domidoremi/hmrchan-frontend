@@ -155,7 +155,7 @@ export function useSearchPageState() {
         requestSignal ? { signal: requestSignal } : undefined
       )
       if (requestSignal?.aborted || requestToken !== discoverRequestToken) return
-      discoverPosts.value = res.items
+      discoverPosts.value = mergeById([], res.items)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return
@@ -208,11 +208,11 @@ export function useSearchPageState() {
       if (requestSignal?.aborted || requestToken !== postsRequestToken) return
       const next = readFeedCursor(res)
       searchVisibility.value = visibility
-      results.value = res.items
-      total.value = res.items.length
+      results.value = mergeById([], res.items)
+      total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
-      recordSearchHistory('posts', res.items.length)
+      recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')

@@ -245,6 +245,29 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('counts unique posts from the first page in results and search history', async () => {
+    authState.value = true
+    const firstPost = { id: 'post-1', thumbnail_url: 'first.jpg' }
+    const secondPost = { id: 'post-2' }
+    mocks.searchPosts.mockResolvedValueOnce({
+      items: [firstPost, secondPost, { id: 'post-1', thumbnail_url: 'duplicate.jpg' }],
+      next_cursor: 'cursor-2',
+      has_more: true,
+    })
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.results.value).toEqual([firstPost, secondPost])
+      expect(state.total.value).toBe(2)
+      expect(state.hasMore.value).toBe(true)
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 2, {
+        tab: 'posts',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads more post search results with cursor pagination and closes hasMore when exhausted', async () => {
     mocks.searchPosts
       .mockResolvedValueOnce({
@@ -799,7 +822,10 @@ describe('useSearchPageState', () => {
     routeState.fullPath = '/search'
     mocks.isAuthenticated.value = true
     mocks.listPosts.mockResolvedValue({
-      items: [{ id: 'discover-1', created_at: '2026-04-15T00:00:00Z' }],
+      items: [
+        { id: 'discover-1', created_at: '2026-04-15T00:00:00Z' },
+        { id: 'discover-1', created_at: '2026-04-15T00:00:00Z' },
+      ],
       next_cursor: null,
       has_more: false,
     })
