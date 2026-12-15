@@ -423,6 +423,57 @@ describe('favorites store', () => {
     }
   )
 
+  it.each(['notes', 'folder'] as const)(
+    'keeps the confirmed %s edit when an older list refresh finishes',
+    async (field) => {
+      const original = favoriteFixture(10, 1)
+      const retained = favoriteFixture(20, 2)
+      const store = await seedFavorites([original, retained])
+      store.currentFolder = 'Tour'
+      store.currentTag = 'live'
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = store.fetchFavorites(true)
+      const changes = field === 'folder' ? { folder_name: 'Archive' } : { notes: 'Saved' }
+      const edited = { ...original, ...changes }
+      favoriteServiceMocks.update.mockResolvedValueOnce(edited)
+      expect(await store.updateFavorite(original.id, changes)).toEqual({
+        success: true,
+        data: edited,
+      })
+      const expected = field === 'folder' ? [retained] : [edited, retained]
+      expect(store.items).toEqual(expected)
+      expect(store.total).toBe(2)
+
+      page.resolve({ items: [original, retained], next_cursor: 'after-edit', has_more: true })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual(expected)
+      expect(store.nextCursor).toBe('after-edit')
+    }
+  )
+
+  it('preserves cached tags and preview when an edit omits them but clears explicit nulls', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([original])
+    store.currentTag = 'live'
+    const response = {
+      id: original.id,
+      post_id: original.post_id,
+      created_at: original.created_at,
+      notes: null,
+    }
+    favoriteServiceMocks.update.mockResolvedValueOnce(response)
+    expect(await store.updateFavorite(original.id, { notes: null })).toMatchObject({
+      success: true,
+    })
+    expect(store.items).toEqual([{ ...original, notes: null }])
+    favoriteServiceMocks.update.mockResolvedValueOnce({ ...response, tags: null })
+    expect(await store.updateFavorite(original.id, { notes: null })).toMatchObject({
+      success: true,
+    })
+    expect(store.items).toEqual([])
+  })
+
   it('keeps a failed undo removed and respects an active folder filter', async () => {
     const store = useFavoritesStore()
     const original = {

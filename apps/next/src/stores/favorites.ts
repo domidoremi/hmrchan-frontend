@@ -416,7 +416,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const res = await favoriteService.update(assertUuidV7String(favoriteId, 'favorite id'), data)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       const idx = items.value.findIndex((f) => f.id === favoriteId)
-      if (idx !== -1) items.value[idx] = res
+      if (idx !== -1) {
+        const updated = { ...items.value[idx], ...res }
+        recordConfirmedFavorite(updated)
+        if (matchesCurrentFilter(updated)) items.value[idx] = updated
+        else items.value.splice(idx, 1)
+      }
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.updateFailed' }
