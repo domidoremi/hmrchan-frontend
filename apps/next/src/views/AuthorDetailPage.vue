@@ -237,6 +237,17 @@ function applyFirstPageCursor(cursor: string | null | undefined, hasMore: boolea
   if (hasMorePosts.value && cursor) seenPostCursors.add(cursor)
 }
 
+async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal) {
+  try {
+    const cached = await authorCache.getAuthor(targetAuthorId)
+    if (!signal.aborted && !liveAuthorId && cached) {
+      syncAuthorMeta(targetAuthorId, cached.data as AuthorResponse)
+    }
+  } catch (readError) {
+    reportClientError('author.cache_read_failed', readError)
+  }
+}
+
 async function fetchAuthor() {
   const targetAuthorId = authorId.value
   if (!targetAuthorId) return
@@ -255,14 +266,8 @@ async function fetchAuthor() {
   postsCursor.value = null
   seenPostCursors.clear()
 
+  void loadCachedAuthorMeta(targetAuthorId, signal)
   try {
-    const cached = await authorCache.getAuthor(targetAuthorId)
-    if (signal.aborted) return
-    if (cached) {
-      author.value = cached.data as AuthorResponse
-      syncAuthorMeta(targetAuthorId, author.value)
-    }
-
     const [authorRes, postsRes] = await Promise.all([
       authorService.getAuthor(targetAuthorId, { signal, skipErrorToast: true }),
       authorService.listAuthorPosts(

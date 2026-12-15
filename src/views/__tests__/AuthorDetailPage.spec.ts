@@ -81,6 +81,101 @@ beforeEach(() => {
     })
 })
 
+it('loads live data without waiting for a slow cached profile and ignores its late metadata', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof authorCache.getAuthor>>>()
+  const writing = Promise.withResolvers<void>()
+  vi.mocked(authorCache.getAuthor).mockReturnValueOnce(pending.promise)
+  vi.mocked(authorCache.setAuthor).mockReturnValueOnce(writing.promise)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(mocks.author).toHaveBeenCalledOnce()
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(wrapper.get('h1').text()).toBe('Author')
+    pending.resolve({ id: 'author-one', data: { display_name: 'Earlier' }, cached_at: Date.now() })
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(applyPageMeta).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Author' }))
+  } finally {
+    pending.resolve(undefined)
+    writing.resolve()
+    wrapper.unmount()
+  }
+})
+
+it.each(['author', 'session'] as const)(
+  'ignores a pending cached profile after changing the %s',
+  async (change) => {
+    const cached = Promise.withResolvers<Awaited<ReturnType<typeof authorCache.getAuthor>>>()
+    const live = Promise.withResolvers<{ display_name: string }>()
+    vi.mocked(authorCache.getAuthor).mockReturnValueOnce(cached.promise)
+    mocks.author.mockReturnValue(live.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const signal = mocks.author.mock.lastCall?.[1]?.signal
+      if (change === 'author') {
+        route.params.id = 'author-two'
+        route.path = '/author/author-two'
+      } else transitionAuthSessionScope('another-user')
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      vi.mocked(applyPageMeta).mockClear()
+      cached.resolve({
+        id: 'author-one',
+        data: { display_name: 'Earlier' },
+        cached_at: Date.now(),
+      })
+      await flushPromises()
+      expect(applyPageMeta).not.toHaveBeenCalled()
+      live.resolve({ display_name: 'Current' })
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Current')
+      expect(applyPageMeta).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Current' }))
+    } finally {
+      cached.resolve(undefined)
+      live.resolve({ display_name: 'Current' })
+      wrapper.unmount()
+    }
+  }
+)
+
+it('uses cached metadata only until the live author arrives', async () => {
+  const pending = Promise.withResolvers<{ display_name: string }>()
+  mocks.author.mockReturnValueOnce(pending.promise)
+  vi.mocked(authorCache.getAuthor).mockResolvedValueOnce({
+    id: 'author-one',
+    data: { display_name: 'Earlier' },
+    cached_at: Date.now(),
+  })
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(applyPageMeta).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Earlier' }))
+    pending.resolve({ display_name: 'Live' })
+    await flushPromises()
+    expect(applyPageMeta).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Live' }))
+    expect(wrapper.get('h1').text()).toBe('Live')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('shows live results when the cached profile cannot be read', async () => {
+  const failure = new Error('Profile read failed')
+  vi.mocked(authorCache.getAuthor).mockRejectedValueOnce(failure)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(reportClientError).toHaveBeenCalledWith('author.cache_read_failed', failure)
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(wrapper.get('.test-post').text()).toBe('First item')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it.each(['author', 'snapshot'] as const)(
   'shows the live page and permits pagination while the %s write is pending',
   async (write) => {
