@@ -317,7 +317,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       favoriteCountRevision += 1
       recordConfirmedFavorite(res)
-      items.value.unshift(res)
+      if (matchesCurrentFilter(res)) items.value.unshift(res)
       if (typeof total.value === 'number') {
         total.value += 1
       }

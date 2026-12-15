@@ -390,6 +390,39 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.getSummary).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { folder: 'Archive', tag: 'live', visible: false },
+    { folder: 'Tour', tag: 'studio', visible: false },
+    { folder: 'Tour', tag: 'live', visible: true },
+  ])(
+    'applies the latest folder and tag to a pending addition ($folder, $tag)',
+    async ({ folder, tag, visible }) => {
+      const retained = favoriteFixture(20, 2)
+      const added = favoriteFixture(10, 1, { folder_name: folder, tags: [tag] })
+      const store = await seedFavorites([retained])
+      const created = Promise.withResolvers<FavoriteResponse>()
+      favoriteServiceMocks.create.mockReturnValueOnce(created.promise)
+      const adding = store.addFavorite(added.post_id)
+      store.currentFolder = 'Tour'
+      store.currentTag = 'live'
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const loading = store.loadMore()
+
+      created.resolve(added)
+      expect(await adding).toEqual({ success: true, data: added })
+      const expected = visible ? [added, retained] : [retained]
+      expect(store.items).toEqual(expected)
+      expect(store.total).toBe(2)
+      expect(await store.checkFavorited(added.post_id)).toBe(true)
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+
+      page.resolve({ items: [favoriteFixture(10, 1)], next_cursor: null, has_more: false })
+      expect(await loading).toBe(true)
+      expect(store.items).toEqual(expected)
+    }
+  )
+
   it('keeps a failed undo removed and respects an active folder filter', async () => {
     const store = useFavoritesStore()
     const original = {
