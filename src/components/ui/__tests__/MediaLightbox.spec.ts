@@ -525,12 +525,43 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
   })
 
+  it.each([
+    { deltaX: 100, deltaY: 0 },
+    { deltaX: 100, deltaY: -1 },
+    { deltaY: -100, ctrlKey: true },
+    { deltaY: -100, metaKey: true },
+  ])('leaves horizontal and browser zoom gestures alone (%o)', async (init) => {
+    const wrapper = createWrapper()
+    const event = new WheelEvent('wheel', { ...init, cancelable: true })
+    wrapper.get('.lightbox-content').element.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it.each([
+    { key: '=', ctrlKey: true },
+    { key: '-', metaKey: true },
+    { key: 'ArrowLeft', altKey: true },
+  ])('leaves browser shortcuts alone (%o)', async (init) => {
+    const wrapper = createWrapper()
+    document.dispatchEvent(new KeyboardEvent('keydown', init))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+  })
+
   it('keeps the pointer anchored on the first wheel zoom from original size', async () => {
     const wrapper = createWrapper()
-    wrapper
-      .get('.lightbox-content')
-      .element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 200, clientY: 100 }))
+    const event = new WheelEvent('wheel', {
+      deltaY: -100,
+      clientX: 200,
+      clientY: 100,
+      cancelable: true,
+    })
+    wrapper.get('.lightbox-content').element.dispatchEvent(event)
     await wrapper.vm.$nextTick()
+    expect(event.defaultPrevented).toBe(true)
     expect(wrapper.get<HTMLElement>('.media-stage').element.style.transform).toBe(
       'translate(-50px, -25px) scale(1.25)'
     )

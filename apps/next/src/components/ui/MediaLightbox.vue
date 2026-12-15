@@ -47,7 +47,7 @@
               :key="currentMediaKey"
               class="lightbox-content"
               ref="contentRef"
-              @wheel.prevent="handleWheel"
+              @wheel="handleWheel"
             >
               <div
                 class="media-stage"
@@ -455,7 +455,9 @@ function onZoomInput(event: Event) {
 }
 
 function handleWheel(e: WheelEvent) {
-  if (!isImageMedia.value) return
+  if (!isImageMedia.value || e.ctrlKey || e.metaKey || e.defaultPrevented) return
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+  e.preventDefault()
   const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
   setScale(scale.value + delta, { x: e.clientX, y: e.clientY })
 }
@@ -594,6 +596,7 @@ function stopDrag() {
 
 function handleKeydown(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
   if (!props.isOpen || !isTopMost()) return
   if (
     (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
