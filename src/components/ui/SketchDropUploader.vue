@@ -11,6 +11,7 @@
     />
 
     <button
+      ref="picker"
       type="button"
       class="sketch-uploader__dropzone"
       :class="{ 'is-drag-active': isDragActive, 'is-disabled': disabled }"
@@ -83,7 +84,7 @@
           <p v-if="item.error" class="sketch-uploader__error">{{ item.error }}</p>
         </div>
 
-        <div class="sketch-uploader__actions">
+        <div ref="actions" class="sketch-uploader__actions" :data-item-id="item.id">
           <button
             v-if="item.status === 'uploading'"
             type="button"
@@ -125,7 +126,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -187,6 +188,8 @@ const emit = defineEmits<{
 
 const items = shallowRef<UploadQueueItem[]>([])
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const picker = useTemplateRef<HTMLButtonElement>('picker')
+const actions = useTemplateRef<HTMLElement[]>('actions')
 const isDragActive = ref(false)
 const removingIds = ref(new Set<string>())
 const controllers = new Map<string, AbortController>()
@@ -258,8 +261,22 @@ function updateQueue(next: UploadQueueItem[]) {
   emit('queueChange', next)
 }
 
+function itemActions(itemId: string) {
+  return actions.value?.find((group) => group.dataset['itemId'] === itemId)
+}
+
 function patchItem(itemId: string, patch: Partial<UploadQueueItem>) {
+  const group = patch.status && itemActions(itemId)
+  const focused = group?.ownerDocument.activeElement
   updateQueue(items.value.map((item) => (item.id === itemId ? { ...item, ...patch } : item)))
+  if (!focused || !group?.contains(focused)) return
+
+  void nextTick(() => {
+    const doc = group.ownerDocument
+    if (!focused.isConnected && group.isConnected && doc.activeElement === doc.body) {
+      group.querySelector<HTMLButtonElement>('button:enabled')?.focus()
+    }
+  })
 }
 
 function formatFileSize(size: number): string {
@@ -395,10 +412,24 @@ function retryUpload(itemId: string) {
   void startUpload(itemId)
 }
 
+function moveFocusBeforeRemoval(item: UploadQueueItem) {
+  const group = itemActions(item.id)
+  if (!group?.contains(group.ownerDocument.activeElement)) return
+
+  const available = items.value.filter((entry) => !removingIds.value.has(entry.id))
+  const index = available.indexOf(item)
+  const neighbor = available[index + 1] ?? available[index - 1]
+  const button =
+    neighbor && itemActions(neighbor.id)?.querySelector<HTMLButtonElement>('button:enabled')
+  const target = button ?? picker.value
+  target?.focus()
+}
+
 async function removeItem(itemId: string) {
   const item = items.value.find((entry) => entry.id === itemId)
   if (!item || removingIds.value.has(itemId)) return
 
+  moveFocusBeforeRemoval(item)
   removingIds.value.add(itemId)
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)

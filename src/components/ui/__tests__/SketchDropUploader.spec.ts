@@ -26,6 +26,7 @@ afterEach(() => {
 function mountUploader(uploadFn?: Upload) {
   let queue: UploadQueueItem[] = []
   const wrapper = mount(Uploader, {
+    attachTo: document.body,
     props: {
       title: '',
       description: '',
@@ -96,6 +97,73 @@ it('identifies the file described by each queue action', async () => {
       ids[index],
     ])
   }
+})
+
+it('keeps focus on the same file when upload actions change', async () => {
+  const first = Promise.withResolvers<{ id: string }>()
+  const second = Promise.withResolvers<{ id: string }>()
+  const retry = Promise.withResolvers<{ id: string }>()
+  const upload = vi
+    .fn<Upload>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(retry.promise)
+  const app = mountUploader(upload)
+  await app.select(png('first'), png('second'))
+  const row = app.wrapper.get('li')
+  const action = (label: string) => row.get<HTMLButtonElement>(`[aria-label="${label}"]`).element
+  action('Cancel').focus()
+  first.reject(new Error('offline'))
+  await flushPromises()
+  expect(document.activeElement).toBe(action('Retry'))
+
+  action('Retry').click()
+  await flushPromises()
+  expect(document.activeElement).toBe(action('Cancel'))
+  action('Cancel').click()
+  await flushPromises()
+  expect(document.activeElement).toBe(action('Remove'))
+
+  second.resolve({ id: 'second' })
+  await flushPromises()
+  expect(document.activeElement).toBe(action('Remove'))
+})
+
+it('moves focus to an adjacent file during removal and back to the picker when empty', async () => {
+  const app = mountUploader()
+  await app.select(png('first'), png('second'), png('third'))
+  const first = app.wrapper.get<HTMLButtonElement>('li:first-child button').element
+  const second = app.wrapper.get<HTMLButtonElement>('li:nth-child(2) button').element
+  const third = app.wrapper.get<HTMLButtonElement>('li:last-child button').element
+  second.focus()
+  second.click()
+  await nextTick()
+  expect(document.activeElement).toBe(third)
+  third.click()
+  await nextTick()
+  expect(document.activeElement).toBe(first)
+  first.click()
+  await nextTick()
+  expect(document.activeElement).toBe(app.wrapper.get('.sketch-uploader__dropzone').element)
+})
+
+it('does not reclaim focus after a failed remote deletion', async () => {
+  const pending = Promise.withResolvers<void>()
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.wrapper.setProps({ deleteFn: () => pending.promise })
+  await app.select(png('first'), png('second'))
+  const remove = app.wrapper.get<HTMLButtonElement>('[aria-label="Remove"]').element
+  remove.focus()
+  remove.click()
+  await nextTick()
+  expect(document.activeElement).toBe(app.wrapper.get('li:last-child button').element)
+
+  const picker = app.wrapper.get<HTMLButtonElement>('.sketch-uploader__dropzone').element
+  picker.focus()
+  pending.reject(new Error('offline'))
+  await flushPromises()
+  expect(document.activeElement).toBe(picker)
+  expect(remove.disabled).toBe(false)
 })
 
 it('stops emitting simulated progress at the limit and still reports completion', async () => {
