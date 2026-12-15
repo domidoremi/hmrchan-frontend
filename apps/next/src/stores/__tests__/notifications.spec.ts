@@ -414,6 +414,53 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('does not share a pending read with a newer aggregation of the same notification', async () => {
+    const older = createMessage('aggregate')
+    const newer = { ...older, aggregate_count: 2 }
+    const pending = Promise.withResolvers<InboxMessageActionResponse>()
+    const summary = createSummary({ total: 0 })
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [older], has_more: false })
+      .mockResolvedValueOnce({ items: [newer], has_more: false })
+    apiMocks.markInboxRead
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ message: { ...newer, is_read: true }, summary })
+
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    const first = store.markAsRead(older.id)
+    await store.fetchNotifications(true)
+    const second = store.markAsRead(newer.id)
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+    await expect(second).resolves.toBe(true)
+    pending.resolve({ message: { ...older, is_read: true }, summary })
+    await expect(first).resolves.toBe(true)
+    expect(store.items).toEqual([{ ...newer, is_read: true }])
+  })
+
+  it('keeps a newer pending read for the same ID when an old session finishes', async () => {
+    const previous = Promise.withResolvers<InboxMessageActionResponse>()
+    const current = Promise.withResolvers<InboxMessageActionResponse>()
+    apiMocks.markInboxRead
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const store = useNotificationsStore()
+    const first = store.markAsRead('shared')
+    store.$reset()
+    const second = store.markAsRead('shared')
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+
+    previous.reject(new Error('Cancelled'))
+    await expect(first).resolves.toBe(false)
+    const repeated = store.markAsRead('shared')
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+    current.resolve({
+      message: createMessage('shared', { is_read: true }),
+      summary: createSummary({ total: 0 }),
+    })
+    await expect(Promise.all([second, repeated])).resolves.toEqual([true, true])
+  })
+
   it('ignores a read acknowledgement after the inbox session resets', async () => {
     const previous = createMessage('previous-session', { category: 'security' })
     const current = createMessage('current-session', { category: 'security' })

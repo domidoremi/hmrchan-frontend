@@ -128,6 +128,28 @@ describe('ProfileNotificationsTab navigation', () => {
     transitionAuthSessionScope(previousPrincipalId)
   })
 
+  it.each(['button', 'title'])(
+    'shares a single pending read between the title and button (%s first)',
+    async (first) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pending.promise)
+      const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      const title = wrapper.get('.notification-item__open')
+      const button = wrapper.get('.notification-item__actions button')
+      const actions = first === 'button' ? [button, title] : [title, button]
+      for (const action of actions) await action.trigger('click')
+
+      expect(inboxService.markInboxRead).toHaveBeenCalledTimes(1)
+      expect(navigate).not.toHaveBeenCalled()
+      pending.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+      await flushPromises()
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/old')
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('does not navigate after switching accounts with an unread acknowledgement pending', async () => {
     const unread = { ...message('old', '/old'), is_read: false }
     const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()

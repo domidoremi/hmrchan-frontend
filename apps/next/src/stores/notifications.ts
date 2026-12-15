@@ -150,6 +150,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
   let writeSession = new AbortController()
+  const pendingReads = new Map<string, { count: number | undefined; request: Promise<boolean> }>()
   let summaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
@@ -526,7 +527,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function markAsRead(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.markInboxRead(messageId, config), false)
+    // A later aggregation can reopen the same notification while a read is pending.
+    const count = items.value.find((item) => item.id === messageId)?.aggregate_count
+    const pending = pendingReads.get(messageId)
+    if (pending && pending.count === count) return pending.request
+
+    const request = applyInboxAction(
+      (config) => inboxService.markInboxRead(messageId, config),
+      false
+    ).finally(() => {
+      if (pendingReads.get(messageId)?.request === request) pendingReads.delete(messageId)
+    })
+    pendingReads.set(messageId, { count, request })
+    return request
   }
 
   function markAllAsRead(): Promise<boolean> {
@@ -728,6 +741,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function $reset() {
     writeSession.abort()
     writeSession = new AbortController()
+    pendingReads.clear()
     confirmedMessages.clear()
     abortFetchNotifications()
     abortFetchSummary()
