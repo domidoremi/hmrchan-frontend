@@ -588,6 +588,7 @@ const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let avatarReader: FileReader | null = null
 let avatarUploadController: AbortController | null = null
+let avatarRevision = 0
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
 let deletionStatusController: AbortController | null = null
@@ -706,6 +707,14 @@ function clearAccountSettingsState() {
   avatarUploaderRef.value?.clear?.()
 }
 
+function applyProfileResponse(data: UserProfile, avatarAtStart: number) {
+  const currentAvatar = profile.value?.avatar_url
+  profile.value =
+    avatarRevision !== avatarAtStart && currentAvatar !== undefined
+      ? { ...data, avatar_url: currentAvatar }
+      : data
+}
+
 async function fetchProfile() {
   const userId = authStore.user?.id
   const generation = settingsSessionGeneration
@@ -715,6 +724,7 @@ async function fetchProfile() {
   const controller = new AbortController()
   profileFetchController = controller
   const requestToken = ++profileFetchToken
+  const avatarAtStart = avatarRevision
 
   isLoading.value = true
   error.value = null
@@ -731,7 +741,7 @@ async function fetchProfile() {
     ) {
       return
     }
-    profile.value = data
+    applyProfileResponse(data, avatarAtStart)
     form.value = {
       username: data.username,
       full_name: data.full_name || '',
@@ -870,6 +880,7 @@ async function saveProfile() {
     return
   }
 
+  const avatarAtStart = avatarRevision
   isSaving.value = true
 
   try {
@@ -879,7 +890,7 @@ async function saveProfile() {
       bio: form.value.bio,
     })
     if (!isCurrentSettingsSession(userId, generation)) return
-    profile.value = updated
+    applyProfileResponse(updated, avatarAtStart)
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
@@ -1053,6 +1064,7 @@ async function handleCroppedImage(blob: Blob) {
     if (avatarUploadController === uploadController) avatarUploadController = null
     if (!isCurrentSettingsSession(userId, generation)) return
     const cleanUrl = result.url
+    avatarRevision += 1
     if (profile.value) {
       profile.value.avatar_url = cleanUrl
     }

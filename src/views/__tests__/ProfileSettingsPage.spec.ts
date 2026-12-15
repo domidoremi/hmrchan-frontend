@@ -1215,6 +1215,54 @@ describe('ProfileSettingsPage', () => {
     wrapper.unmount()
   })
 
+  it.each(['save', 'refresh'] as const)(
+    'keeps a newly uploaded avatar when an overlapping profile %s returns an older avatar',
+    async (operation) => {
+      const response = Promise.withResolvers<typeof baseProfile>()
+      const upload = Promise.withResolvers<{ url: string }>()
+      profileMocks.uploadAvatar.mockReturnValueOnce(upload.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+
+      const cropper = await readAvatarForCrop(wrapper, 'new.png')
+      cropper.vm.$emit('crop', new Blob(['cropped'], { type: 'image/png' }))
+      await flushPromises()
+      expectAvatarUploaderBusy(wrapper, true)
+
+      const request = operation === 'save' ? profileMocks.updateProfile : profileMocks.getProfile
+      request.mockReturnValueOnce(response.promise)
+      if (operation === 'save') {
+        await wrapper.get('#full_name').setValue('Updated name')
+        await wrapper.get('form.settings-form').trigger('submit')
+      } else {
+        await wrapper.get('header button').trigger('click')
+      }
+      expect(request).toHaveBeenCalledTimes(operation === 'save' ? 1 : 2)
+      upload.resolve({ url: '/avatars/new.png' })
+      await flushPromises()
+      expect(authStoreState.user.avatar_url).toBe('/avatars/new.png')
+
+      response.resolve({
+        ...baseProfile,
+        full_name: 'Updated name',
+        avatar_url: '/avatars/old.png',
+      })
+      await flushPromises()
+      expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/new.png')
+      expect(authStoreState.user.avatar_url).toBe('/avatars/new.png')
+      expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Updated name')
+
+      profileMocks.getProfile.mockResolvedValueOnce({
+        ...baseProfile,
+        avatar_url: '/avatars/later.png',
+      })
+      await wrapper.get('header button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/later.png')
+      wrapper.unmount()
+    }
+  )
+
   it('does not reload profile data while a save is pending', async () => {
     const updateRequest = Promise.withResolvers<typeof baseProfile>()
     profileMocks.updateProfile.mockReturnValueOnce(updateRequest.promise)
