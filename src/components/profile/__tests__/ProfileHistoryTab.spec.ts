@@ -173,6 +173,32 @@ describe('ProfileHistoryTab', () => {
     })
   })
 
+  it.each([
+    ['2026-11-02', '2026-11-01T04:30:00Z', 'common.yesterday'],
+    ['2026-11-02', '2026-10-26T04:30:00Z', 'common.thisWeek'],
+    ['2026-03-09', '2026-03-08T04:30:00Z', 'common.thisWeek'],
+    ['2026-03-09', '2026-03-02T04:30:00Z', 'common.earlier'],
+  ])(
+    'on %s groups %s by local midnight across daylight saving changes',
+    async (day, date, label) => {
+      vi.stubEnv('TZ', 'America/New_York')
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(day + 'T12:00:00'))
+        state.getBrowsingHistory.mockResolvedValueOnce({
+          items: [{ id: 1, content_uuid: 'post-1', created_at: date }],
+          has_more: false,
+        })
+        const wrapper = mountHistoryTab()
+        await flushPromises()
+        expect(wrapper.get('.group-label').text()).toBe(label)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
   it('ignores history loaded by the previous account after a session switch', async () => {
     const stale = Promise.withResolvers<{
       items: Array<Record<string, unknown>>
