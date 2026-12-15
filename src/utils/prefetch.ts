@@ -39,6 +39,7 @@ export function disposePrefetch(): void {
     cancelTask()
   }
   pendingIdlePrefetchTasks.clear()
+  pendingRouteImports.clear()
 
   prefetchScheduled = false
   prefetchLoadListenerAttached = false
@@ -49,6 +50,7 @@ const DEFAULT_TIMEOUT_MS = 2000 // 2 seconds for requestIdleCallback
 const PREFETCH_DELAY_MS = 1000 // Delay after page load before prefetching
 
 const prefetchedRoutes = new Set<string>()
+const pendingRouteImports = new Map<string, Promise<unknown>>()
 
 function getNetworkQuality(): 'slow' | 'fast' {
   if (typeof navigator === 'undefined') return 'fast'
@@ -114,10 +116,25 @@ export async function prefetchRoute(
 
   try {
     await scheduleIdlePrefetchTask(async () => {
+      if (prefetchedRoutes.has(routeName)) return
       if (!networkAllowsPrefetch(options.priority)) return
       if (options.canStart && !options.canStart()) return
-      await importFn()
-      prefetchedRoutes.add(routeName)
+
+      const pending = pendingRouteImports.get(routeName)
+      if (pending) {
+        // Only the caller that started the import reports a failure.
+        await pending.catch(() => undefined)
+        return
+      }
+
+      const loading = importFn()
+      pendingRouteImports.set(routeName, loading)
+      try {
+        await loading
+        if (pendingRouteImports.get(routeName) === loading) prefetchedRoutes.add(routeName)
+      } finally {
+        if (pendingRouteImports.get(routeName) === loading) pendingRouteImports.delete(routeName)
+      }
     }, timeout)
   } catch (error) {
     console.warn(`Failed to prefetch route: ${routeName}`, error)

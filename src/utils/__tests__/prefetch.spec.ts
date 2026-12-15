@@ -212,6 +212,81 @@ describe('prefetch utilities', () => {
     )
   })
 
+  it('shares a route import across queued cards and waits for the same result', async () => {
+    const { prefetchRoute } = await loadPrefetchModule()
+    const tasks: Array<() => void> = []
+    mocks.runWhenIdle.mockImplementation((task) => {
+      tasks.push(task)
+      return vi.fn()
+    })
+    const module = Promise.withResolvers<void>()
+    const load = vi.fn(() => module.promise)
+    const done = vi.fn()
+    const first = prefetchRoute('post-detail', load)
+    const second = prefetchRoute('post-detail', load).then(done)
+    const later = prefetchRoute('post-detail', load)
+
+    tasks.shift()?.()
+    tasks.shift()?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).not.toHaveBeenCalled()
+    module.resolve()
+    await Promise.all([first, second])
+    tasks.shift()?.()
+    await later
+
+    expect(done).toHaveBeenCalledOnce()
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('allows a second card to prefetch after the first one is no longer current', async () => {
+    const { prefetchRoute } = await loadPrefetchModule()
+    const stale = vi.fn().mockResolvedValue({})
+    const current = vi.fn().mockResolvedValue({})
+    await Promise.all([
+      prefetchRoute('post-detail', stale, { canStart: () => false }),
+      prefetchRoute('post-detail', current, { canStart: () => true }),
+    ])
+    expect(stale).not.toHaveBeenCalled()
+    expect(current).toHaveBeenCalledOnce()
+  })
+
+  it('reports a shared route failure once and lets the next hover retry', async () => {
+    const { prefetchRoute } = await loadPrefetchModule()
+    const module = Promise.withResolvers<void>()
+    const load = vi.fn(() => module.promise)
+    const attempts = [prefetchRoute('post-detail', load), prefetchRoute('post-detail', load)]
+    module.reject(new Error('Page unavailable'))
+    await Promise.all(attempts)
+
+    expect(load).toHaveBeenCalledOnce()
+    expect(mocks.reportClientError).toHaveBeenCalledOnce()
+    const retry = vi.fn().mockResolvedValue({})
+    await prefetchRoute('post-detail', retry)
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
+  it('releases active route imports on disposal without disturbing the next session', async () => {
+    const { prefetchRoute, disposePrefetch } = await loadPrefetchModule()
+    const previous = Promise.withResolvers<void>()
+    const first = prefetchRoute('post-detail', () => previous.promise)
+    disposePrefetch()
+    await first
+
+    const current = Promise.withResolvers<void>()
+    const load = vi.fn(() => current.promise)
+    const second = prefetchRoute('post-detail', load)
+    expect(load).toHaveBeenCalledOnce()
+    previous.reject(new Error('Old import failed'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    const third = prefetchRoute('post-detail', load)
+    current.resolve()
+    await Promise.all([second, third])
+    expect(load).toHaveBeenCalledOnce()
+    expect(mocks.reportClientError).not.toHaveBeenCalled()
+  })
+
   it('skips high priority routes on 2G and all prefetch work while offline', async () => {
     const { prefetchRoute, prefetchAuthorsData } = await loadPrefetchModule()
     const importFn = vi.fn().mockResolvedValue({})
