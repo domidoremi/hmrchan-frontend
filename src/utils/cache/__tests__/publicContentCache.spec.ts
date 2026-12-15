@@ -145,6 +145,34 @@ describe('publicContentCache', () => {
     expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
   })
 
+  it('does not start a detail refresh if cancelled while reading the cached post', async () => {
+    const controller = new AbortController()
+    const read = Promise.withResolvers<typeof firstPost>()
+    vi.mocked(postCache.getPostEntity).mockReturnValueOnce(read.promise)
+    const fetcher = vi.fn()
+    const pending = getPublicPostDetail(firstPost.id, fetcher, { signal: controller.signal })
+    controller.abort()
+    read.resolve(firstPost)
+
+    await expectCancelled(pending)
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('keeps the cancellation reason when a detail request resolves after abort', async () => {
+    const controller = new AbortController()
+    const reason = new Error('Post request cancelled')
+    const response = Promise.withResolvers<typeof firstPost>()
+    const fetcher = vi.fn().mockReturnValueOnce(response.promise)
+    const pending = getPublicPostDetail(firstPost.id, fetcher, { signal: controller.signal })
+    await flushPromises()
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(firstPost.id, { signal: controller.signal })
+    controller.abort(reason)
+    response.resolve(firstPost)
+
+    await expectCancelled(pending, reason)
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+  })
+
   describe.each(['posts', 'authors'] as const)('%s list cancellation', (resource) => {
     const load = resource === 'posts' ? getPublicPostList : getPublicAuthorList
     const cache = resource === 'posts' ? postCache : authorCache

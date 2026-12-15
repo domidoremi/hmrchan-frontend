@@ -212,15 +212,24 @@ export async function getPublicPostList(
 export async function getPublicPostDetail(
   postId: string,
   fetcher: (postId: string, config?: CachedLoadConfig) => Promise<PostDetailResponse>,
-  config?: CachedLoadConfig
+  config?: CachedLoadConfig & { isCurrent?: () => boolean }
 ): Promise<PublicCacheResult<PostDetailResponse>> {
+  const { isCurrent, ...requestConfig } = config ?? {}
+  const assertCurrent = () => {
+    requestConfig.signal?.throwIfAborted()
+    if (isCurrent && !isCurrent()) {
+      throw new DOMException('Post detail request is no longer current', 'AbortError')
+    }
+  }
+  assertCurrent()
   const key = keyFor('post-detail', { postId })
   const refreshToken = Symbol(postId)
   postDetailRefreshes.set(postId, refreshToken)
 
   const refreshAndCache = async () => {
     try {
-      const fresh = await fetcher(postId, config)
+      const fresh = await fetcher(postId, requestConfig)
+      assertCurrent()
       if (postDetailRefreshes.get(postId) === refreshToken && isCacheablePublicData(fresh)) {
         await postCache.setPostEntity(postId, fresh)
       }
@@ -235,6 +244,7 @@ export async function getPublicPostDetail(
   let cached: PostDetailResponse | undefined
   try {
     cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+    assertCurrent()
   } catch (error) {
     if (postDetailRefreshes.get(postId) === refreshToken) {
       postDetailRefreshes.delete(postId)
@@ -244,15 +254,12 @@ export async function getPublicPostDetail(
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    if (!config?.signal?.aborted) {
-      void refreshAndCache().catch(() => undefined)
-    } else if (postDetailRefreshes.get(postId) === refreshToken) {
-      postDetailRefreshes.delete(postId)
-    }
+    void refreshAndCache().catch(() => undefined)
     return { data: cached, source: 'cache', stale: false, key }
   }
 
   const fresh = await refreshAndCache()
+  assertCurrent()
   cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }

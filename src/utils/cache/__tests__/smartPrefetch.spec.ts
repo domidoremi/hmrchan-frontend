@@ -51,8 +51,9 @@ describe('popular content prefetch', () => {
       current = false
     })
 
-    await prefetchPopularContent(() => current)
+    const result = await prefetchPopularContent(() => current)
 
+    expect(result).toEqual({ prefetched: 0, skipped: 0 })
     expect(mocks.prefetchDetail.mock.calls.map(([postId]) => postId)).toEqual(['first'])
   })
 })

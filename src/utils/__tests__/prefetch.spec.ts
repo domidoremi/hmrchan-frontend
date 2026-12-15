@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getPublicPostDetail } from '../cache/publicContentCache'
 
 const mocks = vi.hoisted(() => ({
   reportClientError: vi.fn(),
@@ -55,13 +56,14 @@ vi.mock('@/api/commentService', () => ({
   },
 }))
 
-vi.mock('@/utils/cache', () => ({
+vi.mock('../cache/postCache', () => ({
   postCache: {
-    getPostEntity: (...args: Parameters<typeof mocks.getPostEntity>) =>
-      mocks.getPostEntity(...args),
-    setPostEntity: (...args: Parameters<typeof mocks.setPostEntity>) =>
-      mocks.setPostEntity(...args),
+    getPostEntity: mocks.getPostEntity,
+    setPostEntity: mocks.setPostEntity,
   },
+}))
+
+vi.mock('@/utils/cache', () => ({
   getPublicPostList: (...args: Parameters<typeof mocks.getPublicPostList>) =>
     mocks.getPublicPostList(...args),
   getPublicAuthorList: (...args: Parameters<typeof mocks.getPublicAuthorList>) =>
@@ -139,7 +141,7 @@ describe('prefetch utilities', () => {
     mocks.getPublicAuthorList.mockReset()
     mocks.getPublicAuthorList.mockImplementation(async (params, fetcher) => fetcher(params))
     mocks.getPublicPostDetail.mockReset()
-    mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher) => fetcher(postId))
+    mocks.getPublicPostDetail.mockImplementation(getPublicPostDetail)
     mocks.homeViewLoaded.mockClear()
     mocks.journalViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
@@ -350,15 +352,48 @@ describe('prefetch utilities', () => {
 
   it('does not request a post when its session changes during the local detail read', async () => {
     let current = true
-    mocks.getPublicPostDetail.mockImplementationOnce(async (postId, fetcher) => {
+    mocks.getPostEntity.mockImplementationOnce(async () => {
       current = false
-      return fetcher(postId)
     })
     const { prefetchPostDetail } = await loadPrefetchModule()
 
     await prefetchPostDetail('post-stale', { canStart: () => current })
 
-    expect(mocks.getPublicPostDetail).toHaveBeenCalledTimes(1)
+    expect(mocks.getPostEntity).toHaveBeenCalledTimes(1)
     expect(mocks.getPost).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'discards detail responses from an expired session (cache hit: %s)',
+    async (cacheHit) => {
+      const { prefetchPostDetail } = await loadPrefetchModule()
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      mocks.getPostEntity.mockResolvedValue(cacheHit ? { id: 'post-stale' } : undefined)
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      let current = true
+      const pending = prefetchPostDetail('post-stale', { canStart: () => current })
+      await started.promise
+      current = false
+      response.resolve({ id: 'post-stale' })
+      await pending
+      await flushMicrotasks()
+
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it('caches a detail response while the prefetch session is current', async () => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    const post = { id: 'post-current' }
+    mocks.getPost.mockResolvedValueOnce(post)
+
+    await prefetchPostDetail(post.id, { canStart: () => true })
+
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(post.id, { skipErrorToast: true })
+    expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith(post.id, post)
   })
 })

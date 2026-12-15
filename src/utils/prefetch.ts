@@ -373,10 +373,11 @@ export async function prefetchPostDetail(
     ])
     if (!canStart()) return
 
-    const postPromise = getPublicPostDetail(postId, async (id, config) => {
-      if (!canStart()) throw new DOMException('Post prefetch is no longer current', 'AbortError')
-      return postService.getPost(id, { ...config, skipErrorToast: true })
-    })
+    const postPromise = getPublicPostDetail(
+      postId,
+      (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
+      { isCurrent: canStart }
+    )
 
     if (includeComments) {
       await Promise.all([postPromise, commentService.getPostComments(postId, { limit: 20 })])
