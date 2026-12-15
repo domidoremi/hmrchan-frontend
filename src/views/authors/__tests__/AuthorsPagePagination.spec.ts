@@ -15,15 +15,19 @@ const { listAuthors, getAuthorsCache, getSnapshot, isUnavailable, detailLoaded }
     detailLoaded: vi.fn(),
   })
 )
+const { setAuthorsCache, setSnapshot } = vi.hoisted(() => ({
+  setAuthorsCache: vi.fn(),
+  setSnapshot: vi.fn(),
+}))
 vi.mock('@/views/AuthorDetailPage.vue', () => {
   detailLoaded()
   return { default: {} }
 })
 vi.mock('@/api', () => ({ authorService: { listAuthors }, ApiError: Error }))
 vi.mock('@/utils/cache', () => ({
-  authorCache: { getList: getAuthorsCache, setList: async () => undefined },
+  authorCache: { getList: getAuthorsCache, setList: setAuthorsCache },
   getPublicSnapshot: getSnapshot,
-  setPublicSnapshot: async () => undefined,
+  setPublicSnapshot: setSnapshot,
 }))
 vi.mock('@/fallbacks/publicPageFallback', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/fallbacks/publicPageFallback')>()),
@@ -63,6 +67,8 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   listAuthors.mockReset().mockRejectedValue(new Error('Unexpected author page request'))
   getAuthorsCache.mockReset().mockResolvedValue(null)
+  setAuthorsCache.mockReset().mockResolvedValue(undefined)
+  setSnapshot.mockReset().mockResolvedValue(undefined)
   getSnapshot.mockReset().mockResolvedValue(null)
   vi.mocked(isServiceUnavailableError).mockReset().mockReturnValue(false)
   intersections = new Map()
@@ -169,6 +175,69 @@ describe('Author directory pagination', () => {
 
       expect(authorNames()).toEqual(['fresh'])
     } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('accepts a later live cursor that was only seen in the cached first page', async () => {
+    getAuthorsCache.mockResolvedValueOnce({
+      data: [author('cached')],
+      meta: { next_cursor: 'cached-cursor', has_more: true },
+    })
+    listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'live-cursor'))
+      .mockResolvedValueOnce(page([author('second')], 'cached-cursor'))
+      .mockResolvedValueOnce(page([author('third')]))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'live-cursor',
+      'cached-cursor',
+    ])
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'third'])
+  })
+
+  it('keeps the live cursor with its cards when deactivated during a cache write', async () => {
+    const write = Promise.withResolvers<void>()
+    setAuthorsCache.mockReturnValueOnce(write.promise)
+    getAuthorsCache.mockResolvedValueOnce({
+      data: [author('cached')],
+      meta: { next_cursor: 'cached-cursor', has_more: true },
+    })
+    listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'live-cursor'))
+      .mockResolvedValueOnce(page([author('second')]))
+    const isActive = ref(true)
+    const host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, {
+          default: () => (isActive.value ? h(AuthorsPage) : null),
+        }),
+    })
+    const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.authors-grid article').text()).toBe('first')
+      isActive.value = false
+      await flushPromises()
+      isActive.value = true
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(listAuthors.mock.lastCall?.[0].cursor).toBe('live-cursor')
+
+      write.resolve()
+      await flushPromises()
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(setSnapshot).toHaveBeenCalledOnce()
+    } finally {
+      write.resolve()
       wrapper.unmount()
     }
   })

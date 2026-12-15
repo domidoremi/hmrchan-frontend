@@ -201,12 +201,8 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
     if (reset) {
+      seenCursors.clear()
       authors.value = res.items
-
-      await authorCache.setList(params, res.items, res.items.length, undefined, {
-        next_cursor: res.next_cursor ?? null,
-        has_more: Boolean(res.has_more),
-      })
     } else {
       authors.value = mergeUniqueAuthorsById(authors.value, res.items)
     }
@@ -214,6 +210,14 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     hasMoreState.value = cursorState.hasMore
     if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
     dataSource.value = 'live'
+
+    if (reset) {
+      await authorCache.setList(params, res.items, res.items.length, undefined, {
+        next_cursor: res.next_cursor ?? null,
+        has_more: Boolean(res.has_more),
+      })
+      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    }
     await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
 
     return true
