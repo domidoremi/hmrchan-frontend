@@ -121,13 +121,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered, type Component } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onUnmounted,
+  onRenderTracked,
+  onRenderTriggered,
+  type Component,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Calendar, Eye, Film, Globe, Heart, Play } from '@lucide/vue'
 import { IconYoutube, IconX, IconTiktok, IconInstagram } from '@/components/icons'
 import type { PostListItem } from '@/api'
 import PublicAuthorAvatar from './PublicAuthorAvatar.vue'
-import { prefetchPostDetail } from '@/utils/prefetch'
+import { prefetchPostDetail, prefetchRoute } from '@/utils/prefetch'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { reportClientEvent } from '@/utils/clientReporter'
 import { warmDecodedImage } from '@/utils/performance'
@@ -295,7 +303,8 @@ const shouldRenderImage = ref(true)
 const imageWidth = ref(640)
 const imageHeight = ref(360)
 
-let hasPrefetchedPostDetailPage = false
+let detailPrefetch: { postId: string } | null = null
+let isUnmounted = false
 let hasPreloadedLargeImage = false
 
 const platformIconMap: Record<string, Component> = {
@@ -611,16 +620,25 @@ function onImageError() {
   shouldRenderImage.value = false
 }
 
-function prefetchPostDetailPage() {
-  if (!shouldPrefetchDetailOnHover.value) return
-  if (hasPrefetchedPostDetailPage) return
-  hasPrefetchedPostDetailPage = true
-  import('@/views/PostDetailPage.vue').catch(() => {})
-  prefetchPostDetail(props.post.id)
+onUnmounted(() => {
+  isUnmounted = true
+})
+
+async function prefetchPostDetailPage() {
+  const postId = props.post.id
+  if (!shouldPrefetchDetailOnHover.value || detailPrefetch?.postId === postId) return
+
+  const attempt = { postId }
+  detailPrefetch = attempt
+  const canStart = () =>
+    !isUnmounted && props.post.id === postId && shouldPrefetchDetailOnHover.value
+  void prefetchRoute('post-detail', () => import('@/views/PostDetailPage.vue'), { canStart })
+  const ready = await prefetchPostDetail(postId, { canStart })
+  if (!ready && detailPrefetch === attempt) detailPrefetch = null
 }
 
 function handleMouseEnter() {
-  prefetchPostDetailPage()
+  void prefetchPostDetailPage()
   preloadLargeImage()
 }
 

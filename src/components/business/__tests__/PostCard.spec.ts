@@ -3,6 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import type { PostListItem } from '@/api'
 
+const prefetch = vi.hoisted(() => ({
+  prefetchPostDetail:
+    vi.fn<(id: string, options: { canStart: () => boolean }) => Promise<boolean>>(),
+  prefetchRoute: vi.fn(),
+}))
+
+vi.mock('@/utils/prefetch', () => prefetch)
+
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
 
@@ -50,7 +58,10 @@ function loadSmallThumbnail(host: HTMLElement) {
   return image
 }
 
-function mountPostCard(post: PostListItem, props: { preferOriginalImage?: boolean } = {}) {
+function mountPostCard(
+  post: PostListItem,
+  props: { preferOriginalImage?: boolean; prefetchOnHover?: boolean } = {}
+) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -85,9 +96,68 @@ afterEach(() => {
     entry?.host.remove()
   }
   vi.unstubAllGlobals()
+  prefetch.prefetchPostDetail.mockReset()
+  prefetch.prefetchRoute.mockReset()
 })
 
 describe('PostCard', () => {
+  it('retries a skipped hover prefetch on focus, but not while pending or after success', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    prefetch.prefetchPostDetail.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+    const { host } = mountPostCard(createPost(), { prefetchOnHover: true })
+    const button = host.querySelector('button')
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    button?.dispatchEvent(new Event('focus'))
+    expect(prefetch.prefetchPostDetail).toHaveBeenCalledOnce()
+    const options = prefetch.prefetchPostDetail.mock.calls[0]?.[1]
+    expect(options?.canStart()).toBe(true)
+    expect(prefetch.prefetchRoute).toHaveBeenCalledExactlyOnceWith(
+      'post-detail',
+      expect.any(Function),
+      options
+    )
+
+    pending.resolve(false)
+    await flushPromises()
+    expect(options?.canStart()).toBe(true)
+    button?.dispatchEvent(new Event('focus'))
+    expect(prefetch.prefetchPostDetail).toHaveBeenCalledTimes(2)
+    await flushPromises()
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(prefetch.prefetchPostDetail).toHaveBeenCalledTimes(2)
+    expect(prefetch.prefetchRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels queued detail work on unmount even if the data prefetch was skipped', async () => {
+    prefetch.prefetchPostDetail.mockResolvedValueOnce(false)
+    const { host } = mountPostCard(createPost(), { prefetchOnHover: true })
+    host.querySelector('button')?.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    const options = prefetch.prefetchPostDetail.mock.calls[0]?.[1]
+    expect(options?.canStart()).toBe(true)
+    const mounted = mountedApps.pop()
+    mounted?.app.unmount()
+    host.remove()
+    expect(options?.canStart()).toBe(false)
+  })
+
+  it('ignores a late skip from a previous post when the card is reused', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    prefetch.prefetchPostDetail.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+    const post = reactive(createPost())
+    const { host } = mountPostCard(post, { prefetchOnHover: true })
+    const button = host.querySelector('button')
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    post.id = 'post-2'
+    await nextTick()
+    expect(prefetch.prefetchPostDetail.mock.calls[0]?.[1].canStart()).toBe(false)
+    button?.dispatchEvent(new Event('focus'))
+    pending.resolve(false)
+    await flushPromises()
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(prefetch.prefetchPostDetail.mock.calls.map(([id]) => id)).toEqual(['post-1', 'post-2'])
+  })
+
   it('removes the published-time badge when a card receives an invalid date', async () => {
     const post = reactive(createPost({ published_at: new Date().toISOString() }))
     const { host } = mountPostCard(post)
@@ -413,7 +483,7 @@ describe('PostCard no-media semantics', () => {
         media_count: 2,
         media_type: null,
         thumbnail_url: null,
-        description: null,
+        description: '',
         content: null,
       })
     )
