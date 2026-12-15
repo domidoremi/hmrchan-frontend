@@ -375,9 +375,9 @@ function onHandlePointerCancel() {
   finishHandleDrag(false)
 }
 
-function onHandleClick() {
-  // Only treat as click-to-close when user didn't drag.
-  if (didHandleDrag) return
+function onHandleClick(event: MouseEvent) {
+  // Keyboard activation has no preceding pointerdown to clear the drag flag.
+  if (didHandleDrag && event.detail > 0) return
   requestClose()
 }
 

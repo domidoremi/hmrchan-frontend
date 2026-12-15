@@ -251,6 +251,21 @@ describe('PostPreviewModal', () => {
     expect(historyBack).toHaveBeenCalledOnce()
   })
 
+  it('ignores the click after a short drag but accepts keyboard activation', () => {
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+    const handle = wrapper.get('.post-preview-handle').element
+    const pointer = { pointerId: 1, pointerType: 'mouse', bubbles: true }
+    handle.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: 100 }))
+    handle.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: 125 }))
+    handle.dispatchEvent(new PointerEvent('pointerup', { ...pointer, clientY: 125 }))
+    handle.dispatchEvent(new MouseEvent('click', { detail: 1 }))
+    expect(historyBack).not.toHaveBeenCalled()
+
+    handle.dispatchEvent(new MouseEvent('click', { detail: 0 }))
+    expect(historyBack).toHaveBeenCalledOnce()
+  })
+
   it('preserves another scroll lock when mounted closed and unmounted', () => {
     lockBodyScroll()
     const wrapper = createWrapper(createInitialPost(), null, false)
