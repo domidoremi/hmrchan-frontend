@@ -121,6 +121,28 @@ describe('Author directory request lifecycle', () => {
     expect(visibleAuthors(wrapper)).toEqual(['first'])
   })
 
+  it('restarts an unfinished first page on return and ignores its abandoned response', async () => {
+    const pending = Promise.withResolvers<Page>()
+    mocks.listAuthors
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page([author('current')]))
+    const { wrapper, leave, reopen } = render()
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(1)
+
+    await leave()
+    await reopen()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: null, limit: 24 },
+      expect.anything()
+    )
+    pending.resolve(page([author('earlier')], 'old-cursor'))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['current'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it('renders and saves each author once per page, keeping the first card for each id', async () => {
     const first = author('first')
     const second = author('second')
@@ -163,11 +185,14 @@ describe('Author directory request lifecycle', () => {
         .mockResolvedValueOnce(page([], 'A'))
         .mockRejectedValueOnce(new Error(message))
         .mockResolvedValueOnce(page([author('next')]))
-      const { wrapper } = render()
+      const { wrapper, leave, reopen } = render()
       await flushPromises()
       await wrapper.get('.load-more-btn').trigger('click')
       await flushPromises()
+      await leave()
+      await reopen()
 
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
       expect(mocks.getPublicSnapshot).not.toHaveBeenCalled()
       expect(mocks.getFallbackAuthors).not.toHaveBeenCalled()
       expect(wrapper.find('.state-indicator').exists()).toBe(false)
@@ -180,6 +205,13 @@ describe('Author directory request lifecycle', () => {
         expect.anything()
       )
       expect(visibleAuthors(wrapper)).toEqual(['next'])
+      for (const [index, cursor] of [null, 'A', 'A'].entries()) {
+        expect(mocks.listAuthors).toHaveBeenNthCalledWith(
+          index + 1,
+          { cursor, limit: 24 },
+          expect.anything()
+        )
+      }
     }
   )
 
@@ -549,37 +581,41 @@ describe('Author directory request lifecycle', () => {
     expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
   })
 
-  it('allows pagination to resume after leaving while the next page is pending', async () => {
-    const pendingNextPage = Promise.withResolvers<Page>()
-    const current = page([author('current')], 'current-cursor')
-    const next = page([author('next')])
-    mocks.listAuthors
-      .mockResolvedValueOnce(current)
-      .mockReturnValueOnce(pendingNextPage.promise)
-      .mockResolvedValueOnce(next)
-    const { wrapper, leave, reopen } = render()
-    await flushPromises()
+  it.each([{ firstPage: [] }, { firstPage: [author('current')] }])(
+    'allows pagination to resume after leaving with first page $firstPage while the next page is pending',
+    async ({ firstPage }) => {
+      const pendingNextPage = Promise.withResolvers<Page>()
+      const current = page(firstPage, 'current-cursor')
+      const next = page([author('next')])
+      mocks.listAuthors
+        .mockResolvedValueOnce(current)
+        .mockReturnValueOnce(pendingNextPage.promise)
+        .mockResolvedValueOnce(next)
+      const { wrapper, leave, reopen } = render()
+      await flushPromises()
 
-    await wrapper.get('.load-more-btn').trigger('click')
-    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+      await wrapper.get('.load-more-btn').trigger('click')
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
 
-    await leave()
-    await reopen()
+      await leave()
+      await reopen()
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
 
-    await wrapper.get('.load-more-btn').trigger('click')
-    await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
 
-    expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
-    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
-      { cursor: 'current-cursor', limit: 24 },
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-    expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
-    pendingNextPage.resolve(page([author('stale')], 'old-cursor'))
-    await flushPromises()
-    expect(visibleAuthors(wrapper)).toEqual(['current', 'next'])
-    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
-  })
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'current-cursor', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(visibleAuthors(wrapper)).toEqual([...firstPage.map((item) => item.username), 'next'])
+      pendingNextPage.resolve(page([author('stale')], 'old-cursor'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual([...firstPage.map((item) => item.username), 'next'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    }
+  )
 
   it.each(['cached', 'fallback'] as const)(
     'keeps the current %s cursor and source when an earlier empty live page finishes caching',

@@ -299,7 +299,7 @@ onMounted(() => {
 onActivated(() => {
   if (isPageActive.value) return
   isPageActive.value = true
-  if (authors.value.length === 0 || dataSource.value !== 'live') {
+  if (dataSource.value !== 'live' || (authors.value.length === 0 && !hasMore.value)) {
     void fetchAuthors()
   }
 })
