@@ -1218,7 +1218,10 @@ function handleKeydown(event: KeyboardEvent) {
   if (!videoRef.value || recovery.value || event.defaultPrevented) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
-  if (event.key.startsWith('Arrow') && document.activeElement?.matches('input[type="range"]'))
+  if (
+    document.activeElement?.matches('input[type="range"]') &&
+    (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End')
+  )
     return
   if (
     event.key === ' ' &&
@@ -1238,15 +1241,13 @@ function handleKeydown(event: KeyboardEvent) {
       event.preventDefault()
       togglePlay()
       break
-    case 'ArrowLeft':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.max(0, currentTime.value - SEEK_STEP)
-      triggerSeekIndicator('backward', SEEK_STEP)
+    case 'Home':
+    case 'End':
+      if (isPlayerFocused) handleProgressKeydown(event)
       break
+    case 'ArrowLeft':
     case 'ArrowRight':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.min(duration.value, currentTime.value + SEEK_STEP)
-      triggerSeekIndicator('forward', SEEK_STEP)
+      handleProgressKeydown(event)
       break
     case 'ArrowUp':
       event.preventDefault()

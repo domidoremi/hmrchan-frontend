@@ -1102,6 +1102,36 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
+    function press(key: string, shiftKey = false) {
+      const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+      document.activeElement?.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    it('uses the advertised seek shortcuts on the focused player and preserves native navigation', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      video.element.currentTime = 25
+      await video.trigger('loadedmetadata')
+      await video.trigger('timeupdate')
+
+      for (const key of ['Home', 'End']) expect(press(key)).toBe(false)
+      wrapper.get<HTMLElement>('.vp').element.focus()
+      expect(press('ArrowRight', true)).toBe(true)
+      expect(video.element.currentTime).toBe(40)
+      expect(press('ArrowLeft', true)).toBe(true)
+      expect(video.element.currentTime).toBe(25)
+      expect(press('End')).toBe(true)
+      expect(video.element.currentTime).toBe(100)
+      expect(press('ArrowLeft')).toBe(true)
+      expect(video.element.currentTime).toBe(95)
+      expect(press('ArrowRight', true)).toBe(true)
+      expect(video.element.currentTime).toBe(100)
+      expect(press('Home')).toBe(true)
+      expect(video.element.currentTime).toBe(0)
+    })
+
     it('leaves arrow keys to focused volume and subtitle sliders', async () => {
       const wrapper = createWrapper(
         { src: '/fixture.mp4', subtitles: [{ language: 'en', url: '/en.vtt' }] },
@@ -1113,11 +1143,6 @@ describe('VideoPlayer', () => {
       await video.trigger('loadedmetadata')
       await video.trigger('timeupdate')
       const volume = video.element.volume
-      const press = (key: string) => {
-        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-        document.activeElement?.dispatchEvent(event)
-        return event.defaultPrevented
-      }
 
       try {
         await wrapper.get('[aria-label="Settings"]').trigger('click')
@@ -1125,7 +1150,7 @@ describe('VideoPlayer', () => {
           const slider = wrapper.get<HTMLInputElement>(selector).element
           slider.focus()
           expect(document.activeElement).toBe(slider)
-          for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown']) {
+          for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Home', 'End']) {
             expect(press(key)).toBe(false)
             expect(video.element.currentTime).toBe(25)
             expect(video.element.volume).toBe(volume)
