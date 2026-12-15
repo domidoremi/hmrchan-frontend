@@ -40,7 +40,7 @@ const mixedMediaList = [
   { id: 'img-2', file_type: 'image' },
 ]
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, stubTeleport = true) {
   return mount(MediaLightbox, {
     attachTo: document.body,
     props: {
@@ -54,7 +54,7 @@ function createWrapper(props: Record<string, unknown> = {}) {
         $t: (key: string) => key,
       },
       stubs: {
-        teleport: true,
+        teleport: stubTeleport,
         transition: false,
         AnimatedIcon: {
           template: '<span data-stub="animated-icon" />',
@@ -64,6 +64,8 @@ function createWrapper(props: Record<string, unknown> = {}) {
           template: '<button type="button" @click="$emit(\'click\', $event)"><slot /></button>',
         },
         VideoPlayer: {
+          name: 'VideoPlayer',
+          props: ['subtitles'],
           template:
             '<div class="vp" data-testid="video-player"><button type="button" data-testid="video-player-control">Play</button></div>',
         },
@@ -224,6 +226,48 @@ describe('MediaLightbox', () => {
     expect(wrapper.find('.lightbox-nav').exists()).toBe(false)
     expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('keeps the loaded image and zoom when metadata refreshes', async () => {
+    const wrapper = createWrapper({}, false)
+    const image = document.querySelector('img.lightbox-media')
+    image?.dispatchEvent(new Event('load'))
+    document.querySelector<HTMLButtonElement>('[aria-label="common.zoomIn"]')?.click()
+    mediaMocks.warmDecodedImage.mockClear()
+
+    await wrapper.setProps({ mediaList: mediaList.map((item) => ({ ...item, width: 640 })) })
+
+    expect(document.querySelector('.zoom-indicator')?.textContent).toBe('125%')
+    expect(document.querySelector('img.lightbox-media')).toBe(image)
+    expect(image?.classList.contains('is-loaded')).toBe(true)
+    expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
+  })
+
+  it('keeps the player mounted while subtitles refresh', async () => {
+    const video = { id: 'clip', file_type: 'video', stream_url: '/uploads/clip.mp4' }
+    const wrapper = createWrapper({ mediaList: [video] }, false)
+    const player = wrapper.getComponent({ name: 'VideoPlayer' }).element
+    const subtitles = [{ language: 'en', url: '/uploads/en.vtt' }]
+    await wrapper.setProps({ mediaList: [{ ...video, subtitles }] })
+
+    expect(wrapper.getComponent({ name: 'VideoPlayer' }).element).toBe(player)
+    expect(wrapper.getComponent({ name: 'VideoPlayer' }).props('subtitles')).toEqual(subtitles)
+  })
+
+  it('reloads an image when the stream changes under the same id', async () => {
+    const image = { id: 'photo', file_type: 'image', stream_url: '/uploads/old.png' }
+    const wrapper = createWrapper({ mediaList: [image] })
+    const previous = wrapper.get('img.lightbox-media')
+    await previous.trigger('load')
+    await wrapper.get('[aria-label="common.zoomIn"]').trigger('click')
+
+    await wrapper.setProps({ mediaList: [{ ...image, stream_url: '/uploads/new.png' }] })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('new.png')
+    expect(wrapper.get('img.lightbox-media').element).not.toBe(previous.element)
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
   })
 
   it('resets the selected media state when same-length content is replaced', async () => {

@@ -347,9 +347,15 @@ watch(
 )
 
 watch(
-  () => (props.isOpen ? currentMedia.value : null),
-  (media) => {
-    if (!media) return
+  [
+    isLightboxOpen,
+    currentIndex,
+    () => currentMedia.value?.id,
+    () => currentMedia.value?.file_type,
+    fullSizeUrl,
+  ],
+  ([open]) => {
+    if (!open || !currentMedia.value) return
     isLoaded.value = false
     hasError.value = false
     imageReloadToken.value += 1
@@ -358,7 +364,7 @@ watch(
     warmCurrentImage()
     prefetchAround(currentIndex.value)
   },
-  { deep: true, immediate: true }
+  { immediate: true }
 )
 
 function handleEscape() {
