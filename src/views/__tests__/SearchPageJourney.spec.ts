@@ -166,6 +166,54 @@ it('refreshes the title of an existing result when the page size changes', async
   }
 })
 
+it('loads more authors with the original cursor and counts each author once', async () => {
+  const cursor = 'opaque+/=:%2B'
+  const cursors: Array<string | null> = []
+  get.mockReset().mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/posts') return { items: [] }
+    if (pathname !== '/search/authors' || searchParams.get('q') !== 'editorial') {
+      throw new Error(`Unexpected request: ${endpoint}`)
+    }
+    cursors.push(searchParams.get('cursor'))
+    if (cursors.length === 1) {
+      return { items: [{ id: 'first' }], has_more: true, next_cursor: cursor }
+    }
+    return {
+      items: [{ id: 'first' }, { id: 'second' }, { id: 'second' }],
+      has_more: false,
+      next_cursor: null,
+    }
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=editorial')
+  await router.isReady()
+  const wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  try {
+    await flushPromises()
+    const authorsTab = wrapper.get('.filter-tab:last-child')
+    await authorsTab.trigger('click')
+    expect(authorsTab.get('.tab-count').text()).toBe('1')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(cursors).toEqual([null, cursor])
+    expect(wrapper.findAll('.author-card-stub').map((card) => card.text())).toEqual([
+      'first',
+      'second',
+    ])
+    expect(authorsTab.get('.tab-count').text()).toBe('2')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('does not show posts from the previous query while the next search is loading', async () => {
   get.mockReset()
   const secondSearch = Promise.withResolvers<unknown>()

@@ -117,7 +117,10 @@
           </template>
 
           <template v-else-if="activeTab === 'authors'">
-            <div v-if="isLoadingAuthors && authors.length === 0" class="results-loading">
+            <div
+              v-if="isLoadingAuthors && !hasMoreAuthors && authors.length === 0"
+              class="results-loading"
+            >
               <div v-for="i in 4" :key="i" class="author-skeleton empty-surface">
                 <Skeleton variant="avatar" width="56px" height="56px" />
                 <div class="skeleton-content">
@@ -135,7 +138,7 @@
             />
 
             <StateIndicator
-              v-else-if="authors.length === 0"
+              v-else-if="authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
@@ -150,6 +153,15 @@
                 @click="goToAuthor"
               />
             </div>
+
+            <LoadMoreSection
+              v-if="hasMoreAuthors"
+              :count="authors.length"
+              :has-more="hasMoreAuthors"
+              :loading="isLoadingAuthors"
+              :error-message="authorLoadMoreError"
+              @load-more="loadMoreAuthors"
+            />
           </template>
         </div>
       </div>
@@ -392,15 +404,18 @@ const {
   error,
   loadMoreError,
   authorError,
+  authorLoadMoreError,
   discoverError,
   historyError,
   hasMore,
+  hasMoreAuthors,
   topSearchQueries,
   mayHaveMoreResults,
   goBack,
   fetchDiscoverPosts,
   search,
   searchAuthors,
+  loadMoreAuthors,
   loadMore,
   goToPost,
   goToAuthor,

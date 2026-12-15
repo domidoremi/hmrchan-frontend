@@ -139,9 +139,11 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
     error: ref<string | null>(null),
     loadMoreError: ref<string | null>(null),
     authorError: ref<string | null>(null),
+    authorLoadMoreError: ref<string | null>(null),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),
     hasMore: ref(false),
+    hasMoreAuthors: ref(false),
     loadMoreTotal: ref(0),
     topSearchQueries: ref<Array<{ query: string; count: number }>>([]),
     mayHaveMoreResults: ref(false),
@@ -149,6 +151,7 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
     fetchDiscoverPosts: vi.fn(),
     search: vi.fn(),
     searchAuthors: vi.fn(),
+    loadMoreAuthors: vi.fn(),
     loadMore: vi.fn(),
     goToPost: vi.fn(),
     goToAuthor: vi.fn(),
@@ -284,6 +287,15 @@ describe('SearchPage', () => {
     expect(wrapper.findAll('.author-card-stub')).toHaveLength(1)
     await wrapper.find('.author-card-stub').trigger('click')
     expect(mocks.state.goToAuthor).toHaveBeenCalledWith('author-1')
+
+    mocks.state.hasMoreAuthors.value = true
+    mocks.state.authorLoadMoreError.value = 'common.error'
+    await flushPromises()
+    const retry = wrapper.get('.load-more-stub')
+    expect(retry.attributes('data-error-message')).toBe('common.error')
+    await retry.trigger('click')
+    expect(mocks.state.loadMoreAuthors).toHaveBeenCalledOnce()
+    expect(mocks.state.loadMore).not.toHaveBeenCalled()
   })
 
   it('renders search loading, empty, and author loading states across tab switches', async () => {

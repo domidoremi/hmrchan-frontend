@@ -51,6 +51,8 @@ export function useSearchPageState() {
   const authorTotal = ref(0)
   const nextCursor = ref<string | null>(null)
   const seenCursors = new Set<string>()
+  const nextAuthorCursor = ref<string | null>(null)
+  const seenAuthorCursors = new Set<string>()
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
   const authorPageSize = computed(() => Math.min(pageSize.value, AUTHOR_PAGE_LIMIT))
@@ -64,6 +66,7 @@ export function useSearchPageState() {
   const error = ref<string | null>(null)
   const loadMoreError = ref<string | null>(null)
   const authorError = ref<string | null>(null)
+  const authorLoadMoreError = ref<string | null>(null)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
@@ -81,6 +84,7 @@ export function useSearchPageState() {
   let isDisposed = false
 
   const hasMore = computed(() => nextCursor.value !== null)
+  const hasMoreAuthors = computed(() => nextAuthorCursor.value !== null)
   const loadMoreTotal = computed(() =>
     hasMore.value ? results.value.length + Math.max(pageSize.value, 1) : results.value.length
   )
@@ -119,6 +123,9 @@ export function useSearchPageState() {
   function abortAuthorsSearchRequest() {
     authorsSearchController?.abort()
     authorsSearchController = null
+    nextAuthorCursor.value = null
+    seenAuthorCursors.clear()
+    authorLoadMoreError.value = null
   }
 
   function abortHistoryRequest() {
@@ -267,12 +274,23 @@ export function useSearchPageState() {
     }
   }
 
-  async function searchAuthors(signal?: AbortSignal) {
+  function searchAuthors(signal?: AbortSignal) {
+    return fetchAuthorsPage(null, signal)
+  }
+
+  async function loadMoreAuthors() {
+    if (isLoadingAuthors.value || !nextAuthorCursor.value) return
+    await fetchAuthorsPage(nextAuthorCursor.value)
+  }
+
+  async function fetchAuthorsPage(cursor: string | null, signal?: AbortSignal) {
     if (!query.value) return
 
     const searchQuery = query.value
-    settledAuthorQuery = null
-    abortAuthorsSearchRequest()
+    if (!cursor) {
+      settledAuthorQuery = null
+      abortAuthorsSearchRequest()
+    }
     const controller = signal ? null : new AbortController()
     if (controller) {
       authorsSearchController = controller
@@ -281,23 +299,32 @@ export function useSearchPageState() {
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
     authorError.value = null
+    authorLoadMoreError.value = null
 
     try {
       const res = await searchService.searchAuthors(
         {
           q: searchQuery,
           limit: authorPageSize.value,
-          cursor: null,
+          cursor,
         },
         requestSignal ? { signal: requestSignal } : undefined
       )
       if (requestSignal?.aborted || requestToken !== authorRequestToken) return
-      authors.value = res.items
-      authorTotal.value = res.items.length
+      const next = readFeedCursor(res, seenAuthorCursors)
+      authors.value = mergeById(cursor ? authors.value : [], res.items)
+      authorTotal.value = authors.value.length
+      nextAuthorCursor.value = next
+      if (next) seenAuthorCursors.add(next)
+      else seenAuthorCursors.clear()
       settledAuthorQuery = searchQuery
-      recordSearchHistory('authors', res.items.length)
+      if (!cursor) recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
+      if (cursor) {
+        authorLoadMoreError.value = t('common.error')
+        return
+      }
       authorError.value = t('common.error')
       authors.value = []
       authorTotal.value = 0
@@ -559,9 +586,11 @@ export function useSearchPageState() {
     error,
     loadMoreError,
     authorError,
+    authorLoadMoreError,
     discoverError,
     historyError,
     hasMore,
+    hasMoreAuthors,
     loadMoreTotal,
     topSearchQueries,
     mayHaveMoreResults,
@@ -569,6 +598,7 @@ export function useSearchPageState() {
     fetchDiscoverPosts,
     search,
     searchAuthors,
+    loadMoreAuthors,
     loadMore,
     goToPost,
     goToAuthor,

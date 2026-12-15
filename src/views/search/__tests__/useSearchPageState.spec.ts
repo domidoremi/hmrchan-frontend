@@ -114,6 +114,20 @@ async function flushAsync() {
   await Promise.resolve()
 }
 
+function mountAuthorSearch() {
+  let state!: ReturnType<typeof useSearchPageState>
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        state = useSearchPageState()
+        return () => h('div')
+      },
+    })
+  )
+  state.activeTab.value = 'authors'
+  return { state, wrapper }
+}
+
 describe('useSearchPageState', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -409,6 +423,89 @@ describe('useSearchPageState', () => {
         expect(state.mayHaveMoreResults.value).toBe(true)
       } finally {
         wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps author pages separate from post pages and retries an invalid continuation', async () => {
+    mocks.searchPosts.mockResolvedValueOnce({
+      items: [{ id: 'post' }],
+      next_cursor: 'two',
+      has_more: true,
+    })
+    mocks.searchAuthors
+      .mockResolvedValueOnce({
+        items: [{ id: 'one' }, { id: 'one' }],
+        next_cursor: 'two',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ items: [{ id: 'two' }], next_cursor: 'three', has_more: true })
+      .mockResolvedValueOnce({ items: [{ id: 'invalid' }], next_cursor: 'two', has_more: true })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [{ id: 'three' }], next_cursor: null, has_more: false })
+    const { state, wrapper } = mountAuthorSearch()
+    try {
+      await flushAsync()
+      expect(state.authorTotal.value).toBe(1)
+      await state.loadMoreAuthors()
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await state.loadMoreAuthors()
+        expect(state.authors.value.map(({ id }) => id)).toEqual(['one', 'two'])
+        expect(state.authorLoadMoreError.value).toBe('common.error')
+        expect(state.authorError.value).toBeNull()
+        expect(state.hasMoreAuthors.value).toBe(true)
+      }
+      await state.loadMoreAuthors()
+      await state.loadMoreAuthors()
+      expect(mocks.searchAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        'two',
+        'three',
+        'three',
+        'three',
+      ])
+      expect(state.authorLoadMoreError.value).toBeNull()
+      expect(state.hasMoreAuthors.value).toBe(false)
+      expect(state.authorTotal.value).toBe(3)
+      expect(state.hasMore.value).toBe(true)
+      expect(state.total.value).toBe(1)
+      expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['query', 'limit', 'clear', 'unmount'] as const)(
+    'cancels pending author pagination on %s and ignores a late result',
+    async (change) => {
+      const pending = Promise.withResolvers<unknown>()
+      mocks.searchAuthors
+        .mockResolvedValueOnce({ items: [{ id: 'old' }], next_cursor: 'two', has_more: true })
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ items: [{ id: 'fresh' }], has_more: false })
+      const { state, wrapper } = mountAuthorSearch()
+      try {
+        await flushAsync()
+        const loading = state.loadMoreAuthors()
+        await state.loadMoreAuthors()
+        expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+        const signal = mocks.searchAuthors.mock.lastCall?.[1].signal
+        expect(signal?.aborted).toBe(false)
+        if (change === 'query') routeState.query = { q: 'updated' }
+        if (change === 'limit') pageSizeState.value = 10
+        if (change === 'clear') routeState.query = {}
+        if (change === 'unmount') wrapper.unmount()
+        await flushAsync()
+        expect(signal?.aborted).toBe(true)
+        pending.resolve({ items: [{ id: 'late' }], next_cursor: 'three', has_more: true })
+        await loading
+        const expected = { query: ['fresh'], limit: ['fresh'], clear: [], unmount: ['old'] }
+        expect(state.authors.value.map(({ id }) => id)).toEqual(expected[change])
+        expect(state.hasMoreAuthors.value).toBe(false)
+        expect(state.isLoadingAuthors.value).toBe(false)
+      } finally {
+        pending.resolve(undefined)
+        if (change !== 'unmount') wrapper.unmount()
       }
     }
   )
