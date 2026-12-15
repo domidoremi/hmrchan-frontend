@@ -151,6 +151,7 @@ describe('profileSettingsModel', () => {
 
   it('formats optional date-times with the provided fallback', () => {
     expect(formatOptionalDateTime(null, 'empty')).toBe('empty')
+    expect(formatOptionalDateTime('not-a-date', 'empty')).toBe('empty')
     expect(formatOptionalDateTime('2026-04-01T00:00:00.000Z', 'empty')).not.toBe('empty')
     expect(
       formatOptionalIntlDateTime(null, {

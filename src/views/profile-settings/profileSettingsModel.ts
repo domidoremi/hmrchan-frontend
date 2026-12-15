@@ -193,7 +193,8 @@ export function buildRestoreAccountRouteQuery(options: {
 
 export function formatOptionalDateTime(value?: string | null, fallback = ''): string {
   if (!value) return fallback
-  return new Date(value).toLocaleString()
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : fallback
 }
 
 export function formatOptionalIntlDateTime(
