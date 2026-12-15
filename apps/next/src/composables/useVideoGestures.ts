@@ -32,7 +32,7 @@ interface TouchState {
   lastY: number
   isLeft: boolean
   isDragging: boolean
-  isPointerDown: boolean
+  contact: number | 'mouse' | 'touch' | null
   gestureAxis: 'horizontal' | 'vertical' | null
 }
 
@@ -72,7 +72,7 @@ export function useVideoGestures(options: GestureOptions) {
     lastY: 0,
     isLeft: false,
     isDragging: false,
-    isPointerDown: false,
+    contact: null,
     gestureAxis: null,
   })
 
@@ -126,6 +126,11 @@ export function useVideoGestures(options: GestureOptions) {
     return false
   }
 
+  function contactId(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('pointerId' in event) return event.pointerId
+    return 'touches' in event ? 'touch' : 'mouse'
+  }
+
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
@@ -137,6 +142,7 @@ export function useVideoGestures(options: GestureOptions) {
       return
     }
     if (isInteractiveTarget(event)) return
+    if (touchState.value.contact !== null && touchState.value.contact !== contactId(event)) return
 
     if ('button' in event && event.button !== 0) return
     if ('buttons' in event && event.buttons === 0) return
@@ -163,7 +169,7 @@ export function useVideoGestures(options: GestureOptions) {
       lastY: y,
       isLeft: x < rect.width / 2,
       isDragging: false,
-      isPointerDown: true,
+      contact: contactId(event),
       gestureAxis: null,
     }
 
@@ -174,7 +180,7 @@ export function useVideoGestures(options: GestureOptions) {
 
   function resetContact() {
     touchState.value.isDragging = false
-    touchState.value.isPointerDown = false
+    touchState.value.contact = null
     touchState.value.gestureAxis = null
     doubleTapCandidate = null
   }
@@ -185,8 +191,13 @@ export function useVideoGestures(options: GestureOptions) {
     lastCompletedTap = null
   }
 
-  function handleEnd() {
-    if (!touchState.value.isPointerDown) return
+  function cancelActiveContact(event: TouchEvent | MouseEvent | PointerEvent) {
+    if (touchState.value.contact === contactId(event)) handleCancel()
+  }
+
+  function handleEnd(event: TouchEvent | MouseEvent | PointerEvent) {
+    if (touchState.value.contact !== contactId(event)) return
+    if ('button' in event && event.button !== 0) return
     const wasDragging = touchState.value.isDragging
     const candidate = doubleTapCandidate
     resetContact()
@@ -214,9 +225,12 @@ export function useVideoGestures(options: GestureOptions) {
     const container = getContainerElement()
     const videoElement = getVideoElement()
     if (!container || !videoElement) return
-    if (!touchState.value.isPointerDown) return
+    if (touchState.value.contact !== contactId(event)) return
+    if ('buttons' in event && !(event.buttons & 1)) {
+      handleCancel()
+      return
+    }
     if (isInteractiveTarget(event)) return
-    if ('buttons' in event && event.buttons === 0) return
 
     const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
     const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
@@ -295,18 +309,20 @@ export function useVideoGestures(options: GestureOptions) {
       container.addEventListener('pointerdown', handleStart as EventListener)
       container.addEventListener('pointermove', handleMove as EventListener, { passive: false })
       container.addEventListener('pointerup', handleEnd)
-      container.addEventListener('pointercancel', handleCancel)
+      container.addEventListener('pointercancel', cancelActiveContact)
+      container.addEventListener('pointerleave', cancelActiveContact)
       return
     }
 
     container.addEventListener('touchstart', handleStart as EventListener, { passive: false })
     container.addEventListener('touchmove', handleMove as EventListener, { passive: false })
     container.addEventListener('touchend', handleEnd)
-    container.addEventListener('touchcancel', handleCancel)
+    container.addEventListener('touchcancel', cancelActiveContact)
 
     container.addEventListener('mousedown', handleStart as EventListener)
     container.addEventListener('mousemove', handleMove as EventListener)
     container.addEventListener('mouseup', handleEnd)
+    container.addEventListener('mouseleave', cancelActiveContact)
   }
 
   function clearTransientState() {
@@ -341,16 +357,18 @@ export function useVideoGestures(options: GestureOptions) {
     container.removeEventListener('touchstart', handleStart as EventListener)
     container.removeEventListener('touchmove', handleMove as EventListener)
     container.removeEventListener('touchend', handleEnd)
-    container.removeEventListener('touchcancel', handleCancel)
+    container.removeEventListener('touchcancel', cancelActiveContact)
 
     container.removeEventListener('mousedown', handleStart as EventListener)
     container.removeEventListener('mousemove', handleMove as EventListener)
     container.removeEventListener('mouseup', handleEnd)
+    container.removeEventListener('mouseleave', cancelActiveContact)
 
     container.removeEventListener('pointerdown', handleStart as EventListener)
     container.removeEventListener('pointermove', handleMove as EventListener)
     container.removeEventListener('pointerup', handleEnd)
-    container.removeEventListener('pointercancel', handleCancel)
+    container.removeEventListener('pointercancel', cancelActiveContact)
+    container.removeEventListener('pointerleave', cancelActiveContact)
 
     boundContainer = null
 

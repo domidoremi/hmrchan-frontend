@@ -96,6 +96,9 @@ function mountGestureHost(input: InputMode) {
 
   return {
     ...callbacks,
+    get surface() {
+      return wrapper.get('[data-testid="surface"]').element
+    },
     get video() {
       return video
     },
@@ -151,6 +154,35 @@ async function withGestureHost(
 }
 
 describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', (input) => {
+  it.each(['leave', 'released', 'secondary'])('主键中断后不继续拖动或播放（%s）', async (cause) => {
+    await withGestureHost(input === 'pointer' ? 'pointer' : 'touch', (host) => {
+      function fire(phase: string, buttons: number, clientX = 160) {
+        const type = input + phase
+        const init = { bubbles: phase !== 'leave', buttons, clientX, clientY: 120 }
+        const event =
+          input === 'pointer'
+            ? new PointerEvent(type, { ...init, pointerId: 1, pointerType: 'mouse' })
+            : new MouseEvent(type, init)
+        const target = phase === 'leave' ? host.surface : host.video
+        target.dispatchEvent(event)
+      }
+
+      fire('down', 1)
+      if (cause === 'leave') fire('leave', 1)
+      else fire('move', cause === 'released' ? 0 : 2)
+      fire('move', 1, 240)
+      fire('up', 0, 240)
+      vi.advanceTimersByTime(350)
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+
+      fire('down', 1)
+      fire('move', 1, 210)
+      fire('up', 0, 210)
+      expect(host.readAdjustments().seek).toEqual([36])
+    })
+  })
+
   it.each([
     { button: 1, buttons: 4, drag: false },
     { button: 2, buttons: 2, drag: false },
@@ -195,6 +227,29 @@ describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', 
       expect(host.onTogglePlay).toHaveBeenCalledOnce()
       expect(host.onDoubleTap).not.toHaveBeenCalled()
     })
+  })
+})
+
+it('鼠标移出或松开不会接管触控拖动，触点松开后的离开事件不打断双击', async () => {
+  await withGestureHost('pointer', (host) => {
+    host.send('start')
+    for (const type of ['pointermove', 'pointerleave', 'pointerup']) {
+      host.surface.dispatchEvent(new PointerEvent(type, { pointerType: 'mouse', pointerId: 2 }))
+    }
+    host.send('move', { x: 250, y: 120 })
+    host.send('end')
+    expect(host.readAdjustments().seek).toEqual([36])
+
+    host.send('start')
+    host.send('end')
+    host.surface.dispatchEvent(
+      new PointerEvent('pointerleave', { pointerType: 'touch', pointerId: 1 })
+    )
+    host.send('start')
+    host.send('end')
+    vi.advanceTimersByTime(350)
+    expect(host.onDoubleTap).toHaveBeenCalledOnce()
+    expect(host.onTogglePlay).not.toHaveBeenCalled()
   })
 })
 
