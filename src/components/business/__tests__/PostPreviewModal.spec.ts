@@ -204,6 +204,22 @@ describe('PostPreviewModal', () => {
     expect(historyBack).toHaveBeenCalledOnce()
   })
 
+  it('keeps the preview open when an inner control consumes Escape', () => {
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+    const control = wrapper.get('button').element
+    control.addEventListener('keydown', (event) => event.preventDefault(), { once: true })
+    const escape = () =>
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+
+    control.dispatchEvent(escape())
+    expect(historyBack).not.toHaveBeenCalled()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+
+    control.dispatchEvent(escape())
+    expect(historyBack).toHaveBeenCalledOnce()
+  })
+
   it('preserves another scroll lock when mounted closed and unmounted', () => {
     lockBodyScroll()
     const wrapper = createWrapper(createInitialPost(), null, false)
