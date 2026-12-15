@@ -199,6 +199,61 @@ describe('ProfileHistoryTab', () => {
     }
   )
 
+  it('regroups loaded history at successive local midnights without fetching again', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(new Date('2026-03-07T23:59:59'))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [{ id: 1, content_uuid: 'post-1', created_at: '2026-03-07T12:00:00' }],
+        has_more: false,
+      })
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+      await vi.advanceTimersByTimeAsync(23 * 60 * 60 * 1000)
+      expect(wrapper.get('.group-label').text()).toBe('common.thisWeek')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('catches up after a hidden tab misses midnight and stops scheduling when cleared', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      vi.setSystemTime(new Date('2026-04-14T18:00:00'))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [{ id: 1, content_uuid: 'post-1', created_at: '2026-04-14T12:00:00' }],
+        has_more: false,
+      })
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(vi.getTimerCount()).toBe(0)
+      vi.setSystemTime(new Date('2026-04-15T08:00:00'))
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      await confirmHistoryClear(wrapper)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores history loaded by the previous account after a session switch', async () => {
     const stale = Promise.withResolvers<{
       items: Array<Record<string, unknown>>

@@ -96,6 +96,7 @@
 import { ref, computed, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useDocumentVisibility } from '@vueuse/core'
 import { Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore } from '@/stores'
 import { ApiError, historyService } from '@/api'
@@ -180,12 +181,31 @@ function captureHistoryScope() {
     isAuthSessionSnapshotCurrent(session)
 }
 
+const visibility = useDocumentVisibility()
+const localMidnight = ref(new Date().setHours(0, 0, 0, 0))
+
+watch(
+  () => visibility.value === 'visible' && history.value.length > 0,
+  (active, _, onCleanup) => {
+    if (!active) return
+    let timer: ReturnType<typeof setTimeout>
+    function refreshDay() {
+      const now = new Date()
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      const delay = tomorrow.getTime() - now.getTime()
+      localMidnight.value = now.setHours(0, 0, 0, 0)
+      timer = setTimeout(refreshDay, delay)
+    }
+    refreshDay()
+    onCleanup(() => clearTimeout(timer))
+  }
+)
+
 const groupedHistory = computed<HistoryGroup[]>(() => {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = now.getMonth()
-  const day = now.getDate()
-  const today = new Date(year, month, day)
+  const today = new Date(localMidnight.value)
+  const year = today.getFullYear()
+  const month = today.getMonth()
+  const day = today.getDate()
   const yesterday = new Date(year, month, day - 1)
   const weekAgo = new Date(year, month, day - 7)
 
