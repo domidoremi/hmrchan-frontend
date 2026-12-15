@@ -1074,6 +1074,77 @@ describe('PostDetailPage', () => {
     }
   )
 
+  it('retries a failed image without opening the lightbox or advancing the gallery', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'second', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+    const original = wrapper.get('.media-viewer-item')
+    await original.trigger('error')
+    expect(wrapper.find('.media-placeholder').exists()).toBe(false)
+    expect(wrapper.get('.media-viewer [role="alert"]').text()).toContain('error.mediaLoadFailed')
+    await vi.advanceTimersByTimeAsync(5000)
+    const retry = wrapper.get<HTMLButtonElement>('.media-image-error button')
+    expect(retry.text()).toContain('common.retry')
+    retry.element.focus()
+    await retry.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('.media-viewer-expand').element)
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+    expect(wrapper.find('.media-image-error').exists()).toBe(false)
+    const image = wrapper.get('.media-viewer-item')
+    expect(image.element).not.toBe(original.element)
+    expect(image.attributes('src')).toBe('/media/first/large.jpg')
+    await original.trigger('load')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.get('.media-viewer-item').element).toBe(image.element)
+    expect(image.classes()).not.toContain('is-loaded')
+    await image.trigger('load')
+    expect(image.classes()).toContain('is-loaded')
+    await vi.advanceTimersByTimeAsync(4499)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the original available after an image failure and clears the error on navigation', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'second', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const first = wrapper.get('.media-viewer-item')
+    await first.trigger('error')
+    expect(wrapper.find('.media-image-error').exists()).toBe(true)
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+    await wrapper.get('.media-lightbox-stub').trigger('click')
+    await wrapper.get('.media-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    await first.trigger('error')
+    expect(wrapper.find('.media-image-error').exists()).toBe(false)
+    expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/second/large.jpg')
+  })
+
   it('keeps the new placeholder when the previous image loads after navigation', async () => {
     vi.useFakeTimers()
     mocks.loadCachedPostMock.mockResolvedValueOnce({

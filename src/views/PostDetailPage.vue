@@ -76,17 +76,22 @@
                   @click="openLightbox()"
                 >
                   <img
-                    v-if="!isMediaLoaded && placeholderSrc"
+                    v-if="mediaLoadState === 'loading' && placeholderSrc"
                     class="media-placeholder"
                     :src="placeholderSrc"
                     :alt="post?.title || ''"
                     aria-hidden="true"
                   />
 
+                  <div v-if="mediaLoadState === 'error'" class="media-image-error" @click.stop>
+                    <p role="alert">{{ t('error.mediaLoadFailed') }}</p>
+                    <Button size="sm" @click="retryImage">{{ t('common.retry') }}</Button>
+                  </div>
                   <img
+                    v-else
                     ref="activeImageRef"
                     class="media-viewer-item"
-                    :class="{ 'is-loaded': isMediaLoaded }"
+                    :class="{ 'is-loaded': mediaLoadState === 'loaded' }"
                     :src="activeImageSrc"
                     :srcset="activeImageSrcset || undefined"
                     :sizes="detailMediaImageSizes"
@@ -97,8 +102,17 @@
                     loading="eager"
                     :fetchpriority="activeMediaIndex === 0 ? 'high' : 'auto'"
                     @load="onMediaLoad"
+                    @error="onImageError"
                   />
+                  <span
+                    v-if="mediaLoadState === 'retrying'"
+                    class="media-image-retry"
+                    role="status"
+                  >
+                    {{ t('common.loading') }}
+                  </span>
                   <button
+                    ref="expandImageRef"
                     type="button"
                     class="media-viewer-expand"
                     :aria-label="t('common.clickToEnlarge')"
@@ -385,6 +399,7 @@ import {
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
 import { reportClientError } from '@/utils/clientReporter'
+import Button from '@/components/ui/Button.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -477,7 +492,10 @@ const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.g
 
 const activeMediaIndex = ref(0)
 const mediaTransitionName = ref('media-fade')
-const isMediaLoaded = ref(false)
+const mediaLoadState = ref<'loading' | 'loaded' | 'error' | 'retrying'>('loading')
+const isRecoveringImage = computed(
+  () => mediaLoadState.value === 'error' || mediaLoadState.value === 'retrying'
+)
 const cachedThumbnailUrl = ref<string | null>(null)
 const preloadedImages = ref<Set<string>>(new Set())
 const autoPlayTimer = ref<number | null>(null)
@@ -488,6 +506,7 @@ const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
 const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
+const expandImageRef = useTemplateRef<HTMLButtonElement>('expandImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
 const navigationContext = ref<PostNavigationContext | null>(null)
@@ -647,7 +666,7 @@ function commitMediaTransition(
     allowAdjacentMediaPreload.value = true
   }
   mediaTransitionName.value = transition.mediaTransitionName
-  isMediaLoaded.value = false
+  mediaLoadState.value = 'loading'
   activeMediaIndex.value = transition.activeMediaIndex
   return true
 }
@@ -675,11 +694,22 @@ function nextMedia(): boolean {
 
 function onMediaLoad(event?: Event) {
   if (event && event.currentTarget !== activeImageRef.value) return
-  isMediaLoaded.value = true
+  mediaLoadState.value = 'loaded'
 
   if (allowAdjacentMediaPreload.value) {
     preloadAdjacentMedia()
   }
+}
+
+function onImageError(event: Event) {
+  if (event.currentTarget === activeImageRef.value) mediaLoadState.value = 'error'
+}
+
+function retryImage(event: MouseEvent) {
+  if (event.currentTarget === document.activeElement) {
+    expandImageRef.value?.focus({ preventScroll: true })
+  }
+  mediaLoadState.value = 'retrying'
 }
 
 function syncAutoPlay() {
@@ -689,6 +719,7 @@ function syncAutoPlay() {
     !hasMultipleMedia.value ||
     !isImageSequence.value ||
     isLightboxOpen.value ||
+    isRecoveringImage.value ||
     isAutoPlayPaused.value
   ) {
     return
@@ -1003,7 +1034,7 @@ function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailCon
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
   activeMediaIndex.value = 0
-  isMediaLoaded.value = state === 'fallback'
+  mediaLoadState.value = state === 'fallback' ? 'loaded' : 'loading'
   if (state !== 'cached-summary') dataSource.value = state
   if (state === 'fallback') error.value = null
   syncNavigationContext()
@@ -1018,7 +1049,7 @@ function refreshPostDetail(detail: PostDetailResponse) {
     ? files.findIndex((file) => file.id === selected.id && file.file_type === selected.file_type)
     : -1
   if (retainedIndex < 0) {
-    isMediaLoaded.value = false
+    mediaLoadState.value = 'loading'
     activeMediaIndex.value = Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
   } else {
     activeMediaIndex.value = retainedIndex
@@ -1210,7 +1241,7 @@ watch(
   { flush: 'post' }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen], syncAutoPlay)
+watch([hasMultipleMedia, isImageSequence, isLightboxOpen, isRecoveringImage], syncAutoPlay)
 
 watch(canSwipeNavigate, (enabled) => {
   if (!enabled) resetStageGestures()
