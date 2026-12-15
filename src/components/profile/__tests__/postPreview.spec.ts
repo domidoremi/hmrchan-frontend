@@ -90,6 +90,43 @@ describe('profile post preview adapters', () => {
     })
   })
 
+  it('builds an author target without borrowing post metadata or media hints', () => {
+    const record = buildHistoryPostPreview({
+      id: 'visit-1',
+      content_type: 'author',
+      content_uuid: 'artist-42',
+      created_at: '2026-04-14T10:00:00Z',
+      post_id: 'post-1',
+      post_title: 'Old post',
+      author_name: 'Earlier name',
+      content_preview: {
+        author_name: '  Artist  ',
+        thumbnail_url: '/api/v1/media/323e4567-e89b-12d3-a456-426614174000/thumbnail',
+      },
+    })
+
+    expect(record.preview).toEqual({
+      id: 'visit-1',
+      authorId: 'artist-42',
+      title: 'Artist',
+      thumbnailUrl: '/api/v1/media/323e4567-e89b-12d3-a456-426614174000/thumbnail',
+      target: '/author/artist-42',
+    })
+  })
+
+  it('falls back to the author name when the preview has no usable name', () => {
+    const record = buildHistoryPostPreview({
+      id: 'visit-2',
+      content_type: 'author',
+      content_uuid: 'artist-2',
+      created_at: '2026-04-14T10:00:00Z',
+      author_name: '  Artist 2  ',
+      content_preview: { author_name: ' ' },
+    })
+
+    expect(record.preview.title).toBe('Artist 2')
+  })
+
   it('falls back to post-level history fields and keeps plain post target when no thumbnail exists', () => {
     const record = buildHistoryPostPreview(
       {

@@ -2,20 +2,27 @@ import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
 import { extractMediaIdFromUrl } from '@/utils/mediaOptimizer'
 
-export interface PostPreviewModel {
+export interface ProfilePreviewModel {
   id: string
-  postId: string
   title: string
   authorName?: string | undefined
   thumbnailUrl?: string | null
-  mediaId?: string | null
   target: string
+}
+
+export interface PostPreviewModel extends ProfilePreviewModel {
+  postId: string
+  mediaId?: string | null
+}
+
+interface AuthorPreviewModel extends ProfilePreviewModel {
+  authorId: string
 }
 
 export interface HistoryPreviewRecord {
   id: string
   viewedAt: string
-  preview: PostPreviewModel
+  preview: PostPreviewModel | AuthorPreviewModel
 }
 
 function buildPostTarget(
@@ -53,15 +60,32 @@ export function buildFavoritePostPreview(
 }
 
 export function buildHistoryPostPreview(
-  item: BrowsingHistoryItem & {
-    content_preview?: {
-      title?: string
-      thumbnail_url?: string | null
-      author_name?: string | null
-    } | null
-  },
+  item: BrowsingHistoryItem,
   fallbackTitle?: string
 ): HistoryPreviewRecord {
+  const id = String(item.id)
+  const viewedAt =
+    (typeof item.created_at === 'string' && item.created_at.trim()) || item.viewed_at || ''
+  if (item.content_type === 'author') {
+    const authorId = item.content_uuid
+    return {
+      id,
+      viewedAt,
+      preview: {
+        id,
+        authorId,
+        title:
+          item.content_preview?.author_name?.trim() ||
+          item.author_name?.trim() ||
+          item.content_preview?.title?.trim() ||
+          fallbackTitle ||
+          'Author',
+        thumbnailUrl: item.content_preview?.thumbnail_url ?? null,
+        target: `/author/${encodeURIComponent(authorId)}`,
+      },
+    }
+  }
+
   const postId = item.content_uuid || item.post_id || ''
   const title = normalizeTitle(item.content_preview?.title ?? item.post_title, fallbackTitle)
   const thumbnailUrl = item.content_preview?.thumbnail_url ?? item.post_thumbnail_url ?? null
@@ -69,11 +93,10 @@ export function buildHistoryPostPreview(
   const { target, mediaId } = buildPostTarget(postId, thumbnailUrl)
 
   return {
-    id: String(item.id),
-    viewedAt:
-      (typeof item.created_at === 'string' && item.created_at.trim()) || item.viewed_at || '',
+    id,
+    viewedAt,
     preview: {
-      id: String(item.id),
+      id,
       postId,
       title,
       authorName: authorName?.trim() || undefined,

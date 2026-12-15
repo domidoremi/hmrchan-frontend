@@ -62,20 +62,10 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
 }))
-vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
+vi.mock('@/components/ui/ThumbnailImage.vue', () => ({
   default: {
-    props: ['preview', 'emptyLabel', 'emptyHint'],
-    emits: ['select'],
-    template: `
-      <button
-        type="button"
-        class="profile-post-preview-card-stub"
-        @click="$emit('select', preview)"
-      >
-        {{ preview.title }}|{{ preview.thumbnailUrl || 'empty' }}|{{ preview.target }}|{{ emptyLabel }}|{{ emptyHint }}
-        <slot name="badge" />
-      </button>
-    `,
+    props: ['src', 'alt'],
+    template: '<img :src="src" :alt="alt" />',
   },
 }))
 
@@ -166,16 +156,19 @@ describe('ProfileHistoryTab', () => {
       expect.any(Object)
     )
 
-    const cards = wrapper.findAll('.profile-post-preview-card-stub')
-    expect(cards).toHaveLength(2)
-    expect(cards[0]?.text()).toContain(
-      'Preview title|https://momichan.com/api/v1/media/323e4567-e89b-12d3-a456-426614174000/thumbnail?size=medium|/post/post-1?mediaId=323e4567-e89b-12d3-a456-426614174000'
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    const first = wrapper.get('.history-card:first-child')
+    const second = wrapper.get('.history-card:last-child')
+    expect(first.get('h3').text()).toBe('Preview title')
+    expect(first.get('img').attributes('src')).toBe(
+      'https://momichan.com/api/v1/media/323e4567-e89b-12d3-a456-426614174000/thumbnail?size=medium'
     )
-    expect(cards[1]?.text()).toContain(
-      'profile.unknownPost|empty|/post/post-2|profile.unknownPost|profile.noHistory'
-    )
+    expect(second.find('img').exists()).toBe(false)
+    expect(second.get('h3').text()).toBe('profile.unknownPost')
+    expect(second.get('.post-preview-card__placeholder-label').text()).toBe('profile.unknownPost')
+    expect(second.get('.post-preview-card__placeholder-hint').text()).toBe('profile.noHistory')
 
-    await cards[0]!.trigger('click')
+    await first.trigger('click')
 
     expect(state.cachePreview).toHaveBeenCalledWith(
       'post-1',
@@ -184,6 +177,8 @@ describe('ProfileHistoryTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith(
       '/post/post-1?mediaId=323e4567-e89b-12d3-a456-426614174000'
     )
+    await second.trigger('click')
+    expect(state.routerPush).toHaveBeenLastCalledWith('/post/post-2')
   })
 
   it.each([
@@ -219,7 +214,7 @@ describe('ProfileHistoryTab', () => {
       await flushPromises()
       const groups = wrapper.findAll('.history-group').map((group) => ({
         label: group.get('.group-label').text(),
-        titles: group.findAll('.history-card').map((card) => card.text().split('|')[0]),
+        titles: group.findAll('.history-card h3').map((title) => title.text()),
       }))
       expect(groups).toEqual([
         { label: 'common.today', titles: ['Visit 1'] },
@@ -286,11 +281,36 @@ describe('ProfileHistoryTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith('/post/first')
   })
 
+  it('opens author visits without caching them as posts in a mixed history list', async () => {
+    const created_at = '2026-04-14T10:00:00Z'
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [
+        { id: 'a', content_type: 'author', content_uuid: 'artist-1', created_at },
+        { id: 'b', content_type: 'post', content_uuid: 'post-1', created_at },
+      ],
+      has_more: false,
+    })
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    const artist = wrapper.get('.history-card:first-child')
+    const post = wrapper.get('.history-card:last-child')
+    expect(artist.get('h3').text()).toBe('nav.authorDetail')
+    expect(artist.get('.post-preview-card__placeholder-label').text()).toBe('nav.authors')
+    expect(artist.find('.post-preview-card__placeholder-hint').exists()).toBe(false)
+    await artist.trigger('keydown.enter')
+    expect(state.routerPush).toHaveBeenCalledExactlyOnceWith('/author/artist-1')
+    expect(state.cachePreview).not.toHaveBeenCalled()
+
+    await post.trigger('click')
+    expect(state.routerPush).toHaveBeenLastCalledWith('/post/post-1')
+    expect(state.cachePreview).toHaveBeenCalledExactlyOnceWith('post-1', null)
+  })
+
   it('keeps the same preview available for retry after a failed navigation', async () => {
     state.routerPush.mockRejectedValueOnce(new Error('Navigation failed'))
     const wrapper = mountHistory(false)
     await flushPromises()
-    const card = wrapper.get('.profile-post-preview-card-stub')
+    const card = wrapper.get('.history-card')
     await card.trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(
@@ -317,11 +337,10 @@ describe('ProfileHistoryTab', () => {
       state.routerPush.mockReturnValueOnce(pending.promise)
       const wrapper = mountHistory(false)
       await flushPromises()
-      const cards = wrapper.findAll('.profile-post-preview-card-stub')
-      await cards[0]!.trigger('click')
+      await wrapper.get('.history-card:first-child').trigger('click')
       expect(state.routerPush).toHaveBeenCalledOnce()
       if (change === 'unmount') wrapper.unmount()
-      else await cards[1]!.trigger('click')
+      else await wrapper.get('.history-card:last-child').trigger('click')
       pending.reject(new Error('Previous navigation failed'))
       await flushPromises()
       expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -538,7 +557,7 @@ describe('ProfileHistoryTab', () => {
     pendingPage.resolve(page(2))
     await flushPromises()
 
-    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+    expect(wrapper.findAll('.history-card')).toHaveLength(0)
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
     expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
     expect(pageSignal?.aborted).toBe(true)

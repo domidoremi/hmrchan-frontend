@@ -56,8 +56,10 @@
               :style="{ '--stagger': idx }"
               :preview="item.preview"
               variant="grid"
-              :empty-label="$t('profile.unknownPost')"
-              :empty-hint="$t('profile.noHistory')"
+              :empty-label="
+                'authorId' in item.preview ? $t('nav.authors') : $t('profile.unknownPost')
+              "
+              :empty-hint="'authorId' in item.preview ? '' : $t('profile.noHistory')"
               @select="goToPreview"
             >
               <template v-if="item.timeLabel" #badge>
@@ -111,7 +113,6 @@ import ProfilePostPreviewCard from '@/components/profile/ProfilePostPreviewCard.
 import {
   buildHistoryPostPreview,
   type HistoryPreviewRecord,
-  type PostPreviewModel,
 } from '@/components/profile/postPreview'
 import { useHistoryPagination } from './useHistoryPagination'
 
@@ -141,7 +142,10 @@ const {
   applyPage,
   clear: clearHistory,
 } = useHistoryPagination((item: BrowsingHistoryItem) =>
-  buildHistoryPostPreview(item, t('profile.unknownPost'))
+  buildHistoryPostPreview(
+    item,
+    t(item.content_type === 'author' ? 'nav.authorDetail' : 'profile.unknownPost')
+  )
 )
 const navigate = useNavigationFeedback(() => t('profile.tabs.history'), [isEmpty])
 const isLoading = ref(false)
@@ -313,8 +317,8 @@ async function confirmClearHistory() {
   }
 }
 
-function goToPreview(preview: PostPreviewModel) {
-  cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
+function goToPreview(preview: HistoryPreviewRecord['preview']) {
+  if ('postId' in preview) cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
   return navigate(preview.target)
 }
 

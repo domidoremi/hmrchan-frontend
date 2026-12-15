@@ -28,6 +28,11 @@ export interface BrowsingHistoryItem {
   source?: string
   duration_seconds?: number
   created_at: string
+  content_preview?: {
+    title?: string
+    thumbnail_url?: string | null
+    author_name?: string | null
+  } | null
 
   post_title?: string | null
   post_thumbnail_url?: string | null

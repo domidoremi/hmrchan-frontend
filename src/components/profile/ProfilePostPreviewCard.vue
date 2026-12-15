@@ -25,7 +25,7 @@
         </div>
         <div class="post-preview-card__placeholder-copy">
           <span class="post-preview-card__placeholder-label">{{ emptyLabel }}</span>
-          <span class="post-preview-card__placeholder-hint">{{ emptyHint }}</span>
+          <span v-if="emptyHint" class="post-preview-card__placeholder-hint">{{ emptyHint }}</span>
         </div>
       </div>
 
@@ -52,15 +52,15 @@
   </article>
 </template>
 
-<script setup lang="ts">
+<script setup lang="ts" generic="Preview extends ProfilePreviewModel">
 import { computed } from 'vue'
 import { ImageOff } from '@lucide/vue'
 import ThumbnailImage from '@/components/ui/ThumbnailImage.vue'
-import type { PostPreviewModel } from './postPreview'
+import type { ProfilePreviewModel } from './postPreview'
 
 const props = withDefaults(
   defineProps<{
-    preview: PostPreviewModel
+    preview: Preview
     variant?: 'masonry' | 'grid'
     sizes?: string
     emptyLabel?: string
@@ -75,7 +75,7 @@ const props = withDefaults(
 )
 
 defineEmits<{
-  select: [preview: PostPreviewModel]
+  select: [preview: Preview]
 }>()
 
 const hasThumbnail = computed(() => Boolean(props.preview.thumbnailUrl))
