@@ -108,7 +108,7 @@
             class="lang-btn"
             :class="{ active: locale === opt.code }"
             :aria-pressed="locale === opt.code"
-            @click="changeLocale(opt.code)"
+            @click="setLocale(opt.code)"
           >
             <span class="lang-flag">{{ opt.flag }}</span>
             <span class="lang-name">{{ opt.name }}</span>
@@ -576,11 +576,6 @@ function isSettingsCategoryVisible(category: SettingsCategory) {
 
 function setTheme(value: Theme) {
   themeStore.setTheme(value)
-}
-
-async function changeLocale(code: SupportedLocale) {
-  if (code === locale.value) return
-  await setLocale(code)
 }
 
 function setAppUpdateStrategy(value: AppUpdateStrategy) {

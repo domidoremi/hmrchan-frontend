@@ -362,6 +362,24 @@ describe('SettingsPanel', () => {
     expect(panelMocks.toastSuccess).toHaveBeenCalledWith('settings.videoSettingsReset')
   })
 
+  it('allows selecting the current locale to cancel a pending locale change', async () => {
+    const japanese = Promise.withResolvers<void>()
+    panelMocks.setLocale.mockReturnValueOnce(japanese.promise)
+    const wrapper = createWrapper({
+      embedded: true,
+      allowedCategories: ['system'],
+    })
+
+    await findButtonByText(wrapper, '日本語').trigger('click')
+    await findButtonByText(wrapper, 'English').trigger('click')
+
+    expect(panelMocks.setLocale).toHaveBeenNthCalledWith(1, 'ja')
+    expect(panelMocks.setLocale).toHaveBeenNthCalledWith(2, 'en')
+    japanese.resolve()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
   it('applies an appearance preset directly', async () => {
     const wrapper = createWrapper({
       embedded: true,
