@@ -134,6 +134,7 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
+import { ApiError } from '@/api'
 import ProfileRelationsTab from '../ProfileRelationsTab.vue'
 
 describe('ProfileRelationsTab', () => {
@@ -434,6 +435,45 @@ describe('ProfileRelationsTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
     expect(state.unblockUser).toHaveBeenCalledOnce()
     expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unblockSuccess')
+  })
+
+  it('reports a failed page-size refresh when all followers are already visible', async () => {
+    state.getFollowers
+      .mockResolvedValueOnce(list('follower'))
+      .mockRejectedValueOnce(new ApiError('Refresh unavailable', 503))
+    state.getSummary.mockResolvedValue({ followers: 1 })
+    const wrapper = mountRelations('followers')
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getFollowers.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
+    expect(wrapper.get('.relation-name').text()).toBe('follower')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Refresh unavailable')
+  })
+
+  it('keeps load more available after a failed refresh without offering a pagination retry', async () => {
+    state.getFollowing
+      .mockResolvedValueOnce({ ...list('first-user'), has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+      .mockResolvedValueOnce(list('next-user'))
+    state.getSummary.mockResolvedValue({ following: 2 })
+    const wrapper = mountRelations()
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.loadMore')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getFollowing.mock.calls[2]?.[0]).toEqual({ limit: 30, cursor: 'page-2' })
+    expect(wrapper.findAll('.relation-name').map((name) => name.text())).toEqual([
+      'first-user',
+      'next-user',
+    ])
   })
 
   it('keeps the cursor when unfollowing interrupts a page-size refresh', async () => {
