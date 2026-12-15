@@ -1383,6 +1383,44 @@ describe('VideoPlayer', () => {
       expect(videoElement.currentTime).toBe(50)
     })
 
+    it.each(['middle', 'right', 'blur', 'released', 'mouseup'])(
+      'ignores mouse movement without an active primary seek drag (%s)',
+      async (scenario) => {
+        const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+        const video = wrapper.get('video')
+        const progress = wrapper.get('.vp__progress').element
+        Object.defineProperty(video.element, 'duration', { value: 100 })
+        vi.spyOn(progress, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 12))
+
+        function move(clientX: number, buttons = 1) {
+          document.dispatchEvent(new MouseEvent('mousemove', { clientX, buttons }))
+        }
+
+        try {
+          await video.trigger('loadedmetadata')
+          const button = scenario === 'middle' ? 1 : scenario === 'right' ? 2 : 0
+          progress.dispatchEvent(new MouseEvent('mousedown', { button, clientX: 20 }))
+          const expectedTime = button === 0 ? 40 : 0
+          move(40)
+          expect(video.element.currentTime).toBe(expectedTime)
+
+          if (scenario === 'blur') window.dispatchEvent(new Event('blur'))
+          if (scenario === 'released') move(60, 0)
+          if (scenario === 'mouseup') document.dispatchEvent(new MouseEvent('mouseup'))
+          move(80)
+          expect(video.element.currentTime).toBe(expectedTime)
+          progress.dispatchEvent(new MouseEvent('click', { clientX: 80, detail: 1 }))
+          expect(video.element.currentTime).toBe(expectedTime)
+
+          progress.dispatchEvent(new MouseEvent('mousedown', { clientX: 30 }))
+          move(75)
+          expect(video.element.currentTime).toBe(75)
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
     it.each(['touchend', 'touchcancel'])('stops seeking after %s', async (endEvent) => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
       const video = wrapper.get('video')

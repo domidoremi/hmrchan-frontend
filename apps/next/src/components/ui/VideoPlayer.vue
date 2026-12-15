@@ -77,9 +77,9 @@
           :aria-valuemax="Math.max(duration, 0)"
           :aria-valuenow="Math.max(currentTime, 0)"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
-          @click="seekFromClick"
+          @click="updateSeek"
           @keydown="handleProgressKeydown"
-          @mousedown.prevent="startSeekDrag"
+          @mousedown.left.prevent="startSeekDrag"
           @touchstart.prevent="startSeekDrag"
         >
           <div class="vp__progress-track">
@@ -966,25 +966,6 @@ function clearSeekPending() {
   }
 }
 
-function seekFromClick(event: MouseEvent) {
-  if (!videoRef.value || !event.currentTarget) return
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const seek = resolveSeekFromPoint({
-    clientX: event.clientX,
-    rectLeft: rect.left,
-    rectWidth: rect.width,
-    duration: duration.value,
-    currentTime: currentTime.value,
-  })
-  if (!seek) return
-  currentTime.value = seek.time
-  markSeekPending(seek.percent * 100)
-  videoRef.value.currentTime = seek.time
-  if (Math.abs(seek.delta) > 0.2) {
-    triggerSeekIndicator(seek.direction, seek.indicatorSeconds)
-  }
-}
-
 function handleProgressKeydown(event: KeyboardEvent) {
   if (!videoRef.value || duration.value <= 0 || shouldIgnoreMediaShortcut(event)) return
 
@@ -1014,21 +995,31 @@ function startSeekDrag(event: MouseEvent | TouchEvent) {
   isSeeking.value = true
   showControls.value = true
   updateSeek(event)
-  document.addEventListener('mousemove', updateSeek)
-  document.addEventListener('mouseup', stopSeekDrag)
-  document.addEventListener('touchmove', updateSeek, { passive: false })
-  document.addEventListener('touchend', stopSeekDrag)
-  document.addEventListener('touchcancel', stopSeekDrag)
+  window.addEventListener('blur', stopSeekDrag)
+  if ('touches' in event) {
+    document.addEventListener('touchmove', updateSeek, { passive: false })
+    document.addEventListener('touchend', stopSeekDrag)
+    document.addEventListener('touchcancel', stopSeekDrag)
+  } else {
+    document.addEventListener('mousemove', updateSeek)
+    document.addEventListener('mouseup', stopSeekDrag)
+  }
 }
 
 function updateSeek(event: MouseEvent | TouchEvent) {
   if (!videoRef.value) return
-  const progress = playerElement.value?.querySelector('.vp__progress') as HTMLElement | null
+  // Pointer presses already seek on down. A trailing click can outlive a cancelled drag.
+  if (event.type === 'click' && event.detail > 0) return
+  if ('buttons' in event && event.type === 'mousemove' && !(event.buttons & 1)) {
+    stopSeekDrag()
+    return
+  }
+  const progress = playerElement.value?.querySelector('.vp__progress')
   const rect = progress?.getBoundingClientRect()
   if (!rect) return
-  const clientX = 'touches' in event ? event.touches[0]?.clientX : (event as MouseEvent).clientX
+  const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
   if (clientX === undefined) return
-  if ('preventDefault' in event && isSeeking.value) event.preventDefault()
+  if (isSeeking.value) event.preventDefault()
   const seek = resolveSeekFromPoint({
     clientX,
     rectLeft: rect.left,
@@ -1047,6 +1038,7 @@ function updateSeek(event: MouseEvent | TouchEvent) {
 
 function stopSeekDrag() {
   isSeeking.value = false
+  window.removeEventListener('blur', stopSeekDrag)
   document.removeEventListener('mousemove', updateSeek)
   document.removeEventListener('mouseup', stopSeekDrag)
   document.removeEventListener('touchmove', updateSeek)
