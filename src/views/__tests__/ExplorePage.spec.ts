@@ -883,6 +883,76 @@ describe('ExplorePage', () => {
     }
   )
 
+  it('preserves earlier wall cards when pagination precedes resize delivery', async () => {
+    exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage())
+    const { router } = createWrapper()
+    await router.push('/explore?layout=wall')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.masonry-column')).toHaveLength(3)
+      vi.stubGlobal('innerWidth', 1023)
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.masonry-column')).toHaveLength(2)
+      const titles = wrapper.findAll('.post-card-stub').map((card) => card.text())
+      expect(titles.sort()).toEqual(
+        createPage(8, 17)
+          .data.map((post) => post.title)
+          .sort()
+      )
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+
+      vi.stubGlobal('innerWidth', 1024)
+      const resize = exploreMocks.createResizeObserver.mock.calls.at(-1)?.[0]
+      resize([{ contentRect: { width: 1 } }])
+      await flushPromises()
+      expect(wrapper.findAll('.masonry-column')).toHaveLength(3)
+      expect(
+        wrapper
+          .findAll('.post-card-stub')
+          .map((card) => card.text())
+          .sort()
+      ).toEqual(titles)
+    } finally {
+      vi.unstubAllGlobals()
+      wrapper.unmount()
+    }
+  })
+
+  it('moves displaced stories into the wall when a more popular page arrives', async () => {
+    const page = createPage(19, 1)
+    page.data = page.data.map((post) => ({ ...post, like_count: 100 }))
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createPage(1, 18))
+      .mockResolvedValueOnce(page)
+    const { router } = createWrapper()
+    await router.push('/explore?layout=wall&sort=popular')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.get('.explore-story--lead').attributes('data-post-id')).toBe('post-19')
+      const titles = wrapper.findAll('.post-card-stub').map((card) => card.text())
+      expect(titles.sort()).toEqual(
+        createPage(7, 12)
+          .data.map((post) => post.title)
+          .sort()
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the visible count when network pagination fails', async () => {
     exploreMocks.getPublicPostList
       .mockResolvedValueOnce(createPage())

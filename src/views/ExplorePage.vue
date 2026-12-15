@@ -180,7 +180,6 @@
                   image-fit="cover"
                   :prefer-original-image="true"
                   @click="goToPost"
-                  @height-change="handleCardHeightChange"
                 />
               </div>
             </div>
@@ -336,15 +335,12 @@ const pageSize = usePreferredPageSize({
 })
 
 const masonryContainerRef = useTemplateRef<HTMLElement>('masonryContainerRef')
-const cachedColumnHeights = ref<number[]>([])
 
 const {
   columns,
   columnCount,
-  columnHeights,
   distributePosts,
   distributePostsRoundRobin,
-  redistribute,
   getColumnWidth,
   initColumns,
 } = useMasonryColumns({
@@ -424,7 +420,7 @@ watch(
   { immediate: true }
 )
 
-const lastVisibleCount = ref(0)
+let renderedMasonryPosts: PostListItem[] = []
 const isActive = ref(true)
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
@@ -773,52 +769,37 @@ function calculateColumnCount(): number {
   return 5
 }
 
-function updateMasonryLayout(items: PostListItem[], reset = false) {
+function applyVisiblePosts(reset = false) {
+  const current = masonryVisiblePosts.value
   const newColumnCount = calculateColumnCount()
-  const containerWidth = masonryContainerRef.value?.clientWidth || 1200
-  const colWidth = getColumnWidth(containerWidth)
+  const rebuild =
+    reset ||
+    newColumnCount !== columnCount.value ||
+    !renderedMasonryPosts.every((post, index) => current[index] === post)
 
-  if (reset || newColumnCount !== columnCount.value) {
+  if (rebuild) {
     columnCount.value = newColumnCount
     initColumns()
-
-    if (isMobile) {
-      distributePostsRoundRobin(items, 0)
-    } else {
-      redistribute(items, colWidth)
-    }
-  } else {
-    const realHeights =
-      cachedColumnHeights.value.length === columnCount.value
-        ? cachedColumnHeights.value
-        : columnHeights.value
-    if (isMobile) {
-      const startIndex = columns.value.reduce((sum, col) => sum + col.length, 0)
-      distributePostsRoundRobin(items, startIndex)
-    } else {
-      distributePosts(items, colWidth, true, realHeights)
-    }
   }
 
-  updateCachedColumnHeights()
+  const startIndex = rebuild ? 0 : renderedMasonryPosts.length
+  const items = startIndex === 0 ? current : current.slice(startIndex)
+  if (items.length > 0) {
+    if (newColumnCount === 1) {
+      distributePostsRoundRobin(items, startIndex)
+    } else {
+      const containerWidth = masonryContainerRef.value?.clientWidth || 1200
+      distributePosts(items, getColumnWidth(containerWidth), true)
+    }
+  }
+  renderedMasonryPosts = current
 }
 
 let resizeObserver: ResizeObserver | null = null
 let observedResizeElement: HTMLElement | null = null
-let lastContainerWidth = 0
 
-const handleContainerResize = throttleRAF((width: number) => {
-  if (Math.abs(width - lastContainerWidth) < 24) return
-  lastContainerWidth = width
-
-  const newColumnCount = calculateColumnCount()
-  if (newColumnCount !== columnCount.value) {
-    columnCount.value = newColumnCount
-    const colWidth = getColumnWidth(width)
-    initColumns()
-    redistribute(masonryVisiblePosts.value, colWidth)
-    lastVisibleCount.value = masonryVisiblePosts.value.length
-  }
+const handleContainerResize = throttleRAF(() => {
+  if (calculateColumnCount() !== columnCount.value) applyVisiblePosts(true)
 })
 
 function detachResizeObserver() {
@@ -840,43 +821,9 @@ function attachResizeObserver(el: HTMLElement) {
   detachResizeObserver()
 
   observedResizeElement = el
-  lastContainerWidth = Math.round(el.getBoundingClientRect().width)
-  resizeObserver = createResizeObserver((entries) => {
-    const entry = entries[0]
-    if (entry) {
-      handleContainerResize(Math.round(entry.contentRect.width))
-    }
-  })
+  resizeObserver = createResizeObserver(handleContainerResize)
   resizeObserver?.observe(el)
 }
-
-function applyVisiblePosts(reset = false) {
-  const current = masonryVisiblePosts.value
-  if (current.length === 0) {
-    initColumns()
-    lastVisibleCount.value = 0
-    cachedColumnHeights.value = []
-    return
-  }
-
-  if (reset || lastVisibleCount.value === 0 || current.length < lastVisibleCount.value) {
-    updateMasonryLayout(current, true)
-    lastVisibleCount.value = current.length
-    return
-  }
-
-  const newItems = current.slice(lastVisibleCount.value)
-  if (newItems.length > 0) {
-    updateMasonryLayout(newItems, false)
-    lastVisibleCount.value = current.length
-  }
-}
-
-function updateCachedColumnHeights() {
-  cachedColumnHeights.value = columnHeights.value.slice(0, columnCount.value)
-}
-
-const handleCardHeightChange = throttleRAF(() => {})
 
 watch(pageSize, () => {
   if (posts.value.length === 0 && !isLoading.value) return
@@ -948,7 +895,6 @@ onDeactivated(() => {
   detachGlobalListeners()
   detachResizeObserver()
   handleContainerResize.cancel?.()
-  handleCardHeightChange.cancel?.()
 })
 
 onBeforeUnmount(() => {
@@ -960,7 +906,6 @@ onBeforeUnmount(() => {
   detachGlobalListeners()
   detachResizeObserver()
   handleContainerResize.cancel?.()
-  handleCardHeightChange.cancel?.()
 })
 </script>
 
