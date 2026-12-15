@@ -250,7 +250,8 @@
                   <button
                     type="button"
                     class="search-history-item__delete"
-                    :aria-label="$t('search.deleteHistoryItem')"
+                    :disabled="isHistoryMutating"
+                    :aria-label="`${$t('search.deleteHistoryItem')} ${item.query}`"
                     :title="$t('search.deleteHistoryItem')"
                     @click="deleteSearchHistoryItem(item.id)"
                   >

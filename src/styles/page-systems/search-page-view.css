@@ -461,7 +461,7 @@
     color var(--transition-fast);
 }
 
-.search-page .search-history-item__delete:hover {
+.search-page .search-history-item__delete:enabled:hover {
   background: rgba(var(--color-error-rgb, 239, 68, 68), 0.1);
   border-color: rgba(var(--color-error-rgb, 239, 68, 68), 0.14);
   color: var(--color-error);
@@ -545,6 +545,7 @@
   flex-shrink: 0;
 }
 
+.search-page .search-history-item__delete:disabled,
 .search-page .discover-refresh:disabled {
   opacity: 0.6;
   cursor: not-allowed;

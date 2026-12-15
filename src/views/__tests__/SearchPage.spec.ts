@@ -214,11 +214,22 @@ describe('SearchPage', () => {
     await wrapper.find('.search-history-action').trigger('click')
     expect(mocks.state.fetchSearchInsights).toHaveBeenCalledTimes(1)
 
+    mocks.state.isHistoryMutating.value = true
+    await flushPromises()
+    const deleteButtons = wrapper.findAll('.search-history-item__delete:disabled')
+    expect(deleteButtons.map((button) => button.attributes('aria-label'))).toEqual([
+      'search.deleteHistoryItem cats',
+      'search.deleteHistoryItem dogs',
+    ])
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).not.toHaveBeenCalled()
     await wrapper.find('.search-history-item__main').trigger('click')
     expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
 
-    await wrapper.find('.search-history-item__delete').trigger('click')
-    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledWith('history-1')
+    mocks.state.isHistoryMutating.value = false
+    await flushPromises()
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledExactlyOnceWith('history-1')
 
     await wrapper.find('.search-history-actions .control-button-stub:last-child').trigger('click')
     expect(mocks.state.clearSearchHistory).toHaveBeenCalledTimes(1)
