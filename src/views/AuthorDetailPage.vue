@@ -69,10 +69,10 @@
             <StateIndicator v-if="posts.length === 0" variant="empty" />
           </template>
         </div>
-        <div v-if="hasMorePosts || postsError" class="author-load-more">
+        <div v-if="postsCursor" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError }}</p>
           <Button :loading="isLoadingMore" :disabled="isLoadingMore" @click="loadMorePosts">{{
-            $t('common.loadMore')
+            $t(postsError ? 'common.retry' : 'common.loadMore')
           }}</Button>
         </div>
       </template>
@@ -88,6 +88,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -114,7 +115,7 @@ const authorId = computed(() =>
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsCursor = ref<string | null>(null)
-const hasMorePosts = ref(false)
+const seenPostCursors = new Set<string>()
 const isLoadingMore = ref(false)
 const postsError = ref('')
 let paginationController: AbortController | null = null
@@ -172,8 +173,8 @@ function syncAuthorMeta(currentAuthor: AuthorResponse | null | undefined) {
 }
 
 async function loadMorePosts() {
-  if (isLoadingMore.value || !hasMorePosts.value || !postsCursor.value) return
   const targetId = authorId.value
+  if (!targetId || isLoadingMore.value || !postsCursor.value) return
   const controller = new AbortController()
   paginationController = controller
   isLoadingMore.value = true
@@ -185,10 +186,11 @@ async function loadMorePosts() {
       { signal: controller.signal, skipErrorToast: true }
     )
     if (controller.signal.aborted || targetId !== authorId.value) return
-    const seen = new Set(posts.value.map((post) => post.id))
-    posts.value = [...posts.value, ...response.items.filter((post) => !seen.has(post.id))]
-    postsCursor.value = response.next_cursor ?? null
-    hasMorePosts.value = Boolean(response.has_more && postsCursor.value)
+    const next = readFeedCursor(response, seenPostCursors)
+    posts.value = mergeById(posts.value, response.items)
+    postsCursor.value = next
+    if (next) seenPostCursors.add(next)
+    else seenPostCursors.clear()
   } catch (err) {
     if (!controller.signal.aborted && targetId === authorId.value)
       postsError.value = err instanceof ApiError ? err.message : t('common.error')
@@ -202,16 +204,11 @@ async function loadMorePosts() {
 
 async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal) {
   const requestId = ++latestRequestId
+  abortAuthorRequest()
   if (!targetAuthorId) return
   const controller = signal ? null : new AbortController()
   const requestSignal = signal ?? controller?.signal
-
-  if (signal) {
-    abortAuthorRequest()
-  } else if (controller) {
-    abortAuthorRequest()
-    authorController = controller
-  }
+  authorController = controller
 
   isLoading.value = true
   error.value = null
@@ -221,7 +218,7 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
     posts.value = []
     dataSource.value = 'live'
   }
-  hasMorePosts.value = false
+  seenPostCursors.clear()
   postsCursor.value = null
 
   const cached = await authorCache.getAuthor(targetAuthorId)
@@ -247,10 +244,12 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
 
     if (requestSignal?.aborted || requestId !== latestRequestId) return
 
+    const next = readFeedCursor(postsRes)
+    const firstPosts = mergeById([], postsRes.items)
     author.value = authorRes
-    posts.value = postsRes.items
-    postsCursor.value = postsRes.next_cursor ?? null
-    hasMorePosts.value = Boolean(postsRes.has_more && postsCursor.value)
+    posts.value = firstPosts
+    postsCursor.value = next
+    if (next) seenPostCursors.add(next)
     dataSource.value = 'live'
     syncAuthorMeta(authorRes)
 
@@ -260,7 +259,7 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
       targetAuthorId ? { id: targetAuthorId } : {},
       {
         author: authorRes,
-        posts: postsRes.items,
+        posts: firstPosts,
       }
     )
   } catch (err) {

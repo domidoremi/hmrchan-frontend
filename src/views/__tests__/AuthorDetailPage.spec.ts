@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { getPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
@@ -67,7 +68,7 @@ beforeEach(() => {
     bio: 'Current biography',
     post_count: 3,
   })
-  mocks.posts.mockResolvedValueOnce({
+  mocks.posts.mockReset().mockResolvedValueOnce({
     items: [{ id: 'post-one', title: 'First item' }],
     next_cursor: 'cursor-two',
     has_more: true,
@@ -163,6 +164,45 @@ it('keeps the current author when an earlier public snapshot finishes reading', 
 })
 
 describe('author detail pagination', () => {
+  it('retries the first page when the server omits a required cursor', async () => {
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({ items: [{ id: 'invalid' }], has_more: true })
+      .mockResolvedValueOnce({ items: [{ id: 'one', title: 'First item' }], has_more: false })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const indicator = wrapper.getComponent(StateIndicator)
+      expect(indicator.props('variant')).toBe('error')
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      indicator.vm.$emit('action')
+      await flushPromises()
+      expect(mocks.posts.mock.calls.map(([, params]) => params.cursor)).toEqual([null, null])
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps only the first occurrence of each post on the initial page', async () => {
+    mocks.posts.mockReset().mockResolvedValueOnce({
+      items: [
+        { id: 'post-one', title: 'First item' },
+        { id: 'post-one', title: 'Duplicate' },
+      ],
+      has_more: false,
+      next_cursor: 'unused',
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First item'])
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('ignores ids belonging to other routes while the author page is cached', async () => {
     const wrapper = setup()
     await flushPromises()
@@ -175,11 +215,32 @@ describe('author detail pagination', () => {
     expect(mocks.posts).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('aborts pending pagination when a cached author page loses its route', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.posts.mockReturnValueOnce(pending.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      const signal = mocks.posts.mock.lastCall?.[2].signal
+      expect(signal?.aborted).toBe(false)
+      route.name = 'post-detail'
+      route.params.id = 'post-one'
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      pending.resolve({ items: [], has_more: false })
+      wrapper.unmount()
+    }
+  })
+
   it('shows backend copy and loads the next cursor without duplicating earlier posts', async () => {
     mocks.posts.mockResolvedValueOnce({
       items: [
         { id: 'post-one', title: 'First item' },
         { id: 'post-two', title: 'Second item' },
+        { id: 'post-two', title: 'Duplicate' },
       ],
       next_cursor: null,
       has_more: false,
@@ -194,10 +255,63 @@ describe('author detail pagination', () => {
       { cursor: 'cursor-two', limit: 24 },
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
-    expect(wrapper.findAll('.test-post')).toHaveLength(2)
+    expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+      'First item',
+      'Second item',
+    ])
     expect(wrapper.find('.author-load-more').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it.each([null, '   ', 'cursor-two', 'cursor-three'])(
+    'rejects invalid continuation %j and retries from the last good cursor',
+    async (cursor) => {
+      mocks.posts
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-two', title: 'Second item' }],
+          next_cursor: 'cursor-three',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'invalid', title: 'Discarded' }],
+          next_cursor: cursor,
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-three', title: 'Third item' }],
+          next_cursor: null,
+          has_more: false,
+        })
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        const button = wrapper.get('.author-load-more button')
+        await button.trigger('click')
+        await flushPromises()
+        await button.trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+        expect(button.text()).toBe('common.retry')
+        expect(wrapper.text()).not.toContain('Discarded')
+        await button.trigger('click')
+        await flushPromises()
+        expect(mocks.posts.mock.calls.map(([, params]) => params.cursor)).toEqual([
+          null,
+          'cursor-two',
+          'cursor-three',
+          'cursor-three',
+        ])
+        expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+          'First item',
+          'Second item',
+          'Third item',
+        ])
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('keeps loaded content and the cursor available after a failed request', async () => {
     mocks.posts.mockRejectedValueOnce(new Error('offline'))
