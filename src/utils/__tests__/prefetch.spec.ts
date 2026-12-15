@@ -49,13 +49,6 @@ vi.mock('@/api/authorService', () => ({
   },
 }))
 
-vi.mock('@/api/commentService', () => ({
-  commentService: {
-    getPostComments: (...args: Parameters<typeof mocks.getPostComments>) =>
-      mocks.getPostComments(...args),
-  },
-}))
-
 vi.mock('@/utils/cache', () => ({
   postCache: {
     getPostEntity: (...args: Parameters<typeof mocks.getPostEntity>) =>
@@ -135,6 +128,9 @@ describe('prefetch utilities', () => {
       mocks.communityViewLoaded()
       return { default: {} }
     })
+    vi.doMock('@/api/commentService', () => ({
+      commentService: { getPostComments: mocks.getPostComments },
+    }))
     vi.stubEnv('VITE_ENABLE_DATA_PREFETCH', 'true')
     mocks.reportClientError.mockReset()
     mocks.runWhenIdle.mockReset()
@@ -173,6 +169,7 @@ describe('prefetch utilities', () => {
 
   afterEach(() => {
     vi.doUnmock('@/features/journal/JournalPage.vue')
+    vi.doUnmock('@/api/commentService')
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
@@ -553,6 +550,21 @@ describe('prefetch utilities', () => {
     disposeHoverPrefetch()
     expect(mocks.runWhenIdle).toHaveBeenCalledTimes(3)
     expect(mocks.aboutViewLoaded).toHaveBeenCalledOnce()
+  })
+
+  it('prefetches a post without loading the optional comments module', async () => {
+    const loadComments = vi.fn(() => {
+      throw new Error('Comments unavailable')
+    })
+    vi.doMock('@/api/commentService', loadComments)
+    const { prefetchPostDetail } = await loadPrefetchModule()
+
+    expect(await prefetchPostDetail('post-only')).toBe(true)
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+    expect(loadComments).not.toHaveBeenCalled()
+
+    expect(await prefetchPostDetail('both', { includeComments: true })).toBe(false)
+    expect(loadComments).toHaveBeenCalledOnce()
   })
 
   it('prefetches post detail using cache when available and comments when requested', async () => {
