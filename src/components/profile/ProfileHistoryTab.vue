@@ -1,6 +1,11 @@
 <template>
   <div class="history-tab" data-testid="profile-history-tab">
-    <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.history')" :count="displayTotal">
+    <ProfileTabHeader
+      v-if="showHeader || history.length > 0"
+      :title="$t('profile.tabs.history')"
+      :count="displayTotal"
+      :actions-only="!showHeader"
+    >
       <template #actions>
         <Button
           v-if="history.length > 0"
@@ -29,12 +34,12 @@
 
     <template v-else>
       <StateIndicator
-        v-if="history.length === 0"
+        v-if="history.length === 0 && !hasMore"
         variant="empty"
         :description="$t('profile.noHistory')"
       />
 
-      <div v-else class="history-groups">
+      <div v-else-if="history.length > 0" class="history-groups">
         <section v-for="group in groupedHistory" :key="group.label" class="history-group">
           <div class="group-header">
             <span class="group-label">{{ group.label }}</span>

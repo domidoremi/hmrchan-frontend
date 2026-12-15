@@ -65,13 +65,6 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: state.cachePreview,
 }))
 
-vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
-  default: {
-    props: ['count'],
-    template:
-      '<div class="profile-tab-header-stub" :data-count="count"><slot name="actions" /></div>',
-  },
-}))
 vi.mock('@/components/ui/Button.vue', () => ({
   default: { template: '<button type="button" class="button-stub"><slot /></button>' },
 }))
@@ -115,6 +108,7 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
 }))
 
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
+import ProfileTabHeader from '../ProfileTabHeader.vue'
 
 function mountHistoryTab(showHeader = false) {
   return mount(ProfileHistoryTab, {
@@ -410,6 +404,48 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('offers a confirmed clear without repeating the routed history heading', async () => {
+    const wrapper = mountHistoryTab(false)
+    await flushPromises()
+    expect(wrapper.find('h2').exists()).toBe(false)
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
+    const clear = wrapper.get('.button-stub')
+    expect(clear.text()).toBe('profile.clearHistory')
+    await clear.trigger('click')
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    await wrapper.get('.confirm-dialog-stub').trigger('click')
+    await flushPromises()
+
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
+  it('waits for the final page before showing empty history, including after a retry', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-two' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.button-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    const retry = wrapper.get('.load-more-section-stub')
+    expect(retry.text()).toBe('journal.browse.moreRetryHint')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options.cursor)).toEqual([
+      null,
+      'page-two',
+      'page-two',
+    ])
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
   it('keeps history visible and retries a failed page with the same cursor', async () => {
     const wrapper = mountHistoryTab()
     await flushPromises()
@@ -616,7 +652,7 @@ describe('ProfileHistoryTab', () => {
       await confirmHistoryClear(wrapper)
       expect.soft(config.signal?.aborted).toBe(true)
       expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
-      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('0')
+      expect(wrapper.getComponent(ProfileTabHeader).props('count')).toBe(0)
 
       pending.resolve({
         items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T12:00:00Z' }],
