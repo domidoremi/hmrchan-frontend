@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 
-import { resetUpdateBlockersForTest, setUpdateBlockerActive } from '../app-update/updateBlockers'
+import type { useToastStore } from '@/stores/toast'
+import {
+  resetUpdateBlockersForTest,
+  setUpdateBlockerActive,
+  useUpdateBlocker,
+} from '../app-update/updateBlockers'
 
 const mocks = vi.hoisted(() => {
   return {
@@ -17,7 +23,7 @@ const mocks = vi.hoisted(() => {
       },
     },
     toastStore: {
-      info: vi.fn(() => 'toast-id'),
+      info: vi.fn<ReturnType<typeof useToastStore>['info']>(() => 'toast-id'),
       success: vi.fn(),
       removeToast: vi.fn(),
     },
@@ -49,24 +55,24 @@ interface MockWaitingWorker {
   postMessage: ReturnType<typeof vi.fn>
 }
 
-interface MockRegistration extends Partial<ServiceWorkerRegistration> {
+interface MockRegistration extends Pick<ServiceWorkerRegistration, 'active' | 'installing'> {
   waiting: MockWaitingWorker | null
   update: ReturnType<typeof vi.fn>
 }
 
 class MockServiceWorkerContainer extends EventTarget {
   controller: { scriptURL: string } | null
-  ready: Promise<ServiceWorkerRegistration>
+  ready: Promise<MockRegistration>
   private readonly registration: MockRegistration
 
   constructor(registration: MockRegistration, controllerScriptUrl: string | null) {
     super()
     this.registration = registration
     this.controller = controllerScriptUrl ? { scriptURL: controllerScriptUrl } : null
-    this.ready = Promise.resolve(registration as ServiceWorkerRegistration)
+    this.ready = Promise.resolve(registration)
   }
 
-  getRegistration = vi.fn(async () => this.registration as ServiceWorkerRegistration)
+  getRegistration = vi.fn(async () => this.registration)
 }
 
 let documentFocused = true
@@ -196,6 +202,26 @@ describe('sw-update-checker', () => {
 
     serviceWorker.dispatchEvent(new Event('controllerchange'))
     expect(reloadSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a draft when an empty reply to the same thread closes', async () => {
+    setRoute('/post/42')
+    const scriptUrl = 'https://momichan.com/sw.js'
+    const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+    const draft = effectScope()
+    const reply = effectScope()
+    const threadId = 'comment-form:42:7'
+    draft.run(() => useUpdateBlocker(threadId, true))
+    reply.run(() => useUpdateBlocker(threadId, false))
+    reply.stop()
+
+    vi.advanceTimersByTime(15_000)
+    serviceWorker.controller = { scriptURL: scriptUrl }
+    serviceWorker.dispatchEvent(new Event('controllerchange'))
+    draft.stop()
+
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(1)
   })
 
   it('does not reload on the first native controller claim', async () => {
@@ -372,14 +398,7 @@ describe('sw-update-checker', () => {
     })
     await flushMicrotasks()
 
-    const toastOptions = mocks.toastStore.info.mock.calls[0]?.[2] as
-      | {
-          action?: {
-            onClick: () => void
-          }
-        }
-      | undefined
-    toastOptions?.action?.onClick()
+    await mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick()
     await flushMicrotasks()
 
     expect(waitingWorker.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
