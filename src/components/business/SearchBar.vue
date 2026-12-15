@@ -189,37 +189,37 @@ const selectionAnnouncement = computed(() => {
 })
 
 function loadHistory() {
+  const saved = optionalLocalStorage.getItem(HISTORY_KEY)
+  if (!saved) return
+
+  let parsed: unknown
   try {
-    const saved = optionalLocalStorage.getItem(HISTORY_KEY)
-    if (saved) {
-      const parsed = JSON.parse(saved)
-      const now = Date.now()
-      const expiryMs = HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000
-
-      if (Array.isArray(parsed)) {
-        if (parsed.length > 0 && typeof parsed[0] === 'string') {
-          const migrated: HistoryItem[] = parsed.map((term: string) => ({
-            term,
-            timestamp: now,
-          }))
-          optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
-          historyItems.value = migrated.slice(0, MAX_HISTORY)
-        } else {
-          const validItems = (parsed as HistoryItem[]).filter(
-            (item) => now - item.timestamp < expiryMs
-          )
-          historyItems.value = validItems.slice(0, MAX_HISTORY)
-
-          if (validItems.length < parsed.length) {
-            optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
-          }
-        }
-      }
-    }
+    parsed = JSON.parse(saved)
   } catch {
-    historyItems.value = []
     optionalLocalStorage.removeItem(HISTORY_KEY)
+    return
   }
+  if (!Array.isArray(parsed)) return
+
+  const now = Date.now()
+  const cutoff = now - HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000
+  const items: HistoryItem[] = []
+  const seen = new Set<string>()
+  for (const entry of parsed) {
+    const item: unknown = typeof entry === 'string' ? { term: entry, timestamp: now } : entry
+    if (!item || typeof item !== 'object' || !('term' in item) || !('timestamp' in item)) continue
+    const { term, timestamp } = item
+    if (typeof term !== 'string' || typeof timestamp !== 'number' || !Number.isFinite(timestamp))
+      continue
+    const trimmed = term.trim()
+    if (!trimmed || timestamp <= cutoff || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    items.push({ term: trimmed, timestamp })
+    if (items.length === MAX_HISTORY) break
+  }
+  historyItems.value = items
+  const normalized = JSON.stringify(items)
+  if (normalized !== saved) optionalLocalStorage.setItem(HISTORY_KEY, normalized)
 }
 
 function saveHistory(term: string) {

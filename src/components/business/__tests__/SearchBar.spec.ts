@@ -118,10 +118,14 @@ describe('SearchBar', () => {
   })
 
   function renderSearchBar(history: string[] = [], attachToDocument = false) {
-    localStorage.setItem(
-      'search_history',
-      JSON.stringify(history.map((term) => ({ term, timestamp: Date.now() })))
+    return renderStoredSearchBar(
+      history.map((term) => ({ term, timestamp: Date.now() })),
+      attachToDocument
     )
+  }
+
+  function renderStoredSearchBar(records: unknown[], attachToDocument = false) {
+    localStorage.setItem('search_history', JSON.stringify(records))
     return mount(SearchBar, {
       ...(attachToDocument ? { attachTo: document.body } : {}),
       global: {
@@ -422,6 +426,48 @@ describe('SearchBar', () => {
     try {
       await wrapper.get('input').setValue('new search')
       expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('new search')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('recovers valid searches around damaged, expired and duplicate history entries', async () => {
+    const now = Date.now()
+    const first = { term: 'cats', timestamp: now - 1000 }
+    const wrapper = renderStoredSearchBar([
+      first,
+      null,
+      { term: 'expired', timestamp: now - 30 * 24 * 60 * 60 * 1000 },
+      { term: 'wrong time', timestamp: String(now) },
+      { term: 3, timestamp: now },
+      { term: '  ', timestamp: now },
+      ' cats ',
+      ' dogs ',
+    ])
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      expect(wrapper.findAll('.dropdown-item .item-text').map((item) => item.text())).toEqual([
+        'cats',
+        'dogs',
+      ])
+      expect(localStorage.getItem('search_history')).toBe(
+        JSON.stringify([first, { term: 'dogs', timestamp: now }])
+      )
+      await input.trigger('keydown', { key: 'ArrowUp' })
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'dogs' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('limits migrated legacy history to ten unique terms in storage', () => {
+    const terms = Array.from({ length: 12 }, (_, index) => `term-${index}`)
+    const wrapper = renderStoredSearchBar(['term-0', ...terms])
+    try {
+      const expected = terms.slice(0, 10).map((term) => ({ term, timestamp: Date.now() }))
+      expect(localStorage.getItem('search_history')).toBe(JSON.stringify(expected))
     } finally {
       wrapper.unmount()
     }
