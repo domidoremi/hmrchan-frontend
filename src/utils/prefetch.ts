@@ -266,7 +266,7 @@ const ROUTE_CONFIG = {
   },
   'profile-favorites': {
     path: '/profile/favorites',
-    importFn: () => import('@/views/profile/ProfileSectionPage.vue'),
+    importFn: () => import('@/features/journal/JournalPage.vue'),
   },
   'profile-settings': {
     path: '/profile/settings',

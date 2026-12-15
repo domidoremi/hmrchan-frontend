@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   authorsViewLoaded: vi.fn(),
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
+  profileSectionLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
   aboutViewLoaded: vi.fn(),
 }))
@@ -74,9 +75,8 @@ vi.mock('@/views/HomePage.vue', () => {
   mocks.homeViewLoaded()
   return { default: {} }
 })
-vi.mock('@/features/journal/JournalPage.vue', () => {
-  mocks.exploreViewLoaded()
-  mocks.communityViewLoaded()
+vi.mock('@/views/profile/ProfileSectionPage.vue', () => {
+  mocks.profileSectionLoaded()
   return { default: {} }
 })
 vi.mock('@/views/SearchPage.vue', () => {
@@ -130,6 +130,11 @@ function setConnection(connection?: { effectiveType?: string; saveData?: boolean
 describe('prefetch utilities', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.doMock('@/features/journal/JournalPage.vue', () => {
+      mocks.exploreViewLoaded()
+      mocks.communityViewLoaded()
+      return { default: {} }
+    })
     vi.stubEnv('VITE_ENABLE_DATA_PREFETCH', 'true')
     mocks.reportClientError.mockReset()
     mocks.runWhenIdle.mockReset()
@@ -156,6 +161,7 @@ describe('prefetch utilities', () => {
     mocks.authorsViewLoaded.mockClear()
     mocks.communityViewLoaded.mockClear()
     mocks.profileViewLoaded.mockClear()
+    mocks.profileSectionLoaded.mockClear()
     mocks.settingsViewLoaded.mockClear()
     mocks.aboutViewLoaded.mockClear()
     setConnection({ effectiveType: '4g', saveData: false })
@@ -166,6 +172,7 @@ describe('prefetch utilities', () => {
   })
 
   afterEach(() => {
+    vi.doUnmock('@/features/journal/JournalPage.vue')
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
@@ -306,6 +313,21 @@ describe('prefetch utilities', () => {
     disposeHoverPrefetch()
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseout', expect.any(Function))
+  })
+
+  it('loads the journal for the favorites link', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = '/profile/favorites?from=menu#saved'
+    document.body.append(link)
+    setupHoverPrefetch()
+    link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.dynamicImportSettled()
+    disposeHoverPrefetch()
+
+    expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
+    expect(mocks.exploreViewLoaded).toHaveBeenCalledOnce()
   })
 
   it.each(['leave', 'remove', 'replace', '2g', 'dispose'])(
