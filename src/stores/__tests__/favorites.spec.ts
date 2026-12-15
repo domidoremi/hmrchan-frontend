@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore } from '../favorites'
+import { useSettingsStore } from '../settings'
 import type { FavoriteResponse } from '@/api/favoriteService'
 
 const favoriteServiceMocks = vi.hoisted(() => ({
@@ -85,6 +87,50 @@ describe('favorites store', () => {
     expect(await store.fetchFavorites(true)).toBe(true)
     expect(await store.loadMore()).toBe(true)
     expect(store.items).toEqual([newer, second])
+  })
+
+  it('restarts an initial favorites request when the preferred page size changes', async () => {
+    const store = useFavoritesStore()
+    const settings = useSettingsStore()
+    const initialPage = Promise.withResolvers<{
+      items: FavoriteResponse[]
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    const refreshedPage = Promise.withResolvers<{
+      items: FavoriteResponse[]
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    favoriteServiceMocks.list
+      .mockReturnValueOnce(initialPage.promise)
+      .mockReturnValueOnce(refreshedPage.promise)
+
+    const initialRequest = store.fetchFavorites(true)
+    const initialSignal = favoriteServiceMocks.list.mock.calls[0]?.[1]?.signal as
+      AbortSignal | undefined
+    expect(favoriteServiceMocks.list.mock.calls[0]?.[0]).toMatchObject({ limit: 20, cursor: null })
+
+    settings.settings.postsPerPage = 30
+    await nextTick()
+
+    const refreshedSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
+      AbortSignal | undefined
+    expect(initialSignal?.aborted).toBe(true)
+    expect(favoriteServiceMocks.list.mock.calls[1]?.[0]).toMatchObject({ limit: 30, cursor: null })
+
+    refreshedPage.resolve({ items: [favorite], has_more: false, next_cursor: null })
+    await vi.waitFor(() => expect(store.items).toEqual([favorite]))
+    initialPage.resolve({ items: [], has_more: false, next_cursor: null })
+    await initialRequest
+
+    expect(refreshedSignal?.aborted).toBe(false)
+    expect(store.items).toEqual([favorite])
   })
 
   it('distinguishes a failed favorite check from a confirmed absence and retries the failure', async () => {

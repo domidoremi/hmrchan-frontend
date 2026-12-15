@@ -387,7 +387,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   watch(pageSize, (nextPageSize, previousPageSize) => {
     if (nextPageSize === previousPageSize) return
-    if (items.value.length === 0) return
+    if (items.value.length === 0 && !isLoading.value) return
     void fetchFavorites(true)
   })
 
