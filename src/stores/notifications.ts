@@ -310,11 +310,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return addedIds ?? new Set<string>()
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
-      if (reset) {
-        items.value = []
-        nextCursor.value = null
-        hasMore.value = false
-      }
+      // Keep filtered rows and live updates visible until a replacement page succeeds.
       error.value = 'notification.error.fetchFailed'
       return null
     } finally {

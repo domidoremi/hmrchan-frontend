@@ -138,7 +138,7 @@
 
       <div
         class="notifications-load-more"
-        :class="{ 'notifications-load-more--visible': showContinuation || pageComplete }"
+        :class="{ 'notifications-load-more--visible': showPageButton || pageComplete }"
       >
         <p
           :id="continuationStatusId"
@@ -155,22 +155,14 @@
           {{ continuationMessage }}
         </p>
         <Button
-          v-if="showContinuation"
+          v-if="showPageButton"
           variant="secondary"
           size="sm"
-          :aria-disabled="isLoadingMore || undefined"
+          :aria-disabled="pageBusy || undefined"
           :aria-describedby="continuationError ? continuationStatusId : undefined"
-          @click="loadMore"
+          @click="loadPage"
         >
-          {{
-            t(
-              isLoadingMore
-                ? 'common.loadingMore'
-                : continuationError
-                  ? 'common.retry'
-                  : 'common.loadMore'
-            )
-          }}
+          {{ loadingLabel || t(continuationError ? 'common.retry' : 'common.loadMore') }}
         </Button>
       </div>
     </template>
@@ -216,22 +208,27 @@ const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
 const error = computed(() => (notifStore.error ? t(notifStore.error) : null))
 const hasMore = computed(() => notifStore.hasMore)
-const pendingPage = shallowRef<symbol | null>(null)
+const pendingPage = shallowRef<{ refresh: boolean } | null>(null)
 const pageComplete = ref(false)
 const continuationStatusId = useId()
 const continuationStatus = useTemplateRef<HTMLParagraphElement>('continuationStatus')
 const showContinuation = computed(() => hasMore.value || pendingPage.value !== null)
-const isLoadingMore = computed(
-  () => showContinuation.value && (isLoading.value || pendingPage.value !== null)
+const showPageButton = computed(
+  () =>
+    showContinuation.value || (notifications.value.length > 0 && (isLoading.value || !!error.value))
 )
-const continuationError = computed(() =>
-  hasMore.value && !isLoadingMore.value ? error.value : null
-)
-const continuationMessage = computed(() => {
-  if (continuationError.value) return continuationError.value
-  if (pageComplete.value) return t('common.noMoreItems')
-  return isLoadingMore.value ? t('common.loadingMore') : ''
+const pageBusy = computed(() => isLoading.value || pendingPage.value !== null)
+const loadingLabel = computed(() => {
+  if (!pageBusy.value) return ''
+  return t(
+    showContinuation.value && !pendingPage.value?.refresh ? 'common.loadingMore' : 'common.loading'
+  )
 })
+const continuationError = computed(() => (pageBusy.value ? null : error.value))
+const continuationMessage = computed(
+  () =>
+    continuationError.value || (pageComplete.value ? t('common.noMoreItems') : loadingLabel.value)
+)
 const emptyDescription = computed(() => {
   if (notifStore.status === 'archived') return t('profile.noArchivedNotifications')
   if (notifStore.status === 'unread') return t('profile.noUnreadNotifications')
@@ -251,6 +248,7 @@ watch(
   [() => notifStore.status, () => notifStore.category],
   () => {
     latestNavigation++
+    pendingPage.value = null
   },
   { flush: 'sync' }
 )
@@ -259,7 +257,7 @@ watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
     if (!refreshing) return
-    pendingPage.value = null
+    if (!pendingPage.value?.refresh) pendingPage.value = null
     pageComplete.value = false
   }
 )
@@ -296,16 +294,22 @@ function fetchNotifications() {
   return notifStore.fetchNotifications(true)
 }
 
-async function loadMore(event: MouseEvent) {
-  if (isLoadingMore.value || !hasMore.value) return
+async function loadPage(event: MouseEvent) {
+  if (pageBusy.value || !showPageButton.value) return
   const button = event.currentTarget
   if (!(button instanceof HTMLButtonElement)) return
 
-  const request = Symbol()
+  const request = { refresh: !hasMore.value }
   pendingPage.value = request
   try {
-    const addedIds = await notifStore.loadMoreWithAddedIds()
-    if (!addedIds || pendingPage.value !== request || !button.isConnected || hasMore.value) return
+    let addedIds: ReadonlySet<string> | null = null
+    if (request.refresh) {
+      if (!(await fetchNotifications())) return
+    } else {
+      addedIds = await notifStore.loadMoreWithAddedIds()
+      if (!addedIds) return
+    }
+    if (pendingPage.value !== request || !button.isConnected || hasMore.value) return
 
     // Keep the button mounted until the final rows and status are ready to receive focus.
     pageComplete.value = true
@@ -315,8 +319,8 @@ async function loadMore(event: MouseEvent) {
     const rows = button
       .closest('.notifications-tab')
       ?.querySelectorAll<HTMLElement>('[data-notification-id]')
-    const firstNew = Array.from(rows ?? []).find((row) =>
-      addedIds.has(row.dataset['notificationId'] ?? '')
+    const firstNew = Array.from(rows ?? []).find(
+      (row) => !addedIds || addedIds.has(row.dataset['notificationId'] ?? '')
     )
     const firstTitle = firstNew?.querySelector<HTMLElement>(
       '.notification-item__open, .notification-item__title[tabindex]'

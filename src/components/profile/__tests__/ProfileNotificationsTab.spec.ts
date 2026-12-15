@@ -789,6 +789,89 @@ describe('ProfileNotificationsTab pagination', () => {
     }
   })
 
+  it('keeps existing and live rows after a failed first-page refresh and retries without a cursor', async () => {
+    const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
+    try {
+      const refresh = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(refresh.promise)
+      const result = store.fetchNotifications(true)
+      await emitStreamEvent({ event: 'message.created', data: message('live') })
+      refresh.reject(apiUnavailable)
+      await expect(result).resolves.toBe(false)
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      expect(wrapper.text()).toContain('Notification live')
+      expect(wrapper.text()).toContain('Notification old')
+      expect(wrapper.get('[role="status"]').text()).toBe(en.notification.error.fetchFailed)
+
+      const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+      expect(retry.text()).toBe(en.common.retry)
+      retry.element.focus()
+      const replacement = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(replacement.promise)
+      await retry.trigger('click')
+      await retry.trigger('click')
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null, null])
+      expect(retry.attributes('aria-disabled')).toBe('true')
+      expect(retry.text()).toBe(en.common.loading)
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      replacement.resolve({ items: [message('recovered')], has_more: true, next_cursor: cursor })
+      await flushPromises()
+      expect(wrapper.findAll('article')).toHaveLength(1)
+      expect(wrapper.get('article').text()).toContain('Notification recovered')
+      expect(wrapper.get('[role="status"]').text()).toBe('')
+      expect(wrapper.get('.notifications-load-more button').text()).toBe(en.common.loadMore)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('keeps focus across failed refresh retries and moves it to the restored list on success', async () => {
+    const { wrapper, store } = await renderTab()
+    getInbox.mockRejectedValueOnce(apiUnavailable).mockRejectedValueOnce(apiUnavailable)
+    await store.fetchNotifications(true)
+    const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(retry.element)
+    expect(retry.text()).toBe(en.common.retry)
+
+    getInbox.mockResolvedValueOnce({ items: [message('new', '/new')], has_more: false })
+    await retry.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.notification-item__open').element)
+  })
+
+  it('drops a pending first-page retry when a filter replaces the request', async () => {
+    const { wrapper, store } = await renderTab()
+    getInbox.mockRejectedValueOnce(apiUnavailable)
+    await store.fetchNotifications(true)
+    const stale = Promise.withResolvers<InboxListResponse>()
+    getInbox.mockReturnValueOnce(stale.promise).mockRejectedValueOnce(apiUnavailable)
+    await wrapper.get('.notifications-load-more button').trigger('click')
+    store.setStatus('unread')
+    await flushPromises()
+    expect(getInbox.mock.calls[2]?.[1]?.signal?.aborted).toBe(true)
+    expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+    expect(wrapper.text()).toContain(en.notification.error.fetchFailed)
+    stale.resolve({ items: [message('stale')], has_more: false })
+    await flushPromises()
+    expect(wrapper.find('article').exists()).toBe(false)
+    expect(wrapper.text()).toContain(en.notification.error.fetchFailed)
+  })
+
+  it('keeps only rows matching a new filter when the first page fails', async () => {
+    const item = { ...message('keep'), is_read: false }
+    const { wrapper, store } = await renderTab({ items: [item, message('hide')], has_more: false })
+    getInbox.mockRejectedValueOnce(apiUnavailable)
+    store.setStatus('unread')
+    await flushPromises()
+    expect(store.items).toEqual([item])
+    expect(wrapper.findAll('article')).toHaveLength(1)
+    expect(wrapper.get('.notifications-load-more button').text()).toBe(en.common.retry)
+  })
+
   it('keeps the initial failure on the original reset path', async () => {
     const { wrapper } = await renderTab(null)
     expect(wrapper.text()).toContain(en.notification.error.fetchFailed)
