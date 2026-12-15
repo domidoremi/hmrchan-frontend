@@ -233,6 +233,7 @@ describe('MediaLightbox', () => {
     })
     const wrapper = createWrapper()
     await vi.advanceTimersByTimeAsync(40)
+    expect(document.activeElement).toBe(wrapper.get('.lightbox-shell').element)
     const first = wrapper.get<HTMLButtonElement>('[aria-label="common.download"]')
     const last = wrapper.get<HTMLButtonElement>('[aria-label="common.resetZoom"]')
     last.element.focus()
@@ -242,6 +243,60 @@ describe('MediaLightbox', () => {
 
     await first.trigger('keydown', { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(last.element)
+  })
+
+  it.each(['close', 'unmount', 'reopen'])(
+    'returns focus to the opener without scrolling after %s',
+    async (action) => {
+      const opener = document.createElement('button')
+      document.body.append(opener)
+      opener.focus()
+      const focus = vi.spyOn(opener, 'focus')
+      const wrapper = createWrapper({ isOpen: false }, { teleport: true })
+      await wrapper.setProps({ isOpen: true })
+      await vi.advanceTimersByTimeAsync(40)
+      if (action === 'reopen') {
+        await wrapper.setProps({ isOpen: false })
+        await wrapper.setProps({ isOpen: true })
+        await vi.advanceTimersByTimeAsync(40)
+      }
+      expect(document.activeElement).toBe(document.querySelector('.lightbox-shell'))
+      expect(focus).not.toHaveBeenCalled()
+      if (action === 'unmount') wrapper.unmount()
+      else await wrapper.setProps({ isOpen: false })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(document.activeElement).toBe(opener)
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    }
+  )
+
+  it('does not take focus back from a new dialog when closing', async () => {
+    const opener = document.createElement('button')
+    const nextInput = document.createElement('input')
+    document.body.append(opener, nextInput)
+    opener.focus()
+    const wrapper = createWrapper({}, { teleport: true })
+    await vi.advanceTimersByTimeAsync(40)
+    await wrapper.setProps({ isOpen: false })
+    nextInput.focus()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(nextInput)
+  })
+
+  it('keeps an early control selection and still remembers the original opener', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const wrapper = createWrapper({ isOpen: false }, { teleport: true })
+    await wrapper.setProps({ isOpen: true })
+    const slider = document.querySelector<HTMLInputElement>('.zoom-slider input')
+    expect(slider).not.toBeNull()
+    slider?.focus()
+    await vi.advanceTimersByTimeAsync(40)
+    expect(document.activeElement).toBe(slider)
+    await wrapper.setProps({ isOpen: false })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(opener)
   })
 
   it.each([
@@ -722,6 +777,29 @@ describe('MediaLightbox', () => {
       expect(wrapper.emitted('close') ?? []).toHaveLength(closes)
     }
   )
+
+  it('reveals the zoom controls on focus and waits for focus to leave before hiding', async () => {
+    const wrapper = createWrapper()
+    const toolbar = wrapper.get('.lightbox-toolbar')
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(toolbar.classes()).toContain('hidden')
+
+    wrapper.get<HTMLInputElement>('input[type="range"]').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(toolbar.classes()).not.toContain('hidden')
+    await toolbar.trigger('mousemove')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(toolbar.classes()).not.toContain('hidden')
+
+    wrapper.get<HTMLButtonElement>('[aria-label="common.zoomIn"]').element.focus()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(toolbar.classes()).not.toContain('hidden')
+    wrapper.get<HTMLButtonElement>('[aria-label="common.close"]').element.focus()
+    await vi.advanceTimersByTimeAsync(2499)
+    expect(toolbar.classes()).not.toContain('hidden')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(toolbar.classes()).toContain('hidden')
+  })
 
   it('updates zoom controls and auto-hides toolbar controls after inactivity', async () => {
     const wrapper = createWrapper()

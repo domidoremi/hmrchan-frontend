@@ -13,8 +13,8 @@
           ref="containerRef"
           class="lightbox-shell"
           tabindex="-1"
-          @mousemove="handleMouseMove"
-          @touchstart="handleTouchStart"
+          @mousemove="showControlsTemporarily"
+          @touchstart="showControlsTemporarily"
         >
           <header class="lightbox-header">
             <div v-if="hasMultiple" class="lightbox-title">
@@ -123,8 +123,11 @@
 
           <div
             v-if="showImageToolbar"
+            ref="toolbarRef"
             class="lightbox-toolbar"
             :class="{ hidden: !controlsVisible }"
+            @focusin="showControlsTemporarily"
+            @focusout="showControlsTemporarily"
           >
             <button
               type="button"
@@ -171,7 +174,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, watchPostEffect, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, watch, onUnmounted, useTemplateRef } from 'vue'
 import {
   X,
   ZoomIn,
@@ -235,6 +238,7 @@ const emit = defineEmits<{
 const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
+const toolbarRef = useTemplateRef<HTMLElement>('toolbarRef')
 
 const isLightboxOpen = computed(() => props.isOpen)
 useFocusTrap(containerRef, isLightboxOpen, {
@@ -254,7 +258,6 @@ const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
 const transitionName = ref('lightbox-slide-left')
-const shouldFocusShell = ref(false)
 
 const scale = ref(1)
 const translateX = ref(0)
@@ -331,7 +334,7 @@ watch(
       selectMedia(props.initialIndex)
       lockBodyScroll()
       hasScrollLock = true
-      shouldFocusShell.value = true
+      showControlsTemporarily()
     } else {
       selectedMedia = null
       unbindGlobalEvents()
@@ -341,13 +344,6 @@ watch(
   },
   { immediate: true }
 )
-
-watchPostEffect(() => {
-  if (!props.isOpen || !shouldFocusShell.value) return
-  containerRef.value?.focus()
-  showControlsTemporarily()
-  shouldFocusShell.value = false
-})
 
 watch(
   [() => props.initialIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
@@ -618,10 +614,12 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 function showControlsTemporarily() {
+  if (!props.isOpen) return
   controlsVisible.value = true
   clearControlsTimer()
   controlsTimer = setTimeout(() => {
-    controlsVisible.value = false
+    controlsTimer = null
+    controlsVisible.value = !!toolbarRef.value?.contains(document.activeElement)
   }, CONTROLS_HIDE_DELAY)
 }
 
@@ -630,16 +628,6 @@ function clearControlsTimer() {
     clearTimeout(controlsTimer)
     controlsTimer = null
   }
-}
-
-function handleMouseMove() {
-  if (!props.isOpen) return
-  showControlsTemporarily()
-}
-
-function handleTouchStart() {
-  if (!props.isOpen) return
-  showControlsTemporarily()
 }
 
 function bindGlobalEvents() {
