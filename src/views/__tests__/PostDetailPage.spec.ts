@@ -4,7 +4,9 @@ import { defineComponent, reactive, ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
-import { warmDecodedImage } from '@/utils/performance'
+import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
+import { trackPostView } from '@/composables/useViewTracking'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
@@ -102,10 +104,10 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
+const auth = { isAuthenticated: ref(true), isInitialized: ref(true) }
+
 vi.mock('@/stores', () => ({
-  useAuthStore: () => ({
-    isAuthenticated: ref(true),
-  }),
+  useAuthStore: () => auth,
   useSettingsStore: () => ({
     settings: mocks.settingsRef,
   }),
@@ -426,6 +428,9 @@ const PostCommentListHarness = defineComponent({
 
 describe('PostDetailPage', () => {
   beforeEach(() => {
+    auth.isAuthenticated.value = true
+    auth.isInitialized.value = true
+    transitionAuthSessionScope('account-a')
     mocks.mockedRoute = {
       ...mocks.mockedRoute,
       name: 'post-detail',
@@ -480,11 +485,123 @@ describe('PostDetailPage', () => {
   })
 
   afterEach(() => {
+    transitionAuthSessionScope(null)
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     sessionStorage.removeItem('post-detail-transition')
     vi.clearAllMocks()
+  })
+
+  describe('post view tracking', () => {
+    const idleTasks = new Set<() => void>()
+
+    function runIdleTasks() {
+      for (const task of [...idleTasks]) {
+        idleTasks.delete(task)
+        task()
+      }
+    }
+
+    function finishSession(account: string | null) {
+      transitionAuthSessionScope(account)
+      auth.isAuthenticated.value = account !== null
+      auth.isInitialized.value = true
+    }
+
+    beforeEach(() => {
+      auth.isInitialized.value = false
+      auth.isAuthenticated.value = false
+      transitionAuthSessionScope(null)
+      vi.mocked(runWhenIdle).mockImplementation((task, timeout) => {
+        if (timeout === 1500) idleTasks.add(task)
+        return () => idleTasks.delete(task)
+      })
+    })
+
+    afterEach(() => {
+      vi.mocked(runWhenIdle).mockReset()
+      idleTasks.clear()
+    })
+
+    it.each([false, true])(
+      'records a visible post once after late session restoration (cached: %s)',
+      async (cached) => {
+        if (cached) mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
+        const wrapper = mountDetailPage()
+        await flushPromises()
+        expect(wrapper.get('.post-title').text()).toContain('Sample post')
+        runIdleTasks()
+        expect(trackPostView).not.toHaveBeenCalled()
+
+        finishSession('account-a')
+        await flushPromises()
+        runIdleTasks()
+        expect(trackPostView).toHaveBeenCalledExactlyOnceWith(basePost.id, true)
+      }
+    )
+
+    it('does not transfer a scheduled visit to another account before idle time', async () => {
+      finishSession('account-a')
+      mountDetailPage()
+      await flushPromises()
+      expect(idleTasks.size).toBe(1)
+      finishSession('account-b')
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+    })
+
+    it('does not attribute a confirmed guest visit to a later login', async () => {
+      mountDetailPage()
+      await flushPromises()
+      finishSession(null)
+      await flushPromises()
+      finishSession('account-a')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+    })
+
+    it('records only the current post if navigation finishes before the session is restored', async () => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mountDetailPage()
+      await flushPromises()
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, id: nextPostId },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextPostId
+      await flushPromises()
+      finishSession('account-a')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).toHaveBeenCalledExactlyOnceWith(nextPostId, true)
+    })
+
+    it('drops the pending visit when leaving before session restoration', async () => {
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      wrapper.unmount()
+      finishSession('account-a')
+      await flushPromises()
+      expect(idleTasks.size).toBe(0)
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+    })
+
+    it('does not track a cached summary replaced with a fallback during session restoration', async () => {
+      mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
+      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Unavailable', 503))
+      mocks.isServiceUnavailableErrorMock.mockReturnValue(true)
+      mocks.getFallbackPostDetailMock.mockReturnValue({ ...basePost, title: 'Fallback' })
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      expect(wrapper.get('.post-title').text()).toContain('Fallback')
+      finishSession('account-a')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+    })
   })
 
   it('loads, switches, and leaves posts when session storage is denied', async () => {

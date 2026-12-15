@@ -413,6 +413,10 @@ import {
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { postCache } from '@/utils/cache'
 import {
   getPostNavigationContext,
@@ -503,7 +507,7 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 
-const { isAuthenticated } = storeToRefs(authStore)
+const { isAuthenticated, isInitialized } = storeToRefs(authStore)
 const { settings } = storeToRefs(settingsStore)
 
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
@@ -1072,11 +1076,21 @@ function cancelPostDetailIdleWork() {
 function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
   if (typeof window === 'undefined') return
   cancelIdlePostViewTracking?.()
-  cancelIdlePostViewTracking = runWhenIdle(() => {
+
+  function queueVisit() {
     cancelIdlePostViewTracking = null
-    if (signal.aborted || postId.value !== currentPostId) return
-    void trackPostView(currentPostId, isAuthenticated.value)
-  }, 1500)
+    if (!isAuthenticated.value) return
+    const session = captureAuthSessionSnapshot()
+    cancelIdlePostViewTracking = runWhenIdle(() => {
+      cancelIdlePostViewTracking = null
+      if (signal.aborted || postId.value !== currentPostId || !isPageActive) return
+      if (!isAuthSessionSnapshotCurrent(session)) return
+      void trackPostView(currentPostId, isAuthenticated.value)
+    }, 1500)
+  }
+
+  if (isInitialized.value) queueVisit()
+  else cancelIdlePostViewTracking = watch(isInitialized, queueVisit, { once: true, flush: 'sync' })
 }
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
@@ -1201,6 +1215,8 @@ async function fetchPost() {
     }
   } catch (err) {
     if (signal.aborted || isPostDetailAbortError(err)) return
+    cancelIdlePostViewTracking?.()
+    cancelIdlePostViewTracking = null
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
