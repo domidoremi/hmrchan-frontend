@@ -350,6 +350,8 @@
     "keyboardHint": "Space: play/pause · ←/→ seek · Shift+←/→ fast seek · Home/End start/end · M mute · F fullscreen"
   },
   "media": {
+    "imagePosition": "Image, {index} of {total}",
+    "videoPosition": "Video, {index} of {total}",
     "zoomHint": "Double click to zoom",
     "dragHint": "Drag to pan",
     "shortcutHint": "Esc close · +/- zoom · 0 reset · ←/→ switch"

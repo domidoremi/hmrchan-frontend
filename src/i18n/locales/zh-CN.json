@@ -350,6 +350,8 @@
     "keyboardHint": "空格播放/暂停 · ←/→ 快进/后退 · Shift+←/→ 快速跳转 · Home/End 开头/结尾 · M 静音 · F 全屏"
   },
   "media": {
+    "imagePosition": "图片，第 {index} 项，共 {total} 项",
+    "videoPosition": "视频，第 {index} 项，共 {total} 项",
     "zoomHint": "双击放大",
     "dragHint": "拖拽查看细节",
     "shortcutHint": "Esc 关闭 · +/- 缩放 · 0 重置 · ←/→ 切换"

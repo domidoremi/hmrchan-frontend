@@ -93,6 +93,9 @@ vi.mock('vue-i18n', () => ({
       if (key === 'post.publishedAt' && params?.['date']) {
         return `${key}:${params['date']}`
       }
+      if (key === 'media.imagePosition' || key === 'media.videoPosition') {
+        return `${key}:${params?.['index']}/${params?.['total']}`
+      }
       return key
     },
   }),
@@ -1032,11 +1035,44 @@ describe('PostDetailPage', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(100)
     expect(wrapper.getComponent(VideoPlayer).element).toBe(player.element)
-    expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toBe('/media/clip/small.jpg')
+    expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toBe(
+      '/media/clip/small.jpg?resolved=1'
+    )
     await wrapper.get('.media-viewer-expand').trigger('click')
     expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('clip')
     expect(cached.media_files).toHaveLength(5)
     expect(video.file_type).toBe('video/mp4')
+  })
+
+  it('keeps numbered thumbnails selectable when their previews fail', async () => {
+    vi.useFakeTimers()
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 3,
+        media_files: [
+          { id: 'photo', file_type: 'image' },
+          { id: 'captions', file_type: 'subtitle' },
+          { id: 'clip', file_type: 'video/mp4' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const photo = wrapper.get('.thumbnail-btn[aria-pressed="true"]')
+    const clip = wrapper.get('.thumbnail-btn[aria-pressed="false"]')
+    await clip.get('img').trigger('error')
+
+    expect(clip.find('img').exists()).toBe(false)
+    expect(clip.text()).toBe('2')
+    expect(clip.attributes('aria-label')).toBe('media.videoPosition:2/2')
+    expect(photo.attributes('aria-label')).toBe('media.imagePosition:1/2')
+    expect(photo.get('img').attributes()).toMatchObject({ alt: '', loading: 'lazy' })
+    await clip.trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(clip.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.getComponent(VideoPlayer).props('src')).toBe('/media/clip/stream')
   })
 
   it('shows post text when all attachments are non-visual or missing an id', async () => {

@@ -250,19 +250,30 @@
                   type="button"
                   class="thumbnail-btn"
                   :class="{ active: idx === activeMediaIndex }"
-                  :aria-label="`${idx + 1}`"
+                  :aria-label="
+                    t(media.file_type === 'video' ? 'media.videoPosition' : 'media.imagePosition', {
+                      index: idx + 1,
+                      total: mediaCount,
+                    })
+                  "
                   :aria-pressed="idx === activeMediaIndex"
                   @click="selectMedia(idx)"
                 >
-                  <img
+                  <ThumbnailImage
                     class="thumbnail-img"
                     :src="getMediaThumbnailUrl(media.id, 'small')"
-                    :alt="post?.title || ''"
+                    size="small"
                     width="72"
                     height="72"
-                    loading="lazy"
-                    decoding="async"
-                  />
+                  >
+                    <template #fallback>
+                      <span class="thumbnail-fallback" aria-hidden="true">
+                        <Video v-if="media.file_type === 'video'" />
+                        <ImageIcon v-else />
+                        {{ idx + 1 }}
+                      </span>
+                    </template>
+                  </ThumbnailImage>
                 </button>
               </template>
               <template v-else>
@@ -379,7 +390,16 @@ import {
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { getLinkedCommentId } from '@/router/commentAnchor'
-import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Heart,
+  Image as ImageIcon,
+  Maximize2,
+  Video,
+} from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
 import { useI18n } from 'vue-i18n'
 import { postService, type PostDetailResponse, ApiError } from '@/api'

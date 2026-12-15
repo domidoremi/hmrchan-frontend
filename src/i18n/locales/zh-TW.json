@@ -350,6 +350,8 @@
     "keyboardHint": "空白鍵播放/暫停 · ←/→ 快進/倒帶 · Shift+←/→ 快速跳轉 · Home/End 開頭/結尾 · M 靜音 · F 全螢幕"
   },
   "media": {
+    "imagePosition": "圖片，第 {index} 項，共 {total} 項",
+    "videoPosition": "影片，第 {index} 項，共 {total} 項",
     "zoomHint": "雙擊放大",
     "dragHint": "拖曳檢視細節",
     "shortcutHint": "Esc 關閉 · +/- 縮放 · 0 重置 · ←/→ 切換"

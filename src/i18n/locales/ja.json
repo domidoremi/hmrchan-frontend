@@ -350,6 +350,8 @@
     "keyboardHint": "Space: 再生/停止 · ←/→ シーク · Shift+←/→ 高速シーク · Home/End 先頭/末尾 · M ミュート · F 全画面"
   },
   "media": {
+    "imagePosition": "画像、全{total}件中{index}件目",
+    "videoPosition": "動画、全{total}件中{index}件目",
     "zoomHint": "ダブルクリックで拡大",
     "dragHint": "ドラッグで移動",
     "shortcutHint": "Esc 閉じる · +/- 拡大/縮小 · 0 リセット · ←/→ 切替"

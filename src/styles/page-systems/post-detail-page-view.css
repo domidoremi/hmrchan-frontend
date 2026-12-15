@@ -1025,6 +1025,19 @@
   display: block;
 }
 
+.thumbnail-fallback {
+  display: grid;
+  justify-items: center;
+  gap: var(--spacing-1);
+  color: var(--post-text-primary);
+  font-size: var(--text-sm);
+}
+
+.thumbnail-fallback svg {
+  inline-size: 1.25em;
+  block-size: 1.25em;
+}
+
 .thumbnail-btn--placeholder .thumbnail-img {
   inline-size: 100%;
   block-size: 100%;
