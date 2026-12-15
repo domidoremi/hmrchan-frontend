@@ -438,6 +438,79 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('updates the author count from the posts tab only when the author limit changes', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({ items: [{ id: 'first' }, { id: 'second' }] })
+      .mockResolvedValueOnce({ items: [{ id: 'new' }] })
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      expect(state.authorTotal.value).toBe(2)
+      pageSizeState.value = 30
+      await flushAsync()
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+      pageSizeState.value = 10
+      await flushAsync()
+      expect(mocks.searchAuthors).toHaveBeenLastCalledWith(
+        { q: 'editorial', limit: 10, cursor: null },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(state.authorTotal.value).toBe(1)
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      expect(state.authors.value.map((author) => author.id)).toEqual(['new'])
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('replaces a pending query-driven author search when its limit changes', async () => {
+    const older = Promise.withResolvers<unknown>()
+    mocks.searchAuthors
+      .mockResolvedValueOnce({ items: [] })
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'current' }] })
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      routeState.query = { q: 'revised' }
+      await flushAsync()
+      const previous = mocks.searchAuthors.mock.lastCall?.[1]?.signal
+      expect(previous?.aborted).toBe(false)
+      pageSizeState.value = 10
+      await flushAsync()
+      expect(previous?.aborted).toBe(true)
+      expect(state.isLoadingAuthors.value).toBe(false)
+
+      older.resolve({ items: [{ id: 'outdated' }] })
+      await flushAsync()
+      expect(state.authors.value.map((author) => author.id)).toEqual(['current'])
+      expect(state.authorTotal.value).toBe(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a settled author error on tab changes but allows an explicit retry', async () => {
     mocks.searchAuthors.mockRejectedValueOnce(new Error('authors failed'))
     let state!: ReturnType<typeof useSearchPageState>

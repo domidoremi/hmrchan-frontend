@@ -29,6 +29,8 @@ import {
   type SearchTabId,
 } from './searchPageModel'
 
+const AUTHOR_PAGE_LIMIT = 20
+
 export function useSearchPageState() {
   const route = useRoute()
   const router = useRouter()
@@ -51,7 +53,7 @@ export function useSearchPageState() {
   const seenCursors = new Set<string>()
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
-  const authorPageSize = computed(() => Math.min(pageSize.value, 20))
+  const authorPageSize = computed(() => Math.min(pageSize.value, AUTHOR_PAGE_LIMIT))
 
   const isLoading = ref(false)
   const isLoadingMore = ref(false)
@@ -449,7 +451,7 @@ export function useSearchPageState() {
       isHistoryLoading.value = false
       discoverError.value = null
       void search(controller.signal)
-      void searchAuthors(controller.signal)
+      void searchAuthors()
     } else {
       postsRequestToken += 1
       authorRequestToken += 1
@@ -471,8 +473,6 @@ export function useSearchPageState() {
   })
 
   watch(activeTab, (tab) => {
-    const controller = new AbortController()
-    onWatcherCleanup(() => controller.abort())
     if (
       tab === 'authors' &&
       authors.value.length === 0 &&
@@ -480,18 +480,21 @@ export function useSearchPageState() {
       !isLoadingAuthors.value &&
       settledAuthorQuery !== query.value
     ) {
-      void searchAuthors(controller.signal)
+      void searchAuthors()
     }
   })
 
-  watch(pageSize, () => {
+  watch(pageSize, (_size, previousSize) => {
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
 
     if (query.value) {
       void search(controller.signal)
-      if (activeTab.value === 'authors') {
-        void searchAuthors(controller.signal)
+      if (
+        activeTab.value === 'authors' ||
+        authorPageSize.value !== Math.min(previousSize, AUTHOR_PAGE_LIMIT)
+      ) {
+        void searchAuthors()
       }
       return
     }
