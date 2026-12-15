@@ -318,8 +318,9 @@ let dragStartY = 0
 let didHandleDrag = false
 
 function onHandlePointerDown(e: PointerEvent) {
+  if (!props.isOpen || activePointerId !== null) return
+  if (e.pointerType === 'touch' && !e.isPrimary) return
   if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (!props.isOpen) return
 
   activePointerId = e.pointerId
   dragStartY = e.clientY
@@ -371,8 +372,8 @@ function onHandlePointerUp(e: PointerEvent) {
   finishHandleDrag(shouldClose)
 }
 
-function onHandlePointerCancel() {
-  if (!isSheetDragging.value) return
+function onHandlePointerCancel(e: PointerEvent) {
+  if (e.pointerId !== activePointerId) return
   finishHandleDrag(false)
 }
 

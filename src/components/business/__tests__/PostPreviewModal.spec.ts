@@ -236,7 +236,7 @@ describe('PostPreviewModal', () => {
     await vi.waitFor(() => expect(wrapper.find('[role="slider"] span').exists()).toBe(true))
     const sheet = wrapper.get<HTMLElement>('.post-preview-sheet')
     const drag = async (selector: string) => {
-      const pointer = { pointerId: 1, pointerType: 'touch', bubbles: true }
+      const pointer = { pointerId: 1, pointerType: 'touch', isPrimary: true, bubbles: true }
       const target = wrapper.get(selector).element
       target.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: 100 }))
       sheet.element.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: 350 }))
@@ -249,6 +249,48 @@ describe('PostPreviewModal', () => {
     expect(sheet.element.style.getPropertyValue('--sheet-drag-y')).toBe('0px')
     await drag('.post-preview-heading')
     expect(historyBack).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the original drag when another touch moves, ends or cancels', async () => {
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+    const sheet = wrapper.get<HTMLElement>('.post-preview-sheet').element
+    const heading = wrapper.get('.post-preview-heading').element
+    const handle = wrapper.get('.post-preview-handle').element
+    const touch = (target: Element, type: string, pointerId: number, clientY: number) => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerType: 'touch',
+          isPrimary: pointerId === 1,
+          pointerId,
+          clientY,
+        })
+      )
+    }
+
+    touch(heading, 'pointerdown', 1, 100)
+    touch(sheet, 'pointermove', 1, 120)
+    touch(handle, 'pointerdown', 2, 50)
+    touch(sheet, 'pointermove', 2, 260)
+    touch(sheet, 'pointerup', 2, 260)
+    await nextTick()
+    expect(historyBack).not.toHaveBeenCalled()
+    expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('20px')
+
+    touch(sheet, 'pointercancel', 3, 100)
+    touch(sheet, 'pointermove', 1, 160)
+    await nextTick()
+    expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('60px')
+    touch(sheet, 'pointercancel', 1, 160)
+    await nextTick()
+    expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('0px')
+    expect(sheet.classList.contains('is-dragging')).toBe(false)
+
+    touch(handle, 'pointerdown', 2, 50)
+    touch(sheet, 'pointermove', 2, 260)
+    touch(sheet, 'pointerup', 2, 260)
+    expect(historyBack).not.toHaveBeenCalled()
   })
 
   it('ignores the click after a short drag but accepts keyboard activation', () => {
