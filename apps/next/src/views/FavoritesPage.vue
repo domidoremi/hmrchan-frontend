@@ -166,7 +166,9 @@
             id="favorite-folder"
             v-model="favoriteForm.folderName"
             type="text"
+            :readonly="isSavingFavoriteMeta"
             :placeholder="$t('favorites.folderPlaceholder')"
+            @update:model-value="editedFields.folderName = true"
           />
         </div>
 
@@ -185,7 +187,9 @@
             id="favorite-notes"
             v-model="favoriteForm.notes"
             rows="4"
+            :readonly="isSavingFavoriteMeta"
             :placeholder="$t('favorites.notesPlaceholder')"
+            @update:model-value="editedFields.notes = true"
           />
         </div>
       </div>
@@ -280,6 +284,7 @@ const favoriteForm = ref({
   folderName: '',
   notes: '',
 })
+const editedFields = { folderName: false, notes: false }
 let favoriteDetailController: AbortController | null = null
 let favoriteDetailRequestToken = 0
 let editorContextToken = 0
@@ -454,6 +459,8 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
   favoriteDetailController = controller
   showEditDialog.value = true
   editingFavorite.value = favorite
+  editedFields.folderName = false
+  editedFields.notes = false
   favoriteForm.value = {
     folderName: favorite.folder_name ?? '',
     notes: favorite.notes ?? '',
@@ -479,9 +486,11 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       ...favorite,
       ...detail,
     }
-    favoriteForm.value = {
-      folderName: detail.folder_name ?? favorite.folder_name ?? '',
-      notes: detail.notes ?? favorite.notes ?? '',
+    if (!editedFields.folderName && detail.folder_name !== undefined) {
+      favoriteForm.value.folderName = detail.folder_name ?? ''
+    }
+    if (!editedFields.notes && detail.notes !== undefined) {
+      favoriteForm.value.notes = detail.notes ?? ''
     }
   } catch {
     if (

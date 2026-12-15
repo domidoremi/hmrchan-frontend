@@ -2,7 +2,8 @@ import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs, toValue
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { useRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { favoriteService } from '@/api/favoriteService'
+import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const testState = vi.hoisted(() => {
@@ -129,7 +130,6 @@ const stubFactories = vi.hoisted(() => ({
   pageToolbar: { name: 'PageToolbar', template: '<div><slot /></div>' },
   button: { name: 'Button', template: '<button type="button"><slot /></button>' },
   dialog: { name: 'Dialog', template: '<div><slot /><slot name="footer" /></div>' },
-  input: { name: 'Input', template: '<input />' },
   loadMoreSection: {
     name: 'LoadMoreSection',
     props: ['count', 'errorMessage'],
@@ -151,7 +151,6 @@ const stubFactories = vi.hoisted(() => ({
     template: '<button :data-state="variant" @click="$emit(\'action\')"><slot /></button>',
   },
   skeleton: { name: 'Skeleton', template: '<div />' },
-  textarea: { name: 'Textarea', template: '<textarea />' },
   thumbnailImage: {
     name: 'ThumbnailImage',
     template: '<div><slot /><slot name="fallback" /></div>',
@@ -168,12 +167,10 @@ vi.mock('@/components/appearance', () => ({
 }))
 vi.mock('@/components/ui/Button.vue', () => ({ default: stubFactories.button }))
 vi.mock('@/components/ui/Dialog.vue', () => ({ default: stubFactories.dialog }))
-vi.mock('@/components/ui/Input.vue', () => ({ default: stubFactories.input }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({ default: stubFactories.loadMoreSection }))
 vi.mock('@/components/ui/Select.vue', () => ({ default: stubFactories.select }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({ default: stubFactories.stateIndicator }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: stubFactories.skeleton }))
-vi.mock('@/components/ui/Textarea.vue', () => ({ default: stubFactories.textarea }))
 vi.mock('@/components/ui/ThumbnailImage.vue', () => ({ default: stubFactories.thumbnailImage }))
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactories.animatedIcon }))
 vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
@@ -196,6 +193,12 @@ function createFavorites(count: number, start = 1) {
     post: { id: `post-${start + index}`, title: `Post ${start + index}` },
   }))
 }
+
+const editorFavorite = {
+  id: assertUuidV7String('01900000-0000-7000-8000-000000000001'),
+  post_id: assertUuidV7String('01900000-0000-7000-8000-000000000002'),
+  created_at: '2026-12-01T00:00:00Z',
+} satisfies FavoriteResponse
 
 async function mountReadyFavorites() {
   const wrapper = mount(FavoritesPage, { global: globalConfig })
@@ -250,10 +253,67 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.loadMore.mockReset()
     testState.favoritesStore.loadMore.mockResolvedValue(false)
     testState.favoritesStore.setFilter.mockClear()
-    testState.favoritesStore.updateFavorite.mockClear()
+    testState.favoritesStore.updateFavorite.mockReset()
     testState.favoritesStore.removeFavorite.mockClear()
     testState.favoritesStore.$reset.mockReset()
     vi.mocked(favoriteService.get).mockReset()
+  })
+
+  it('clears explicit nulls, retains omitted fields and protects a pending save until retry', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, folder_name: 'list folder', notes: 'old' },
+    ]
+    vi.mocked(favoriteService.get).mockResolvedValueOnce({ ...editorFavorite, notes: null })
+    const save = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.updateFavorite.mockReturnValueOnce(save.promise)
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    await flushPromises()
+
+    const folder = wrapper.get<HTMLInputElement>('#favorite-folder')
+    const notes = wrapper.get<HTMLTextAreaElement>('#favorite-notes')
+    expect(folder.element.value).toBe('list folder')
+    expect(notes.element.value).toBe('')
+    await notes.setValue('new note')
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    await saveButton?.trigger('click')
+    expect(folder.element.readOnly).toBe(true)
+    expect(notes.element.readOnly).toBe(true)
+    save.resolve({ success: false })
+    await flushPromises()
+    expect(folder.element.readOnly).toBe(false)
+    expect(notes.element.readOnly).toBe(false)
+    expect(notes.element.value).toBe('new note')
+    expect(testState.toastStore.error).toHaveBeenCalledWith('favorites.updateFailed')
+  })
+
+  it.each([
+    { field: 'notes', draft: 'my note', folderName: 'remote folder', notes: 'my note' },
+    { field: 'folder', draft: '', folderName: '', notes: 'remote note' },
+  ])('keeps edits to $field while loading the other field', async (scenario) => {
+    testState.favoritesStore.items = [editorFavorite]
+    const detail = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.get).mockReturnValueOnce(detail.promise)
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    const field = wrapper.get('#favorite-' + scenario.field)
+    await field.setValue('draft')
+    await field.setValue(scenario.draft)
+    detail.resolve({ ...editorFavorite, folder_name: 'remote folder', notes: 'remote note' })
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#favorite-folder').element.value).toBe(
+      scenario.folderName
+    )
+    expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe(scenario.notes)
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    expect(saveButton).toBeDefined()
+    await saveButton?.trigger('click')
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledWith(editorFavorite.id, {
+      folder_name: scenario.folderName || null,
+      notes: scenario.notes,
+    })
   })
 
   it('ignores stale favorite detail responses after switching the editor target', async () => {
