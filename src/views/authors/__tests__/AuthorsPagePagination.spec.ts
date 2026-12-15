@@ -6,12 +6,19 @@ import { getPublicSnapshot } from '@/utils/cache'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import AuthorsPage from '@/views/AuthorsPage.vue'
 
-const { listAuthors, getAuthorsCache, getSnapshot, isUnavailable } = vi.hoisted(() => ({
-  listAuthors: vi.fn(),
-  getAuthorsCache: vi.fn(),
-  getSnapshot: vi.fn(),
-  isUnavailable: vi.fn(),
-}))
+const { listAuthors, getAuthorsCache, getSnapshot, isUnavailable, detailLoaded } = vi.hoisted(
+  () => ({
+    listAuthors: vi.fn(),
+    getAuthorsCache: vi.fn(),
+    getSnapshot: vi.fn(),
+    isUnavailable: vi.fn(),
+    detailLoaded: vi.fn(),
+  })
+)
+vi.mock('@/views/AuthorDetailPage.vue', () => {
+  detailLoaded()
+  return { default: {} }
+})
 vi.mock('@/api', () => ({ authorService: { listAuthors }, ApiError: Error }))
 vi.mock('@/utils/cache', () => ({
   authorCache: { getList: getAuthorsCache, setList: async () => undefined },
@@ -93,6 +100,24 @@ function intersect(target: Element) {
 }
 
 describe('Author directory pagination', () => {
+  it('defers hover and focus prefetch until the network allows it', async () => {
+    listAuthors.mockResolvedValueOnce(page([author('first')]))
+    const wrapper = render()
+    await flushPromises()
+    const card = wrapper.get('.authors-grid article')
+    vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true } })
+    await card.trigger('mouseenter')
+    vi.stubGlobal('navigator', { onLine: false })
+    await card.trigger('focus')
+    await vi.dynamicImportSettled()
+    expect(detailLoaded).not.toHaveBeenCalled()
+
+    vi.stubGlobal('navigator', { onLine: true })
+    await card.trigger('focus')
+    await vi.dynamicImportSettled()
+    expect(detailLoaded).toHaveBeenCalledOnce()
+  })
+
   it('reads the initial author cache only once on KeepAlive activation', async () => {
     const isActive = ref(true)
     const host = defineComponent({

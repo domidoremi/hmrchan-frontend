@@ -76,6 +76,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
@@ -134,9 +135,11 @@ function abortFetchAuthors() {
 }
 
 function prefetchAuthorDetailPage() {
-  if (hasPrefetchedAuthorDetailPage) return
+  if (hasPrefetchedAuthorDetailPage || !shouldPrefetch()) return
   hasPrefetchedAuthorDetailPage = true
-  import('@/views/AuthorDetailPage.vue').catch(() => {})
+  import('@/views/AuthorDetailPage.vue').catch(() => {
+    hasPrefetchedAuthorDetailPage = false
+  })
 }
 
 async function fetchAuthors(reset = true): Promise<boolean> {
