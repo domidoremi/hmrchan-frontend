@@ -6,13 +6,13 @@
     </div>
 
     <StateIndicator
-      v-if="error && reports.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchReports"
     />
 
-    <div v-else-if="isLoading && reports.length === 0" class="reports-skeleton">
+    <div v-else-if="isLoading && isEmpty" class="reports-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-card">
         <Skeleton width="28%" height="0.875rem" />
         <Skeleton width="55%" height="1rem" />
@@ -21,11 +21,7 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="reports.length === 0"
-        variant="empty"
-        :description="$t('profile.noReports')"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noReports')" />
 
       <div v-else class="reports-list">
         <article
@@ -91,6 +87,7 @@ import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useHistoryPagination } from './useHistoryPagination'
 
 withDefaults(
   defineProps<{
@@ -105,17 +102,21 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 const { t, te } = useI18n()
 const toastStore = useToastStore()
 
-const reports = ref<ReportItem[]>([])
+const {
+  items: reports,
+  nextCursor,
+  hasMore,
+  isEmpty,
+  applyPage,
+} = useHistoryPagination((report: ReportItem) => report)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let reportsController: AbortController | null = null
 let summaryController: AbortController | null = null
 let reportsRequestToken = 0
 
-const hasMore = computed(() => Boolean(nextCursor.value))
 const displayTotal = computed(() => total.value ?? (reports.value.length || undefined))
 
 function abortReportsRequest() {
@@ -152,23 +153,16 @@ async function fetchReports(reset = true) {
         skipErrorToast: true,
       }
     )
-    const nextItems = Array.isArray(response.items) ? response.items : []
     if (controller.signal.aborted || requestToken !== reportsRequestToken) return
 
-    if (reset) {
-      reports.value = nextItems
-    } else {
-      const existingIds = new Set(reports.value.map((report) => report.id))
-      reports.value.push(...nextItems.filter((report) => !existingIds.has(report.id)))
-    }
-    nextCursor.value = response.has_more ? (response.next_cursor ?? null) : null
+    applyPage(response, reset)
     if (reset) {
       void refreshReportsSummary()
     }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== reportsRequestToken) return
     const message = err instanceof ApiError ? err.message : t('common.error')
-    if (reset && reports.value.length > 0) {
+    if (reset && !isEmpty.value) {
       toastStore.error(message)
     } else {
       error.value = message
@@ -234,7 +228,7 @@ onMounted(() => {
 })
 
 watch(pageSize, () => {
-  if (reports.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchReports(true)
 })
 

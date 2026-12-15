@@ -188,6 +188,85 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('retries from the same cursor after an empty first page', async () => {
+    state.getMyReports
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce(reportPage('report-2'))
+    state.getSummary.mockResolvedValue({ reports_count: 1 })
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyReports.mock.calls.map(([query]) => query?.cursor)).toEqual([
+      null,
+      'page-2',
+      'page-2',
+    ])
+    expect(wrapper.get('.report-card').text()).toContain('#report-2')
+    expect(state.getSummary).toHaveBeenCalledOnce()
+  })
+
+  it.each([null, '   ', 'page-2'])(
+    'rejects an unusable report cursor %j before adding records and allows retry',
+    async (next_cursor) => {
+      state.getMyReports
+        .mockResolvedValueOnce(reportPage('report-1', 'page-2'))
+        .mockResolvedValueOnce(reportPage('report-2', 'page-3'))
+        .mockResolvedValueOnce({ ...reportPage('invalid'), has_more: true, next_cursor })
+        .mockResolvedValueOnce(reportPage('report-3'))
+      state.getSummary.mockResolvedValue({ reports_count: 3 })
+      const wrapper = mount(ProfileReportsTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.report-card')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain('#invalid')
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(state.getMyReports.mock.calls[3]?.[0]?.cursor).toBe('page-3')
+      expect(wrapper.findAll('.report-card')).toHaveLength(3)
+      expect(wrapper.text()).toContain('#report-3')
+      expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    }
+  )
+
+  it('keeps the first report for each ID within and across pages', async () => {
+    const first = reportPage('report-1', 'page-2')
+    const second = reportPage('report-2')
+    const duplicates = first.items.map((report) => ({ ...report, description: 'Duplicate report' }))
+    state.getMyReports
+      .mockResolvedValueOnce({ ...first, items: [...first.items, ...duplicates] })
+      .mockResolvedValueOnce({
+        ...second,
+        items: [...duplicates, ...second.items, ...second.items],
+      })
+    state.getSummary.mockResolvedValue({ reports_count: 2 })
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('.report-card')).toHaveLength(1)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.report-card')).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('Duplicate report')
+    expect(wrapper.text()).toContain('#report-2')
+  })
+
   it('continues from the previous cursor when refreshing the page size fails', async () => {
     const refresh = Promise.withResolvers<ReturnType<typeof reportPage>>()
     const summary = Promise.withResolvers<Record<string, unknown>>()
