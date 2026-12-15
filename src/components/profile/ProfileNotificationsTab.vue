@@ -1,16 +1,13 @@
 <template>
   <div class="notifications-tab" data-testid="profile-notifications-tab">
     <StateIndicator
-      v-if="error && !showContinuation && notifications.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchNotifications"
     />
 
-    <div
-      v-else-if="isLoading && !showContinuation && notifications.length === 0"
-      class="notifications-skeleton"
-    >
+    <div v-else-if="isLoading && isEmpty" class="notifications-skeleton">
       <div v-for="i in 4" :key="i" class="notification-skeleton">
         <Skeleton variant="avatar" />
         <div class="notification-skeleton__content">
@@ -22,13 +19,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="notifications.length === 0"
-        variant="empty"
-        :description="emptyDescription"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="emptyDescription" />
 
-      <div v-else class="notifications-list">
+      <div v-else-if="notifications.length" class="notifications-list">
         <article
           v-for="message in notifications"
           :key="message.id"
@@ -217,6 +210,7 @@ const pageComplete = ref(false)
 const continuationStatusId = useId()
 const continuationStatus = useTemplateRef<HTMLParagraphElement>('continuationStatus')
 const showContinuation = computed(() => hasMore.value || pendingPage.value !== null)
+const isEmpty = computed(() => notifications.value.length === 0 && !showContinuation.value)
 const isLoadingMore = computed(
   () => showContinuation.value && (isLoading.value || pendingPage.value !== null)
 )

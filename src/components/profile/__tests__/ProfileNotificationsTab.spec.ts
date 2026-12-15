@@ -274,6 +274,29 @@ describe('ProfileNotificationsTab', () => {
     }
   })
 
+  it('waits for the last page before showing an empty inbox', async () => {
+    const { wrapper } = await renderTab({ items: [], has_more: true, next_cursor: cursor })
+    expect(wrapper.text()).not.toContain(en.profile.noNotifications)
+    getInbox
+      .mockResolvedValueOnce({ items: [message('invalid')], has_more: true, next_cursor: cursor })
+      .mockResolvedValueOnce({ items: [], has_more: false })
+    const button = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('article').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(en.profile.noNotifications)
+    expect(button.text()).toBe(en.common.retry)
+    expect(document.activeElement).toBe(button.element)
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
+    expect(wrapper.text()).toContain(en.profile.noNotifications)
+    expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[role="status"]').element)
+  })
+
   it('keeps continuation retry when a stream update removes the last visible row', async () => {
     const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
     try {
@@ -292,10 +315,12 @@ describe('ProfileNotificationsTab', () => {
         },
       })
       expect(wrapper.find('article').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain(en.profile.noNotifications)
       expect(wrapper.get('.notifications-load-more button').element).toBe(button.element)
 
       pending.reject(apiUnavailable)
       await flushPromises()
+      expect(wrapper.text()).not.toContain(en.profile.noNotifications)
       expect(button.text()).toBe(en.common.retry)
       expect(document.activeElement).toBe(button.element)
 
