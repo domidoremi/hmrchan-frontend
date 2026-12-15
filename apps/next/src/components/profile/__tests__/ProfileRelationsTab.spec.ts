@@ -436,6 +436,32 @@ describe('ProfileRelationsTab', () => {
     { mode: 'following', method: 'getFollowing', action: 'unfollowUser', count: 50 },
     { mode: 'blocked', method: 'getBlockedUsers', action: 'unblockUser', count: 60 },
   ] as const)('after removing a $mode relation', ({ mode, method, action, count }) => {
+    it('keeps the next page available when the last visible relation is removed', async () => {
+      const wrapper = mountRelationsTab(mode)
+      await flushPromises()
+      await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.relation-card').exists()).toBe(false)
+      expect.soft(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+
+      state[method].mockRejectedValueOnce(new ApiError('Page unavailable', 503))
+      await wrapper.get('.load-more-section-stub').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Page unavailable')
+
+      state[method].mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+      await wrapper.get('.load-more-section-stub').trigger('click')
+      await flushPromises()
+      expect(state[method].mock.calls.map(([options]) => options?.cursor)).toEqual([
+        null,
+        'initial-next',
+        'initial-next',
+      ])
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+      expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+    })
+
     it.each(['reset', 'pagination'] as const)(
       'keeps the confirmed removal when an older %s list finishes and preserves pagination',
       async (stage) => {

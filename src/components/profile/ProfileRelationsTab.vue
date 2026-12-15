@@ -25,9 +25,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="users.length === 0" variant="empty" :description="emptyDescription" />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="emptyDescription" />
 
-      <div v-else class="relations-list">
+      <div v-else-if="users.length > 0" class="relations-list">
         <article v-for="item in users" :key="item.id" class="relation-card glass-surface--elevated">
           <div class="relation-main">
             <Avatar
@@ -152,6 +152,7 @@ const unsubscribeSession = subscribeAuthSessionScope((session) => {
 })
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => users.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (users.value.length || undefined))
 
 const tabTitle = computed(() => {
@@ -269,7 +270,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
     if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
       return false
     const message = err instanceof ApiError ? err.message : t('common.error')
-    if (users.value.length === 0) {
+    if (isEmpty.value) {
       error.value = message
     } else {
       toastStore.error(message)
