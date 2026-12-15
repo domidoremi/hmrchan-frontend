@@ -161,6 +161,7 @@ import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { createResizeObserver } from '@/utils/modernAPIs'
 import { findChangedTouch } from '@/utils/touch'
+import { createCropBounds } from './cropBounds'
 
 interface Props {
   imageSrc: string
@@ -212,14 +213,18 @@ const cropBoxStyle = computed(() => ({
   height: `${cropBox.value.size}px`,
 }))
 
-const cropPosition = computed(() => {
-  const { x, y, size } = cropBox.value
-  const { width, height } = imageSize.value
-  return {
-    x: Math.round((x / width) * 100),
-    y: Math.round((y / height) * 100),
-    size: Math.round((size / Math.min(width, height)) * 100),
-  }
+const cropBounds = computed(() =>
+  createCropBounds(imageSize.value, imageOffset.value, zoom.value, rotation.value, shape.value)
+)
+const cropPosition = computed(() => cropBounds.value.position(cropBox.value))
+
+function refitCrop() {
+  stopDrag()
+  cropBox.value = cropBounds.value.place(cropBox.value)
+}
+
+watch([zoom, rotation, shape], () => {
+  if (isImageReady.value) refitCrop()
 })
 
 const minCropSize = computed(() =>
@@ -276,7 +281,6 @@ function updateCropLayout() {
   if (isImageReady.value) {
     const ratio = displayWidth / imageSize.value.width
     if (ratio === 1 && offset.x === imageOffset.value.x && offset.y === imageOffset.value.y) return
-    stopDrag()
     const { x, y, size } = cropBox.value
     cropBox.value = { x: x * ratio, y: y * ratio, size: size * ratio }
   } else {
@@ -289,6 +293,7 @@ function updateCropLayout() {
   }
   imageSize.value = { width: displayWidth, height: displayHeight }
   imageOffset.value = offset
+  refitCrop()
   isImageReady.value = true
 }
 
@@ -315,11 +320,7 @@ function startDrag(event: MouseEvent | TouchEvent, handle: ResizeHandle | null =
 }
 
 function placeCrop(x: number, y: number, size: number) {
-  cropBox.value = {
-    x: Math.max(0, Math.min(x, imageSize.value.width - size)),
-    y: Math.max(0, Math.min(y, imageSize.value.height - size)),
-    size,
-  }
+  cropBox.value = cropBounds.value.place({ x, y, size })
 }
 
 function adjustCropByKeyboard(event: KeyboardEvent) {
@@ -350,9 +351,7 @@ function adjustCropByKeyboard(event: KeyboardEvent) {
     case '+':
     case '-': {
       const next =
-        event.key === '+'
-          ? Math.min(size + 2, imageSize.value.width, imageSize.value.height)
-          : Math.max(size - 2, Math.min(minCropSize.value, size))
+        event.key === '+' ? size + 2 : Math.max(size - 2, Math.min(minCropSize.value, size))
       const offset = (size - next) / 2
       placeCrop(x + offset, y + offset, next)
       break
@@ -371,24 +370,15 @@ function moveDrag(event: MouseEvent | TouchEvent) {
   const deltaX = point.clientX - drag.x
   const deltaY = point.clientY - drag.y
   const { x: boxX, y: boxY, size: boxSize } = drag.box
-  const { width, height } = imageSize.value
 
   if (!drag.handle) {
     placeCrop(boxX + deltaX, boxY + deltaY, boxSize)
   } else {
     const west = drag.handle.includes('w')
     const north = drag.handle.includes('n')
-    const anchorX = west ? boxX + boxSize : boxX
-    const anchorY = north ? boxY + boxSize : boxY
-    const maxSize = Math.min(west ? anchorX : width - anchorX, north ? anchorY : height - anchorY)
     const delta = ((west ? -deltaX : deltaX) + (north ? -deltaY : deltaY)) / 2
-    const size = Math.min(maxSize, Math.max(minCropSize.value, boxSize + delta))
-
-    cropBox.value = {
-      x: west ? anchorX - size : anchorX,
-      y: north ? anchorY - size : anchorY,
-      size,
-    }
+    const size = Math.max(Math.min(minCropSize.value, boxSize), boxSize + delta)
+    cropBox.value = cropBounds.value.resize(drag.box, size, west, north)
   }
 }
 

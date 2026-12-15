@@ -231,6 +231,90 @@ describe('ImageCropper', () => {
     expect(box.element.style.left).toBe('150px')
   })
 
+  it('keeps a quarter-turn crop on the photo when dragging, using keys, and exporting', async () => {
+    const { translate, rotate } = stubCanvas()
+    const wrapper = createWrapper()
+    await loadImage(wrapper, 1280, 320)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await wrapper.get('input[aria-label="Rotate"]').setValue('90')
+    await box.trigger('mousedown', { clientX: 160, clientY: 160 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 32, clientY: 160 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await box.trigger('keydown', { key: 'ArrowLeft' })
+    await box.trigger('keydown', { key: 'ArrowUp', shiftKey: true })
+
+    expect(parseFloat(box.element.style.left)).toBeCloseTo(120)
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(118)
+    expect(box.get('[role="status"]').text()).toBe('Left 0%, top 37%, size 80%')
+    await wrapper.get('.cropper-footer button:last-child').trigger('click')
+    expect(translate).toHaveBeenNthCalledWith(1, expect.closeTo(-120), expect.closeTo(-118))
+    expect(rotate).toHaveBeenCalledWith(Math.PI / 2)
+  })
+
+  it('fits the visible circle and then all square corners against a diagonal edge', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper, 640, 640)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await wrapper.get('input[aria-label="Rotate"]').setValue('45')
+    await box.trigger('mousedown', { clientX: 0, clientY: 0 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 100 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.element.style.left)).toBeCloseTo(102.43)
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(102.43)
+
+    await wrapper.get('.shape-btn:last-child').trigger('click')
+    expect(parseFloat(box.element.style.left)).toBeCloseTo(73.14)
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(73.14)
+    expect(box.element.style.width).toBe('200px')
+  })
+
+  it.each([
+    { zoom: '1.25', edge: 241.42 },
+    { zoom: '1.5', edge: 260 },
+  ])(
+    'stops a rotated corner at the photo or container edge at $zoom zoom',
+    async ({ zoom, edge }) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper, 640, 640)
+      await wrapper.get('.shape-btn:last-child').trigger('click')
+      await wrapper.get('input[aria-label="Rotate"]').setValue('45')
+      await wrapper.get('input[aria-label="Zoom"]').setValue(zoom)
+      await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 0, clientY: 0 })
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 400, clientY: 400 }))
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await wrapper.vm.$nextTick()
+
+      const box = wrapper.get<HTMLElement>('.crop-overlay').element
+      expect(box.style.left).toBe('60px')
+      expect(box.style.top).toBe('60px')
+      expect(parseFloat(box.style.width)).toBeCloseTo(edge)
+    }
+  )
+
+  it('refits the crop when resetting zoom and rotation or resizing the viewport', async () => {
+    const wrapper = createWrapper()
+    const bounds = new DOMRect(0, 0, 320, 320)
+    await loadImage(wrapper, 1280, 320, bounds)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await wrapper.get('input[aria-label="Rotate"]').setValue('-90')
+    await wrapper.get('input[aria-label="Zoom"]').setValue('2')
+    await box.trigger('mousedown', { clientX: 160, clientY: 160 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 0 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.element.style.left)).toBeCloseTo(80)
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(0)
+
+    bounds.height = 180
+    window.dispatchEvent(new Event('resize'))
+    await wrapper.vm.$nextTick()
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(0)
+    await wrapper.get('.ghost-btn').trigger('click')
+    expect(parseFloat(box.element.style.top)).toBeCloseTo(50)
+    expect(box.element.style.width).toBe('64px')
+  })
+
   it('keeps the selected image region through a resize and exports the updated preview', async () => {
     const { scale, translate, drawImage } = stubCanvas()
     const observe = vi.fn()
