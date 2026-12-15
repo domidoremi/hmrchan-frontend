@@ -9,6 +9,7 @@ interface PrefetchOptions {
 }
 
 let cleanupHoverPrefetch: (() => void) | null = null
+let prefetchGeneration = 0
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
@@ -22,6 +23,7 @@ export function disposeHoverPrefetch(): void {
 }
 
 export function disposePrefetch(): void {
+  prefetchGeneration++
   disposeHoverPrefetch()
 
   if (prefetchLoadHandler) {
@@ -29,7 +31,7 @@ export function disposePrefetch(): void {
     prefetchLoadHandler = null
   }
 
-  if (prefetchStartTimer) {
+  if (prefetchStartTimer !== null) {
     clearTimeout(prefetchStartTimer)
     prefetchStartTimer = null
   }
@@ -143,6 +145,7 @@ export async function prefetchRoute(
 export async function prefetchRoutes(
   routes: Array<{ name: string; importFn: () => Promise<unknown>; priority?: 'high' | 'low' }>
 ): Promise<void> {
+  const generation = prefetchGeneration
   const sortedRoutes = routes.sort((a, b) => {
     if (a.priority === 'high' && b.priority !== 'high') return -1
     if (a.priority !== 'high' && b.priority === 'high') return 1
@@ -150,6 +153,7 @@ export async function prefetchRoutes(
   })
 
   for (const route of sortedRoutes) {
+    if (generation !== prefetchGeneration) break
     const options: PrefetchOptions = route.priority ? { priority: route.priority } : {}
     await prefetchRoute(route.name, route.importFn, options)
   }

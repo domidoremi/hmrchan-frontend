@@ -275,9 +275,17 @@ describe('prefetch utilities', () => {
     vi.advanceTimersByTime(1000)
 
     disposePrefetch()
+    Object.defineProperty(document, 'readyState', { configurable: true, value: 'complete' })
+    prefetchCriticalRoutes()
+    await vi.advanceTimersByTimeAsync(999)
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('load', expect.any(Function))
     expect(idleCleanup).toHaveBeenCalled()
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(2)
+    disposePrefetch()
   })
 
   it('prefetches hovered internal routes and removes listeners on dispose', async () => {
