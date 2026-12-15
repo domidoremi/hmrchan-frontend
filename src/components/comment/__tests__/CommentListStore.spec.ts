@@ -18,17 +18,21 @@ vi.mock('@/api', () => ({
   commentService: {
     likeComment: vi.fn(),
     unlikeComment: vi.fn(),
-    getPostComments: async () => {
+    getPostComments: async (_postId: string, { cursor }: { cursor?: string }) => {
       const fields = {
         user: { id: 'reader', username: 'Reader' },
         created_at: '2026-04-10T00:00:00.000Z',
         like_count: 0,
         is_liked: false,
       }
+      if (cursor === 'page-2') {
+        return { items: [{ ...fields, id: 'next', content: 'Next' }], has_more: false }
+      }
       const reply = { ...fields, id: 'reply', content: 'Reply', parent_id: 'root' }
       return {
         items: [{ ...fields, id: 'root', content: 'Root', replies: [reply] }],
-        has_more: false,
+        has_more: true,
+        next_cursor: 'page-2',
       }
     },
   },
@@ -78,6 +82,22 @@ it.each(['root', 'reply'])('updates the %s like button and count in place', asyn
   await flushPromises()
   expect(button.attributes('aria-pressed')).toBe('false')
   expect(button.find('.action-count').exists()).toBe(false)
+})
+
+it('loads the next thread after deleting the only visible root and its replies', async () => {
+  const wrapper = await mountThread()
+  await wrapper.get('#comment-root .menu-btn').trigger('click')
+  await wrapper.get('#comment-root .menu-item.danger').trigger('click')
+  await wrapper.get('#comment-root .confirm').trigger('click')
+  await flushPromises()
+  expect(remove).toHaveBeenCalledExactlyOnceWith('/comments/root', { skipErrorToast: true })
+  expect(wrapper.find('#comment-root').exists()).toBe(false)
+  expect(wrapper.find('.empty-state').exists()).toBe(false)
+  await wrapper.get('.load-more-btn').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('#comment-next').text()).toContain('Next')
+  expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
+  expect(wrapper.find('.load-more-btn').exists()).toBe(false)
 })
 
 it('removes the last expanded reply and updates the thread count on confirmation', async () => {
