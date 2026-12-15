@@ -286,6 +286,46 @@ describe('ProfileNotificationsTab navigation', () => {
     }
   )
 
+  it.each(['first', 'second'] as const)(
+    'only opens the last selected notification when the %s read finishes first',
+    async (finishesFirst) => {
+      const first = { ...message('first', '/first'), is_read: false }
+      const second = { ...message('second', '/second'), is_read: false }
+      const firstRead = Promise.withResolvers<InboxMessageActionResponse>()
+      const secondRead = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead)
+        .mockReturnValueOnce(firstRead.promise)
+        .mockReturnValueOnce(secondRead.promise)
+      const { wrapper, router, store } = await renderTab({
+        items: [first, second],
+        has_more: false,
+      })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('[data-notification-id="first"] .notification-item__open').trigger('click')
+      await wrapper.get('[data-notification-id="second"]').trigger('click')
+      expect(vi.mocked(inboxService.markInboxRead).mock.calls.map(([id]) => id)).toEqual([
+        'first',
+        'second',
+      ])
+
+      const finishFirst = () =>
+        firstRead.resolve({ message: { ...first, is_read: true }, summary: emptySummary })
+      const finishSecond = () =>
+        secondRead.resolve({ message: { ...second, is_read: true }, summary: emptySummary })
+      const [earlier, later]: [() => void, () => void] =
+        finishesFirst === 'first' ? [finishFirst, finishSecond] : [finishSecond, finishFirst]
+      earlier()
+      await flushPromises()
+      expect(navigate.mock.calls).toEqual(finishesFirst === 'first' ? [] : [['/second']])
+      later()
+      await flushPromises()
+
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/second')
+      expect(router.currentRoute.value.path).toBe('/second')
+      expect(store.items.map((item) => item.is_read)).toEqual([true, true])
+    }
+  )
+
   it('opens an already read notification without an acknowledgement request', async () => {
     const { wrapper, router } = await renderTab()
     const navigate = vi.spyOn(router, 'push')

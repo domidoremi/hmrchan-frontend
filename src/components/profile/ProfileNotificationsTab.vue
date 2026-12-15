@@ -240,6 +240,7 @@ const emptyDescription = computed(() => {
 
 const pendingReadIds = shallowReactive(new Set<string>())
 const pendingArchiveIds = shallowReactive(new Set<string>())
+let latestNavigation = 0
 let disposed = false
 
 onBeforeUnmount(() => {
@@ -388,13 +389,14 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
   if (!target) return
+  const navigation = ++latestNavigation
   const session = captureAuthSessionSnapshot()
 
   if (!message.is_read) {
     await notifStore.markAsRead(message.id)
   }
 
-  if (disposed || !isAuthSessionSnapshotCurrent(session)) return
+  if (disposed || navigation !== latestNavigation || !isAuthSessionSnapshotCurrent(session)) return
   if (target.kind === 'internal') {
     await router.push(target.to)
     return
