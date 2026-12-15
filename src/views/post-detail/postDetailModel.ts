@@ -724,7 +724,8 @@ export function getAdjacentMediaPreloadIndexes(
   activeMediaIndex: number
 ): number[] {
   if (mediaCount <= 1) return []
-  return [(activeMediaIndex + 1) % mediaCount, (activeMediaIndex - 1 + mediaCount) % mediaCount]
+  const next = (activeMediaIndex + 1) % mediaCount
+  return mediaCount === 2 ? [next] : [next, (activeMediaIndex - 1 + mediaCount) % mediaCount]
 }
 
 export function resolveAdjacentImagePreloadTargets({

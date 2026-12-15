@@ -697,6 +697,8 @@ describe('postDetailModel', () => {
 
   it('returns adjacent media preload indexes with wraparound', () => {
     expect(getAdjacentMediaPreloadIndexes(1, 0)).toEqual([])
+    expect(getAdjacentMediaPreloadIndexes(2, 0)).toEqual([1])
+    expect(getAdjacentMediaPreloadIndexes(2, 1)).toEqual([0])
     expect(getAdjacentMediaPreloadIndexes(4, 0)).toEqual([1, 3])
     expect(getAdjacentMediaPreloadIndexes(4, 3)).toEqual([0, 2])
   })

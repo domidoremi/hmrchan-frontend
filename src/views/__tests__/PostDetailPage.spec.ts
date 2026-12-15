@@ -1200,6 +1200,71 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/second/large.jpg')
   })
 
+  async function startAdjacentPreload() {
+    vi.useFakeTimers()
+    const requests: HTMLImageElement[] = []
+    vi.stubGlobal('Image', function () {
+      const image = document.createElement('img')
+      requests.push(image)
+      return image
+    })
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const gallery = {
+      ...basePost,
+      media_count: 2,
+      media_files: [
+        { id: 'first', file_type: 'image' },
+        { id: 'second', file_type: 'image' },
+      ],
+    }
+    mocks.loadCachedPostMock.mockResolvedValueOnce({ data: gallery, fromCache: false })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    await wrapper.get('.media-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    const current = wrapper.get('.media-viewer-item')
+    await current.trigger('load')
+    return { wrapper, gallery, current, requests }
+  }
+
+  it('shares a pending adjacent thumbnail and allows retries only after a failure', async () => {
+    const { current, requests } = await startAdjacentPreload()
+    expect(requests.map((image) => image.getAttribute('src'))).toEqual(['/media/first/medium.jpg'])
+    await current.trigger('load')
+    expect(requests).toHaveLength(1)
+    requests[0]?.dispatchEvent(new Event('error'))
+    await current.trigger('load')
+    expect(requests).toHaveLength(2)
+    requests[1]?.dispatchEvent(new Event('load'))
+    await current.trigger('load')
+    expect(requests).toHaveLength(2)
+  })
+
+  it('keeps the next post preview when an old thumbnail preload finishes late', async () => {
+    const { wrapper, gallery, requests } = await startAdjacentPreload()
+    sessionStorage.setItem(`post-thumbnail-${nextPostId}`, '/cached-preview.jpg')
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: { ...gallery, id: nextPostId },
+      fromCache: false,
+    })
+    mocks.mockedRoute.params.id = nextPostId
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/cached-preview.jpg')
+    requests[0]?.dispatchEvent(new Event('load'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/cached-preview.jpg')
+    expect(requests[0]?.hasAttribute('src')).toBe(false)
+  })
+
+  it('releases unfinished thumbnail requests on unmount', async () => {
+    const { wrapper, requests } = await startAdjacentPreload()
+    wrapper.unmount()
+    expect(requests[0]?.hasAttribute('src')).toBe(false)
+    expect(requests[0]?.onload).toBeNull()
+    expect(requests[0]?.onerror).toBeNull()
+  })
+
   it('keeps the new placeholder when the previous image loads after navigation', async () => {
     vi.useFakeTimers()
     mocks.loadCachedPostMock.mockResolvedValueOnce({

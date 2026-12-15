@@ -504,6 +504,7 @@ const isRecoveringImage = computed(
 )
 const cachedThumbnailUrl = ref<string | null>(null)
 const preloadedImages = ref<Set<string>>(new Set())
+const pendingThumbnails = new Map<string, HTMLImageElement>()
 const autoPlayTimer = ref<number | null>(null)
 const autoPlayResumeTimer = ref<number | null>(null)
 const isAutoPlayPaused = ref(false)
@@ -696,7 +697,7 @@ function onMediaLoad(event?: Event) {
   if (event && event.currentTarget !== activeImageRef.value) return
   mediaLoadState.value = 'loaded'
 
-  if (allowAdjacentMediaPreload.value) {
+  if (isPageActive && allowAdjacentMediaPreload.value) {
     preloadAdjacentMedia()
   }
 }
@@ -759,6 +760,32 @@ function advanceMedia() {
   commitMediaTransition(resolveAutoAdvanceMediaTransition(activeMediaIndex.value, mediaCount.value))
 }
 
+function preloadThumbnail(url: string) {
+  if (pendingThumbnails.has(url)) return
+  const image = new Image()
+  pendingThumbnails.set(url, image)
+  const finish = () => {
+    image.onload = null
+    image.onerror = null
+    pendingThumbnails.delete(url)
+  }
+  image.onload = () => {
+    finish()
+    preloadedImages.value.add(url)
+  }
+  image.onerror = finish
+  image.src = url
+}
+
+function cancelThumbnailPreloads() {
+  for (const image of pendingThumbnails.values()) {
+    image.onload = null
+    image.onerror = null
+    image.removeAttribute('src')
+  }
+  pendingThumbnails.clear()
+}
+
 function preloadAdjacentMedia() {
   const preloadTargets = resolveAdjacentImagePreloadTargets({
     mediaFiles: post.value?.media_files,
@@ -768,12 +795,7 @@ function preloadAdjacentMedia() {
   })
 
   preloadTargets.forEach(({ thumbnailUrl, fullSizeUrl, shouldPreloadThumbnail }) => {
-    if (shouldPreloadThumbnail) {
-      const thumbImg = new Image()
-      thumbImg.src = thumbnailUrl
-      thumbImg.onload = () => preloadedImages.value.add(thumbnailUrl)
-    }
-
+    if (shouldPreloadThumbnail) preloadThumbnail(thumbnailUrl)
     void warmDecodedImage(fullSizeUrl)
   })
 }
@@ -1091,6 +1113,7 @@ async function redirectToPostNotFound(currentPostId: string) {
 }
 
 function cancelPostRequest() {
+  cancelThumbnailPreloads()
   postRequest?.abort()
   postRequest = null
   isLoading.value = false
