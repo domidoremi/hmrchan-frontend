@@ -66,9 +66,9 @@
       </div>
 
       <!-- Published Time Badge -->
-      <div v-if="post.published_at" class="time-badge">
+      <div v-if="publishedTime" class="time-badge">
         <AnimatedIcon name="explore" :fallback-icon="Calendar" size="sm" />
-        {{ formatPublishedTime(post.published_at, t) }}
+        {{ publishedTime }}
       </div>
 
       <!-- Image Overlay Gradient -->
@@ -226,6 +226,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const publishedTime = computed(() => formatPublishedTime(props.post.published_at, t))
 const renderDebugEnabled =
   import.meta.env.DEV &&
   typeof window !== 'undefined' &&

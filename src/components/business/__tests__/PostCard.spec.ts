@@ -88,6 +88,16 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('removes the published-time badge when a card receives an invalid date', async () => {
+    const post = reactive(createPost({ published_at: new Date().toISOString() }))
+    const { host } = mountPostCard(post)
+    expect(host.querySelector('.time-badge')?.textContent).toContain('common.justNow')
+
+    post.published_at = 'not-a-date'
+    await nextTick()
+    expect(host.querySelector('.time-badge')).toBeNull()
+  })
+
   it('emits the post id and thumbnail source when clicked', () => {
     const { emitted, host } = mountPostCard(createPost())
 

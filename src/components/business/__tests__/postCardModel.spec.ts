@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   formatCount,
   formatDuration,
+  formatPublishedTime,
   isTitleDerivedFromContent,
   normalizeTag,
   normalizeText,
@@ -14,6 +15,23 @@ import {
 } from '../post-card/postCardModel'
 
 describe('postCardModel', () => {
+  it.each(['', '   ', 'not-a-date'])('hides invalid published timestamps %j', (value) => {
+    expect(formatPublishedTime(value, (key) => key)).toBe('')
+  })
+
+  it('uses UTC server-date parsing for published timestamps without an offset', () => {
+    vi.useFakeTimers()
+
+    try {
+      vi.setSystemTime(new Date('2026-04-14T08:30:00Z'))
+      expect(
+        formatPublishedTime('2026-04-14T08:15:00', (key, params) => `${key}:${params?.n}`)
+      ).toBe('common.minutesAgo:15')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('normalizes text, tags, and author fallback display', () => {
     expect(normalizeText(' hello\n  world ')).toBe('hello world')
     expect(normalizeText(null)).toBe('')
