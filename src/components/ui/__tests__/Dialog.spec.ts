@@ -228,6 +228,79 @@ describe('Dialog', () => {
     expect(confirmation.emitted('confirm')).toHaveLength(1)
   })
 
+  it('keeps a scroll gesture in the content even after it reaches the top', async () => {
+    const wrapper = createWrapper({ isOpen: true }, '<p>Long content</p>')
+    const content = wrapper.get('.ui-dialog__content').element
+    const target = wrapper.get('p').element
+    content.scrollTop = 60
+    dispatchTouchEvent(target, 'touchstart', [{ clientX: 20, clientY: 100 }])
+    dispatchTouchEvent(target, 'touchmove', [{ clientX: 20, clientY: 120 }])
+    content.scrollTop = 0
+    dispatchTouchEvent(target, 'touchmove', [{ clientX: 20, clientY: 270 }])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.ui-dialog').attributes('style')).toBeUndefined()
+    dispatchTouchEvent(target, 'touchend', [])
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+  })
+
+  it.each(['textarea', 'input', 'select', 'button span'])(
+    'leaves gestures starting on %s to the control',
+    (selector) => {
+      const wrapper = createWrapper(
+        { isOpen: true },
+        '<textarea></textarea><input><select></select><button><span>Save</span></button>'
+      )
+      const target = wrapper.get(selector).element
+      dispatchTouchEvent(target, 'touchstart', [{ clientX: 20, clientY: 100 }])
+      dispatchTouchEvent(target, 'touchmove', [{ clientX: 20, clientY: 120 }])
+      dispatchTouchEvent(target, 'touchmove', [{ clientX: 20, clientY: 270 }])
+      dispatchTouchEvent(target, 'touchend', [])
+      expect(wrapper.emitted('close')).toBeUndefined()
+    }
+  )
+
+  it('cancels a drag when another finger joins and accepts the next single-finger swipe', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Title' })
+    const target = wrapper.get('.ui-dialog__title').element
+    const point = (clientY: number) => ({ clientX: 20, clientY })
+    const other = { clientX: 80, clientY: 230 }
+    dispatchTouchEvent(target, 'touchstart', [point(100)])
+    dispatchTouchEvent(target, 'touchmove', [point(120)])
+    dispatchTouchEvent(target, 'touchmove', [point(230)])
+    dispatchTouchEvent(target, 'touchstart', [point(230), other])
+    dispatchTouchEvent(target, 'touchmove', [point(245), other])
+    dispatchTouchEvent(target, 'touchmove', [point(390), other])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.ui-dialog').attributes('style')).toBeUndefined()
+    dispatchTouchEvent(target, 'touchend', [point(390)])
+    dispatchTouchEvent(target, 'touchmove', [point(410)])
+    dispatchTouchEvent(target, 'touchmove', [point(540)])
+    dispatchTouchEvent(target, 'touchend', [])
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    dispatchTouchEvent(target, 'touchstart', [point(100)])
+    dispatchTouchEvent(target, 'touchmove', [point(120)])
+    dispatchTouchEvent(target, 'touchmove', [point(230)])
+    dispatchTouchEvent(target, 'touchend', [])
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+  })
+
+  it.each([
+    ['horizontal', 60, 110, 270],
+    ['upward', 20, 70, 270],
+    ['at the threshold', 20, 120, 220],
+  ] as const)('does not dismiss a swipe that starts or ends %s', (_, x, y, endY) => {
+    const wrapper = createWrapper({ isOpen: true })
+    const target = wrapper.get('.ui-dialog__content').element
+    dispatchTouchEvent(target, 'touchstart', [{ clientX: 20, clientY: 100 }])
+    dispatchTouchEvent(target, 'touchmove', [{ clientX: x, clientY: y }])
+    dispatchTouchEvent(target, 'touchmove', [{ clientX: 20, clientY: endY }])
+    dispatchTouchEvent(target, 'touchend', [])
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
   it('drops an interrupted drag when the dialog closes before touchend', async () => {
     const wrapper = createWrapper({ isOpen: true })
     const dialog = wrapper.get('.ui-dialog')

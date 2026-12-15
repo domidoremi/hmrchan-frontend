@@ -19,7 +19,7 @@
           @touchstart.passive="onTouchStart"
           @touchmove.passive="onTouchMove"
           @touchend="onTouchEnd"
-          @touchcancel="onTouchCancel"
+          @touchcancel="resetTouchDrag"
         >
           <div v-if="showHeader" class="ui-dialog__header">
             <div class="ui-dialog__header-content">
@@ -138,66 +138,54 @@ useFocusTrap(dialogRef, isDialogOpen, {
 
 /* ── touch drag-to-dismiss ── */
 const dragY = ref(0)
-const isDragging = ref(false)
-let touchStartY = 0
-let touchStartX = 0
-let directionLocked = false
-let isVertical = false
+let touchStart: Touch | null = null
 const DISMISS_THRESHOLD = 120
 
 function onTouchStart(e: TouchEvent) {
-  const touch = e.touches[0]
-  if (!touch) return
-  touchStartY = touch.clientY
-  touchStartX = touch.clientX
-  dragY.value = 0
-  isDragging.value = false
-  directionLocked = false
-  isVertical = false
+  resetTouchDrag()
+  if (e.touches.length !== 1 || !(e.target instanceof Element)) return
+  if (e.target.closest('input, textarea, select, button, a, [contenteditable]')) return
+
+  // A swipe that starts in scrolled content belongs to it, even after reaching the top.
+  let element: Element | null = e.target
+  while (element && element !== e.currentTarget) {
+    if (element.scrollTop > 0) return
+    element = element.parentElement
+  }
+  touchStart = e.touches[0] ?? null
 }
 
 function onTouchMove(e: TouchEvent) {
+  if (!touchStart) return
   const touch = e.touches[0]
-  if (!touch) return
-  const dy = touch.clientY - touchStartY
-  const dx = touch.clientX - touchStartX
-
-  if (!directionLocked) {
-    if (Math.abs(dy) > 8 || Math.abs(dx) > 8) {
-      directionLocked = true
-      isVertical = Math.abs(dy) > Math.abs(dx)
-    }
-    return
+  if (e.touches.length !== 1 || !touch || touch.identifier !== touchStart.identifier) {
+    return resetTouchDrag()
   }
 
-  if (!isVertical) return
-
-  // Only allow dragging downward
-  isDragging.value = true
+  const dy = touch.clientY - touchStart.clientY
+  if (dragY.value === 0) {
+    const dx = Math.abs(touch.clientX - touchStart.clientX)
+    if (Math.abs(dy) <= 8 && dx <= 8) return
+    if (dy <= dx) return resetTouchDrag()
+  }
   dragY.value = Math.max(0, dy)
 }
 
-function onTouchEnd() {
-  if (isDragging.value && dragY.value > DISMISS_THRESHOLD) {
+function onTouchEnd(e: TouchEvent) {
+  if (e.touches.length === 0 && dragY.value > DISMISS_THRESHOLD) {
     close()
   }
 
   resetTouchDrag()
 }
 
-function onTouchCancel() {
-  resetTouchDrag()
-}
-
 function resetTouchDrag() {
+  touchStart = null
   dragY.value = 0
-  isDragging.value = false
-  directionLocked = false
-  isVertical = false
 }
 
 const dialogDragStyle = computed(() => {
-  if (!isDragging.value || dragY.value === 0) return undefined
+  if (dragY.value === 0) return undefined
   return {
     transform: `translateY(${dragY.value}px)`,
     transition: 'none',
@@ -205,7 +193,7 @@ const dialogDragStyle = computed(() => {
 })
 
 const overlayStyle = computed(() => {
-  if (!isDragging.value || dragY.value === 0) return undefined
+  if (dragY.value === 0) return undefined
   const progress = Math.min(dragY.value / DISMISS_THRESHOLD, 1)
   const opacity = 1 - progress * 0.6
   return {
