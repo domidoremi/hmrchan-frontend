@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
-import { getPublicSnapshot } from '@/utils/cache'
+import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
@@ -162,6 +162,67 @@ it('keeps the current author when an earlier public snapshot finishes reading', 
     wrapper.unmount()
   }
 })
+
+it('prevents a late author write from replacing a newer snapshot after returning', async () => {
+  const firstWrite = Promise.withResolvers<void>()
+  vi.mocked(authorCache.setAuthor).mockReturnValueOnce(firstWrite.promise)
+  const newPost = { id: 'post-new', title: 'New post' }
+  mocks.posts.mockResolvedValueOnce({ items: [newPost], has_more: false })
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(authorCache.setAuthor).toHaveBeenCalledOnce()
+    route.name = 'post-detail'
+    await flushPromises()
+    route.name = 'author-detail'
+    await flushPromises()
+    expect(wrapper.get('.test-post').text()).toBe('New post')
+
+    firstWrite.resolve()
+    await flushPromises()
+    expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+      'author/detail',
+      { id: 'author-one' },
+      expect.objectContaining({ posts: [newPost] })
+    )
+  } finally {
+    firstWrite.resolve()
+    wrapper.unmount()
+  }
+})
+
+it.each(['author', 'posts'])(
+  'aborts the sibling request when %s fails and displays the snapshot',
+  async (failed) => {
+    const pending = Promise.withResolvers<unknown>()
+    const error = new Error('Service Unavailable')
+    if (failed === 'author') {
+      mocks.author.mockRejectedValueOnce(error)
+      mocks.posts.mockReset().mockReturnValueOnce(pending.promise)
+    } else {
+      mocks.author.mockReturnValueOnce(pending.promise)
+      mocks.posts.mockReset().mockRejectedValueOnce(error)
+    }
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      author: { id: 'author-one', username: 'cached', display_name: 'Offline author' },
+      posts: [{ id: 'post-cached', title: 'Offline post' }],
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const signal =
+        failed === 'author'
+          ? mocks.posts.mock.lastCall?.[2].signal
+          : mocks.author.mock.lastCall?.[1].signal
+      expect(signal?.aborted).toBe(true)
+      expect(wrapper.get('h1').text()).toBe('Offline author')
+      expect(wrapper.get('.test-post').text()).toBe('Offline post')
+    } finally {
+      pending.resolve(undefined)
+      wrapper.unmount()
+    }
+  }
+)
 
 describe('author detail pagination', () => {
   it('retries the first page when the server omits a required cursor', async () => {

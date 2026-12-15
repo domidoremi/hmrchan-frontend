@@ -83,7 +83,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
@@ -123,7 +123,6 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
-let latestRequestId = 0
 let authorController: AbortController | null = null
 const AUTHOR_DETAIL_SNAPSHOT_SCOPE = 'author/detail'
 
@@ -139,6 +138,7 @@ function abortAuthorRequest() {
   isLoadingMore.value = false
   authorController?.abort()
   authorController = null
+  isLoading.value = false
 }
 
 function getPostMemo(post: PostListItem) {
@@ -202,12 +202,11 @@ async function loadMorePosts() {
   }
 }
 
-async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal) {
-  const requestId = ++latestRequestId
+async function fetchAuthor() {
+  const targetAuthorId = authorId.value
   abortAuthorRequest()
   if (!targetAuthorId) return
-  const controller = signal ? null : new AbortController()
-  const requestSignal = signal ?? controller?.signal
+  const controller = new AbortController()
   authorController = controller
 
   isLoading.value = true
@@ -221,28 +220,22 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
   seenPostCursors.clear()
   postsCursor.value = null
 
-  const cached = await authorCache.getAuthor(targetAuthorId)
-  if (requestSignal?.aborted || requestId !== latestRequestId) return
-
-  if (cached) {
-    author.value = cached.data as AuthorResponse
-    syncAuthorMeta(author.value)
-  }
-
   try {
+    const cached = await authorCache.getAuthor(targetAuthorId)
+    if (authorController !== controller) return
+
+    if (cached) {
+      author.value = cached.data as AuthorResponse
+      syncAuthorMeta(author.value)
+    }
+
+    const config = { signal: controller.signal, skipErrorToast: true }
     const [authorRes, postsRes] = await Promise.all([
-      authorService.getAuthor(
-        targetAuthorId,
-        requestSignal ? { signal: requestSignal, skipErrorToast: true } : { skipErrorToast: true }
-      ),
-      authorService.listAuthorPosts(
-        targetAuthorId,
-        { cursor: null, limit: 24 },
-        requestSignal ? { signal: requestSignal, skipErrorToast: true } : { skipErrorToast: true }
-      ),
+      authorService.getAuthor(targetAuthorId, config),
+      authorService.listAuthorPosts(targetAuthorId, { cursor: null, limit: 24 }, config),
     ])
 
-    if (requestSignal?.aborted || requestId !== latestRequestId) return
+    if (authorController !== controller) return
 
     const next = readFeedCursor(postsRes)
     const firstPosts = mergeById([], postsRes.items)
@@ -254,23 +247,26 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
     syncAuthorMeta(authorRes)
 
     await authorCache.setAuthor(targetAuthorId, authorRes)
+    if (authorController !== controller) return
     await setPublicSnapshot(
       AUTHOR_DETAIL_SNAPSHOT_SCOPE,
-      targetAuthorId ? { id: targetAuthorId } : {},
+      { id: targetAuthorId },
       {
         author: authorRes,
         posts: firstPosts,
       }
     )
   } catch (err) {
-    if (requestSignal?.aborted || isAbortError(err) || requestId !== latestRequestId) return
+    if (authorController !== controller) return
+    controller.abort()
+    if (isAbortError(err)) return
 
     if (isServiceUnavailableError(err)) {
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
-      if (requestSignal?.aborted || requestId !== latestRequestId) return
+      if (authorController !== controller) return
 
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
@@ -302,10 +298,8 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
       error.value = t('common.error')
     }
   } finally {
-    if (!requestSignal?.aborted && requestId === latestRequestId) {
-      isLoading.value = false
-    }
     if (authorController === controller) {
+      isLoading.value = false
       authorController = null
     }
   }
@@ -317,21 +311,8 @@ function goToPost(postId: string, thumbnailSrc: string | null) {
   router.push(`/post/${postId}`)
 }
 
-watch(
-  authorId,
-  (nextAuthorId) => {
-    const controller = new AbortController()
-    void fetchAuthor(nextAuthorId, controller.signal)
-    onWatcherCleanup(() => controller.abort())
-  },
-  { immediate: true }
-)
-
-onBeforeUnmount(() => {
-  latestRequestId += 1
-  abortAuthorRequest()
-  isLoading.value = false
-})
+watch(authorId, fetchAuthor, { immediate: true })
+onBeforeUnmount(abortAuthorRequest)
 </script>
 
 <style scoped>
