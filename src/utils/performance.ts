@@ -188,9 +188,16 @@ export function runWhenIdle(task: () => void, timeout = 2000): () => void {
   }
 }
 
+function appendResourceHint(link: HTMLLinkElement, signal?: AbortSignal): void {
+  if (signal?.aborted) return
+  signal?.addEventListener('abort', () => link.remove(), { once: true })
+  document.head.appendChild(link)
+}
+
 export function preloadResource(
   url: string,
-  as: 'script' | 'style' | 'image' | 'font' | 'fetch' = 'fetch'
+  as: 'script' | 'style' | 'image' | 'font' | 'fetch' = 'fetch',
+  signal?: AbortSignal
 ): void {
   // Deduplicate: skip if a preload link for this URL already exists
   if (document.querySelector(`link[rel="preload"][href="${CSS.escape(url)}"]`)) return
@@ -204,17 +211,17 @@ export function preloadResource(
     link.crossOrigin = 'anonymous'
   }
 
-  document.head.appendChild(link)
+  appendResourceHint(link, signal)
 }
 
-export function preconnect(url: string): void {
+export function preconnect(url: string, signal?: AbortSignal): void {
   if (document.querySelector(`link[rel="preconnect"][href="${CSS.escape(url)}"]`)) return
 
   const link = document.createElement('link')
   link.rel = 'preconnect'
   link.href = url
   link.crossOrigin = 'anonymous'
-  document.head.appendChild(link)
+  appendResourceHint(link, signal)
 }
 
 const pendingDecodedImages = new Map<string, Promise<void>>()

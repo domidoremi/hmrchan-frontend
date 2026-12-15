@@ -140,14 +140,18 @@ vi.mock('@/composables/useCachedPosts', () => ({
   }),
 }))
 
-vi.mock('@/utils/performance', () => ({
-  createLazyObserver: mocks.createLazyObserver,
-  preconnect: vi.fn(),
-  preloadResource: vi.fn(),
-  runWhenIdle: vi.fn(() => () => {}),
-  throttleRAF: (fn: (...args: unknown[]) => unknown) => fn,
-  warmDecodedImage: vi.fn(),
-}))
+vi.mock('@/utils/performance', async (importOriginal) => {
+  const { preconnect, preloadResource } =
+    await importOriginal<typeof import('@/utils/performance')>()
+  return {
+    createLazyObserver: mocks.createLazyObserver,
+    preconnect,
+    preloadResource,
+    runWhenIdle: vi.fn(() => () => {}),
+    throttleRAF: (fn: (...args: unknown[]) => unknown) => fn,
+    warmDecodedImage: vi.fn(),
+  }
+})
 
 vi.mock('@/composables/useViewTracking', () => ({
   trackPostView: vi.fn(),
@@ -1434,6 +1438,58 @@ describe('PostDetailPage', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/cached-preview.jpg')
     expect(requests[0]?.hasAttribute('src')).toBe(false)
+  })
+
+  it('releases only its own image hints on post changes and unmount', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const shared = document.createElement('link')
+    shared.rel = 'preconnect'
+    shared.href = 'https://shared.example.com'
+    document.head.append(shared)
+    try {
+      sessionStorage.setItem(
+        `post-thumbnail-${basePost.id}`,
+        'https://shared.example.com/cover.jpg'
+      )
+      mocks.loadCachedPostMock.mockImplementation(async (id) => ({
+        data: {
+          ...basePost,
+          id,
+          media_count: 1,
+          thumbnail_url: `https://${id}.example.com/post.jpg`,
+        },
+        fromCache: false,
+      }))
+      const hints = () =>
+        Array.from(
+          document.head.querySelectorAll<HTMLLinkElement>(
+            'link[rel="preload"], link[rel="preconnect"]'
+          )
+        )
+          .filter((link) => new URL(link.href).hostname.endsWith('.example.com'))
+          .map((link) => link.getAttribute('href'))
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      expect(hints()).toEqual([
+        'https://shared.example.com',
+        'https://shared.example.com/cover.jpg?resolved=1',
+        `https://${basePost.id}.example.com`,
+        `https://${basePost.id}.example.com/post.jpg?resolved=1`,
+      ])
+
+      mocks.mockedRoute.params.id = nextPostId
+      await flushPromises()
+      expect(hints()).toEqual([
+        'https://shared.example.com',
+        `https://${nextPostId}.example.com`,
+        `https://${nextPostId}.example.com/post.jpg?resolved=1`,
+      ])
+      wrapper.unmount()
+      expect(hints()).toEqual(['https://shared.example.com'])
+      expect(shared.isConnected).toBe(true)
+    } finally {
+      shared.remove()
+    }
   })
 
   it('releases unfinished thumbnail requests on unmount', async () => {

@@ -514,7 +514,7 @@ const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const detailFetched = ref(false)
-let postRequest: AbortController | null = null
+let postLifetime: AbortController | null = null
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
@@ -672,14 +672,15 @@ const thumbnailPlaceholderCount = computed(() =>
 )
 
 function primeImageRequest(url: string | null | undefined) {
-  if (typeof window === 'undefined' || !url) return
+  if (typeof window === 'undefined' || !url || !postLifetime) return
+  const { signal } = postLifetime
 
   try {
     const resolvedUrl = new URL(url, window.location.origin)
-    preconnect(resolvedUrl.origin)
-    preloadResource(resolvedUrl.toString(), 'image')
+    preconnect(resolvedUrl.origin, signal)
+    preloadResource(resolvedUrl.toString(), 'image', signal)
   } catch {
-    preloadResource(url, 'image')
+    preloadResource(url, 'image', signal)
   }
 }
 
@@ -1158,8 +1159,8 @@ async function redirectToPostNotFound(currentPostId: string) {
 
 function cancelPostRequest() {
   cancelThumbnailPreloads()
-  postRequest?.abort()
-  postRequest = null
+  postLifetime?.abort()
+  postLifetime = null
   isLoading.value = false
 }
 
@@ -1172,8 +1173,8 @@ async function fetchPost() {
     return
   }
 
-  postRequest = new AbortController()
-  const { signal } = postRequest
+  postLifetime = new AbortController()
+  const { signal } = postLifetime
   const currentPostId = postId.value
 
   isLoading.value = true
@@ -1239,10 +1240,7 @@ async function fetchPost() {
         error.value = t('common.error')
     }
   } finally {
-    if (!signal.aborted) {
-      postRequest = null
-      isLoading.value = false
-    }
+    if (!signal.aborted) isLoading.value = false
   }
 }
 
