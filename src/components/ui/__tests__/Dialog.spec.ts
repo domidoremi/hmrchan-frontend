@@ -61,6 +61,7 @@ describe('Dialog', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
@@ -99,6 +100,85 @@ describe('Dialog', () => {
 
     expect(wrapper.emitted('close')).toBeTruthy()
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
+  })
+
+  it('keeps focus in the top dialog and returns it to each opener in order', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const outer = createWrapper({ isOpen: true }, '<button>Open details</button>')
+    await flushAnimationFrame()
+    const details = outer.get<HTMLButtonElement>('.ui-dialog__content button').element
+    details.focus()
+    const inner = createWrapper({ isOpen: true })
+    await vi.advanceTimersByTimeAsync(32)
+    expect(document.activeElement).toBe(inner.get('.ui-dialog__close').element)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(inner.emitted('close')).toHaveLength(1)
+    expect(outer.emitted('close')).toBeUndefined()
+    await inner.setProps({ isOpen: false })
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(details)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(outer.emitted('close')).toHaveLength(1)
+    await outer.setProps({ isOpen: false })
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('does not pass Tab or a disabled Escape down to a covered dialog', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return this.parentElement
+    })
+    const outer = createWrapper({ isOpen: true })
+    await flushAnimationFrame()
+    const inner = createWrapper({ isOpen: true, closeOnEscape: false }, '<input>')
+    await vi.advanceTimersByTimeAsync(16)
+
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+    document.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(outer.emitted('close')).toBeUndefined()
+    expect(inner.emitted('close')).toBeUndefined()
+  })
+
+  it('retains the page opener when the covered dialog unmounts first', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const outer = createWrapper({ isOpen: true })
+    await flushAnimationFrame()
+    const inner = createWrapper({ isOpen: true })
+    await vi.advanceTimersByTimeAsync(16)
+
+    outer.unmount()
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(inner.get('.ui-dialog__close').element)
+    inner.unmount()
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('focuses the remaining dialog when both open before the same animation frame', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const outer = createWrapper({ isOpen: true })
+    const inner = createWrapper({ isOpen: true })
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(inner.get('.ui-dialog__close').element)
+
+    inner.unmount()
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(outer.get('.ui-dialog__close').element)
+    outer.unmount()
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(opener)
   })
 
   it('clears the drag state when a touch gesture is cancelled', async () => {
