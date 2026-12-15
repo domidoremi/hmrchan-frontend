@@ -70,7 +70,8 @@ export function buildHistoryPostPreview(
 
   return {
     id: String(item.id),
-    viewedAt: item.created_at ?? item.viewed_at ?? '',
+    viewedAt:
+      (typeof item.created_at === 'string' && item.created_at.trim()) || item.viewed_at || '',
     preview: {
       id: String(item.id),
       postId,

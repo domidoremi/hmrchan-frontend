@@ -73,6 +73,7 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
         @click="$emit('select', preview)"
       >
         {{ preview.title }}|{{ preview.thumbnailUrl || 'empty' }}|{{ preview.target }}|{{ emptyLabel }}|{{ emptyHint }}
+        <slot name="badge" />
       </button>
     `,
   },
@@ -230,6 +231,59 @@ describe('ProfileHistoryTab', () => {
       vi.useRealTimers()
       vi.unstubAllEnvs()
     }
+  })
+
+  it('uses the same local day and badge for UTC, offset and unzoned server timestamps', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-04-14T12:00:00-04:00'))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [
+          { id: 1, post_id: 'first', created_at: '2026-04-14T02:15:00Z' },
+          { id: 2, post_id: 'second', created_at: '2026-04-14T02:15:00' },
+          { id: 3, post_id: 'third', created_at: '2026-04-14T11:15:00+09:00' },
+          { id: 4, post_id: 'fourth', created_at: '  ', viewed_at: '2026-04-14T02:15:00Z' },
+          { id: 5, post_id: 'fifth', created_at: '2026-04-13T22:15:00-0400' },
+        ],
+        has_more: false,
+      })
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      expect(wrapper.findAll('.group-label').map((label) => label.text())).toEqual([
+        'common.yesterday',
+      ])
+      const time = new Date('2026-04-13T22:15:00-04:00').toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      expect(wrapper.findAll('.card-time').map((badge) => badge.text())).toEqual([
+        time,
+        time,
+        time,
+        time,
+        time,
+      ])
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('keeps visits with missing or invalid dates clickable without a broken time badge', async () => {
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [
+        { id: 1, post_id: 'first', created_at: 'bad date' },
+        { id: 2, post_id: 'second' },
+      ],
+      has_more: false,
+    })
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.find('.card-time').exists()).toBe(false)
+    await wrapper.get('.history-card').trigger('click')
+    expect(state.routerPush).toHaveBeenCalledWith('/post/first')
   })
 
   it('keeps the same preview available for retry after a failed navigation', async () => {

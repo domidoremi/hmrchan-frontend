@@ -60,10 +60,8 @@
               :empty-hint="$t('profile.noHistory')"
               @select="goToPreview"
             >
-              <template #badge>
-                <span class="card-time">
-                  {{ formatTime(item.viewedAt) }}
-                </span>
+              <template v-if="item.timeLabel" #badge>
+                <span class="card-time">{{ item.timeLabel }}</span>
               </template>
             </ProfilePostPreviewCard>
           </div>
@@ -101,6 +99,7 @@ import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { parseServerDate } from '@/utils/date'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import Button from '@/components/ui/Button.vue'
@@ -127,11 +126,12 @@ withDefaults(
 
 interface HistoryGroup {
   label: string
-  items: HistoryPreviewRecord[]
+  items: (HistoryPreviewRecord & { timeLabel: string })[]
 }
 
 const { t } = useI18n()
 const toastStore = useToastStore()
+const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 
 const {
   items: history,
@@ -179,11 +179,10 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
   const yesterday = new Date(year, month, day - 1)
   const weekAgo = new Date(year, month, day - 7)
 
-  const groups: Record<string, HistoryPreviewRecord[]> = {}
-  const order: string[] = []
+  const groups = new Map<string, HistoryGroup>()
 
   for (const item of history.value) {
-    const d = new Date(item.viewedAt)
+    const d = parseServerDate(item.viewedAt)
     let label: string
     if (d >= today) {
       label = t('common.today')
@@ -194,14 +193,18 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
     } else {
       label = t('common.earlier')
     }
-    if (!groups[label]) {
-      groups[label] = []
-      order.push(label)
+    let group = groups.get(label)
+    if (!group) {
+      group = { label, items: [] }
+      groups.set(label, group)
     }
-    groups[label]!.push(item)
+    group.items.push({
+      ...item,
+      timeLabel: Number.isFinite(d.getTime()) ? timeFormatter.format(d) : '',
+    })
   }
 
-  return order.map((label) => ({ label, items: groups[label]! }))
+  return [...groups.values()]
 })
 
 async function fetchHistory(reset = true) {
@@ -308,11 +311,6 @@ async function confirmClearHistory() {
   } finally {
     isClearing.value = false
   }
-}
-
-function formatTime(dateStr: string): string {
-  const d = new Date(dateStr)
-  return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
 function goToPreview(preview: PostPreviewModel) {

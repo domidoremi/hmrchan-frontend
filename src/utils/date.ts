@@ -12,11 +12,11 @@ function currentBcp47(): string {
   return localeBcp47Map[lang] ?? lang
 }
 
-function parseServerDate(dateStr: string): Date {
-  if (!dateStr) return new Date(NaN)
+export function parseServerDate(dateStr: string): Date {
+  if (typeof dateStr !== 'string' || !dateStr) return new Date(NaN)
   const trimmed = dateStr.trim()
 
-  if (/[Zz]$/.test(trimmed) || /[+-]\d{2}:\d{2}$/.test(trimmed)) {
+  if (/[Zz]$/.test(trimmed) || /[+-]\d{2}:?\d{2}$/.test(trimmed)) {
     return new Date(trimmed)
   }
 
