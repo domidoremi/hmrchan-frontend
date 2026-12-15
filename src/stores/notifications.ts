@@ -21,10 +21,6 @@ type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
-type FirstPageRefresh = {
-  generation: number
-  promise: Promise<boolean>
-}
 
 const PAGE_LIMIT = 20
 const CONFIRMED_MESSAGE_CACHE_LIMIT = 300
@@ -139,10 +135,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let fetchNotificationsController: AbortController | null = null
   let fetchNotificationsToken = 0
   let firstPageRefreshGeneration = 0
-  let latestFirstPageRefresh: FirstPageRefresh | null = null
+  let latestFirstPageRefresh: Promise<boolean> | null = null
   let streamRowsDuringFirstPage: Map<string, InboxMessage> | null = null
   let fetchSummaryController: AbortController | null = null
   let fetchSummaryToken = 0
+  let latestSummaryRefresh: Promise<boolean> | null = null
   let fetchPreferencesController: AbortController | null = null
   let fetchPreferencesToken = 0
   let streamController: AbortController | null = null
@@ -330,52 +327,57 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  function startFirstPageRefresh(): FirstPageRefresh {
+  function startFirstPageRefresh(): Promise<boolean> {
     const generation = ++firstPageRefreshGeneration
-    const refresh = {
-      generation,
-      promise: fetchNotificationPage(true).then((addedIds) => addedIds !== null),
-    }
-    if (!latestFirstPageRefresh || generation > latestFirstPageRefresh.generation) {
-      latestFirstPageRefresh = refresh
-    }
+    const refresh = fetchNotificationPage(true).then((addedIds) => addedIds !== null)
+    if (generation === firstPageRefreshGeneration) latestFirstPageRefresh = refresh
     return refresh
   }
 
   async function fetchNotifications(reset = false): Promise<boolean> {
-    if (reset) return startFirstPageRefresh().promise
+    if (reset) return startFirstPageRefresh()
     return (await fetchNotificationPage(false)) !== null
   }
 
   async function refreshStreamData(): Promise<[boolean, boolean]> {
+    const lifecycle = streamLifecycleToken
     let listRefresh = startFirstPageRefresh()
-    const summaryRefresh = fetchSummary(true)
+    let summaryRefresh = fetchSummary(true)
 
     while (true) {
-      const [notificationsOk, summaryOk] = await Promise.all([listRefresh.promise, summaryRefresh])
-      if (listRefresh.generation === firstPageRefreshGeneration) {
-        return [notificationsOk, summaryOk]
+      const results = await Promise.all([listRefresh, summaryRefresh])
+      if (
+        !isCurrentStreamLifecycle(lifecycle) ||
+        !latestFirstPageRefresh ||
+        !latestSummaryRefresh
+      ) {
+        return [false, false]
       }
-
-      const latest = latestFirstPageRefresh
-      if (!latest || latest.generation <= listRefresh.generation) {
-        return [false, summaryOk]
-      }
-      listRefresh = latest
+      // Filters and inbox actions can replace either request while the stream is connecting.
+      if (listRefresh === latestFirstPageRefresh && summaryRefresh === latestSummaryRefresh)
+        return results
+      listRefresh = latestFirstPageRefresh
+      summaryRefresh = latestSummaryRefresh
     }
   }
 
-  async function fetchSummary(force = false): Promise<boolean> {
+  function fetchSummary(force = false): Promise<boolean> {
     if (isSummaryLoading.value && !force) {
-      return false
+      return Promise.resolve(false)
     }
     if (force) {
       abortFetchSummary()
     }
 
+    const requestToken = ++fetchSummaryToken
+    const refresh = requestSummary(requestToken)
+    if (requestToken === fetchSummaryToken) latestSummaryRefresh = refresh
+    return refresh
+  }
+
+  async function requestSummary(requestToken: number): Promise<boolean> {
     const controller = new AbortController()
     fetchSummaryController = controller
-    const requestToken = ++fetchSummaryToken
     const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
     const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true

@@ -1253,6 +1253,62 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it.each([
+    { start: 'initialize', action: 'markAsRead', fails: false, oldFirst: true },
+    { start: 'retryStream', action: 'archiveMessage', fails: false, oldFirst: false },
+    { start: 'initialize', action: 'archiveMessage', fails: true, oldFirst: false },
+    { start: 'retryStream', action: 'markAsRead', fails: true, oldFirst: true },
+  ] as const)(
+    'uses the summary refreshed by $action during $start (failure: $fails)',
+    async ({ start, action, fails, oldFirst }) => {
+      const original = Promise.withResolvers<InboxSummary>()
+      const replacement = Promise.withResolvers<InboxSummary>()
+      const getSummary = vi
+        .mocked(inboxService.getInboxSummary)
+        .mockReturnValueOnce(original.promise)
+        .mockReturnValueOnce(replacement.promise)
+      const id = action === 'markAsRead' ? 'read-1' : 'archived-1'
+      vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+        items: [createMessage(id)],
+        has_more: false,
+      })
+      const store = useNotificationsStore()
+      const starting = store[start]()
+      try {
+        await flushPromises()
+        expect(store.items[0]?.id).toBe(id)
+        const writing = store[action](id)
+        await flushPromises()
+        expect(getSummary.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+        await expect(store.fetchSummary()).resolves.toBe(false)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+
+        if (oldFirst) original.resolve(createSummary({ total: 9 }))
+        await flushPromises()
+        expect(store.streamState).toBe('connecting')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const ready = fails ? null : mockLiveInbox()
+        if (fails) replacement.reject(new Error('Summary unavailable'))
+        else replacement.resolve(createSummary({ total: 2 }))
+        await expect(writing).resolves.toBe(true)
+        if (!oldFirst) original.resolve(createSummary({ total: 9 }))
+
+        await expect(starting).resolves.toBe(!fails)
+        if (ready) await ready
+        expect(store.streamState).toBe(fails ? 'degraded' : 'live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(fails ? 0 : 1)
+        expect(store.summary.total.count).toBe(fails ? 0 : 2)
+        expect(store.summaryError).toBe(fails ? 'notification.error.summaryFailed' : null)
+      } finally {
+        store.stopStream()
+        original.resolve(createSummary())
+        replacement.resolve(createSummary())
+        await flushPromises()
+      }
+    }
+  )
+
   it('keeps the reset stream idle when an earlier retry fails late', async () => {
     const list = Promise.withResolvers<InboxListResponse>()
     const summary = Promise.withResolvers<InboxSummary>()
