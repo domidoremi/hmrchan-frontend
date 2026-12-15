@@ -217,7 +217,7 @@ const thumbnailFailed = ref(false)
 const preferredOriginalSrc = ref<string | null>(null)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
-const qualityUpgradePending = ref(false)
+let imageProbe: AbortController | null = null
 
 const emit = defineEmits<{
   click: [postId: string, thumbnailSrc: string | null]
@@ -457,19 +457,21 @@ function preloadImageDimensions() {
 watch(
   () =>
     `${props.post.id}:${props.post.thumbnail_url ?? ''}:${props.post.media_type ?? ''}:${effectiveThumbnailSize.value ?? ''}:${props.preferOriginalImage}`,
-  () => {
+  (_value, _previous, onCleanup) => {
+    onCleanup(() => {
+      imageProbe?.abort()
+      imageProbe = null
+    })
     thumbnailFailed.value = false
     preferredOriginalSrc.value = null
     highQualitySrc.value = null
     qualityUpgradeAttempted.value = false
-    qualityUpgradePending.value = false
-    isImageLoaded.value = false
     shouldRenderImage.value = true
     preloadedAspectRatio.value = null
     preloadImageDimensions()
 
     if (props.preferOriginalImage) {
-      void resolvePreferredOriginalSource()
+      resolvePreferredOriginalSource()
     }
 
     if (props.priority && thumbnailSrc.value) {
@@ -479,12 +481,23 @@ watch(
   { immediate: true }
 )
 
-async function resolvePreferredOriginalSource(): Promise<void> {
+watch(thumbnailSrc, () => {
+  isImageLoaded.value = false
+})
+
+async function probeOriginalImage(thumbnailUrl: string, apply: (src: string | null) => void) {
+  const controller = new AbortController()
+  imageProbe = controller
+  const stream = await resolveOriginalImageStream(thumbnailUrl, controller.signal)
+  if (controller.signal.aborted) return
+  imageProbe = null
+  apply(stream)
+}
+
+function resolvePreferredOriginalSource() {
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
 
-  const expectedPostId = props.post.id
-  const expectedThumbnailUrl = thumbnailUrl
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   if (!mediaId) {
     preferredOriginalSrc.value = thumbnailUrl
@@ -492,23 +505,15 @@ async function resolvePreferredOriginalSource(): Promise<void> {
   }
 
   const mediaType = props.post.media_type?.toLowerCase()
-  const resolvedSource =
-    mediaType === 'image'
-      ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : ((await resolveOriginalImageStream(thumbnailUrl)) ??
-          getMediaThumbnailUrl(mediaId, 'large'))
-
-  if (
-    props.post.id !== expectedPostId ||
-    props.post.thumbnail_url !== expectedThumbnailUrl ||
-    !props.preferOriginalImage
-  ) {
-    return
+  if (mediaType === 'image') {
+    preferredOriginalSrc.value = getMediaStreamUrl(mediaId)
+  } else if (mediaType === 'video') {
+    preferredOriginalSrc.value = getMediaThumbnailUrl(mediaId, 'large')
+  } else {
+    void probeOriginalImage(thumbnailUrl, (stream) => {
+      preferredOriginalSrc.value = stream ?? getMediaThumbnailUrl(mediaId, 'large')
+    })
   }
-
-  preferredOriginalSrc.value = resolvedSource
 }
 
 function preloadLargeImage() {
@@ -529,10 +534,11 @@ function onImageLoad(event: Event) {
 
   if (
     img &&
+    props.post.thumbnail_url &&
     !props.preferOriginalImage &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
-      pending: qualityUpgradePending.value,
+      pending: imageProbe !== null,
       highQualitySrc: highQualitySrc.value,
       thumbnailSize: effectiveThumbnailSize.value,
       duration: props.post.duration,
@@ -545,8 +551,10 @@ function onImageLoad(event: Event) {
       fit: props.imageFit,
     })
   ) {
-    void upgradeToOriginalImage()
-    return
+    qualityUpgradeAttempted.value = true
+    void probeOriginalImage(props.post.thumbnail_url, (stream) => {
+      if (stream) highQualitySrc.value = stream
+    })
   }
 
   if (img?.naturalWidth && img?.naturalHeight) {
@@ -556,30 +564,6 @@ function onImageLoad(event: Event) {
   }
   isImageLoaded.value = true
 
-  emit('height-change')
-}
-
-async function upgradeToOriginalImage(): Promise<void> {
-  const thumbnailUrl = props.post.thumbnail_url
-  if (!thumbnailUrl) {
-    isImageLoaded.value = true
-    emit('height-change')
-    return
-  }
-
-  qualityUpgradeAttempted.value = true
-  qualityUpgradePending.value = true
-
-  const streamUrl = await resolveOriginalImageStream(thumbnailUrl)
-  if (thumbnailUrl !== props.post.thumbnail_url) return
-  qualityUpgradePending.value = false
-  if (streamUrl) {
-    isImageLoaded.value = false
-    highQualitySrc.value = streamUrl
-    return
-  }
-
-  isImageLoaded.value = true
   emit('height-change')
 }
 

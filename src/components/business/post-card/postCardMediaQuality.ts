@@ -48,13 +48,16 @@ export function shouldUpgradeThumbnailToOriginal({
   return scale * pixelRatio > 1.05
 }
 
-export async function resolveOriginalImageStream(thumbnailUrl: string): Promise<string | null> {
+export async function resolveOriginalImageStream(
+  thumbnailUrl: string,
+  signal?: AbortSignal
+): Promise<string | null> {
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   if (!mediaId) return null
 
   const streamUrl = getMediaStreamUrl(mediaId)
 
-  return probeImageStream(streamUrl, isImageStreamResponse)
+  return probeImageStream(streamUrl, isImageStreamResponse, signal)
 }
 
 function isImageStreamResponse(contentType: string, bytes: Uint8Array): boolean {

@@ -1,5 +1,6 @@
+import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import type { PostListItem } from '@/api'
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -35,6 +36,19 @@ function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
 }
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
+
+function loadSmallThumbnail(host: HTMLElement) {
+  const image = host.querySelector<HTMLImageElement>('.post-image')
+  if (!image) throw new Error('Missing thumbnail')
+  Object.defineProperties(image, {
+    naturalWidth: { value: 400 },
+    naturalHeight: { value: 225 },
+    clientWidth: { value: 600 },
+    clientHeight: { value: 400 },
+  })
+  image.dispatchEvent(new Event('load'))
+  return image
+}
 
 function mountPostCard(post: PostListItem, props: { preferOriginalImage?: boolean } = {}) {
   const emitted: Array<[string, string | null]> = []
@@ -129,21 +143,19 @@ describe('PostCard', () => {
         media_count: 1,
       })
     )
-    const image = host.querySelector<HTMLImageElement>('.post-image')
-    expect(image).not.toBeNull()
-    Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 400 })
-    Object.defineProperty(image, 'naturalHeight', { configurable: true, value: 600 })
-    Object.defineProperty(image, 'clientWidth', { configurable: true, value: 600 })
-    Object.defineProperty(image, 'clientHeight', { configurable: true, value: 400 })
-
-    image?.dispatchEvent(new Event('load'))
+    const image = loadSmallThumbnail(host)
     await vi.waitFor(() => {
       expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
         `/api/v1/media/${mediaId}/stream`
       )
     })
 
-    expect(fetchMock).toHaveBeenCalledWith(`/api/v1/media/${mediaId}/stream`, {
+    image.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(image.src).toContain('/thumbnail?size=large')
+    expect(image.classList.contains('is-loaded')).toBe(true)
+    image.dispatchEvent(new Event('load'))
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/v1/media/${mediaId}/stream`, {
       headers: { Range: 'bytes=0-15' },
       credentials: 'same-origin',
       signal: expect.any(AbortSignal),
@@ -209,16 +221,10 @@ describe('PostCard', () => {
         media_count: 1,
       })
     )
-    const image = host.querySelector<HTMLImageElement>('.post-image')
-    Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 400 })
-    Object.defineProperty(image, 'naturalHeight', { configurable: true, value: 225 })
-    Object.defineProperty(image, 'clientWidth', { configurable: true, value: 600 })
-    Object.defineProperty(image, 'clientHeight', { configurable: true, value: 400 })
-
-    image?.dispatchEvent(new Event('load'))
-    await vi.waitFor(() => expect(image?.classList.contains('is-loaded')).toBe(true))
-
-    expect(image?.src).toContain('/thumbnail?size=large')
+    const image = loadSmallThumbnail(host)
+    await flushPromises()
+    expect(image.classList.contains('is-loaded')).toBe(true)
+    expect(image.src).toContain('/thumbnail?size=large')
   })
 
   it('uses the original image stream before any thumbnail when requested', async () => {
@@ -235,6 +241,76 @@ describe('PostCard', () => {
     const image = host.querySelector<HTMLImageElement>('.post-image')
 
     expect(image?.src).toContain(`/api/v1/media/${mediaId}/stream`)
+  })
+
+  it('shows a loaded thumbnail during a probe and ignores a late upgrade after a type change', async () => {
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValue(pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const post = reactive(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174031/thumbnail',
+        media_count: 1,
+      })
+    )
+    const { host } = mountPostCard(post)
+    const image = loadSmallThumbnail(host)
+    await nextTick()
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(image.classList.contains('is-loaded')).toBe(true)
+    expect(host.querySelector('.glass-skeleton')).toBeNull()
+
+    post.media_type = 'video'
+    await nextTick()
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+    await flushPromises()
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+      '/thumbnail?size=large'
+    )
+    expect(host.querySelector('.post-image.is-loaded')).not.toBeNull()
+  })
+
+  it('keeps a newly confirmed original when an earlier probe reports a non-image', async () => {
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const post = reactive(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174032/thumbnail',
+        media_count: 1,
+      })
+    )
+    const { host } = mountPostCard(post, { preferOriginalImage: true })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    post.media_type = 'image'
+    await nextTick()
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain('/stream')
+
+    pending.resolve(new Response(null, { headers: { 'Content-Type': 'video/mp4' } }))
+    await flushPromises()
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain('/stream')
+  })
+
+  it('aborts a pending thumbnail upgrade on unmount', async () => {
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValue(pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174033/thumbnail',
+        media_count: 1,
+      })
+    )
+    loadSmallThumbnail(host)
+    const signal = fetchMock.mock.calls[0]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+    mountedApps.pop()?.app.unmount()
+    host.remove()
+    const aborted = signal?.aborted
+    pending.resolve(new Response(null, { status: 404 }))
+    await flushPromises()
+    expect(aborted).toBe(true)
   })
 })
 

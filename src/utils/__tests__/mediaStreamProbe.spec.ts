@@ -76,4 +76,27 @@ describe('original image stream probing', () => {
     await expect(result).resolves.toBeNull()
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('skips an already cancelled probe and releases the response after a late cancellation', async () => {
+    const { resolveOriginalImageStream } =
+      await import('../../components/business/post-card/postCardMediaQuality')
+    const thumbnail = '/api/v1/media/123e4567-e89b-12d3-a456-426614174014/thumbnail'
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const controller = new AbortController()
+    const cancel = vi.fn()
+    const result = resolveOriginalImageStream(thumbnail, controller.signal)
+    controller.abort()
+    pending.resolve(
+      new Response(new ReadableStream({ cancel }), {
+        headers: { 'Content-Type': 'image/jpeg' },
+      })
+    )
+    await expect(result).resolves.toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+
+    await expect(resolveOriginalImageStream(thumbnail, controller.signal)).resolves.toBeNull()
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
 })
