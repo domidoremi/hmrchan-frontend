@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
+import en from '@/i18n/locales/en.json'
 import VideoPlayer from '../VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 
@@ -15,31 +16,7 @@ const i18n = createI18n({
     en: {
       common: { loading: 'Loading...', retry: 'Retry', close: 'Close' },
       error: { mediaLoadFailed: 'Media failed to load' },
-      video: {
-        playbackSpeed: 'Playback Speed',
-        quality: 'Quality',
-        auto: 'Auto',
-        player: 'Video player',
-        seek: 'Seek bar',
-        play: 'Play',
-        pause: 'Pause',
-        volume: 'Volume',
-        mute: 'Mute',
-        unmute: 'Unmute',
-        fullscreen: 'Fullscreen',
-        pip: 'Picture in picture',
-        settings: 'Settings',
-        loop: 'Loop',
-        loopOn: 'On',
-        loopOff: 'Off',
-        subtitles: 'Subtitles',
-        subtitlesOff: 'Off',
-        subtitleFontSize: 'Subtitle font size',
-        subtitlePosition: 'Subtitle Position',
-        subtitlePositionDefault: 'Default',
-        subtitlePositionUp: 'Up',
-        keyboardHint: 'Space: play/pause · ←/→ seek · M mute · F fullscreen',
-      },
+      video: en.video,
     },
   },
 })
@@ -1125,6 +1102,46 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
+    it('leaves arrow keys to focused volume and subtitle sliders', async () => {
+      const wrapper = createWrapper(
+        { src: '/fixture.mp4', subtitles: [{ language: 'en', url: '/en.vtt' }] },
+        document.body
+      )
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      video.element.currentTime = 25
+      await video.trigger('loadedmetadata')
+      await video.trigger('timeupdate')
+      const volume = video.element.volume
+      const press = (key: string) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.activeElement?.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+
+      try {
+        await wrapper.get('[aria-label="Settings"]').trigger('click')
+        for (const selector of ['.vp__volume input', '.vp__panel input']) {
+          const slider = wrapper.get<HTMLInputElement>(selector).element
+          slider.focus()
+          expect(document.activeElement).toBe(slider)
+          for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown']) {
+            expect(press(key)).toBe(false)
+            expect(video.element.currentTime).toBe(25)
+            expect(video.element.volume).toBe(volume)
+          }
+        }
+        expect(press('Escape')).toBe(true)
+        await nextTick()
+        expect(wrapper.find('.vp__panel--settings').exists()).toBe(false)
+        wrapper.get<HTMLElement>('.vp').element.focus()
+        expect(press('ArrowRight')).toBe(true)
+        expect(video.element.currentTime).toBeGreaterThan(25)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it('releases shortcuts and pending taps while cached and restores shortcuts on return', async () => {
       vi.useFakeTimers()
       const visible = ref(true)

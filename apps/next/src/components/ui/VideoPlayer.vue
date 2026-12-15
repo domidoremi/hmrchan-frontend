@@ -1218,6 +1218,8 @@ function handleKeydown(event: KeyboardEvent) {
   if (!videoRef.value || recovery.value || event.defaultPrevented) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
+  if (event.key.startsWith('Arrow') && document.activeElement?.matches('input[type="range"]'))
+    return
   if (
     event.key === ' ' &&
     document.activeElement?.matches('button, input, select, textarea, a[href], [role="button"]')
