@@ -273,10 +273,29 @@ describe('MediaLightbox', () => {
     const wrapper = createWrapper({ isOpen: false, initialIndex: 1 })
 
     await wrapper.setProps({ mediaList: mediaList.slice(0, 1) })
+    expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
+
     await wrapper.setProps({ isOpen: true })
 
+    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledTimes(1)
+    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith('https://cdn.example.com/media/img-1')
     expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
     expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('defers replacement images until reopening and warms each neighbor only once', async () => {
+    const wrapper = createWrapper()
+    await wrapper.setProps({ isOpen: false })
+    mediaMocks.warmDecodedImage.mockClear()
+
+    await wrapper.setProps({ mediaList: [...mediaList].reverse() })
+    expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ isOpen: true })
+    expect(mediaMocks.warmDecodedImage.mock.calls).toEqual([
+      ['https://cdn.example.com/media/img-2'],
+      ['https://cdn.example.com/media/img-1'],
+    ])
   })
 
   it.each([

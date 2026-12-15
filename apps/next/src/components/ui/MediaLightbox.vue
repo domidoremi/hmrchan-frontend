@@ -327,16 +327,9 @@ watch(
       currentIndex.value = normalizeMediaIndex(wasOpen ? currentIndex.value : props.initialIndex)
       if (wasOpen) return
       bindGlobalEvents()
-      resetZoom()
-      resetGesture()
-      isLoaded.value = false
-      hasError.value = false
-      imageReloadToken.value += 1
       lockBodyScroll()
       ownsBodyScrollLock = true
       shouldFocusShell.value = true
-      warmCurrentImage()
-      prefetchAround(currentIndex.value)
     } else {
       unbindGlobalEvents()
       releaseBodyScrollLock()
@@ -361,17 +354,20 @@ watch(
   }
 )
 
-function resetCurrentMediaState() {
-  isLoaded.value = false
-  hasError.value = false
-  imageReloadToken.value += 1
-  resetZoom()
-  resetGesture()
-  warmCurrentImage()
-  prefetchAround(currentIndex.value)
-}
-
-watch(currentMedia, resetCurrentMediaState, { deep: true })
+watch(
+  () => (props.isOpen ? currentMedia.value : null),
+  (media) => {
+    if (!media) return
+    isLoaded.value = false
+    hasError.value = false
+    imageReloadToken.value += 1
+    resetZoom()
+    resetGesture()
+    warmCurrentImage()
+    prefetchAround(currentIndex.value)
+  },
+  { deep: true, immediate: true }
+)
 
 watchSyncEffect(() => {
   if (scale.value > 1) return
@@ -687,11 +683,11 @@ function prefetchImage(url: string) {
 }
 
 function prefetchAround(index: number) {
-  if (!props.mediaList.length) return
+  if (!hasMultiple.value) return
   const nextIndex = (index + 1) % props.mediaList.length
   const prevIndex = (index - 1 + props.mediaList.length) % props.mediaList.length
   const nextItem = props.mediaList[nextIndex]
-  const prevItem = props.mediaList[prevIndex]
+  const prevItem = prevIndex === nextIndex ? null : props.mediaList[prevIndex]
   if (nextItem?.file_type === 'image') {
     prefetchImage(getMediaStreamUrl(nextItem.id))
   }
