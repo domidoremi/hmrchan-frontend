@@ -541,6 +541,31 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
   })
 
+  it('分页已暂停时停用 KeepAlive 也应丢弃旧 observer 的可见回调', async () => {
+    const loadMore = vi.fn()
+    const enabled = ref(true)
+    const { wrapper, visible } = mountKeepAliveHost(loadMore, enabled)
+    await nextTick()
+    const firstObserver = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+
+    enabled.value = false
+    await nextTick()
+    visible.value = false
+    await nextTick()
+    enabled.value = true
+    visible.value = true
+    await nextTick()
+
+    firstObserver.trigger({ isIntersecting: true, target: sentinel })
+    expect(loadMore).not.toHaveBeenCalled()
+    expect(firstObserver.disconnect).toHaveBeenCalledOnce()
+    const resumedObserver = MockIntersectionObserver.instances[1]!
+    resumedObserver.trigger({ isIntersecting: true, target: sentinel })
+    expect(loadMore).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('KeepAlive 停用期间 enabled 恢复时不应重建 observer', async () => {
     const loadMore = vi.fn()
     const enabled = ref(true)
