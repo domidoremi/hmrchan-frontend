@@ -146,6 +146,7 @@ function mountFavoritesTab() {
         Bookmark: true,
         BookmarkMinus: true,
         ConfirmDialog: {
+          name: 'ConfirmDialog',
           props: ['isOpen', 'confirmDisabled'],
           emits: ['update:isOpen', 'confirm'],
           template: `
@@ -625,7 +626,7 @@ describe('ProfileCommentFavoritesTab', () => {
       const confirm = wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm')
       expect.soft(confirm.element.disabled).toBe(true)
       await confirm.trigger('click')
-      wrapper.getComponent('.confirm-dialog-stub').vm.$emit('confirm')
+      wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
       await nextTick()
       expect.soft(state.apiDelete).toHaveBeenCalledTimes(1)
       expect.soft(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(false)
