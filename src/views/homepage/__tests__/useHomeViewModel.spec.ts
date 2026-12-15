@@ -276,6 +276,12 @@ describe('useHomeViewModel', () => {
     expect(viewModel.formatScheduleHighlightMeta(aggregate.trends.schedules[0])).toContain('Mar')
     expect(viewModel.formatScheduleHighlightMeta(null)).toBe('')
     expect(viewModel.formatCommunityHighlightMeta(aggregate.trends.community[0])).toContain('3 ·')
+    expect(
+      viewModel.formatCommunityHighlightMeta({
+        ...aggregate.trends.community[0]!,
+        updated_at: 'not-a-date',
+      })
+    ).toBe('3')
     expect(viewModel.formatCommunityHighlightMeta(null)).toBe('')
   })
 

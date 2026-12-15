@@ -150,6 +150,15 @@ describe('postDetailModel', () => {
       )
     ).toBe('post.publishedAt:formatted:2026-04-14T00:00:00Z')
     expect(
+      buildPublishedMeta(
+        { published_at: 'not-a-date' },
+        {
+          formatDate: () => '',
+          translate: (key) => key,
+        }
+      )
+    ).toBe('')
+    expect(
       buildPublishedMeta(null, {
         formatDate: (value) => value,
         translate: (key) => key,

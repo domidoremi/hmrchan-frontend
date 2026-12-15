@@ -819,7 +819,8 @@ export function formatCommunityHighlightMeta(
   translate: HomeTranslate
 ): string {
   if (!item) return ''
-  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate)}`
+  const time = formatRelativeTime(item.updated_at, translate)
+  return time ? `${item.comment_count} · ${time}` : String(item.comment_count)
 }
 
 export function getPortalPreviewAuthorLabel(preview: HomePortalPreview | null | undefined): string {

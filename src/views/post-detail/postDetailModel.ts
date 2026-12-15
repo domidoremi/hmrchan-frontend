@@ -473,7 +473,8 @@ export function buildPublishedMeta(
 ): string {
   const publishedAt = post?.published_at
   if (!publishedAt) return ''
-  return options.translate('post.publishedAt', { date: options.formatDate(publishedAt) })
+  const date = options.formatDate(publishedAt)
+  return date ? options.translate('post.publishedAt', { date }) : ''
 }
 
 export function resolvePostDetailMediaState(

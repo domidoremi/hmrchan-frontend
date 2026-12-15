@@ -25,6 +25,8 @@ export function parseServerDate(dateStr: string): Date {
 
 export function formatRelativeTime(dateStr: string, t: TranslateFunction): string {
   const date = parseServerDate(dateStr)
+  if (!Number.isFinite(date.getTime())) return ''
+
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const diffMins = Math.floor(diffMs / 60000)
@@ -40,9 +42,11 @@ export function formatRelativeTime(dateStr: string, t: TranslateFunction): strin
 }
 
 export function formatDate(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleDateString(currentBcp47())
+  const date = parseServerDate(dateStr)
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString(currentBcp47()) : ''
 }
 
 export function formatDateTime(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleString(currentBcp47())
+  const date = parseServerDate(dateStr)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(currentBcp47()) : ''
 }
