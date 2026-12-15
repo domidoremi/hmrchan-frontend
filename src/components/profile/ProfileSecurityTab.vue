@@ -116,7 +116,7 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, auditService, type AuditActivityItem, type SecuritySummary } from '@/api'
-import { formatRelativeTime } from '@/utils/date'
+import { formatDateTime, formatRelativeTime } from '@/utils/date'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 
@@ -138,7 +138,7 @@ const error = ref<string | null>(null)
 
 function formatDate(value?: string | null) {
   if (!value) return '—'
-  return new Date(value).toLocaleString()
+  return formatDateTime(value) || '—'
 }
 
 async function loadSecurityData() {

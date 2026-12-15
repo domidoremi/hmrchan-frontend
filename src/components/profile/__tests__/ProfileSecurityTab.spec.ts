@@ -6,6 +6,11 @@ const securityMocks = vi.hoisted(() => ({
   getMySecuritySummary: vi.fn(),
   getMyActivity: vi.fn(),
   formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
+  formatDateTime: vi.fn((value: string | null | undefined) => {
+    if (!value) return ''
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : ''
+  }),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -26,6 +31,7 @@ vi.mock('@/api', () => {
 })
 
 vi.mock('@/utils/date', () => ({
+  formatDateTime: securityMocks.formatDateTime,
   formatRelativeTime: securityMocks.formatRelativeTime,
 }))
 
@@ -125,5 +131,24 @@ describe('ProfileSecurityTab', () => {
 
     expect(securityMocks.getMySecuritySummary).toHaveBeenCalledTimes(2)
     expect(securityMocks.getMyActivity).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the missing-value label for invalid security summary dates', async () => {
+    securityMocks.getMySecuritySummary.mockResolvedValueOnce({
+      total_logins: 0,
+      failed_logins: 0,
+      password_changes: 0,
+      new_devices: 0,
+      security_events: 0,
+      last_login: 'not-a-date',
+      last_password_change: 'not-a-date',
+    })
+    const wrapper = mount(ProfileSecurityTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.meta-value').map((item) => item.text())).toEqual(['—', '—'])
+    expect(wrapper.text()).not.toContain('Invalid Date')
   })
 })
