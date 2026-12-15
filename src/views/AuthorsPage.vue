@@ -108,12 +108,11 @@ const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
 const nextCursor = ref<string | null>(null)
-const hasMoreState = ref(false)
 const seenCursors = new Set<string>()
 const pageSize = 24
 const isPageActive = ref(true)
 
-const hasMore = computed(() => hasMoreState.value)
+const hasMore = computed(() => nextCursor.value !== null)
 const heroBadgeLabel = computed(() =>
   authors.value.length > 0 ? String(authors.value.length) : ''
 )
@@ -142,6 +141,15 @@ function prefetchAuthorDetailPage() {
   })
 }
 
+function applyAuthorsPage(items: AuthorListItem[], cursor: string | null, reset: boolean) {
+  const merged = mergeUniqueAuthorsById(reset ? [] : authors.value, items)
+  authors.value = merged
+  nextCursor.value = cursor
+  if (reset || !cursor) seenCursors.clear()
+  if (cursor) seenCursors.add(cursor)
+  return merged
+}
+
 async function fetchAuthors(reset = true): Promise<boolean> {
   const hadData = authors.value.length > 0
 
@@ -152,7 +160,6 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       authors.value = []
     }
     nextCursor.value = null
-    hasMoreState.value = false
     seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
@@ -175,13 +182,12 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       const cached = await authorCache.getList(params)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       if (cached) {
-        authors.value = cached.data as AuthorListItem[]
-        nextCursor.value =
-          typeof cached.meta?.['next_cursor'] === 'string' || cached.meta?.['next_cursor'] === null
-            ? (cached.meta['next_cursor'] as string | null)
-            : null
-        hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value)
-        if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
+        const cursor = cached.meta?.['next_cursor']
+        const cursorState = extractAuthorsCursorState({
+          next_cursor: typeof cursor === 'string' ? cursor : null,
+          has_more: cached.meta?.['has_more'] === true,
+        })
+        applyAuthorsPage(cached.data as AuthorListItem[], cursorState.nextCursor, true)
       }
     }
 
@@ -195,30 +201,24 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     if (
       !reset &&
       res.has_more &&
-      (!cursorState.nextCursor?.trim() || seenCursors.has(cursorState.nextCursor))
+      (!cursorState.nextCursor || seenCursors.has(cursorState.nextCursor))
     ) {
       paginationFailed.value = true
       return false
     }
-    if (reset) {
-      seenCursors.clear()
-      authors.value = res.items
-    } else {
-      authors.value = mergeUniqueAuthorsById(authors.value, res.items)
-    }
-    nextCursor.value = cursorState.nextCursor
-    hasMoreState.value = cursorState.hasMore
-    if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
+    const items = applyAuthorsPage(res.items, cursorState.nextCursor, reset)
     dataSource.value = 'live'
 
+    const meta = { next_cursor: cursorState.nextCursor, has_more: cursorState.hasMore }
     if (reset) {
-      await authorCache.setList(params, res.items, res.items.length, undefined, {
-        next_cursor: res.next_cursor ?? null,
-        has_more: Boolean(res.has_more),
-      })
+      await authorCache.setList(params, items, items.length, undefined, meta)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
     }
-    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
+    await setPublicSnapshot(
+      AUTHORS_LIST_SNAPSHOT_SCOPE,
+      params,
+      reset ? { ...res, items, ...meta } : res
+    )
 
     return true
   } catch (err) {
@@ -242,10 +242,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor: fallbackResult.next_cursor ?? null,
         has_more: Boolean(fallbackResult.has_more),
       })
-      authors.value = fallbackResult.items
-      nextCursor.value = cursorState.nextCursor
-      hasMoreState.value = cursorState.hasMore
-      if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
+      applyAuthorsPage(fallbackResult.items, cursorState.nextCursor, true)
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
       error.value = null
       return true

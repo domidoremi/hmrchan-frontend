@@ -106,6 +106,44 @@ function intersect(target: Element) {
 }
 
 describe('Author directory pagination', () => {
+  it.each(['live', 'cache', 'snapshot'])(
+    'keeps unique cards and skips a blank cursor on the %s first page',
+    async (source) => {
+      const first = author('first')
+      const second = author('second')
+      const initial = page([first, author('first', 'duplicate'), second], '   ')
+      if (source === 'live') {
+        listAuthors.mockResolvedValueOnce(initial)
+      } else if (source === 'cache') {
+        getAuthorsCache.mockResolvedValueOnce({
+          data: initial.items,
+          meta: { next_cursor: initial.next_cursor, has_more: true },
+        })
+        listAuthors.mockRejectedValueOnce(new Error('offline'))
+      } else {
+        listAuthors.mockRejectedValueOnce(new Error('service unavailable'))
+        isUnavailable.mockReturnValueOnce(true)
+        getSnapshot.mockResolvedValueOnce(initial)
+      }
+
+      const wrapper = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+      expect(wrapper.get('.page-hero-shell__badge').text()).toBe('2')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(wrapper.find('.scroll-sentinel').exists()).toBe(false)
+      expect(listAuthors).toHaveBeenCalledOnce()
+      const params = { cursor: null, limit: 24 }
+      const meta = { next_cursor: null, has_more: false }
+      expect(setAuthorsCache.mock.calls).toEqual(
+        source === 'live' ? [[params, [first, second], 2, undefined, meta]] : []
+      )
+      expect(setSnapshot.mock.calls).toEqual(
+        source === 'live' ? [['authors/list', params, { items: [first, second], ...meta }]] : []
+      )
+    }
+  )
+
   it('defers hover and focus prefetch until the network allows it', async () => {
     listAuthors.mockResolvedValueOnce(page([author('first')]))
     const wrapper = render()

@@ -29,6 +29,16 @@ describe('authorsFeed helpers', () => {
       nextCursor: null,
       hasMore: false,
     })
+
+    expect(extractAuthorsCursorState({ next_cursor: ' \t ', has_more: true })).toEqual({
+      nextCursor: null,
+      hasMore: false,
+    })
+
+    expect(extractAuthorsCursorState({ next_cursor: ' opaque+/= ', has_more: true })).toEqual({
+      nextCursor: ' opaque+/= ',
+      hasMore: true,
+    })
   })
 
   it('deduplicates appended authors by id', () => {
