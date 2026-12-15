@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
     error: vi.fn(),
   },
   clearBrowsingHistory: vi.fn(),
+  clearViewRecords: vi.fn(),
   getBrowsingHistory: vi.fn(),
   getStats: vi.fn(),
   getSummary: vi.fn(),
@@ -55,6 +57,8 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => pageSize,
 }))
 
+vi.mock('@/composables/useViewTracking', () => ({ clearViewRecords: state.clearViewRecords }))
+
 vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: state.cachePreview,
 }))
@@ -96,12 +100,14 @@ describe('ProfileHistoryTab', () => {
   }
 
   beforeEach(() => {
+    transitionAuthSessionScope('account-a')
     pageSize.value = 20
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
     state.clearBrowsingHistory.mockReset()
+    state.clearViewRecords.mockReset().mockResolvedValue(undefined)
     state.getStats.mockReset()
     state.getSummary.mockReset()
     state.getBrowsingHistory.mockReset()
@@ -139,6 +145,10 @@ describe('ProfileHistoryTab', () => {
       has_more: false,
       next_cursor: null,
     })
+  })
+
+  afterEach(() => {
+    transitionAuthSessionScope(null)
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {
@@ -477,11 +487,13 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.get('[role="alertdialog"]').text()).toContain('profile.confirmClearHistory')
     await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
     expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    expect(state.clearViewRecords).not.toHaveBeenCalled()
     expect(wrapper.findAll('.history-card')).toHaveLength(2)
     await clear.trigger('click')
     await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
     await flushPromises()
     expect(state.clearBrowsingHistory).toHaveBeenCalledExactlyOnceWith({ skipErrorToast: true })
+    expect(state.clearViewRecords).toHaveBeenCalledExactlyOnceWith('account-a')
     expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.historyCleared')
     expect(wrapper.get('.state-indicator--empty').text()).toContain('profile.noHistory')
     expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
@@ -505,6 +517,7 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     pendingClear.reject(new Error('Clear failed'))
     await flushPromises()
+    expect(state.clearViewRecords).not.toHaveBeenCalled()
     expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
     expect(wrapper.findAll('.history-card')).toHaveLength(2)
     expect(clear.attributes('disabled')).toBeUndefined()
@@ -512,6 +525,7 @@ describe('ProfileHistoryTab', () => {
     await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
     await flushPromises()
     expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(state.clearViewRecords).toHaveBeenCalledExactlyOnceWith('account-a')
     expect(wrapper.findAll('.history-card')).toHaveLength(0)
   })
 
@@ -576,11 +590,15 @@ describe('ProfileHistoryTab', () => {
       await wrapper.get('.profile-tab-header__actions button').trigger('click')
       await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
       wrapper.unmount()
+      transitionAuthSessionScope('account-b')
 
       if (completion === 'resolve') pendingClear.resolve()
       else pendingClear.reject(new Error('Clear failed after leaving'))
       await flushPromises()
 
+      expect(state.clearViewRecords.mock.calls).toEqual(
+        completion === 'resolve' ? [['account-a']] : []
+      )
       expect(state.toastStore.success).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
     }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { trackPostView } from '../useViewTracking'
+import { clearViewRecords, trackPostView } from '../useViewTracking'
 
 interface ViewRecord {
   key: string
@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   set: vi.fn(),
   remove: vi.fn(),
+  getAllKeys: vi.fn(),
+  deleteMany: vi.fn(),
   recordBrowsing: vi.fn<typeof import('@/api/historyService').historyService.recordBrowsing>(),
 }))
 
@@ -22,6 +24,8 @@ vi.mock('@/utils/cache/idb', () => ({
   idbGet: mocks.get,
   idbSet: mocks.set,
   idbDelete: mocks.remove,
+  idbGetAllKeys: mocks.getAllKeys,
+  idbDeleteMany: mocks.deleteMany,
 }))
 
 describe('post browsing history tracking', () => {
@@ -34,6 +38,10 @@ describe('post browsing history tracking', () => {
     })
     mocks.remove.mockImplementation(async (_store: string, key: string) => {
       mocks.records.delete(key)
+    })
+    mocks.getAllKeys.mockImplementation(async () => [...mocks.records.keys()])
+    mocks.deleteMany.mockImplementation(async (_store: string, keys: string[]) => {
+      for (const key of keys) mocks.records.delete(key)
     })
     mocks.recordBrowsing.mockResolvedValue(undefined)
     transitionAuthSessionScope(null)
@@ -114,6 +122,70 @@ describe('post browsing history tracking', () => {
     await trackPostView('post-1', true)
 
     expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+  })
+
+  it('records revisits after clearing post markers for the requested account only', async () => {
+    for (const key of ['viewed:post-1', 'author:account-a:post-1']) {
+      mocks.records.set(key, { key, postId: 'post-1', viewedAt: Date.now() })
+    }
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    await trackPostView('post-2', true)
+    transitionAuthSessionScope('account-ab')
+    await trackPostView('post-1', true)
+    transitionAuthSessionScope('account-a:secondary')
+    await trackPostView('post-1', true)
+
+    await clearViewRecords('account-a')
+    expect([...mocks.records.keys()]).toEqual([
+      'viewed:post-1',
+      'author:account-a:post-1',
+      'viewed:account-ab:post-1',
+      'viewed:account-a%3Asecondary:post-1',
+    ])
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(4)
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(5)
+  })
+
+  it('waits for local deletion before checking a post revisited during a clear', async () => {
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    const keys = Promise.withResolvers<string[]>()
+    mocks.getAllKeys.mockReturnValueOnce(keys.promise)
+    const clearing = clearViewRecords('account-a')
+    const repeat = clearViewRecords('account-a')
+    const revisit = trackPostView('post-1', true)
+    keys.resolve([...mocks.records.keys()])
+    await Promise.all([clearing, repeat, revisit])
+
+    expect(mocks.deleteMany).toHaveBeenCalledOnce()
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it('prevents a late response from recreating a cleared marker or releasing a new visit', async () => {
+    transitionAuthSessionScope('account-a')
+    const response = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<void>()
+    mocks.recordBrowsing.mockReturnValueOnce(response.promise).mockReturnValueOnce(retry.promise)
+    const first = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
+    await clearViewRecords('account-a')
+    expect(mocks.recordBrowsing.mock.calls[0]?.[3]?.signal?.aborted).toBe(true)
+
+    const revisit = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2))
+    response.resolve()
+    await first
+    expect(mocks.records.size).toBe(0)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    retry.resolve()
+    await revisit
+    expect(mocks.records.size).toBe(1)
   })
 
   it('does not record a previous account visit after a delayed cache read', async () => {

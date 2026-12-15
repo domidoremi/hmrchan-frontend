@@ -101,6 +101,11 @@ import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { clearViewRecords } from '@/composables/useViewTracking'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { parseServerDate } from '@/utils/date'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
@@ -296,10 +301,12 @@ async function refreshHistorySummary() {
 
 async function confirmClearHistory() {
   if (isClearing.value || history.value.length === 0) return
+  const session = captureAuthSessionSnapshot()
   isClearing.value = true
   try {
     await historyService.clearBrowsingHistory({ skipErrorToast: true })
-    if (isUnmounted) return
+    if (session.principalId) void clearViewRecords(session.principalId)
+    if (isUnmounted || !isAuthSessionSnapshotCurrent(session)) return
 
     abortHistoryRequest()
     abortHistorySummary()
@@ -309,7 +316,7 @@ async function confirmClearHistory() {
     total.value = 0
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
-    if (isUnmounted) return
+    if (isUnmounted || !isAuthSessionSnapshotCurrent(session)) return
 
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {

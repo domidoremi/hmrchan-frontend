@@ -7,6 +7,7 @@ export interface AuthSessionOperation {
   signal: AbortSignal
   snapshot: AuthSessionSnapshot
   isCurrent(): boolean
+  abort(): void
   dispose(): void
 }
 
@@ -64,6 +65,10 @@ export function createAuthSessionOperation(expectedPrincipalId: string): AuthSes
     snapshot,
     isCurrent() {
       return !controller.signal.aborted && isAuthSessionSnapshotCurrent(snapshot)
+    },
+    abort() {
+      controller.abort()
+      activeControllers.delete(controller)
     },
     dispose() {
       activeControllers.delete(controller)
