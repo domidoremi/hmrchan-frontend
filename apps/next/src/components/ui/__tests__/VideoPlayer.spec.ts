@@ -1132,6 +1132,45 @@ describe('VideoPlayer', () => {
       expect(video.element.currentTime).toBe(0)
     })
 
+    it.each([
+      { key: 'k', ctrlKey: true },
+      { key: 'f', metaKey: true },
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'End', ctrlKey: true },
+    ])('leaves modified $key to the browser on the player and progress bar', async (init) => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      video.element.currentTime = 25
+      await video.trigger('loadedmetadata')
+      await video.trigger('timeupdate')
+
+      for (const selector of ['.vp', '.vp__progress']) {
+        const target = wrapper.get<HTMLElement>(selector).element
+        target.focus()
+        const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+        expect(video.element.currentTime).toBe(25)
+        expect(mockPlay).not.toHaveBeenCalled()
+      }
+    })
+
+    it('ignores a seek key already handled before it reaches the progress bar', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      await video.trigger('loadedmetadata')
+      const progress = wrapper.get<HTMLElement>('.vp__progress').element
+      progress.focus()
+      const event = new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })
+      event.preventDefault()
+      progress.dispatchEvent(event)
+      expect(video.element.currentTime).toBe(0)
+      expect(press('ArrowRight', true)).toBe(true)
+      expect(video.element.currentTime).toBe(15)
+    })
+
     it('leaves arrow keys to focused volume and subtitle sliders', async () => {
       const wrapper = createWrapper(
         { src: '/fixture.mp4', subtitles: [{ language: 'en', url: '/en.vtt' }] },

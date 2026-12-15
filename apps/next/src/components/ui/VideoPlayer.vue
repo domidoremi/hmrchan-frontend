@@ -657,6 +657,7 @@ import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
+import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import {
@@ -985,8 +986,7 @@ function seekFromClick(event: MouseEvent) {
 }
 
 function handleProgressKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (!videoRef.value || duration.value <= 0) return
+  if (!videoRef.value || duration.value <= 0 || shouldIgnoreMediaShortcut(event)) return
 
   const seek = resolveKeyboardSeekTime({
     key: event.key,
@@ -1223,8 +1223,7 @@ function startHintTimer() {
 // --- Keyboard ---
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (!videoRef.value || recovery.value || event.defaultPrevented) return
+  if (!videoRef.value || recovery.value || shouldIgnoreMediaShortcut(event)) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
   if (

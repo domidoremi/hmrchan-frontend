@@ -187,6 +187,7 @@ import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
+import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -595,8 +596,7 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (e.isComposing || e.keyCode === 229) return
-  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+  if (shouldIgnoreMediaShortcut(e)) return
   if (!props.isOpen || !isTopMost()) return
   if (
     (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
