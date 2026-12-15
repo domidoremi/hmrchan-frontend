@@ -549,6 +549,65 @@ describe('MediaLightbox', () => {
     expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
   })
 
+  it('does not restart panning or capture the wheel while fading out', async () => {
+    const wrapper = createWrapper({}, { teleport: true })
+    const viewer = new DOMWrapper(document.body)
+    const stage = viewer.get('.media-stage')
+    await stage.trigger('dblclick')
+    await wrapper.setProps({ isOpen: false })
+    expect(stage.element.isConnected).toBe(true)
+
+    await stage.trigger('mousedown', { clientX: 10, clientY: 20 })
+    const move = new MouseEvent('mousemove', { clientX: 100, clientY: 120, cancelable: true })
+    document.dispatchEvent(move)
+    const wheel = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true })
+    stage.element.dispatchEvent(wheel)
+    expect(move.defaultPrevented).toBe(false)
+    expect(wheel.defaultPrevented).toBe(false)
+  })
+
+  it('disables the departing controls and allows immediate reopening', async () => {
+    const wrapper = createWrapper({}, { teleport: true })
+    const viewer = new DOMWrapper(document.body)
+    await wrapper.setProps({ isOpen: false })
+    expect(viewer.get('.lightbox-shell').attributes('inert')).toBeDefined()
+    await viewer.get('.lightbox-overlay').trigger('click')
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await wrapper.setProps({ isOpen: true })
+    expect(viewer.get('.lightbox-shell').attributes('inert')).toBeUndefined()
+    await viewer.get('.media-stage').trigger('dblclick')
+    expect(viewer.get('.zoom-indicator').text()).toBe('200%')
+  })
+
+  it('ends panning on window blur without losing the zoom or position', async () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('dblclick')
+    await stage.trigger('mousedown', { clientX: 10, clientY: 20 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 50 }))
+    window.dispatchEvent(new Event('blur'))
+    const move = new MouseEvent('mousemove', { clientX: 100, clientY: 120, cancelable: true })
+    document.dispatchEvent(move)
+    await wrapper.vm.$nextTick()
+
+    expect(move.defaultPrevented).toBe(false)
+    expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+    expect(stage.element.style.transform).toBe('translate(50px, 30px) scale(2)')
+  })
+
+  it('discards a pending swipe when the window loses focus', async () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get('.media-stage').element
+    dispatchTouchEvent(stage, 'touchstart', [{ clientX: 200, clientY: 10 }])
+    dispatchTouchEvent(stage, 'touchmove', [{ clientX: 50, clientY: 10 }])
+    window.dispatchEvent(new Event('blur'))
+    dispatchTouchEvent(stage, 'touchend', [])
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+  })
+
   it.each(['navigation', 'replacement'])(
     'ends the active drag when the image changes through %s',
     async (change) => {

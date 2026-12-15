@@ -287,7 +287,9 @@ function releaseScrollLock() {
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
 const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
-const canZoomImage = computed(() => isImageMedia.value && loadState.value !== 'error')
+const canZoomImage = computed(
+  () => props.isOpen && isImageMedia.value && loadState.value !== 'error'
+)
 const hasMultiple = computed(() => props.mediaList.length > 1)
 const showImageToolbar = computed(() => props.showToolbar && canZoomImage.value)
 const fullSizeUrl = computed(() => {
@@ -338,6 +340,8 @@ watch(
       hasScrollLock = true
       showControlsTemporarily()
     } else {
+      // Keep the backdrop in place while the fading controls stop receiving input.
+      containerRef.value?.setAttribute('inert', '')
       selectedMedia = null
       unbindGlobalEvents()
       releaseScrollLock()
@@ -368,6 +372,7 @@ watch(
 )
 
 function close() {
+  if (!props.isOpen) return
   emit('update:isOpen', false)
   emit('close')
 }
@@ -462,8 +467,7 @@ function toggleZoom(event: MouseEvent) {
 }
 
 function startDrag(point: MouseEvent | Touch) {
-  if (!isImageMedia.value) return
-  if (scale.value <= 1) return
+  if (!canZoomImage.value || scale.value <= 1) return
   isDragging.value = true
 
   dragStart.value = {
@@ -480,7 +484,6 @@ function startDrag(point: MouseEvent | Touch) {
 }
 
 function handleStageTouchStart(e: TouchEvent) {
-  if (!props.isOpen) return
   if (!canZoomImage.value) return
   if (e.touches.length !== 1) return stopDrag()
   const point = e.touches[0]
@@ -634,10 +637,12 @@ function clearControlsTimer() {
 
 function bindGlobalEvents() {
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('blur', stopDrag)
 }
 
 function unbindGlobalEvents() {
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('blur', stopDrag)
 
   stopDrag()
 }
