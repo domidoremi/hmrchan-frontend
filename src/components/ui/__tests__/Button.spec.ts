@@ -1,8 +1,70 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import Button from '../Button.vue'
 
 describe('Button', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('restarts one ripple on repeated clicks and removes it on completion or cancellation', async () => {
+    const wrapper = mount(Button)
+    await wrapper.trigger('click')
+    const first = wrapper.get('.btn-ripple').element
+    await wrapper.trigger('click')
+    expect(wrapper.findAll('.btn-ripple')).toHaveLength(1)
+    expect(wrapper.get('.btn-ripple').element).not.toBe(first)
+    first.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.btn-ripple').exists()).toBe(true)
+    await wrapper.get('.btn-ripple').trigger('animationcancel')
+    expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+
+    await wrapper.trigger('click')
+    await wrapper.get('.btn-ripple').trigger('animationend')
+    expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+    expect(wrapper.emitted('click')).toHaveLength(3)
+  })
+
+  it('centers keyboard feedback and positions pointer feedback relative to the button', async () => {
+    const wrapper = mount(Button)
+    vi.spyOn(wrapper.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 15, 80, 40))
+    wrapper.element.dispatchEvent(new MouseEvent('click', { detail: 1, clientX: 32, clientY: 39 }))
+    await wrapper.vm.$nextTick()
+    const pointer = wrapper.get<HTMLElement>('.btn-ripple').element.style
+    expect([pointer.left, pointer.top]).toEqual(['12px', '24px'])
+    await wrapper.trigger('click')
+    const keyboard = wrapper.get<HTMLElement>('.btn-ripple').element.style
+    expect([keyboard.left, keyboard.top]).toEqual(['50%', '50%'])
+  })
+
+  it('respects changes to the system motion preference without blocking clicks', async () => {
+    const wrapper = mount(Button)
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    await wrapper.trigger('click')
+    expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    await wrapper.trigger('click')
+    expect(wrapper.find('.btn-ripple').exists()).toBe(true)
+    expect(wrapper.emitted('click')).toHaveLength(2)
+  })
+
+  it.each(['none', 'reduced'])('skips ripples in the %s motion mode', async (mode) => {
+    const wrapper = mount(Button)
+    const root = document.documentElement
+    const previous = root.getAttribute('data-motion')
+    try {
+      root.setAttribute('data-motion', mode)
+      await wrapper.trigger('click')
+      expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+      expect(wrapper.emitted('click')).toHaveLength(1)
+    } finally {
+      if (previous === null) root.removeAttribute('data-motion')
+      else root.setAttribute('data-motion', previous)
+    }
+  })
+
   it('preserves the visual content subtree while showing the loader', () => {
     const wrapper = mount(Button, {
       props: {

@@ -141,12 +141,13 @@ vi.mock('@/composables/useCachedPosts', () => ({
 }))
 
 vi.mock('@/utils/performance', async (importOriginal) => {
-  const { preconnect, preloadResource } =
+  const { preconnect, preloadResource, prefersReducedMotion } =
     await importOriginal<typeof import('@/utils/performance')>()
   return {
     createLazyObserver: mocks.createLazyObserver,
     preconnect,
     preloadResource,
+    prefersReducedMotion,
     runWhenIdle: vi.fn(() => () => {}),
     throttleRAF: (fn: (...args: unknown[]) => unknown) => fn,
     warmDecodedImage: vi.fn(),
