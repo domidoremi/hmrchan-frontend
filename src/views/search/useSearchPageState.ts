@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   DEFAULT_PUBLIC_VISIBILITY_SCOPE,
@@ -11,6 +11,7 @@ import { searchService } from '@/api/searchService'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
@@ -44,6 +45,10 @@ export function useSearchPageState() {
   // An empty search shows discovery. Other routes can also have a q parameter while this page is cached.
   const activeQuery = computed(() => (route.name === 'search' ? query.value : null))
   const activeTab = ref<SearchTabId>('posts')
+  const navigate = useNavigationFeedback(
+    () => t('common.search'),
+    [activeQuery, activeTab, () => authStore.user?.id]
+  )
 
   const results = ref<PostListItem[]>([])
   const discoverPosts = ref<PostListItem[]>([])
@@ -79,7 +84,6 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
-  let navigationToken = 0
   let settledAuthorQuery: string | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
@@ -355,16 +359,6 @@ export function useSearchPageState() {
     }
   }
 
-  async function navigate(target: RouteLocationRaw) {
-    const token = ++navigationToken
-    try {
-      await router.push(target)
-    } catch {
-      if (token !== navigationToken) return
-      toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
-    }
-  }
-
   function goToPost(postId: string, thumbnailSrc: string | null) {
     const contextPosts = results.value.length > 0 ? results.value : discoverPosts.value
     storePostNavigationContext(contextPosts, postId, 'search')
@@ -490,7 +484,6 @@ export function useSearchPageState() {
       cancelPageRequests()
       return
     }
-    navigationToken += 1
     queryHistory = { tab: activeTab.value, recordedKey: '' }
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
     abortPostsLoadMoreRequest()
@@ -528,7 +521,6 @@ export function useSearchPageState() {
   })
 
   watch(activeTab, (tab) => {
-    navigationToken += 1
     if (
       tab === 'authors' &&
       authors.value.length === 0 &&
@@ -560,7 +552,6 @@ export function useSearchPageState() {
   watch(
     () => authStore.user?.id,
     (accountId) => {
-      navigationToken += 1
       queryHistory = null
       invalidateHistoryContext()
       abortHistoryMutation()
@@ -586,7 +577,6 @@ export function useSearchPageState() {
   })
 
   function cancelPageRequests() {
-    navigationToken += 1
     queryHistory = null
     postsRequestToken += 1
     authorRequestToken += 1
