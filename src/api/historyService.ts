@@ -186,7 +186,8 @@ export const historyService = {
     options?: {
       source?: string
       duration_seconds?: number
-    }
+    },
+    config?: Pick<RequestConfig, 'signal'>
   ): Promise<void> {
     await apiClient.post(
       '/history/browsing',
@@ -198,7 +199,7 @@ export const historyService = {
           ? { duration_seconds: options.duration_seconds }
           : {}),
       },
-      { skipErrorToast: true }
+      { ...config, skipErrorToast: true }
     )
   },
 

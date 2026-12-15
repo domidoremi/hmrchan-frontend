@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  post: vi.fn(),
   delete: vi.fn(),
 }))
 
 vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
+    post: clientMocks.post,
     delete: clientMocks.delete,
   },
 }))
@@ -17,6 +19,22 @@ import { historyService } from '../historyService'
 describe('historyService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('forwards cancellation separately from the browsing record', async () => {
+    const { signal } = new AbortController()
+    await historyService.recordBrowsing(
+      'post',
+      'post-1',
+      { source: 'detail', duration_seconds: 0 },
+      { signal }
+    )
+
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/history/browsing',
+      { content_type: 'post', content_uuid: 'post-1', source: 'detail', duration_seconds: 0 },
+      { signal, skipErrorToast: true }
+    )
   })
 
   it('builds cursor-based browsing history queries', async () => {

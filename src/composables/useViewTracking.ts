@@ -1,7 +1,9 @@
 import { idbDelete, idbGet, idbSet, STORES } from '@/utils/cache/idb'
 import { historyService } from '@/api'
+import { captureAuthSessionSnapshot, createAuthSessionOperation } from '@/services/authSessionScope'
 
 const VIEW_RECORD_TTL = 7 * 24 * 60 * 60 * 1000
+const pendingViews = new Set<string>()
 
 interface ViewRecord {
   key: string
@@ -9,8 +11,7 @@ interface ViewRecord {
   viewedAt: number
 }
 
-async function hasViewed(postId: string): Promise<boolean> {
-  const key = `viewed:${postId}`
+async function hasViewed(key: string): Promise<boolean> {
   const record = await idbGet<ViewRecord>(STORES.META, key)
 
   if (!record) return false
@@ -23,8 +24,7 @@ async function hasViewed(postId: string): Promise<boolean> {
   return true
 }
 
-async function markAsViewed(postId: string): Promise<void> {
-  const key = `viewed:${postId}`
+async function markAsViewed(key: string, postId: string): Promise<void> {
   const record: ViewRecord = {
     key,
     postId,
@@ -34,21 +34,27 @@ async function markAsViewed(postId: string): Promise<void> {
 }
 
 export async function trackPostView(postId: string, isAuthenticated: boolean): Promise<void> {
+  if (!isAuthenticated) return
+  const { principalId, epoch } = captureAuthSessionSnapshot()
+  if (!principalId) return
+
+  const pendingKey = `${epoch}:${postId}`
+  if (pendingViews.has(pendingKey)) return
+
+  const key = `viewed:${principalId}:${postId}`
+  const operation = createAuthSessionOperation(principalId)
+  pendingViews.add(pendingKey)
   try {
-    const viewed = await hasViewed(postId)
+    if ((await hasViewed(key)) || !operation.isCurrent()) return
 
-    if (viewed) {
-      return
-    }
-
-    const tasks: Promise<void>[] = [markAsViewed(postId)]
-
-    if (isAuthenticated) {
-      tasks.push(historyService.recordBrowsing('post', postId))
-    }
-
-    await Promise.allSettled(tasks)
-  } catch {}
+    await historyService.recordBrowsing('post', postId, undefined, { signal: operation.signal })
+    if (operation.isCurrent()) await markAsViewed(key, postId)
+  } catch {
+    // Leave the visit unmarked so the next visit can retry.
+  } finally {
+    pendingViews.delete(pendingKey)
+    operation.dispose()
+  }
 }
 
 export async function cleanupViewRecords(): Promise<number> {
