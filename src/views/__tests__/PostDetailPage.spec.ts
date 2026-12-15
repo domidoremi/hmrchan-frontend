@@ -148,10 +148,6 @@ vi.mock('@/utils/clientReporter', () => ({
   reportClientError: mocks.reportClientErrorMock,
 }))
 
-vi.mock('@/utils/cache/smartPrefetch', () => ({
-  recordAccess: vi.fn().mockResolvedValue(undefined),
-}))
-
 vi.mock('@/utils/postNavigation', () => ({
   getPostNavigationContext: mocks.getPostNavigationContextMock,
   getPostNavigationSummary: mocks.getPostNavigationSummaryMock,

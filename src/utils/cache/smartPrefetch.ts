@@ -1,8 +1,10 @@
 import { idbClear, idbGetAll, idbMutate, idbPruneByIndex, STORES } from './idb'
+import { getRandomHex } from '../crypto'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
   id: string
+  generation?: string
   type: 'post' | 'author' | 'tag'
   resourceId: string
   accessCount: number
@@ -20,12 +22,23 @@ export async function recordAccess(
   resourceId: string,
   timeSpent: number = 0
 ): Promise<void> {
+  await saveAccess(type, resourceId, timeSpent)
+}
+
+async function saveAccess(
+  type: AccessRecord['type'],
+  resourceId: string,
+  timeSpent: number
+): Promise<{ id: string; generation: string } | undefined> {
   const id = `${type}-${resourceId}`
 
+  let generation: string | undefined
   const saved = await idbMutate<AccessRecord>(ACCESS_STORE, id, (existing) => {
     const count = existing?.accessCount ?? 0
+    generation = existing?.generation ?? getRandomHex(16)
     return {
       id,
+      generation,
       type,
       resourceId,
       accessCount: count + 1,
@@ -34,7 +47,23 @@ export async function recordAccess(
     }
   })
 
-  if (saved) await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
+  if (!saved || !generation) return undefined
+  await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
+  return { id, generation }
+}
+
+export async function startPostVisit(resourceId: string) {
+  const visit = await saveAccess('post', resourceId, 0)
+  if (!visit) return undefined
+
+  return async (elapsed: number) => {
+    await idbMutate<AccessRecord>(ACCESS_STORE, visit.id, (current) => {
+      // Clearing or evicting history can recreate the same key during a visit.
+      if (current?.generation !== visit.generation) return undefined
+      // The visit was counted with zero duration on entry.
+      return { ...current, avgTimeSpent: current.avgTimeSpent + elapsed / current.accessCount }
+    })
+  }
 }
 
 export async function getPopularResources(

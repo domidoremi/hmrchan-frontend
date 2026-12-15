@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { prefetchPopularContent, recordAccess } from '../smartPrefetch'
+import { prefetchPopularContent, recordAccess, startPostVisit } from '../smartPrefetch'
 
 const mocks = vi.hoisted(() => ({
   readHistory: vi.fn(),
@@ -31,15 +31,21 @@ beforeEach(() => {
 })
 
 describe('access history', () => {
-  it('counts concurrent visits and averages their durations separately for each resource', async () => {
-    const records = new Map<string, unknown>()
+  const records = new Map<string, unknown>()
+
+  beforeEach(() => {
+    records.clear()
     mocks.mutate.mockImplementation(
       async (_store: string, key: string, update: (record: unknown) => unknown) => {
-        records.set(key, update(records.get(key)))
+        const next = update(records.get(key))
+        if (next === undefined) return false
+        records.set(key, next)
         return true
       }
     )
+  })
 
+  it('counts concurrent visits and averages their durations separately for each resource', async () => {
     await Promise.all([
       recordAccess('post', 'a', 100),
       recordAccess('author', 'a'),
@@ -49,6 +55,7 @@ describe('access history', () => {
 
     expect(records.get('post-a')).toEqual({
       id: 'post-a',
+      generation: expect.any(String),
       type: 'post',
       resourceId: 'a',
       accessCount: 3,
@@ -60,9 +67,46 @@ describe('access history', () => {
     expect(mocks.readHistory).not.toHaveBeenCalled()
   })
 
+  it('adds elapsed time without counting a visit twice when two visits finish out of order', async () => {
+    const first = await startPostVisit('a')
+    const second = await startPostVisit('a')
+    expect(records.get('post-a')).toMatchObject({ accessCount: 2, avgTimeSpent: 0 })
+    await second?.(2000)
+    await first?.(10_000)
+
+    expect(records.get('post-a')).toMatchObject({ accessCount: 2, avgTimeSpent: 6000 })
+    expect(mocks.prune).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps earlier visits when adding elapsed time to a legacy record', async () => {
+    records.set('post-a', { ...recentPost('a'), avgTimeSpent: 1000 })
+    const finish = await startPostVisit('a')
+    await finish?.(5000)
+
+    expect(records.get('post-a')).toMatchObject({ accessCount: 4, avgTimeSpent: 2000 })
+  })
+
+  it('does not restore cleared history when leaving a post', async () => {
+    const finish = await startPostVisit('a')
+    records.clear()
+    await finish?.(1000)
+    expect(records.size).toBe(0)
+  })
+
+  it('does not apply an old duration to a visit recorded after clearing history', async () => {
+    const finish = await startPostVisit('a')
+    records.clear()
+    const finishCurrent = await startPostVisit('a')
+
+    await finish?.(10_000)
+    await finishCurrent?.(2000)
+
+    expect(records.get('post-a')).toMatchObject({ accessCount: 1, avgTimeSpent: 2000 })
+  })
+
   it('does not prune history when the access write fails', async () => {
     mocks.mutate.mockResolvedValue(false)
-    await recordAccess('post', 'a')
+    expect(await startPostVisit('a')).toBeUndefined()
     expect(mocks.prune).not.toHaveBeenCalled()
   })
 })

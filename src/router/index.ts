@@ -26,6 +26,7 @@ import {
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
 import {
   buildLoginRedirect,
+  getContractResourceRouteId,
   resolveInvalidContractResourceRedirect,
   resolveRouteAuthStoreLoadPolicy,
   resolveRouteSecurityLevel,
@@ -656,7 +657,9 @@ router.beforeEach(async (to) => {
   return true
 })
 
-router.afterEach((to, _from, failure) => {
+let finishPostVisit: ((leftAt: number) => void) | undefined
+
+router.afterEach((to, from, failure) => {
   if (failure) return
 
   setCurrentSecurityLevel(
@@ -664,14 +667,25 @@ router.afterEach((to, _from, failure) => {
   )
   syncRoutePageMeta(to, i18n.global)
 
-  if (to.name === 'post-detail' && to.params['id']) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', String(to.params['id'])).catch(() => {})
-    })
-  } else if (to.name === 'author-detail' && to.params['id']) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('author', String(to.params['id'])).catch(() => {})
-    })
+  const id = getContractResourceRouteId(to)
+  if (to.name === from.name && id === getContractResourceRouteId(from)) return
+
+  const now = performance.now()
+  finishPostVisit?.(now)
+  finishPostVisit = undefined
+
+  if (typeof id !== 'string') return
+  if (to.name === 'post-detail') {
+    const visit = import('@/utils/cache/smartPrefetch')
+      .then(({ startPostVisit }) => startPostVisit(id))
+      .catch(() => undefined)
+    finishPostVisit = (leftAt) => {
+      void visit.then((finish) => finish?.(leftAt - now)).catch(() => undefined)
+    }
+  } else if (to.name === 'author-detail') {
+    void import('@/utils/cache/smartPrefetch')
+      .then(({ recordAccess }) => recordAccess('author', id))
+      .catch(() => undefined)
   }
 })
 

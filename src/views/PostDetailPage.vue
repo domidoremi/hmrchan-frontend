@@ -1257,19 +1257,6 @@ onMounted(() => {
   scheduleStageListeners()
 })
 
-const accessStartTime = Date.now()
-
-onUnmounted(() => {
-  const timeSpent = Date.now() - accessStartTime
-  if (postId.value) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', postId.value, timeSpent).catch(() => {
-        // ignore non-critical cache telemetry failures
-      })
-    })
-  }
-})
-
 watch(postId, (nextId, prevId) => {
   cancelPostDetailIdleWork()
   resetStageGestures()
