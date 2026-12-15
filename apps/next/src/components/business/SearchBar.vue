@@ -119,7 +119,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
@@ -171,8 +180,11 @@ const isExpanded = ref(false)
 const isLoading = ref(false)
 const suggestions = ref<SearchSuggestion[]>([])
 const selectedIndex = ref(-1)
-const { debounced: debouncedSuggestionRevision, cancel: cancelSuggestionDebounce } =
-  useDebouncedRef(suggestionRevision, 300)
+const {
+  debounced: debouncedSuggestionRevision,
+  cancel: cancelSuggestionDebounce,
+  flush: flushSuggestionDebounce,
+} = useDebouncedRef(suggestionRevision, 300)
 
 const HISTORY_KEY = 'search_history'
 const MAX_HISTORY = 10
@@ -257,19 +269,22 @@ function clearHistory() {
   optionalLocalStorage.removeItem(HISTORY_KEY)
 }
 
+let blurTimer: ReturnType<typeof setTimeout> | null = null
+function clearBlurTimer() {
+  if (blurTimer === null) return
+  clearTimeout(blurTimer)
+  blurTimer = null
+}
+
 function handleFocus() {
   searchRevision += 1
-  if (blurTimer) {
-    clearTimeout(blurTimer)
-    blurTimer = null
-  }
+  clearBlurTimer()
   isFocused.value = true
   isExpanded.value = true
 }
 
-let blurTimer: ReturnType<typeof setTimeout> | null = null
 function handleBlur() {
-  if (blurTimer) clearTimeout(blurTimer)
+  clearBlurTimer()
   blurTimer = setTimeout(() => {
     isFocused.value = false
     selectedIndex.value = -1
@@ -426,13 +441,21 @@ watch([debouncedSuggestionRevision, isFocused], ([revision, focused]) => {
   if (isLoading.value && !suggestionController) void fetchSuggestions(query.value.trim())
 })
 
+onDeactivated(() => {
+  searchRevision += 1
+  clearBlurTimer()
+  isFocused.value = false
+  isExpanded.value = false
+  selectedIndex.value = -1
+  abortActiveSuggestionRequest()
+  // Mark pending input ready while unfocused so only the next focus resumes it.
+  flushSuggestionDebounce()
+})
+
 onUnmounted(() => {
   searchRevision += 1
   abortSuggestionRequest()
-  if (blurTimer) {
-    clearTimeout(blurTimer)
-    blurTimer = null
-  }
+  clearBlurTimer()
 })
 
 onMounted(() => {

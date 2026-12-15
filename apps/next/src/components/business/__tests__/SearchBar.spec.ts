@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { nextTick, reactive } from 'vue'
+import { KeepAlive, nextTick, reactive, ref } from 'vue'
 import SearchBar from '../SearchBar.vue'
 
 const push = vi.fn()
@@ -416,6 +416,53 @@ describe('SearchBar keyboard options', () => {
     expect(input.attributes('aria-activedescendant')).toBeUndefined()
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
   })
+
+  it.each(['debouncing', 'in flight'])(
+    'suspends %s suggestions while cached and resumes only on refocus',
+    async (phase) => {
+      const visible = ref(true)
+      const pending = Promise.withResolvers<typeof options>()
+      const inFlight = phase === 'in flight'
+      if (inFlight) getSuggestions.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(
+        {
+          components: { KeepAlive, SearchBar },
+          setup: () => ({ visible }),
+          template: '<KeepAlive><SearchBar v-if="visible" /></KeepAlive>',
+        },
+        {
+          global: {
+            plugins: [i18n],
+            stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
+          },
+        }
+      )
+      teardown.push(() => wrapper.unmount())
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.setValue('nor')
+      await vi.advanceTimersByTimeAsync(inFlight ? 300 : 250)
+      await input.trigger('blur')
+      visible.value = false
+      await nextTick()
+      expect(getSuggestions.mock.calls[0]?.[1].signal.aborted).toBe(inFlight ? true : undefined)
+      await vi.advanceTimersByTimeAsync(300)
+
+      visible.value = true
+      await nextTick()
+      const restored = wrapper.get<HTMLInputElement>('input')
+      expect(restored.element.value).toBe('nor')
+      expect(restored.attributes('aria-expanded')).toBe('false')
+      expect(getSuggestions).toHaveBeenCalledTimes(inFlight ? 1 : 0)
+
+      await restored.trigger('focus')
+      await vi.advanceTimersByTimeAsync(300)
+      pending.resolve([{ id: 'old', type: 'post', label: 'Old response' }])
+      await flushPromises()
+      expect(getSuggestions).toHaveBeenCalledTimes(inFlight ? 2 : 1)
+      expect(wrapper.get('.item-text').text()).toBe(options[0]!.label)
+    }
+  )
 
   it('resumes a suggestion skipped while blurred only once on refocus', async () => {
     const pending = Promise.withResolvers<typeof options>()
