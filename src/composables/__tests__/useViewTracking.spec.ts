@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { clearViewRecords, trackPostView } from '../useViewTracking'
+import { cleanupViewRecords, clearViewRecords, trackPostView } from '../useViewTracking'
 
 interface ViewRecord {
   key: string
@@ -11,8 +11,8 @@ interface ViewRecord {
 const mocks = vi.hoisted(() => ({
   records: new Map<string, ViewRecord>(),
   get: vi.fn(),
+  getAll: vi.fn(),
   set: vi.fn(),
-  remove: vi.fn(),
   getAllKeys: vi.fn(),
   deleteMany: vi.fn(),
   recordBrowsing: vi.fn<typeof import('@/api/historyService').historyService.recordBrowsing>(),
@@ -22,8 +22,19 @@ vi.mock('@/api', () => ({ historyService: { recordBrowsing: mocks.recordBrowsing
 vi.mock('@/utils/cache/idb', () => ({
   STORES: { META: 'meta' },
   idbGet: mocks.get,
+  idbGetAll: mocks.getAll,
+  idbMutate: async (
+    _store: string,
+    key: string,
+    mutate: (value: ViewRecord | undefined) => ViewRecord | null | undefined
+  ) => {
+    const update = mutate(mocks.records.get(key))
+    if (update === undefined) return false
+    if (update === null) return mocks.records.delete(key)
+    mocks.records.set(key, update)
+    return true
+  },
   idbSet: mocks.set,
-  idbDelete: mocks.remove,
   idbGetAllKeys: mocks.getAllKeys,
   idbDeleteMany: mocks.deleteMany,
 }))
@@ -35,9 +46,6 @@ describe('post browsing history tracking', () => {
     mocks.get.mockImplementation(async (_store: string, key: string) => mocks.records.get(key))
     mocks.set.mockImplementation(async (_store: string, record: ViewRecord) => {
       mocks.records.set(record.key, record)
-    })
-    mocks.remove.mockImplementation(async (_store: string, key: string) => {
-      mocks.records.delete(key)
     })
     mocks.getAllKeys.mockImplementation(async () => [...mocks.records.keys()])
     mocks.deleteMany.mockImplementation(async (_store: string, keys: string[]) => {
@@ -110,6 +118,51 @@ describe('post browsing history tracking', () => {
 
     expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
     expect(mocks.records.size).toBe(1)
+  })
+
+  it('only counts expired markers still present and expired when cleanup deletes them', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000
+    vi.spyOn(Date, 'now').mockReturnValue(week + 1)
+    for (const key of [
+      'viewed:old',
+      'viewed:a:new',
+      'viewed:a:gone',
+      'viewed:b:edge',
+      'author:a',
+    ]) {
+      mocks.records.set(key, { key, postId: 'post-1', viewedAt: key === 'viewed:b:edge' ? 1 : 0 })
+    }
+    mocks.getAll.mockImplementationOnce(async () => {
+      const snapshot = [...mocks.records.values()]
+      mocks.records.set('viewed:a:new', {
+        key: 'viewed:a:new',
+        postId: 'new',
+        viewedAt: Date.now(),
+      })
+      mocks.records.delete('viewed:a:gone')
+      return snapshot
+    })
+
+    const cleaned = await cleanupViewRecords()
+    expect([...mocks.records.keys()]).toEqual(['viewed:a:new', 'viewed:b:edge', 'author:a'])
+    expect(cleaned).toBe(1)
+  })
+
+  it('keeps a newer success if a visit reads an expired marker and fails to report', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(7 * 24 * 60 * 60 * 1000 + 1)
+    transitionAuthSessionScope('account-a')
+    const key = 'viewed:account-a:post-1'
+    const fresh = { key, postId: 'post-1', viewedAt: Date.now() }
+    mocks.get.mockImplementationOnce(async () => {
+      mocks.records.set(key, fresh)
+      return { ...fresh, viewedAt: 0 }
+    })
+    mocks.recordBrowsing.mockRejectedValueOnce(new Error('Offline'))
+    await trackPostView('post-1', true)
+    await trackPostView('post-1', true)
+
+    expect(mocks.records.get(key)).toEqual(fresh)
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
   })
 
   it('does not use a legacy guest marker as a successful account visit', async () => {

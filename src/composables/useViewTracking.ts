@@ -1,4 +1,12 @@
-import { idbDelete, idbDeleteMany, idbGet, idbGetAllKeys, idbSet, STORES } from '@/utils/cache/idb'
+import {
+  idbDeleteMany,
+  idbGet,
+  idbGetAll,
+  idbGetAllKeys,
+  idbMutate,
+  idbSet,
+  STORES,
+} from '@/utils/cache/idb'
 import { historyService } from '@/api'
 import {
   captureAuthSessionSnapshot,
@@ -48,15 +56,7 @@ export async function clearViewRecords(principalId: string): Promise<void> {
 
 async function hasViewed(key: string): Promise<boolean> {
   const record = await idbGet<ViewRecord>(STORES.META, key)
-
-  if (!record) return false
-
-  if (Date.now() - record.viewedAt > VIEW_RECORD_TTL) {
-    await idbDelete(STORES.META, key)
-    return false
-  }
-
-  return true
+  return !!record && Date.now() - record.viewedAt <= VIEW_RECORD_TTL
 }
 
 async function markAsViewed(key: string, postId: string): Promise<void> {
@@ -98,16 +98,18 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
 
 export async function cleanupViewRecords(): Promise<number> {
   try {
-    const { idbGetAll: getAllRecords, idbDelete: deleteRecord } = await import('@/utils/cache/idb')
-    const allRecords = await getAllRecords<ViewRecord>(STORES.META)
+    const allRecords = await idbGetAll<ViewRecord>(STORES.META)
     const expireTime = Date.now() - VIEW_RECORD_TTL
     let cleaned = 0
 
     for (const record of allRecords) {
-      if (record.key?.startsWith('viewed:') && record.viewedAt < expireTime) {
-        await deleteRecord(STORES.META, record.key)
-        cleaned++
-      }
+      if (typeof record.key !== 'string' || !record.key.startsWith('viewed:')) continue
+      if (record.viewedAt >= expireTime) continue
+
+      const deleted = await idbMutate<ViewRecord>(STORES.META, record.key, (current) =>
+        current && current.viewedAt < expireTime ? null : undefined
+      )
+      if (deleted) cleaned++
     }
 
     return cleaned
