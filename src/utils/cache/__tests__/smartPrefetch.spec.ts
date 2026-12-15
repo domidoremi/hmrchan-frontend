@@ -1,9 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { prefetchPopularContent } from '../smartPrefetch'
+import { prefetchPopularContent, recordAccess } from '../smartPrefetch'
 
-const mocks = vi.hoisted(() => ({ readHistory: vi.fn(), prefetchDetail: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  readHistory: vi.fn(),
+  prefetchDetail: vi.fn(),
+  mutate: vi.fn(),
+  prune: vi.fn(),
+}))
 
-vi.mock('../idb', () => ({ idbGetAll: mocks.readHistory, STORES: { ACCESS_HISTORY: 'history' } }))
+vi.mock('../idb', () => ({
+  idbGetAll: mocks.readHistory,
+  idbMutate: mocks.mutate,
+  idbPruneByIndex: mocks.prune,
+  STORES: { ACCESS_HISTORY: 'history' },
+}))
 vi.mock('../../prefetch', () => ({ prefetchPostDetail: mocks.prefetchDetail }))
 
 function recentPost(resourceId: string) {
@@ -17,8 +27,44 @@ function recentPost(resourceId: string) {
 }
 
 beforeEach(() => {
-  mocks.readHistory.mockReset()
-  mocks.prefetchDetail.mockReset()
+  vi.resetAllMocks()
+})
+
+describe('access history', () => {
+  it('counts concurrent visits and averages their durations separately for each resource', async () => {
+    const records = new Map<string, unknown>()
+    mocks.mutate.mockImplementation(
+      async (_store: string, key: string, update: (record: unknown) => unknown) => {
+        records.set(key, update(records.get(key)))
+        return true
+      }
+    )
+
+    await Promise.all([
+      recordAccess('post', 'a', 100),
+      recordAccess('author', 'a'),
+      recordAccess('post', 'a', 200),
+      recordAccess('post', 'a', 600),
+    ])
+
+    expect(records.get('post-a')).toEqual({
+      id: 'post-a',
+      type: 'post',
+      resourceId: 'a',
+      accessCount: 3,
+      avgTimeSpent: 300,
+      lastAccess: expect.any(Number),
+    })
+    expect(records.get('author-a')).toMatchObject({ accessCount: 1, avgTimeSpent: 0 })
+    expect(mocks.prune).toHaveBeenCalledWith('history', 'lastAccess', 500)
+    expect(mocks.readHistory).not.toHaveBeenCalled()
+  })
+
+  it('does not prune history when the access write fails', async () => {
+    mocks.mutate.mockResolvedValue(false)
+    await recordAccess('post', 'a')
+    expect(mocks.prune).not.toHaveBeenCalled()
+  })
 })
 
 describe('popular content prefetch', () => {

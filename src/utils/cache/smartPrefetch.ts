@@ -1,4 +1,4 @@
-import { idbGet, idbSet, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
+import { idbClear, idbGetAll, idbMutate, idbPruneByIndex, STORES } from './idb'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
@@ -22,27 +22,19 @@ export async function recordAccess(
 ): Promise<void> {
   const id = `${type}-${resourceId}`
 
-  const existing = await idbGet<AccessRecord>(ACCESS_STORE, id)
-
-  if (existing) {
-    existing.accessCount++
-    existing.lastAccess = Date.now()
-    existing.avgTimeSpent =
-      (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
-    await idbSet(ACCESS_STORE, existing)
-  } else {
-    const record: AccessRecord = {
+  const saved = await idbMutate<AccessRecord>(ACCESS_STORE, id, (existing) => {
+    const count = existing?.accessCount ?? 0
+    return {
       id,
       type,
       resourceId,
-      accessCount: 1,
+      accessCount: count + 1,
       lastAccess: Date.now(),
-      avgTimeSpent: timeSpent,
+      avgTimeSpent: ((existing?.avgTimeSpent ?? 0) * count + timeSpent) / (count + 1),
     }
-    await idbSet(ACCESS_STORE, record)
-  }
+  })
 
-  await cleanupOldRecords()
+  if (saved) await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
 }
 
 export async function getPopularResources(
@@ -112,20 +104,6 @@ export async function prefetchRelatedContent(
       } catch {}
     }
   }
-}
-
-async function cleanupOldRecords(): Promise<void> {
-  const count = await idbCount(ACCESS_STORE)
-  if (count <= MAX_RECORDS) {
-    return
-  }
-
-  const records = await idbGetAll<AccessRecord>(ACCESS_STORE)
-
-  records.sort((a, b) => a.lastAccess - b.lastAccess)
-  const toDelete = records.slice(0, count - MAX_RECORDS)
-
-  await Promise.all(toDelete.map((record) => idbDelete(ACCESS_STORE, record.id)))
 }
 
 export async function getAccessStats(): Promise<{
