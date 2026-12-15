@@ -103,7 +103,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, watch, onMounted, onDeactivated, onUnmounted, useTemplateRef } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
@@ -136,6 +136,7 @@ function abortSuggestionRequest() {
 
 const router = useRouter()
 const route = useRoute()
+const routeQuery = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
@@ -465,31 +466,29 @@ watch(debouncedSuggestionKeyword, (keyword) => {
   void fetchSuggestions(keyword)
 })
 
-onUnmounted(() => {
-  abortSuggestionRequest()
+function stopSearchInteraction() {
   if (blurTimer) {
     clearTimeout(blurTimer)
     blurTimer = null
   }
-})
+  isFocused.value = false
+  isExpanded.value = false
+  resetQuery(routeQuery.value)
+}
+
+onDeactivated(stopSearchInteraction)
+onUnmounted(stopSearchInteraction)
 
 onMounted(() => {
   loadHistory()
-
-  // Sync initial query from URL
-  const q = route.query['q']
-  query.value = typeof q === 'string' ? q : ''
+  query.value = routeQuery.value
 })
 
-watch(
-  () => route.query['q'],
-  (q) => {
-    const next = typeof q === 'string' ? q : ''
-    // Avoid fighting user typing.
-    if (isFocused.value || query.value === next) return
-    resetQuery(next)
-  }
-)
+watch(routeQuery, (next) => {
+  // Avoid fighting user typing.
+  if (isFocused.value || query.value === next) return
+  resetQuery(next)
+})
 
 defineExpose({
   focus: () => inputRef.value?.focus(),

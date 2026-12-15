@@ -202,6 +202,45 @@ describe('SearchBar', () => {
     }
   )
 
+  it.each(['debouncing', 'requesting'])(
+    'stops %s suggestions while cached and restores the route query on return',
+    async (phase) => {
+      const request = Promise.withResolvers<unknown>()
+      getSuggestions.mockReturnValueOnce(request.promise)
+      route.query = { q: 'original' }
+      const wrapper = mount(
+        {
+          components: { SearchBar },
+          data: () => ({ visible: true }),
+          template: '<KeepAlive><SearchBar v-if="visible" /></KeepAlive>',
+        },
+        { global: { plugins: [i18n], stubs: { AnimatedIcon: true } } }
+      )
+      try {
+        const input = wrapper.get<HTMLInputElement>('input')
+        await input.trigger('focus')
+        await input.setValue('unfinished')
+        await vi.advanceTimersByTimeAsync(phase === 'debouncing' ? 100 : 300)
+        await wrapper.setData({ visible: false })
+        await vi.advanceTimersByTimeAsync(300)
+        expect(getSuggestions.mock.calls.map(([, config]) => config.signal.aborted)).toEqual(
+          phase === 'debouncing' ? [] : [true]
+        )
+
+        request.resolve([{ type: 'post', label: 'outdated' }])
+        await flushPromises()
+        await wrapper.setData({ visible: true })
+        expect(wrapper.get('input').element).toBe(input.element)
+        expect(input.element.value).toBe('original')
+        expect(wrapper.get('.search-bar').classes()).not.toContain('focused')
+        await input.trigger('focus')
+        expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('preserves edits made while a submitted search is navigating', async () => {
     const navigation = Promise.withResolvers<void>()
     push.mockReturnValueOnce(navigation.promise)
