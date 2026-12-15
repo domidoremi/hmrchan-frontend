@@ -19,6 +19,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   for (const unmount of live.splice(0)) unmount()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -95,6 +96,25 @@ it('identifies the file described by each queue action', async () => {
       ids[index],
     ])
   }
+})
+
+it('stops emitting simulated progress at the limit and still reports completion', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const pending = Promise.withResolvers<{ id: string }>()
+  const app = mountUploader(() => pending.promise)
+  await app.select(png('slow'))
+
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(app.queue()[0]).toMatchObject({ progress: 86, status: 'uploading' })
+  const changes = app.wrapper.emitted('queueChange')?.length
+  await vi.advanceTimersByTimeAsync(9_000)
+  expect(app.wrapper.emitted('queueChange')?.length).toBe(changes)
+  expect(vi.getTimerCount()).toBe(0)
+
+  pending.resolve({ id: 'done' })
+  await flushPromises()
+  expect(app.queue()[0]).toMatchObject({ progress: 100, status: 'success', remoteId: 'done' })
+  expect(app.wrapper.emitted('uploaded')).toHaveLength(1)
 })
 
 it('keeps the IDs of two concurrent uploads when the second finishes first', async () => {
