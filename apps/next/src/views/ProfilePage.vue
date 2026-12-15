@@ -88,7 +88,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfilePage' })
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Pencil, Shield } from '@lucide/vue'
@@ -98,6 +98,11 @@ import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
 import { profileSections, type ProfileSectionDefinition } from '@/config/profileSections'
 import { userService } from '@/api/userService'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { withProfileReturnTo } from '@/utils/profileReturnTo'
 import Avatar from '@/components/ui/Avatar.vue'
 import { ControlButton } from '@/components/appearance'
@@ -114,6 +119,10 @@ const notifStore = useNotificationsStore()
 const { user } = storeToRefs(authStore)
 
 const dataSummary = ref<AccountDataSummary | null>(null)
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 
 const username = computed(() => user.value?.username ?? '')
 const displayName = computed(() => {
@@ -201,8 +210,18 @@ function editProfile() {
   )
 }
 
+let overviewRequestToken = 0
+let disposed = false
+
 async function loadProfileOverview() {
+  const requestToken = ++overviewRequestToken
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !disposed && requestToken === overviewRequestToken && isAuthSessionSnapshotCurrent(session)
+
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
+  if (!isCurrent()) return
+
   if (!ready) {
     router.push('/login')
     return
@@ -213,6 +232,8 @@ async function loadProfileOverview() {
     notifStore.fetchSummary(),
   ])
 
+  if (!isCurrent()) return
+
   if (summaryResult.status === 'fulfilled') {
     dataSummary.value = summaryResult.value as AccountDataSummary
   } else {
@@ -222,6 +243,17 @@ async function loadProfileOverview() {
 
 onMounted(() => {
   void loadProfileOverview()
+})
+
+watch(sessionEpoch, () => {
+  dataSummary.value = null
+  void loadProfileOverview()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  overviewRequestToken += 1
+  unsubscribeSession()
 })
 </script>
 
