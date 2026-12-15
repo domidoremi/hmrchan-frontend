@@ -49,13 +49,14 @@ vi.mock('@/api/authorService', () => ({
   },
 }))
 
-vi.mock('@/utils/cache', () => ({
+vi.mock('../cache/postCache', () => ({
   postCache: {
-    getPostEntity: (...args: Parameters<typeof mocks.getPostEntity>) =>
-      mocks.getPostEntity(...args),
-    setPostEntity: (...args: Parameters<typeof mocks.setPostEntity>) =>
-      mocks.setPostEntity(...args),
+    getPostEntity: mocks.getPostEntity,
+    setPostEntity: mocks.setPostEntity,
   },
+}))
+
+vi.mock('@/utils/cache', () => ({
   getPublicPostList: (...args: Parameters<typeof mocks.getPublicPostList>) =>
     mocks.getPublicPostList(...args),
   getPublicAuthorList: (...args: Parameters<typeof mocks.getPublicAuthorList>) =>
@@ -145,11 +146,17 @@ describe('prefetch utilities', () => {
     mocks.getPostEntity.mockReset()
     mocks.setPostEntity.mockReset()
     mocks.getPublicPostList.mockReset()
-    mocks.getPublicPostList.mockImplementation(async (params, fetcher) => fetcher(params))
+    mocks.getPublicPostList.mockImplementation(async (params, fetcher, config) =>
+      fetcher(params, config)
+    )
     mocks.getPublicAuthorList.mockReset()
-    mocks.getPublicAuthorList.mockImplementation(async (params, fetcher) => fetcher(params))
+    mocks.getPublicAuthorList.mockImplementation(async (params, fetcher, config) =>
+      fetcher(params, config)
+    )
     mocks.getPublicPostDetail.mockReset()
-    mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher) => fetcher(postId))
+    mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher, config) =>
+      fetcher(postId, config)
+    )
     mocks.homeViewLoaded.mockClear()
     mocks.exploreViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
@@ -361,20 +368,23 @@ describe('prefetch utilities', () => {
     })
   })
 
-  it('still prefetches lists when explicitly requested', async () => {
-    const { prefetchExploreData, prefetchAuthorsData } = await loadPrefetchModule()
+  it('passes cancellation through both list caches when explicitly requested', async () => {
+    const { prefetchExploreData, prefetchAuthorsData, disposePrefetch } = await loadPrefetchModule()
 
     await prefetchExploreData()
     await prefetchAuthorsData()
 
     expect(mocks.exploreData).toHaveBeenCalledExactlyOnceWith(
       { limit: 20, cursor: null },
-      { skipErrorToast: true }
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
     )
     expect(mocks.authorsData).toHaveBeenCalledExactlyOnceWith(
       { cursor: null, limit: 20 },
-      { skipErrorToast: true }
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
     )
+    disposePrefetch()
+    expect(mocks.exploreData.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    expect(mocks.authorsData.mock.calls[0]?.[1].signal.aborted).toBe(true)
   })
 
   it('does not schedule post or list requests when data prefetch is disabled', async () => {
@@ -443,7 +453,10 @@ describe('prefetch utilities', () => {
     expect(await prefetchPostDetail('old')).toBe(false)
     expect(mocks.getPost).not.toHaveBeenCalled()
     expect(await prefetchPostDetail('new')).toBe(true)
-    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('new', { skipErrorToast: true })
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('new', {
+      signal: expect.objectContaining({ aborted: false }),
+      skipErrorToast: true,
+    })
   })
 
   it('distinguishes a skipped or failed detail prefetch from a successful retry', async () => {
@@ -471,16 +484,50 @@ describe('prefetch utilities', () => {
     expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
   })
 
-  it('ignores detail data returned after its caller became inactive', async () => {
-    const { prefetchPostDetail } = await loadPrefetchModule()
-    let current = true
-    mocks.getPost.mockImplementationOnce(async () => {
-      current = false
-      return { id: 'post-one' }
-    })
+  it.each(['hit', 'miss'])(
+    'discards late detail writes on a cache %s when inactive',
+    async (kind) => {
+      const { prefetchPostDetail } = await loadPrefetchModule()
+      const { getPublicPostDetail } = await import('../cache/publicContentCache')
+      mocks.getPublicPostDetail.mockImplementation(getPublicPostDetail)
+      if (kind === 'hit') mocks.getPostEntity.mockResolvedValueOnce({ id: 'post-one' })
+      const response = Promise.withResolvers<{ id: string }>()
+      mocks.getPost.mockReturnValueOnce(response.promise)
+      let current = true
+      const pending = prefetchPostDetail('post-one', { canStart: () => current })
+      await vi.dynamicImportSettled()
+      expect(mocks.getPost).toHaveBeenCalledOnce()
+      if (kind === 'hit') await pending
 
-    expect(await prefetchPostDetail('post-one', { canStart: () => current })).toBe(false)
+      current = false
+      response.resolve({ id: 'post-one' })
+      expect(await pending).toBe(kind === 'hit')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+
+      mocks.getPost.mockResolvedValueOnce({ id: 'post-one' })
+      expect(await prefetchPostDetail('post-one')).toBe(true)
+      expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith('post-one', { id: 'post-one' })
+    }
+  )
+
+  it('aborts in-flight detail and comment requests on disposal without cancelling retries', async () => {
+    const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+    const response = Promise.withResolvers<{ id: string }>()
+    mocks.getPost.mockReturnValueOnce(response.promise)
+    mocks.getPostComments.mockReturnValueOnce(response.promise)
+    const pending = prefetchPostDetail('post-one', { includeComments: true })
+    await vi.dynamicImportSettled()
     expect(mocks.getPost).toHaveBeenCalledOnce()
+    expect(mocks.getPostComments).toHaveBeenCalledOnce()
+    disposePrefetch()
+    expect(await pending).toBe(false)
+    response.resolve({ id: 'post-one' })
+    expect(mocks.getPost.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    expect(mocks.getPostComments.mock.calls[0]?.[2]?.signal.aborted).toBe(true)
+    expect(await prefetchPostDetail('post-one')).toBe(true)
+    expect(mocks.getPost.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    expect(mocks.reportClientError).not.toHaveBeenCalled()
   })
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
@@ -646,8 +693,8 @@ describe('prefetch utilities', () => {
     const cachedPost = { id: 'post-cached' }
     mocks.getPublicPostDetail
       .mockResolvedValueOnce({ data: cachedPost, source: 'cache', stale: false, key: 'cached' })
-      .mockImplementationOnce(async (postId, fetcher) => ({
-        data: await fetcher(postId),
+      .mockImplementationOnce(async (postId, fetcher, config) => ({
+        data: await fetcher(postId, config),
         source: 'network',
         stale: false,
         key: 'fresh',
@@ -664,9 +711,10 @@ describe('prefetch utilities', () => {
 
     expect(await prefetchPostDetail('post-fresh', { includeComments: true })).toBe(true)
 
-    expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', { skipErrorToast: true })
+    const requestConfig = { signal: expect.any(AbortSignal), skipErrorToast: true }
+    expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', requestConfig)
     expect(mocks.setPostEntity).not.toHaveBeenCalled()
-    expect(mocks.getPostComments).toHaveBeenCalledWith('post-fresh', { limit: 20 })
+    expect(mocks.getPostComments).toHaveBeenCalledWith('post-fresh', { limit: 20 }, requestConfig)
   })
 
   it('does not read the detail cache when its session changes while waiting for idle', async () => {

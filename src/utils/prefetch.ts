@@ -9,7 +9,7 @@ interface PrefetchOptions {
 }
 
 let cleanupHoverPrefetch: (() => void) | null = null
-let prefetchGeneration = 0
+let prefetchController = new AbortController()
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
@@ -23,7 +23,8 @@ export function disposeHoverPrefetch(): void {
 }
 
 export function disposePrefetch(): void {
-  prefetchGeneration++
+  const previous = prefetchController
+  prefetchController = new AbortController()
   disposeHoverPrefetch()
 
   if (prefetchLoadHandler) {
@@ -43,6 +44,7 @@ export function disposePrefetch(): void {
 
   prefetchScheduled = false
   prefetchLoadListenerAttached = false
+  previous.abort()
 }
 
 // Configuration constants
@@ -152,7 +154,7 @@ export async function prefetchRoute(
 export async function prefetchRoutes(
   routes: Array<{ name: string; importFn: () => Promise<unknown>; priority?: 'high' | 'low' }>
 ): Promise<void> {
-  const generation = prefetchGeneration
+  const { signal } = prefetchController
   const sortedRoutes = routes.sort((a, b) => {
     if (a.priority === 'high' && b.priority !== 'high') return -1
     if (a.priority !== 'high' && b.priority === 'high') return 1
@@ -160,7 +162,7 @@ export async function prefetchRoutes(
   })
 
   for (const route of sortedRoutes) {
-    if (generation !== prefetchGeneration) break
+    if (signal.aborted) break
     const options: PrefetchOptions = route.priority ? { priority: route.priority } : {}
     await prefetchRoute(route.name, route.importFn, options)
   }
@@ -304,13 +306,12 @@ function getRouteNameFromPath(path: string): RouteName | null {
 }
 
 async function prefetchData(
-  load: (checkCurrent: () => void) => Promise<void>,
+  load: (checkCurrent: () => void, signal: AbortSignal) => Promise<void>,
   canStart?: () => boolean
 ): Promise<boolean> {
   if (!DATA_PREFETCH_ENABLED || typeof window === 'undefined') return false
-  const generation = prefetchGeneration
-  const isCurrent = () =>
-    generation === prefetchGeneration && networkAllowsPrefetch() && (canStart?.() ?? true)
+  const { signal } = prefetchController
+  const isCurrent = () => !signal.aborted && networkAllowsPrefetch() && (canStart?.() ?? true)
   if (!isCurrent()) return false
 
   const checkCurrent = () => {
@@ -321,7 +322,7 @@ async function prefetchData(
   try {
     await scheduleIdlePrefetchTask(async () => {
       if (!isCurrent()) return
-      await load(checkCurrent)
+      await load(checkCurrent, signal)
       completed = isCurrent()
     }, DEFAULT_TIMEOUT_MS)
     return completed
@@ -332,30 +333,38 @@ async function prefetchData(
 }
 
 export async function prefetchExploreData(): Promise<void> {
-  await prefetchData(async (checkCurrent) => {
+  await prefetchData(async (checkCurrent, signal) => {
     const { postService } = await import('@/api/postService')
     const { getPublicPostList } = await import('@/utils/cache')
     checkCurrent()
 
-    await getPublicPostList({ limit: 20, cursor: null }, (params, config) => {
-      checkCurrent()
-      return postService.listPosts(params, { ...config, skipErrorToast: true })
-    })
+    await getPublicPostList(
+      { limit: 20, cursor: null },
+      (params, config) => {
+        checkCurrent()
+        return postService.listPosts(params, { ...config, skipErrorToast: true })
+      },
+      { signal }
+    )
   }).catch((error) => {
     reportClientError('prefetch.explore_data_failed', error, undefined, { severity: 'warn' })
   })
 }
 
 export async function prefetchAuthorsData(): Promise<void> {
-  await prefetchData(async (checkCurrent) => {
+  await prefetchData(async (checkCurrent, signal) => {
     const { authorService } = await import('@/api/authorService')
     const { getPublicAuthorList } = await import('@/utils/cache')
     checkCurrent()
 
-    await getPublicAuthorList({ cursor: null, limit: 20 }, (params, config) => {
-      checkCurrent()
-      return authorService.listAuthors(params, { ...config, skipErrorToast: true })
-    })
+    await getPublicAuthorList(
+      { cursor: null, limit: 20 },
+      (params, config) => {
+        checkCurrent()
+        return authorService.listAuthors(params, { ...config, skipErrorToast: true })
+      },
+      { signal }
+    )
   }).catch((error) => {
     reportClientError('prefetch.authors_data_failed', error, undefined, { severity: 'warn' })
   })
@@ -367,7 +376,7 @@ export async function prefetchPostDetail(
 ): Promise<boolean> {
   if (!postId) return false
 
-  return prefetchData(async (checkCurrent) => {
+  return prefetchData(async (checkCurrent, signal) => {
     const [{ postService }, { getPublicPostDetail }, comments] = await Promise.all([
       import('@/api/postService'),
       import('@/utils/cache'),
@@ -375,15 +384,26 @@ export async function prefetchPostDetail(
     ])
     checkCurrent()
 
-    const postPromise = getPublicPostDetail(postId, async (id, config) => {
-      checkCurrent()
-      return postService.getPost(id, { ...config, skipErrorToast: true })
-    })
+    const postPromise = getPublicPostDetail(
+      postId,
+      async (id, config) => {
+        checkCurrent()
+        const post = await postService.getPost(id, { ...config, skipErrorToast: true })
+        // A cache hit can leave this refresh running after the caller has gone away.
+        checkCurrent()
+        return post
+      },
+      { signal }
+    )
 
     if (comments) {
       await Promise.all([
         postPromise,
-        comments.commentService.getPostComments(postId, { limit: 20 }),
+        comments.commentService.getPostComments(
+          postId,
+          { limit: 20 },
+          { signal, skipErrorToast: true }
+        ),
       ])
     } else {
       await postPromise
