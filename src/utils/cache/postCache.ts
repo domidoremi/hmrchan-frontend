@@ -44,27 +44,16 @@ export const postCache = {
     const memKey = `post_entity:${uuid}`
 
     try {
-      const memCached = memoryCache.get<CachedPostEntity>(memKey)
-      if (memCached) {
-        cacheStats.recordHit('POST_ENTITY')
-        cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-        return memCached.data
-      }
-
-      const idbCached = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
-      if (idbCached) {
-        if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
-          memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
-          cacheStats.recordHit('POST_ENTITY')
-          cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-          return idbCached.data
-        }
-        await idbDelete(STORES.POSTS, `entity:${uuid}`)
-      }
-
-      cacheStats.recordMiss('POST_ENTITY')
+      const cached = await memoryCache.getOrLoad(
+        memKey,
+        CACHE_TTL.POST_ENTITY,
+        CACHE_TTL.MEMORY,
+        () => idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
+      )
+      if (cached) cacheStats.recordHit('POST_ENTITY')
+      else cacheStats.recordMiss('POST_ENTITY')
       cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-      return undefined
+      return cached?.data
     } catch (error) {
       cacheStats.recordError('POST_ENTITY')
       cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
@@ -132,18 +121,14 @@ export const postCache = {
     const startTime = performance.now()
     const cacheKey = generateCacheKey('post_list', params)
 
-    const memCached = memoryCache.get<CachedPostList>(cacheKey)
-    const listCache = memCached || (await idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey))
+    const listCache = await memoryCache.getOrLoad(
+      cacheKey,
+      CACHE_TTL.POST_LIST,
+      CACHE_TTL.MEMORY,
+      () => idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey)
+    )
 
     if (!listCache) {
-      cacheStats.recordMiss('POST_LIST')
-      cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
-      return undefined
-    }
-
-    const age = Date.now() - listCache.cached_at
-    if (age >= CACHE_TTL.POST_LIST) {
-      await idbDelete(STORES.POST_LISTS, cacheKey)
       cacheStats.recordMiss('POST_LIST')
       cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
       return undefined
