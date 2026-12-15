@@ -852,6 +852,56 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it.each(['post', 'author', 'login'])(
+    'reports a failed %s navigation once and allows retry',
+    async (target) => {
+      mocks.routerPush
+        .mockRejectedValueOnce(new Error('Navigation failed'))
+        .mockResolvedValueOnce(undefined)
+      const { state, wrapper } = mountSearchState()
+      const open = () => {
+        if (target === 'post') return state.goToPost('post-1', null)
+        if (target === 'author') return state.goToAuthor('author-1')
+        return state.goToLogin()
+      }
+      try {
+        await flushAsync()
+        await open()
+        expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('toast.actionFailed', undefined, {
+          title: 'common.search',
+        })
+        await open()
+        expect(mocks.routerPush).toHaveBeenCalledTimes(2)
+        expect(mocks.toastError).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['new navigation', 'switch tab', 'clear query'])(
+    'ignores a late post navigation failure after %s',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      mocks.routerPush.mockReturnValueOnce(pending.promise)
+      const { state, wrapper } = mountSearchState()
+      try {
+        await flushAsync()
+        const first = state.goToPost('post-1', null)
+        expect(mocks.routerPush).toHaveBeenCalledOnce()
+        if (change === 'new navigation') await state.goToLogin()
+        if (change === 'switch tab') state.activeTab.value = 'authors'
+        if (change === 'clear query') routeState.query = {}
+        await nextTick()
+        pending.reject(new Error('Previous navigation failed'))
+        await first
+        expect(mocks.toastError).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps a failed history search available for retry and reports the failure once', async () => {
     routeState.query = {}
     authState.value = true

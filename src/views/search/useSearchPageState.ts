@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 
 import {
   DEFAULT_PUBLIC_VISIBILITY_SCOPE,
@@ -79,7 +79,7 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
-  let historyNavigationToken = 0
+  let navigationToken = 0
   let settledAuthorQuery: string | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
@@ -144,7 +144,6 @@ export function useSearchPageState() {
   }
 
   function invalidateHistoryContext() {
-    historyNavigationToken += 1
     historyRequestToken += 1
     abortHistoryRequest()
     isHistoryLoading.value = false
@@ -356,33 +355,37 @@ export function useSearchPageState() {
     }
   }
 
+  async function navigate(target: RouteLocationRaw) {
+    const token = ++navigationToken
+    try {
+      await router.push(target)
+    } catch {
+      if (token !== navigationToken) return
+      toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
+    }
+  }
+
   function goToPost(postId: string, thumbnailSrc: string | null) {
     const contextPosts = results.value.length > 0 ? results.value : discoverPosts.value
     storePostNavigationContext(contextPosts, postId, 'search')
     cachePostThumbnailPreview(postId, thumbnailSrc)
-    router.push(`/post/${postId}`)
+    return navigate(`/post/${postId}`)
   }
 
   function goToAuthor(authorId: string) {
-    router.push({ name: 'author-detail', params: { id: authorId } })
+    return navigate({ name: 'author-detail', params: { id: authorId } })
   }
 
   function goToLogin() {
-    router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return navigate({ path: '/login', query: { redirect: route.fullPath } })
   }
 
   function formatHistoryTime(value: string) {
     return formatRelativeTime(value, t)
   }
 
-  async function runSearch(queryText: string) {
-    const token = ++historyNavigationToken
-    try {
-      await router.push({ name: 'search', query: { q: queryText } })
-    } catch {
-      if (token !== historyNavigationToken) return
-      toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
-    }
+  function runSearch(queryText: string) {
+    return navigate({ name: 'search', query: { q: queryText } })
   }
 
   function recordSearchHistory(tab: SearchTabId, resultCount: number) {
@@ -487,6 +490,7 @@ export function useSearchPageState() {
       cancelPageRequests()
       return
     }
+    navigationToken += 1
     queryHistory = { tab: activeTab.value, recordedKey: '' }
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
     abortPostsLoadMoreRequest()
@@ -524,6 +528,7 @@ export function useSearchPageState() {
   })
 
   watch(activeTab, (tab) => {
+    navigationToken += 1
     if (
       tab === 'authors' &&
       authors.value.length === 0 &&
@@ -555,6 +560,7 @@ export function useSearchPageState() {
   watch(
     () => authStore.user?.id,
     (accountId) => {
+      navigationToken += 1
       queryHistory = null
       invalidateHistoryContext()
       abortHistoryMutation()
@@ -580,6 +586,7 @@ export function useSearchPageState() {
   })
 
   function cancelPageRequests() {
+    navigationToken += 1
     queryHistory = null
     postsRequestToken += 1
     authorRequestToken += 1
