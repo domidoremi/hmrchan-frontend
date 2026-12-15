@@ -74,6 +74,7 @@ function loadSmallThumbnail(host: HTMLElement) {
 function mountPostCard(
   post: PostListItem,
   props: {
+    showContent?: boolean
     preferOriginalImage?: boolean
     prefetchOnHover?: boolean
     preloadLargeImageOnHover?: boolean
@@ -119,6 +120,35 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('exposes exact labelled counts without adding tab stops or repeating the title and author', () => {
+    const { host } = mountPostCard(
+      createPost({ thumbnail_url: '/thumbnail.jpg', view_count: 1567, like_count: 26 })
+    )
+    const button = host.querySelector('button')
+    button?.focus()
+    expect(document.activeElement).toBe(button)
+    expect(host.querySelectorAll('button, a, [tabindex]')).toHaveLength(1)
+    expect(host.querySelector('.post-image')?.getAttribute('alt')).toBe('')
+    expect(host.querySelector('.post-title')?.textContent).toBe('Post title')
+    expect(host.querySelector('.post-author-avatar')?.getAttribute('alt')).toBe('')
+    expect(host.querySelector('.post-author')?.textContent).toBe('Test Author')
+    const counts = host.querySelectorAll('.post-stats .sr-only')
+    expect(Array.from(counts, (node) => node.textContent)).toEqual([
+      '1567 post.views',
+      '26 post.likes',
+    ])
+    const visible = host.querySelectorAll('.post-stat[aria-hidden="true"]')
+    expect(Array.from(visible, (node) => node.textContent?.trim())).toEqual(['1.6K', '26'])
+  })
+
+  it('keeps the title and action available on an image-only card', () => {
+    const { host } = mountPostCard(createPost({ thumbnail_url: '/thumbnail.jpg' }), {
+      showContent: false,
+    })
+    expect(host.querySelector('.post-image')?.getAttribute('alt')).toBe('')
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · post.viewDetail')
+  })
+
   it('retries a skipped hover prefetch on focus, but not while pending or after success', async () => {
     const pending = Promise.withResolvers<boolean>()
     prefetch.prefetchPostDetail.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)

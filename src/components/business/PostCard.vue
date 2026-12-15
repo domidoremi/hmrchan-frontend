@@ -49,7 +49,7 @@
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
-        :alt="displayTitle"
+        alt=""
         :width="imageWidth"
         :height="imageHeight"
         :loading="imageLoadingStrategy"
@@ -93,7 +93,7 @@
             :size="24"
             :src="post.author_avatar_url"
             :author-id="post.author_id"
-            :alt="displayAuthorName"
+            alt=""
             loading="lazy"
           />
           <span class="post-author">{{ displayAuthorName }}</span>
@@ -101,13 +101,15 @@
 
         <div class="post-stats">
           <Tooltip v-if="post.view_count" :content="t('post.views')">
-            <span class="post-stat">
+            <span class="sr-only">{{ post.view_count }} {{ t('post.views') }}</span>
+            <span class="post-stat" aria-hidden="true">
               <AnimatedIcon name="explore" :fallback-icon="Eye" size="sm" />
               {{ formatCount(post.view_count) }}
             </span>
           </Tooltip>
           <Tooltip v-if="post.like_count" :content="t('post.likes')">
-            <span class="post-stat">
+            <span class="sr-only">{{ post.like_count }} {{ t('post.likes') }}</span>
+            <span class="post-stat" aria-hidden="true">
               <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" />
               {{ formatCount(post.like_count) }}
             </span>
