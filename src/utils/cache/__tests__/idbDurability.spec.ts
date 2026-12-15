@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CACHE_TTL } from '../config'
 import { STORES } from '../idbSchema'
 
 function makeRequest<T>() {
@@ -152,6 +153,78 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     tx.onabort?.()
     await expect(prune).resolves.toBe(0)
   })
+
+  it.each([true, false])(
+    'expires only the matching metadata at its own deadline (with index: %s)',
+    async (hasIndex) => {
+      const now = 2 * CACHE_TTL.PUBLIC_SNAPSHOT
+      vi.spyOn(Date, 'now').mockReturnValue(now)
+      vi.stubGlobal('IDBKeyRange', { upperBound: (upper: number) => ({ upper }) })
+      const { requests } = installIndexedDB()
+      const { authorCache } = await import('../authorCache')
+      const { cleanupPublicSnapshots } = await import('../publicSnapshotCache')
+      const { memoryCache } = await import('../memoryCache')
+      memoryCache.stopCleanupTimer()
+      const { db } = makeDatabase()
+      const entries = new Map<string, number>([
+        ['author:old', now - CACHE_TTL.AUTHOR_DETAIL],
+        ['author:new', now - CACHE_TTL.AUTHOR_DETAIL + 1],
+        ['author_list:old', now - CACHE_TTL.AUTHOR_LIST],
+        ['author_list:new', now - CACHE_TTL.AUTHOR_LIST + 1],
+        ['public_snapshot:old', now - CACHE_TTL.PUBLIC_SNAPSHOT],
+        ['public_snapshot:new', now - CACHE_TTL.PUBLIC_SNAPSHOT + 1],
+        ['other:old', 0],
+      ])
+      db.transaction.mockImplementation(() => {
+        const { tx, store } = makeDatabase()
+        function openCursor(range?: { upper: number }) {
+          const rows = [...entries].filter(([, at]) => !range || at <= range.upper)
+          const request = makeRequest<{
+            primaryKey: string
+            key: string | number
+            value: { cached_at: number }
+            continue: () => void
+          }>()
+          function next() {
+            const row = rows.shift()
+            request.result = row
+              ? {
+                  primaryKey: row[0],
+                  key: hasIndex ? row[1] : row[0],
+                  value: { cached_at: row[1] },
+                  continue: next,
+                }
+              : undefined
+            request.onsuccess?.()
+            if (!row) tx.oncomplete?.()
+          }
+          queueMicrotask(next)
+          return request
+        }
+        Object.assign(store, {
+          indexNames: { contains: () => hasIndex },
+          index: () => ({ openKeyCursor: openCursor }),
+          openCursor,
+          delete: (key: string) => entries.delete(key),
+        })
+        return tx
+      })
+
+      const authors = authorCache.cleanup()
+      const opening = requests[0]!
+      opening.result = db
+      opening.onsuccess?.()
+      await expect(authors).resolves.toBe(2)
+      expect(entries.has('public_snapshot:old')).toBe(true)
+      await expect(cleanupPublicSnapshots()).resolves.toBe(1)
+      expect([...entries.keys()]).toEqual([
+        'author:new',
+        'author_list:new',
+        'public_snapshot:new',
+        'other:old',
+      ])
+    }
+  )
 
   it('waits for transaction commit, not request success, with strict durability', async () => {
     const { db, tx, request, write } = await beginWrite()

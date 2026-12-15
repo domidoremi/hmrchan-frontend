@@ -1,4 +1,4 @@
-import { idbDelete, idbGet, idbPruneByIndex, idbSet, STORES } from './idb'
+import { idbDelete, idbDeleteExpired, idbGet, idbPruneByIndex, idbSet, STORES } from './idb'
 import { CACHE_LIMITS, CACHE_TTL, UUIDV7_CUTOVER_EPOCH, generateCacheKey } from './config'
 import { memoryCache } from './memoryCache'
 import { deepClone } from '@/utils/modernAPIs'
@@ -75,6 +75,10 @@ export async function deletePublicSnapshot(scope: string, params: object = {}): 
   const key = buildSnapshotKey(scope, params)
   memoryCache.delete(key)
   await idbDelete(STORES.META, key)
+}
+
+export function cleanupPublicSnapshots(): Promise<number> {
+  return idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.PUBLIC_SNAPSHOT, 'public_snapshot:')
 }
 
 if (import.meta.hot) {

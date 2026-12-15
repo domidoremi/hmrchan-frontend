@@ -695,16 +695,20 @@ scheduleTask(
 scheduleTask(
   async () => {
     if (scheduledTasksDisposed) return
-    const [{ postCache, authorCache }, { cleanupViewRecords }, { cleanupFailedActions }] =
-      await Promise.all([
-        import('./utils/cache'),
-        import('./composables/useViewTracking'),
-        import('./utils/cache/offlineQueue'),
-      ])
+    const [
+      { postCache, authorCache, cleanupPublicSnapshots },
+      { cleanupViewRecords },
+      { cleanupFailedActions },
+    ] = await Promise.all([
+      import('./utils/cache'),
+      import('./composables/useViewTracking'),
+      import('./utils/cache/offlineQueue'),
+    ])
 
     await Promise.allSettled([
       postCache.cleanup(),
       authorCache.cleanup(),
+      cleanupPublicSnapshots(),
       cleanupViewRecords(),
       cleanupFailedActions(),
     ])

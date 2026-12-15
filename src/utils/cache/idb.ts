@@ -363,7 +363,8 @@ export async function idbClear(store: StoreName): Promise<void> {
 export async function idbDeleteExpired(
   store: StoreName,
   indexName: string,
-  maxAge: number
+  maxAge: number,
+  keyPrefix?: string
 ): Promise<number> {
   const expireTime = Date.now() - maxAge
 
@@ -376,41 +377,39 @@ export async function idbDeleteExpired(
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
         let deleted = 0
+        tx.oncomplete = () => resolve(deleted)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
+
+        function visit(cursor: IDBCursor, timestamp: unknown) {
+          const key = cursor.primaryKey
+          const matches =
+            keyPrefix === undefined || (typeof key === 'string' && key.startsWith(keyPrefix))
+          if (matches && typeof timestamp === 'number' && timestamp <= expireTime) {
+            objectStore.delete(key)
+            deleted++
+          }
+          cursor.continue()
+        }
 
         if (objectStore.indexNames.contains(indexName)) {
           const index = objectStore.index(indexName)
-          const range = IDBKeyRange.upperBound(expireTime)
-          const request = index.openCursor(range)
-
-          request.onsuccess = (event) => {
-            const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-            if (cursor) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-              cursor.continue()
-            } else {
-              resolve(deleted)
-            }
+          const request = index.openKeyCursor(IDBKeyRange.upperBound(expireTime))
+          request.onsuccess = () => {
+            const cursor = request.result
+            if (cursor) visit(cursor, cursor.key)
           }
-
           request.onerror = () => reject(request.error)
           return
         }
 
         // Fallback: full scan when index is missing
         const request = objectStore.openCursor()
-        request.onsuccess = (event) => {
-          const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
+        request.onsuccess = () => {
+          const cursor = request.result
           if (cursor) {
             const value = cursor.value as Record<string, unknown>
-            const timestamp = value[indexName]
-            if (typeof timestamp === 'number' && timestamp <= expireTime) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-            }
-            cursor.continue()
-          } else {
-            resolve(deleted)
+            visit(cursor, value[indexName])
           }
         }
         request.onerror = () => reject(request.error)
