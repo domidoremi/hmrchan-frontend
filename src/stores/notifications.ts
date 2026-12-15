@@ -257,7 +257,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     summaryError.value = null
   }
 
-  async function fetchNotificationPage(reset: boolean): Promise<ReadonlySet<string> | null> {
+  async function fetchNotificationPage(
+    reset: boolean,
+    afterWrite = false
+  ): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
     } else if (isLoading.value || !hasMore.value || !nextCursor.value) {
@@ -267,6 +270,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
+    const retryingFirstPage = !afterWrite && error.value !== null && !hasMore.value
     const streamedRows = reset ? new Map<string, InboxMessage>() : null
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
@@ -308,10 +312,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return addedIds ?? new Set<string>()
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
-      if (reset) {
-        items.value = []
-        nextCursor.value = null
-        hasMore.value = false
+      if (streamedRows && !retryingFirstPage) {
+        // Older pages may be stale after a bulk action. Live rows already match the filters.
+        items.value = items.value.filter(({ id }) => streamedRows.has(id))
       }
       error.value = 'notification.error.fetchFailed'
       return null
@@ -511,8 +514,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return fetchNotifications(false)
   }
 
-  function loadMoreWithAddedIds(): Promise<ReadonlySet<string> | null> {
-    return fetchNotificationPage(false)
+  function loadMoreWithAddedIds(reset = false): Promise<ReadonlySet<string> | null> {
+    return fetchNotificationPage(reset)
   }
 
   function markAsRead(messageId: string): Promise<boolean> {
@@ -544,7 +547,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       if (refreshList) {
         // Bulk acknowledgements do not identify which rows the server changed.
-        await Promise.all([fetchNotifications(true), fetchSummary(true)])
+        await Promise.all([fetchNotificationPage(true, true), fetchSummary(true)])
       } else {
         await fetchSummary(true)
       }

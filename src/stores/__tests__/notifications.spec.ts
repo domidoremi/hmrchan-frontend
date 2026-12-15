@@ -905,6 +905,42 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('keeps only visible live updates when refreshing after mark-all-read fails', async () => {
+    const original = createMessage('original')
+    const pushed = createMessage('pushed')
+    const updated = { ...pushed, aggregate_count: 2 }
+    const archived = createMessage('hidden', { archived_at: '2026-03-30T00:30:00Z' })
+    const page = Promise.withResolvers<InboxListResponse>()
+    const inbox = vi.mocked(inboxService.getInbox)
+    inbox
+      .mockResolvedValueOnce({ items: [original], next_cursor: 'old-cursor', has_more: true })
+      .mockReturnValueOnce(page.promise)
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      const emit = await stream
+      const pending = store.markAllAsRead()
+      await flushPromises()
+      await emit({ event: 'message.created', data: pushed })
+      await emit({ event: 'message.updated', data: updated })
+      await emit({ event: 'message.updated', data: archived })
+      page.reject(new Error('Offline'))
+      await expect(pending).resolves.toBe(true)
+      expect(store.items).toEqual([updated])
+      expect(store.error).toBe('notification.error.fetchFailed')
+      expect(store.hasMore).toBe(false)
+      expect(store.nextCursor).toBeNull()
+
+      inbox.mockResolvedValueOnce({ items: [pushed], has_more: false })
+      await expect(store.fetchNotifications(true)).resolves.toBe(true)
+      expect(store.items).toEqual([updated])
+      expect(store.error).toBeNull()
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('keeps only the live rows recorded during the current filter request', async () => {
     const push = createMessage('cancelled-push', { category: 'security' })
     const filtered = createMessage('filter-result', { category: 'security' })

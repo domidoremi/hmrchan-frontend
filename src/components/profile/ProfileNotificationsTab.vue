@@ -209,17 +209,27 @@ const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
 const error = computed(() => (notifStore.error ? t(notifStore.error) : null))
 const hasMore = computed(() => notifStore.hasMore)
+const firstPageRetryable = computed(
+  () => notifStore.hasInitialized && error.value !== null && !hasMore.value
+)
 const pendingPage = shallowRef<symbol | null>(null)
+const isRetryingFirstPage = ref(false)
 const pageComplete = ref(false)
 const continuationStatusId = useId()
 const continuationStatus = useTemplateRef<HTMLParagraphElement>('continuationStatus')
-const showContinuation = computed(() => hasMore.value || pendingPage.value !== null)
+const showContinuation = computed(
+  () =>
+    hasMore.value ||
+    firstPageRetryable.value ||
+    isRetryingFirstPage.value ||
+    pendingPage.value !== null
+)
 const isEmpty = computed(() => notifications.value.length === 0 && !showContinuation.value)
 const isLoadingMore = computed(
   () => showContinuation.value && (isLoading.value || pendingPage.value !== null)
 )
 const continuationError = computed(() =>
-  hasMore.value && !isLoadingMore.value ? error.value : null
+  (hasMore.value || firstPageRetryable.value) && !isLoadingMore.value ? error.value : null
 )
 const continuationMessage = computed(() => {
   if (continuationError.value) return continuationError.value
@@ -246,6 +256,7 @@ watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
     if (!refreshing) return
+    if (isRetryingFirstPage.value) return
     pendingPage.value = null
     pageComplete.value = false
   }
@@ -284,14 +295,16 @@ function fetchNotifications() {
 }
 
 async function loadMore(event: MouseEvent) {
-  if (isLoadingMore.value || !hasMore.value) return
+  if (isLoadingMore.value || (!hasMore.value && !firstPageRetryable.value)) return
   const button = event.currentTarget
   if (!(button instanceof HTMLButtonElement)) return
 
   const request = Symbol()
+  const retryingFirstPage = firstPageRetryable.value
   pendingPage.value = request
+  isRetryingFirstPage.value = retryingFirstPage
   try {
-    const addedIds = await notifStore.loadMoreWithAddedIds()
+    const addedIds = await notifStore.loadMoreWithAddedIds(retryingFirstPage)
     if (!addedIds || pendingPage.value !== request || !button.isConnected || hasMore.value) return
 
     // Keep the button mounted until the final rows and status are ready to receive focus.
@@ -311,7 +324,10 @@ async function loadMore(event: MouseEvent) {
     const target = firstTitle ?? continuationStatus.value
     target?.focus()
   } finally {
-    if (pendingPage.value === request) pendingPage.value = null
+    if (pendingPage.value === request) {
+      pendingPage.value = null
+      isRetryingFirstPage.value = false
+    }
   }
 }
 
