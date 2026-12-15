@@ -196,6 +196,25 @@ describe('ProfileReportsTab', () => {
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
   })
 
+  it('keeps an empty first page open for later reports and pagination retries', async () => {
+    state.getMyReports
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'second' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({ ...reportPage('later'), has_more: false, next_cursor: null })
+    const wrapper = mountReportsTab()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    const button = wrapper.get('.load-more-section-stub')
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.report-meta').text()).toContain('#later')
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+  })
+
   it('keeps the reports visible and retries a failed page from its cursor', async () => {
     const retry = Promise.withResolvers<ReportsPage>()
     state.getMyReports

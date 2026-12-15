@@ -17,12 +17,12 @@
 
     <template v-else>
       <StateIndicator
-        v-if="reports.length === 0"
+        v-if="reports.length === 0 && !hasMore"
         variant="empty"
         :description="$t('profile.noReports')"
       />
 
-      <div v-else class="reports-list">
+      <div v-else-if="reports.length > 0" class="reports-list">
         <article
           v-for="(report, index) in reports"
           :key="report.id"
