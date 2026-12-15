@@ -305,7 +305,7 @@ const imageHeight = ref(360)
 
 let detailPrefetch: { postId: string } | null = null
 let isUnmounted = false
-let hasPreloadedLargeImage = false
+let preloadedLargeImageUrl: string | null = null
 
 const platformIconMap: Record<string, Component> = {
   youtube: IconYoutube,
@@ -528,15 +528,14 @@ function resolvePreferredOriginalSource() {
 }
 
 function preloadLargeImage() {
-  if (!shouldPreloadLargeImageOnHover.value) return
-  if (hasPreloadedLargeImage || !props.post.thumbnail_url) return
-  hasPreloadedLargeImage = true
+  if (!shouldPreloadLargeImageOnHover.value || !shouldPrefetch()) return
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
   if (!mediaId) return
 
   const largeUrl = getMediaThumbnailUrl(mediaId, 'large')
-
+  if (preloadedLargeImageUrl === largeUrl) return
+  preloadedLargeImageUrl = largeUrl
   void warmDecodedImage(largeUrl)
 }
 

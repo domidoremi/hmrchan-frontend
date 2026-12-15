@@ -2,6 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import type { PostListItem } from '@/api'
+import { warmDecodedImage } from '@/utils/performance'
 
 const prefetch = vi.hoisted(() => ({
   prefetchPostDetail:
@@ -10,6 +11,11 @@ const prefetch = vi.hoisted(() => ({
 }))
 
 vi.mock('@/utils/prefetch', () => prefetch)
+
+vi.mock('@/utils/performance', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/performance')>()),
+  warmDecodedImage: vi.fn().mockResolvedValue(undefined),
+}))
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
@@ -45,6 +51,13 @@ function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
+const restrictedNetworks = [
+  { onLine: false },
+  { onLine: true, connection: { saveData: true } },
+  { onLine: true, connection: { effectiveType: '2g' } },
+  { onLine: true, connection: { effectiveType: 'slow-2g' } },
+]
+
 function loadSmallThumbnail(host: HTMLElement) {
   const image = host.querySelector<HTMLImageElement>('.post-image')
   if (!image) throw new Error('Missing thumbnail')
@@ -60,7 +73,11 @@ function loadSmallThumbnail(host: HTMLElement) {
 
 function mountPostCard(
   post: PostListItem,
-  props: { preferOriginalImage?: boolean; prefetchOnHover?: boolean } = {}
+  props: {
+    preferOriginalImage?: boolean
+    prefetchOnHover?: boolean
+    preloadLargeImageOnHover?: boolean
+  } = {}
 ) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
@@ -96,6 +113,7 @@ afterEach(() => {
     entry?.host.remove()
   }
   vi.unstubAllGlobals()
+  vi.mocked(warmDecodedImage).mockClear()
   prefetch.prefetchPostDetail.mockReset()
   prefetch.prefetchRoute.mockReset()
 })
@@ -283,27 +301,65 @@ describe('PostCard', () => {
     }
   )
 
-  it.each([
-    { onLine: false },
-    { onLine: true, connection: { saveData: true } },
-    { onLine: true, connection: { effectiveType: '2g' } },
-    { onLine: true, connection: { effectiveType: 'slow-2g' } },
-  ])('skips automatic original probes on a restricted network %j', async (network) => {
-    const fetchMock = vi.fn<typeof fetch>()
-    vi.stubGlobal('fetch', fetchMock)
+  it.each(restrictedNetworks)('retries large images after network recovery from %j', (network) => {
+    const mediaId = '123e4567-e89b-12d3-a456-426614174036'
     const { host } = mountPostCard(
-      createPost({
-        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174034/thumbnail',
-        media_type: 'image',
-      })
+      createPost({ thumbnail_url: `/api/v1/media/${mediaId}/thumbnail` }),
+      { preloadLargeImageOnHover: true }
     )
+    const button = host.querySelector('button')
     vi.stubGlobal('navigator', network)
-    const image = loadSmallThumbnail(host)
-    await nextTick()
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(image.src).toContain('/thumbnail?size=large')
-    expect(image.classList.contains('is-loaded')).toBe(true)
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+
+    vi.stubGlobal('navigator', { onLine: true, connection: { effectiveType: '4g' } })
+    button?.dispatchEvent(new Event('focus'))
+    button?.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(warmDecodedImage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`/media/${mediaId}/thumbnail?size=large`)
+    )
   })
+
+  it('preloads each new large image even if the first thumbnail has no media ID', async () => {
+    const post = reactive(createPost({ thumbnail_url: '/placeholder.webp' }))
+    const { host } = mountPostCard(post, { preloadLargeImageOnHover: true })
+    const button = host.querySelector('button')
+    button?.dispatchEvent(new Event('focus'))
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+
+    for (const id of [
+      '123e4567-e89b-12d3-a456-426614174037',
+      '123e4567-e89b-12d3-a456-426614174038',
+    ]) {
+      post.thumbnail_url = `/api/v1/media/${id}/thumbnail`
+      await nextTick()
+      button?.dispatchEvent(new Event('focus'))
+      expect(warmDecodedImage).toHaveBeenLastCalledWith(
+        expect.stringContaining(`/media/${id}/thumbnail?size=large`)
+      )
+    }
+    expect(warmDecodedImage).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(restrictedNetworks)(
+    'skips automatic original probes on a restricted network %j',
+    async (network) => {
+      const fetchMock = vi.fn<typeof fetch>()
+      vi.stubGlobal('fetch', fetchMock)
+      const { host } = mountPostCard(
+        createPost({
+          thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174034/thumbnail',
+          media_type: 'image',
+        })
+      )
+      vi.stubGlobal('navigator', network)
+      const image = loadSmallThumbnail(host)
+      await nextTick()
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(image.src).toContain('/thumbnail?size=large')
+      expect(image.classList.contains('is-loaded')).toBe(true)
+    }
+  )
 
   it('keeps the thumbnail if data saver is enabled during the original probe', async () => {
     const pending = Promise.withResolvers<Response>()
