@@ -145,7 +145,7 @@ describe('postDetailModel', () => {
         { published_at: '2026-04-14T00:00:00Z' },
         {
           formatDate: (value) => `formatted:${value}`,
-          translate: (key, params) => `${key}:${params?.date}`,
+          translate: (key, params) => `${key}:${params?.['date']}`,
         }
       )
     ).toBe('post.publishedAt:formatted:2026-04-14T00:00:00Z')
@@ -654,7 +654,7 @@ describe('postDetailModel', () => {
     ).toBe('/media/media-1/medium.jpg')
   })
 
-  it('resolves media hint sources before page-level browser preloading', () => {
+  it('resolves the first visible image or video poster before considering a fallback', () => {
     const calls: string[] = []
     const resolver = {
       getMediaThumbnailUrl: (id: string, size: string) => {
@@ -678,8 +678,8 @@ describe('postDetailModel', () => {
         },
         resolver
       )
-    ).toBe('/media/image-1/large.jpg')
-    expect(calls).toEqual(['media:image-1:large'])
+    ).toBe('/media/video-1/medium.jpg')
+    expect(calls).toEqual(['media:video-1:medium'])
 
     calls.length = 0
     expect(
@@ -687,8 +687,17 @@ describe('postDetailModel', () => {
         { thumbnail_url: '/fallback.jpg', media_files: [{ id: 'video-1', file_type: 'video' }] },
         resolver
       )
-    ).toBe('/fallback.jpg?size=large')
-    expect(calls).toEqual(['fallback:/fallback.jpg:large'])
+    ).toBe('/media/video-1/medium.jpg')
+    expect(calls).toEqual(['media:video-1:medium'])
+
+    calls.length = 0
+    expect(
+      resolvePostDetailMediaHintSource(
+        { media_files: [{ id: 'image-1', file_type: 'image' }] },
+        resolver
+      )
+    ).toBe('/media/image-1/large.jpg')
+    expect(calls).toEqual(['media:image-1:large'])
 
     calls.length = 0
     expect(

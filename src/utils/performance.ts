@@ -197,7 +197,8 @@ function appendResourceHint(link: HTMLLinkElement, signal?: AbortSignal): void {
 export function preloadResource(
   url: string,
   as: 'script' | 'style' | 'image' | 'font' | 'fetch' = 'fetch',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  responsive?: { srcset: string; sizes: string }
 ): void {
   // Deduplicate: skip if a preload link for this URL already exists
   if (document.querySelector(`link[rel="preload"][href="${CSS.escape(url)}"]`)) return
@@ -209,6 +210,9 @@ export function preloadResource(
 
   if (as === 'font') {
     link.crossOrigin = 'anonymous'
+  } else if (as === 'image' && responsive) {
+    link.setAttribute('imagesrcset', responsive.srcset)
+    link.setAttribute('imagesizes', responsive.sizes)
   }
 
   appendResourceHint(link, signal)

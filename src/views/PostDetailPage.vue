@@ -428,7 +428,7 @@ import {
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
-import { resolveThumbnailSrc } from '@/utils/thumbnailPresentation'
+import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
 import { reportClientError } from '@/utils/clientReporter'
 import Button from '@/components/ui/Button.vue'
@@ -671,22 +671,28 @@ const thumbnailPlaceholderCount = computed(() =>
   getThumbnailPlaceholderCount(post.value?.media_count)
 )
 
-function primeImageRequest(url: string | null | undefined) {
-  if (typeof window === 'undefined' || !url || !postLifetime) return
-  const { signal } = postLifetime
+function primeImageRequest(url: string | null, srcset?: string | null) {
+  if (!url || !postLifetime || !shouldPrefetch()) return
 
+  let resolvedUrl: URL
   try {
-    const resolvedUrl = new URL(url, window.location.origin)
-    preconnect(resolvedUrl.origin, signal)
-    preloadResource(resolvedUrl.toString(), 'image', signal)
+    resolvedUrl = new URL(url, document.baseURI)
   } catch {
-    preloadResource(url, 'image', signal)
+    return
   }
+  if (resolvedUrl.protocol !== 'https:' && resolvedUrl.protocol !== 'http:') return
+
+  const { signal } = postLifetime
+  if (resolvedUrl.origin !== window.location.origin) preconnect(resolvedUrl.origin, signal)
+  const responsive = srcset ? { srcset, sizes: detailMediaImageSizes } : undefined
+  preloadResource(resolvedUrl.href, 'image', signal, responsive)
 }
 
-function hintPostMedia(postDetail: PostDetailResponse | null | undefined) {
+function hintPostMedia() {
+  if (isMediaPending.value) return
   primeImageRequest(
-    resolvePostDetailMediaHintSource(postDetail, { getMediaThumbnailUrl, resolveThumbnailSrc })
+    resolvePostDetailMediaHintSource(post.value, { getMediaThumbnailUrl, resolveThumbnailSrc }),
+    activeMedia.value ? activeImageSrcset.value : resolveThumbnailSrcset(fallbackThumbnailUrl.value)
   )
 }
 
@@ -1097,10 +1103,10 @@ type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
 function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailContentState) {
   const postDetail = normalizePostDetailGallery(detail)
-  hintPostMedia(postDetail)
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
   activeMediaIndex.value = 0
+  hintPostMedia()
   mediaLoadState.value = state === 'fallback' ? 'loaded' : 'loading'
   if (state !== 'cached-summary') dataSource.value = state
   if (state === 'fallback') error.value = null
@@ -1188,7 +1194,7 @@ async function fetchPost() {
   const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
   if (cachedThumb) {
     cachedThumbnailUrl.value = cachedThumb
-    primeImageRequest(resolveThumbnailSrc(cachedThumb, 'large') || cachedThumb)
+    primeImageRequest(cachedThumb)
   }
 
   try {
@@ -1296,10 +1302,6 @@ watch(canAutoPlay, syncAutoPlay)
 
 watch(canSwipeNavigate, (enabled) => {
   if (!enabled) resetStageGestures()
-})
-
-watch(activeImageSrc, (nextSrc) => {
-  if (nextSrc) void warmDecodedImage(nextSrc)
 })
 
 function attachStageListeners() {

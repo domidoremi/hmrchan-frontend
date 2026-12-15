@@ -1035,6 +1035,7 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.post-title').text()).toBe('Cached post')
     expect(wrapper.find('.media-viewer .media-skeleton').exists()).toBe(true)
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(3)
+    expect(document.head.querySelector('link[rel="preload"]')).toBeNull()
 
     deferredRefresh.resolve({
       data: {
@@ -1070,6 +1071,9 @@ describe('PostDetailPage', () => {
       loading: 'eager',
       fetchpriority: 'high',
     })
+    const hint = document.head.querySelector('link[rel="preload"]')
+    expect(hint?.getAttribute('imagesrcset')).toBe(thumbnail.attributes('srcset'))
+    expect(hint?.getAttribute('imagesizes')).toBe(thumbnail.attributes('sizes'))
     await thumbnail.trigger('error')
     expect(wrapper.find('img.post-image').exists()).toBe(false)
     expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
@@ -1368,6 +1372,60 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/second/large.jpg')
   })
 
+  const firstImagePost = {
+    ...basePost,
+    media_count: 1,
+    media_files: [{ id: 'first', file_type: 'image' }],
+  }
+
+  it('lets the browser choose the same responsive image for preload and display', async () => {
+    mocks.loadCachedPostMock.mockResolvedValueOnce({ data: firstImagePost, fromCache: false })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const image = wrapper.get<HTMLImageElement>('img.media-viewer-item')
+    const hint = document.head.querySelector<HTMLLinkElement>('link[rel="preload"]')
+    expect(document.head.querySelector('link[rel="preconnect"]')).toBeNull()
+    expect(hint?.href).toBe(image.element.src)
+    expect(hint?.getAttribute('imagesrcset')).toBe(image.attributes('srcset'))
+    expect(hint?.getAttribute('imagesizes')).toBe(image.attributes('sizes'))
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { onLine: false },
+    { onLine: true, connection: { saveData: true } },
+    { onLine: true, connection: { effectiveType: '2g' } },
+  ])('displays the main image without speculative requests for %j', async (network) => {
+    vi.stubGlobal('navigator', network)
+    sessionStorage.setItem(`post-thumbnail-${basePost.id}`, '/preview.jpg')
+    mocks.loadCachedPostMock.mockResolvedValueOnce({ data: firstImagePost, fromCache: false })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/preview.jpg')
+    expect(wrapper.get('img.media-viewer-item').attributes('srcset')).toBe(
+      '/media/first/small.jpg 1x'
+    )
+    expect(document.head.querySelector('link[rel="preload"], link[rel="preconnect"]')).toBeNull()
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+  })
+
+  it('preloads only the visible video poster when a photo comes later', async () => {
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [{ id: 'clip', file_type: 'video' }, ...firstImagePost.media_files],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const hints = document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"]')
+    expect(hints).toHaveLength(1)
+    expect(hints[0]?.href).toBe(wrapper.get('video').element.poster)
+    expect(hints[0]?.hasAttribute('imagesrcset')).toBe(false)
+  })
+
   async function startAdjacentPreload() {
     vi.useFakeTimers()
     const requests: HTMLImageElement[] = []
@@ -1472,7 +1530,7 @@ describe('PostDetailPage', () => {
       await flushPromises()
       expect(hints()).toEqual([
         'https://shared.example.com',
-        'https://shared.example.com/cover.jpg?resolved=1',
+        'https://shared.example.com/cover.jpg',
         `https://${basePost.id}.example.com`,
         `https://${basePost.id}.example.com/post.jpg?resolved=1`,
       ])

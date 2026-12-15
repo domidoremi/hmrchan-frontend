@@ -694,8 +694,10 @@ export function resolvePostDetailMediaHintSource(
   post: PostDetailLike | null | undefined,
   resolver: PostDetailMediaHintSourceResolver
 ): string | null {
-  const primaryImage = post?.media_files?.find((media) => media.file_type === 'image' && media.id)
-  if (primaryImage?.id) return resolver.getMediaThumbnailUrl(primaryImage.id, 'large')
+  const first = post?.media_files?.[0]
+  if (first?.id && first.file_type === 'video')
+    return resolver.getMediaThumbnailUrl(first.id, 'medium')
+  if (first?.file_type === 'image') return resolveActiveImageSource(first, resolver) || null
 
   return resolveFallbackMediaSource(post, resolver) || null
 }
