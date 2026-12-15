@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import Dialog from '../Dialog.vue'
 
 enableAutoUnmount(afterEach)
@@ -12,12 +13,14 @@ const i18n = createI18n({
     en: {
       common: {
         close: 'Close',
+        confirm: 'Confirm',
+        cancel: 'Cancel',
       },
     },
   },
 })
 
-function createWrapper(props: Record<string, unknown>, content = '') {
+function createWrapper(props: Record<string, unknown>, content = '', { teleport = false } = {}) {
   return mount(Dialog, {
     attachTo: document.body,
     props,
@@ -25,7 +28,7 @@ function createWrapper(props: Record<string, unknown>, content = '') {
     global: {
       plugins: [i18n],
       stubs: {
-        teleport: true,
+        teleport: !teleport,
         transition: false,
         AnimatedIcon: {
           template: '<span aria-hidden="true" />',
@@ -179,6 +182,66 @@ describe('Dialog', () => {
     outer.unmount()
     await flushAnimationFrame()
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('disables the departing slot and ignores extra close clicks until reopened', async () => {
+    const wrapper = createWrapper({ isOpen: true }, '<button>Save</button>', { teleport: true })
+    const page = new DOMWrapper(document.body)
+    await wrapper.setProps({ isOpen: false })
+    await page.get('.ui-dialog-overlay').trigger('click')
+    await page.get('.ui-dialog__close').trigger('click')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+    expect(page.get('.ui-dialog__content button').element.closest('[inert]')).toBeTruthy()
+
+    await wrapper.setProps({ isOpen: true })
+    expect(page.get('.ui-dialog__content button').element.closest('[inert]')).toBeNull()
+    await page.get('.ui-dialog-overlay').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+  })
+
+  it('keeps a fading confirmation from cancelling twice and returns focus to its opener', async () => {
+    const outer = createWrapper({ isOpen: true }, '<button>Delete</button>')
+    await flushAnimationFrame()
+    const opener = outer.get<HTMLButtonElement>('.ui-dialog__content button').element
+    opener.focus()
+    const confirmation = mount(ConfirmDialog, {
+      attachTo: document.body,
+      props: { isOpen: true, message: 'Delete item?' },
+      global: { plugins: [i18n], stubs: { transition: false, AnimatedIcon: true } },
+    })
+    const page = new DOMWrapper(document.body)
+    await flushAnimationFrame()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await confirmation.setProps({ isOpen: false })
+    await page.get('.confirm-dialog-overlay').trigger('click')
+    expect(confirmation.emitted('cancel')).toHaveLength(1)
+    expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    expect(page.get('.confirm-dialog').attributes('inert')).toBeDefined()
+    await flushAnimationFrame()
+    expect(document.activeElement).toBe(opener)
+
+    await confirmation.setProps({ isOpen: true })
+    expect(page.get('.confirm-dialog').attributes('inert')).toBeUndefined()
+    await page.get('.confirm-dialog__btn:last-child').trigger('click')
+    expect(confirmation.emitted('confirm')).toHaveLength(1)
+  })
+
+  it('drops an interrupted drag when the dialog closes before touchend', async () => {
+    const wrapper = createWrapper({ isOpen: true })
+    const dialog = wrapper.get('.ui-dialog')
+    const point = (clientY: number) => [{ clientX: 20, clientY }]
+    dispatchTouchEvent(dialog.element, 'touchstart', point(100))
+    dispatchTouchEvent(dialog.element, 'touchmove', point(110))
+    dispatchTouchEvent(dialog.element, 'touchmove', point(185))
+    await wrapper.vm.$nextTick()
+    expect(dialog.attributes('style')).toContain('translateY(85px)')
+
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    expect(wrapper.get('.ui-dialog').attributes('style')).toBeUndefined()
+    expect(wrapper.get('.ui-dialog-overlay').attributes('style')).toBeUndefined()
   })
 
   it('clears the drag state when a touch gesture is cancelled', async () => {

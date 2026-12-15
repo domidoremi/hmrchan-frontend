@@ -158,19 +158,19 @@ const confirmText = computed(() => props.confirmText || t('common.confirm'))
 const cancelText = computed(() => props.cancelText || t('common.cancel'))
 
 function handleConfirm() {
-  if (props.loading) return
+  if (!props.isOpen || props.loading) return
   emit('confirm')
   emit('update:isOpen', false)
 }
 
 function handleCancel() {
-  if (props.loading) return
+  if (!props.isOpen || props.loading) return
   emit('cancel')
   emit('update:isOpen', false)
 }
 
 function handleBackdropClick() {
-  if (props.closeOnBackdrop && !props.loading) {
+  if (props.closeOnBackdrop) {
     handleCancel()
   }
 }
@@ -179,7 +179,10 @@ watch(
   () => props.isOpen,
   (isOpen, wasOpen) => {
     if (isOpen && !wasOpen) lockBodyScroll()
-    if (!isOpen && wasOpen) unlockBodyScroll()
+    if (!isOpen && wasOpen) {
+      contentRef.value?.setAttribute('inert', '')
+      unlockBodyScroll()
+    }
   },
   { immediate: true }
 )

@@ -215,6 +215,7 @@ const overlayStyle = computed(() => {
 })
 
 function close() {
+  if (!props.isOpen) return
   emit('close')
   emit('update:isOpen', false)
 }
@@ -229,18 +230,14 @@ watch(
   () => props.isOpen,
   (isOpen, wasOpen) => {
     if (isOpen && !wasOpen) lockBodyScroll()
-    if (!isOpen && wasOpen) unlockBodyScroll()
+    if (!isOpen && wasOpen) {
+      // Keep the backdrop over the page while the slot content fades out.
+      dialogRef.value?.setAttribute('inert', '')
+      resetTouchDrag()
+      unlockBodyScroll()
+    }
   },
   { immediate: true }
-)
-watch(
-  () => props.isOpen,
-  (isOpen) => {
-    if (!isOpen) return
-    if (!isDragging.value) {
-      dragY.value = 0
-    }
-  }
 )
 
 onUnmounted(() => {
