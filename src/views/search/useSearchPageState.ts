@@ -78,6 +78,7 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
+  let historyNavigationToken = 0
   let settledAuthorQuery: string | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
@@ -139,6 +140,13 @@ export function useSearchPageState() {
     historyController?.abort()
     historyController = null
     isStatsLoading.value = false
+  }
+
+  function invalidateHistoryContext() {
+    historyNavigationToken += 1
+    historyRequestToken += 1
+    abortHistoryRequest()
+    isHistoryLoading.value = false
   }
 
   async function fetchDiscoverPosts(signal?: AbortSignal) {
@@ -366,8 +374,14 @@ export function useSearchPageState() {
     return formatRelativeTime(value, t)
   }
 
-  function runSearch(queryText: string) {
-    void router.push({ name: 'search', query: { q: queryText } })
+  async function runSearch(queryText: string) {
+    const token = ++historyNavigationToken
+    try {
+      await router.push({ name: 'search', query: { q: queryText } })
+    } catch {
+      if (token !== historyNavigationToken) return
+      toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
+    }
   }
 
   function recordSearchHistory(tab: SearchTabId, resultCount: number) {
@@ -481,10 +495,8 @@ export function useSearchPageState() {
       authorTotal.value = 0
       discoverRequestToken += 1
       abortDiscoverRequest()
-      historyRequestToken += 1
-      abortHistoryRequest()
+      invalidateHistoryContext()
       isDiscoverLoading.value = false
-      isHistoryLoading.value = false
       discoverError.value = null
       void search()
       void searchAuthors()
@@ -541,10 +553,8 @@ export function useSearchPageState() {
     () => authStore.user?.id,
     (accountId) => {
       queryHistory = null
-      historyRequestToken += 1
-      abortHistoryRequest()
+      invalidateHistoryContext()
       abortHistoryMutation()
-      isHistoryLoading.value = false
       searchHistory.value = []
       searchStats.value = null
       historyError.value = null
@@ -571,18 +581,16 @@ export function useSearchPageState() {
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1
-    historyRequestToken += 1
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     abortAuthorsSearchRequest()
     abortDiscoverRequest()
-    abortHistoryRequest()
+    invalidateHistoryContext()
     abortHistoryMutation()
     isLoading.value = false
     isLoadingMore.value = false
     isLoadingAuthors.value = false
     isDiscoverLoading.value = false
-    isHistoryLoading.value = false
   }
 
   onBeforeUnmount(() => {

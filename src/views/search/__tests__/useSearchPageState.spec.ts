@@ -144,6 +144,7 @@ describe('useSearchPageState', () => {
     routeState.name = 'search'
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
+    mocks.routerPush.mockReset()
     mocks.searchPosts.mockReset()
     mocks.searchAuthors.mockReset()
     mocks.listPosts.mockReset()
@@ -850,6 +851,62 @@ describe('useSearchPageState', () => {
 
     wrapper.unmount()
   })
+
+  it('keeps a failed history search available for retry and reports the failure once', async () => {
+    routeState.query = {}
+    authState.value = true
+    const history = [{ id: 'h1', query: 'cats', created_at: '2026-04-15T00:00:00Z' }]
+    mocks.getSearchHistory.mockResolvedValueOnce({ items: history })
+    mocks.routerPush
+      .mockRejectedValueOnce(new Error('Navigation failed'))
+      .mockResolvedValueOnce(undefined)
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      await state.runSearch('cats')
+      expect(state.searchHistory.value).toEqual(history)
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('toast.actionFailed', undefined, {
+        title: 'common.search',
+      })
+
+      await state.runSearch('cats')
+      expect(mocks.routerPush).toHaveBeenCalledTimes(2)
+      expect(mocks.routerPush).toHaveBeenLastCalledWith({ name: 'search', query: { q: 'cats' } })
+      expect(mocks.toastError).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['another term', 'account change', 'route change', 'unmount'])(
+    'ignores a late history navigation failure after %s',
+    async (change) => {
+      routeState.query = {}
+      authState.value = true
+      const navigation = Promise.withResolvers<void>()
+      mocks.routerPush.mockReturnValueOnce(navigation.promise)
+      const { state, wrapper } = mountSearchState()
+      try {
+        await flushAsync()
+        const first = state.runSearch('cats')
+        expect(mocks.routerPush).toHaveBeenCalledOnce()
+        if (change === 'another term') await state.runSearch('dogs')
+        if (change === 'account change') accountId.value = 'account-b'
+        if (change === 'route change') {
+          routeState.name = 'authors'
+          await nextTick()
+          routeState.name = 'search'
+          await nextTick()
+        }
+        if (change === 'unmount') wrapper.unmount()
+        navigation.reject(new Error('Previous navigation failed'))
+        await first
+        expect(mocks.toastError).not.toHaveBeenCalled()
+      } finally {
+        if (change !== 'unmount') wrapper.unmount()
+      }
+    }
+  )
 
   it('loads discover and history data for authenticated empty queries and supports history mutations', async () => {
     routeState.query = {}
