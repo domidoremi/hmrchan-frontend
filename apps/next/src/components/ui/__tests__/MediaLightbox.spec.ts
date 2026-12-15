@@ -478,6 +478,38 @@ describe('MediaLightbox', () => {
     expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
   })
 
+  it('keeps the pointer anchored on the first wheel zoom from original size', async () => {
+    const wrapper = createWrapper()
+    wrapper
+      .get('.lightbox-content')
+      .element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 200, clientY: 100 }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get<HTMLElement>('.media-stage').element.style.transform).toBe(
+      'translate(-50px, -25px) scale(1.25)'
+    )
+  })
+
+  it.each(['0', '-'])('ends an active pan when %s restores the original size', async (key) => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('1.25')
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 125, clientY: 110 }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+
+    await wrapper.get('input[type="range"]').setValue('2')
+    const centered = stage.element.style.transform
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 130 }))
+    await wrapper.vm.$nextTick()
+    expect(stage.element.style.transform).toBe(centered)
+  })
+
   it('stops panning when the window loses focus and accepts a new drag', async () => {
     const wrapper = createWrapper()
     await wrapper.get('input[type="range"]').setValue('2')

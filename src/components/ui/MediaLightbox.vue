@@ -172,15 +172,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  watch,
-  watchPostEffect,
-  watchSyncEffect,
-  onUnmounted,
-  useTemplateRef,
-} from 'vue'
+import { ref, computed, watch, watchPostEffect, onUnmounted, useTemplateRef } from 'vue'
 import {
   X,
   ZoomIn,
@@ -376,12 +368,6 @@ watch(
   { deep: true, immediate: true }
 )
 
-watchSyncEffect(() => {
-  if (scale.value > 1) return
-  if (translateX.value !== 0) translateX.value = 0
-  if (translateY.value !== 0) translateY.value = 0
-})
-
 function handleEscape() {
   if (!videoPlayer.value?.dismissPanel()) close()
 }
@@ -438,16 +424,18 @@ function zoomOut() {
 }
 
 function resetZoom() {
-  scale.value = 1
-  translateX.value = 0
-  translateY.value = 0
+  setScale(1)
 }
 
 function setScale(value: number, anchor?: { x: number; y: number }) {
   const nextScale = Math.max(MIN_SCALE, Math.min(value, MAX_SCALE))
   if (nextScale === scale.value) return
+  if (isDragging.value || swipeStart.value) resetGesture()
 
-  if (anchor && contentRef.value) {
+  if (nextScale <= 1) {
+    translateX.value = 0
+    translateY.value = 0
+  } else if (anchor && contentRef.value) {
     const rect = contentRef.value.getBoundingClientRect()
     const offsetX = anchor.x - (rect.left + rect.width / 2)
     const offsetY = anchor.y - (rect.top + rect.height / 2)
@@ -457,10 +445,6 @@ function setScale(value: number, anchor?: { x: number; y: number }) {
   }
 
   scale.value = nextScale
-  if (scale.value <= 1) {
-    translateX.value = 0
-    translateY.value = 0
-  }
 }
 
 function onZoomInput(event: Event) {
