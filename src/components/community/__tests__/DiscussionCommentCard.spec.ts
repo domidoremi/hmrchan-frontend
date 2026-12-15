@@ -236,8 +236,10 @@ function mountDiscussionCommentCard({
   comment = createComment(),
   props = {},
   context = createContext(),
+  attachToBody = false,
 } = {}) {
   const wrapper = mount(DiscussionCommentCard, {
+    ...(attachToBody ? { attachTo: document.body } : {}),
     props: {
       comment,
       discussionId: 'discussion-1',
@@ -311,6 +313,7 @@ describe('DiscussionCommentCard', () => {
 
   it('refocuses an open nested reply without overwriting the draft', async () => {
     const { wrapper, context } = mountDiscussionCommentCard({
+      attachToBody: true,
       props: {
         depth: 1,
         rootId: 'root-1',
@@ -330,13 +333,19 @@ describe('DiscussionCommentCard', () => {
     expect(draft().element.value).toBe('My reply')
     expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
 
-    await wrapper.get('.cancel-reply-btn').trigger('click')
+    const cancel = wrapper.get<HTMLButtonElement>('.cancel-reply-btn')
+    cancel.element.focus()
+    await cancel.trigger('click')
+    expect(document.activeElement).toBe(reply.element)
     await reply.trigger('click')
     await flushPromises()
     expect(draft().element.value).toBe('@alice ')
 
+    const other = wrapper.get<HTMLButtonElement>('.menu-btn')
+    other.element.focus()
     await wrapper.get('.submit-reply-btn').trigger('click')
     expect(wrapper.find('.discussion-comment-form-stub').exists()).toBe(false)
+    expect(document.activeElement).toBe(other.element)
     expect(context.onReplySubmitted).toHaveBeenCalledWith({
       parentId: 'root-1',
       comment: expect.objectContaining({ id: 'discussion-reply-1' }),
@@ -854,7 +863,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     await wrapper.get('.load-more-btn').trigger('click')
     await flushPromises()
     expect(wrapper.findAll(`#comment-${sharedId}`)).toHaveLength(1)
-    expect(wrapper.get(`#comment-${sharedId} .menu-btn`).exists()).toBe(true)
+    expect(wrapper.find(`#comment-${sharedId} .menu-btn`).exists()).toBe(true)
     expect(wrapper.get('header').attributes('count')).toBe('2')
     expect(wrapper.text()).not.toContain('comment.sharedPreview')
   })

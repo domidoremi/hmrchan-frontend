@@ -85,9 +85,11 @@
         </button>
 
         <button
+          ref="replyButton"
           type="button"
           class="action-btn"
           :disabled="!isAuthenticated || !canReply"
+          :aria-expanded="showReplyForm"
           @click="handleReply"
         >
           <AnimatedIcon name="sparkle" :fallback-icon="MessageCircle" size="sm" />
@@ -97,13 +99,13 @@
 
       <template v-if="!sharedPreview" #reply>
         <Transition name="slide-down">
-          <div v-if="showReplyForm" class="reply-form-wrapper">
+          <div v-if="showReplyForm" ref="replyWrapper" class="reply-form-wrapper">
             <DiscussionCommentForm
               ref="replyFormRef"
               :discussion-id="discussionId"
               :parent-id="replyParentId"
               :reply-to-username="comment.user.username"
-              @cancel="showReplyForm = false"
+              @cancel="closeReplyForm"
               @submitted="handleReplySubmitted"
             />
           </div>
@@ -230,17 +232,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  inject,
-  nextTick,
-  onUnmounted,
-  shallowReactive,
-  useId,
-  useTemplateRef,
-  watch,
-} from 'vue'
+import { ref, computed, inject, onUnmounted, shallowReactive, useId, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -269,6 +261,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import { CommentItemShell } from '@/components/comment/shared'
 import { useReplyExpansion } from '@/components/comment/shared/useReplyExpansion'
+import { useReplyForm } from '@/components/comment/shared/useReplyForm'
 import { useReplyPaginationFeedback } from '@/components/comment/shared/useReplyPaginationFeedback'
 
 interface Props {
@@ -297,7 +290,7 @@ const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, nul
 
 const showMenu = ref(false)
 const pendingActions = shallowReactive(new Map<'like' | 'delete', AbortController>())
-const showReplyForm = ref(false)
+const { showReplyForm, openReplyForm, closeReplyForm } = useReplyForm()
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
 const canShowNestedReplies = computed(
@@ -328,7 +321,6 @@ const reportFormId = `discussion-comment-report-${useId()}`
 const isSubmittingReport = ref(false)
 const reportReason = ref('spam')
 const reportDescription = ref('')
-const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>('replyFormRef')
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
@@ -459,22 +451,11 @@ function handleReply() {
     return
   }
 
-  if (showReplyForm.value) {
-    replyFormRef.value?.focus()
-    return
-  }
-
-  showReplyForm.value = true
-  nextTick(() => {
-    if (props.depth > 0 && replyFormRef.value) {
-      replyFormRef.value.setContent(`@${props.comment.user.username} `)
-    }
-    replyFormRef.value?.focus()
-  })
+  openReplyForm(props.depth > 0 ? props.comment.user.username : undefined)
 }
 
 function handleReplySubmitted(newComment: DiscussionComment) {
-  showReplyForm.value = false
+  closeReplyForm()
   showReplies.value = true
   discussionCommentTreeContext?.onReplySubmitted({
     parentId: replyParentId.value,

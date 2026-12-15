@@ -335,6 +335,7 @@ describe('CommentCard', () => {
 
   it('prefills a nested reply only when opening the form and keeps the draft on refocus', async () => {
     const { wrapper, onReplySubmitted } = mountCommentCard({
+      attachToBody: true,
       comment: createComment({ parent_id: 'root-1' }),
       props: {
         depth: 1,
@@ -361,23 +362,32 @@ describe('CommentCard', () => {
     await flushPromises()
     expect(draft().element.value).toBe('@alice ')
 
-    await wrapper.find('.submit-reply-btn').trigger('click')
+    draft().element.focus()
+    await wrapper.get('.submit-reply-btn').trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+    expect(document.activeElement).toBe(reply.element)
     expect(onReplySubmitted).toHaveBeenCalledWith('root-1')
   })
 
-  it('closes the reply form on cancel and keeps reply disabled for unauthenticated users', async () => {
-    const { wrapper } = mountCommentCard()
+  it('returns focus to reply on cancel and keeps reply disabled for guests', async () => {
+    const { wrapper } = mountCommentCard({ attachToBody: true })
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
 
-    await wrapper.findAll('.action-btn')[1]!.trigger('click')
+    expect(reply.attributes('aria-expanded')).toBe('false')
+    await reply.trigger('click')
     await flushPromises()
+    expect(reply.attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('.comment-form-stub').exists()).toBe(true)
 
-    await wrapper.find('.cancel-reply-btn').trigger('click')
+    const cancel = wrapper.get<HTMLButtonElement>('.cancel-reply-btn')
+    cancel.element.focus()
+    await cancel.trigger('click')
     await flushPromises()
     expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+    expect(reply.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(reply.element)
 
     state.authStore.isAuthenticated = false
     const { wrapper: guestWrapper } = mountCommentCard()
