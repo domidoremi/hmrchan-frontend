@@ -135,6 +135,7 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
     isLoadingAuthors: ref(false),
     isDiscoverLoading: ref(false),
     isHistoryLoading: ref(false),
+    isStatsLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
     loadMoreError: ref<string | null>(null),
@@ -394,6 +395,36 @@ describe('SearchPage', () => {
       .findAll('.state-indicator-stub')
       .find((node) => node.text().startsWith('empty:'))
     expect(discoverEmptyIndicator?.exists()).toBe(true)
+  })
+
+  it('keeps search history usable without showing missing statistics as zero', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isStatsLoading: ref(true),
+      searchHistory: ref([{ id: 'history-1', query: 'cats', created_at: '2026-04-15' }]),
+      topSearchQueries: ref([{ query: 'cats', count: 0 }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.search-history-panel [role="status"]').text()).toBe('common.loading')
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+
+    mocks.state.isStatsLoading.value = false
+    await flushPromises()
+    expect(wrapper.get('.search-history-panel [role="status"]').text()).toBe('common.loadingFailed')
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.get('.search-history-tag').text()).toBe('#cats')
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+
+    await wrapper.get('.search-history-action').trigger('click')
+    expect(mocks.state.fetchSearchInsights).toHaveBeenCalledOnce()
+    mocks.state.searchStats.value = { search_history_count: 1, browsing_history_count: 0 }
+    await flushPromises()
+    expect(wrapper.findAll('.search-history-stat__value').map((node) => node.text())).toEqual([
+      '1',
+      '0',
+    ])
+    wrapper.unmount()
   })
 
   it('renders history loading and history error recovery while hiding destructive actions for empty history', async () => {

@@ -62,6 +62,7 @@ export function useSearchPageState() {
   const isLoadingAuthors = ref(false)
   const isDiscoverLoading = ref(false)
   const isHistoryLoading = ref(false)
+  const isStatsLoading = ref(false)
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
   const loadMoreError = ref<string | null>(null)
@@ -131,6 +132,7 @@ export function useSearchPageState() {
   function abortHistoryRequest() {
     historyController?.abort()
     historyController = null
+    isStatsLoading.value = false
   }
 
   async function fetchDiscoverPosts(signal?: AbortSignal) {
@@ -387,25 +389,34 @@ export function useSearchPageState() {
     historyController = controller
     const requestToken = ++historyRequestToken
     isHistoryLoading.value = true
+    isStatsLoading.value = true
     historyError.value = null
+    searchStats.value = null
 
     try {
-      const [historyResponse, statsResponse] = await Promise.all([
-        historyService.getSearchHistory({ limit: pageSize.value }, { signal: controller.signal }),
-        historyService.getStats({ signal: controller.signal }),
-      ])
+      const config = { signal: controller.signal, skipErrorToast: true }
+      const statsRequest = historyService.getStats(config).catch(() => null)
+      const historyResponse = await historyService.getSearchHistory(
+        { limit: pageSize.value },
+        config
+      )
 
       if (controller.signal.aborted || requestToken !== historyRequestToken) return
       searchHistory.value = historyResponse.items
+      isHistoryLoading.value = false
+
+      const statsResponse = await statsRequest
+      if (controller.signal.aborted || requestToken !== historyRequestToken) return
       searchStats.value = statsResponse
     } catch {
       if (controller.signal.aborted || requestToken !== historyRequestToken) return
+      controller.abort()
       searchHistory.value = []
-      searchStats.value = null
       historyError.value = t('search.historyLoadFailed')
     } finally {
       if (requestToken === historyRequestToken) {
         isHistoryLoading.value = false
+        isStatsLoading.value = false
         if (historyController === controller) historyController = null
       }
     }
@@ -582,6 +593,7 @@ export function useSearchPageState() {
     isLoadingAuthors,
     isDiscoverLoading,
     isHistoryLoading,
+    isStatsLoading,
     isHistoryMutating,
     error,
     loadMoreError,

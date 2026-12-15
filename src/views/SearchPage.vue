@@ -181,7 +181,7 @@
               <ControlButton
                 class="search-history-action"
                 size="compact"
-                :disabled="isHistoryLoading || isHistoryMutating"
+                :disabled="isHistoryLoading || isStatsLoading || isHistoryMutating"
                 @click="fetchSearchInsights"
               >
                 <template #start>
@@ -266,10 +266,16 @@
                 <h3>{{ $t('search.searchStats') }}</h3>
               </div>
 
-              <div class="search-history-stats">
+              <p v-if="isStatsLoading" role="status" class="search-history-empty-copy">
+                {{ $t('common.loading') }}
+              </p>
+              <p v-else-if="!searchStats" role="status" class="search-history-empty-copy">
+                {{ $t('common.loadingFailed') }}
+              </p>
+              <div v-else class="search-history-stats">
                 <article class="search-history-stat page-list-card">
                   <span class="search-history-stat__value">
-                    {{ searchStats?.search_history_count ?? 0 }}
+                    {{ searchStats.search_history_count }}
                   </span>
                   <span class="search-history-stat__label">
                     {{ $t('search.searchHistoryCount') }}
@@ -277,7 +283,7 @@
                 </article>
                 <article class="search-history-stat page-list-card">
                   <span class="search-history-stat__value">
-                    {{ searchStats?.browsing_history_count ?? 0 }}
+                    {{ searchStats.browsing_history_count }}
                   </span>
                   <span class="search-history-stat__label">
                     {{ $t('search.browsingHistoryCount') }}
@@ -303,7 +309,7 @@
                     </template>
                   </ControlButton>
                 </div>
-                <p v-else class="search-history-empty-copy">
+                <p v-else-if="!isStatsLoading" class="search-history-empty-copy">
                   {{ $t('search.topSearchesEmpty') }}
                 </p>
               </div>
@@ -400,6 +406,7 @@ const {
   isLoadingAuthors,
   isDiscoverLoading,
   isHistoryLoading,
+  isStatsLoading,
   isHistoryMutating,
   error,
   loadMoreError,

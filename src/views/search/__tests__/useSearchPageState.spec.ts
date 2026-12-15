@@ -114,7 +114,7 @@ async function flushAsync() {
   await Promise.resolve()
 }
 
-function mountAuthorSearch() {
+function mountSearchState() {
   let state!: ReturnType<typeof useSearchPageState>
   const wrapper = mount(
     defineComponent({
@@ -124,6 +124,11 @@ function mountAuthorSearch() {
       },
     })
   )
+  return { state, wrapper }
+}
+
+function mountAuthorSearch() {
+  const { state, wrapper } = mountSearchState()
   state.activeTab.value = 'authors'
   return { state, wrapper }
 }
@@ -843,6 +848,55 @@ describe('useSearchPageState', () => {
     expect(mocks.clearSearchHistory).toHaveBeenCalledTimes(1)
     expect(mocks.toastSuccess).toHaveBeenCalledWith('search.historyCleared')
 
+    wrapper.unmount()
+  })
+
+  it('shows recent searches before stats finish and keeps them available when stats fail', async () => {
+    routeState.query = {}
+    authState.value = true
+    const history = [{ id: 'history-1', query: 'cats', created_at: '2026-04-15T00:00:00Z' }]
+    const stats = Promise.withResolvers<never>()
+    mocks.getSearchHistory.mockResolvedValue({ items: history })
+    mocks.getStats.mockReturnValueOnce(stats.promise)
+    const { state, wrapper } = mountSearchState()
+    await flushAsync()
+
+    expect(state.searchHistory.value).toEqual(history)
+    expect(state.isHistoryLoading.value).toBe(false)
+    expect(state.isStatsLoading.value).toBe(true)
+    stats.reject(new Error('stats failed'))
+    await flushAsync()
+
+    expect(state.isStatsLoading.value).toBe(false)
+    expect(state.historyError.value).toBeNull()
+    expect(state.searchStats.value).toBeNull()
+    expect(state.topSearchQueries.value).toEqual([{ query: 'cats', count: 0 }])
+
+    mocks.getStats.mockResolvedValueOnce({ top_searches: [{ query: 'cats', count: 3 }] })
+    await state.fetchSearchInsights()
+    expect(state.topSearchQueries.value).toEqual([{ query: 'cats', count: 3 }])
+    wrapper.unmount()
+  })
+
+  it('cancels pending stats immediately when history fails and ignores their late response', async () => {
+    routeState.query = {}
+    authState.value = true
+    const stats = Promise.withResolvers<{ top_searches: { query: string; count: number }[] }>()
+    mocks.getStats.mockReturnValueOnce(stats.promise)
+    mocks.getSearchHistory.mockRejectedValueOnce(new Error('history failed'))
+    const { state, wrapper } = mountSearchState()
+    await flushAsync()
+
+    expect(mocks.getStats.mock.calls[0]?.[0].signal.aborted).toBe(true)
+    expect(state.historyError.value).toBe('search.historyLoadFailed')
+    expect(state.isHistoryLoading.value).toBe(false)
+    expect(state.isStatsLoading.value).toBe(false)
+
+    await state.fetchSearchInsights()
+    stats.resolve({ top_searches: [{ query: 'stale', count: 9 }] })
+    await flushAsync()
+    expect(state.historyError.value).toBeNull()
+    expect(state.topSearchQueries.value).toEqual([])
     wrapper.unmount()
   })
 
