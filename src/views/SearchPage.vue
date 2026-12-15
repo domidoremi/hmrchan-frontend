@@ -88,7 +88,7 @@
                 <div
                   v-for="(post, index) in results"
                   :key="post.id"
-                  v-memo="getPostMemo(post)"
+                  v-memo="[post, index === 0]"
                   class="posts-masonry__item"
                 >
                   <PostCard :post="post" :priority="index === 0" @click="goToPost" />

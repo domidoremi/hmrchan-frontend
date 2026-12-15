@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import { useSettingsStore } from '@/stores'
 import SearchPage from '../SearchPage.vue'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn<(endpoint: string) => Promise<unknown>>() }))
@@ -96,6 +97,39 @@ it('recovers from a repeated search query and retries a failed search from the p
         localStorage.setItem(historyKey, previousHistory)
       }
     }
+  }
+})
+
+it('refreshes the title of an existing result when the page size changes', async () => {
+  get.mockReset()
+  const limits: string[] = []
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/authors') return { items: [] }
+    if (pathname !== '/search/posts') throw new Error(`Unexpected request: ${endpoint}`)
+    const limit = searchParams.get('limit') ?? ''
+    limits.push(limit)
+    return { items: [{ id: 'same-post', title: limit === '10' ? 'New title' : 'Old title' }] }
+  })
+
+  const pinia = createPinia()
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=editorial')
+  await router.isReady()
+  const wrapper = mount(SearchPage, { global: { plugins: [router, pinia, i18n] } })
+  try {
+    await flushPromises()
+    expect(wrapper.get('.posts-masonry__item').text()).toBe('Old title')
+    useSettingsStore(pinia).updateSetting('postsPerPage', 10)
+    await flushPromises()
+    expect(limits).toEqual(['20', '10'])
+    expect(wrapper.get('.posts-masonry__item').text()).toBe('New title')
+  } finally {
+    wrapper.unmount()
   }
 })
 
