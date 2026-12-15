@@ -1,5 +1,6 @@
 import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
+import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
 export interface PostDetailMediaLike {
@@ -719,14 +720,7 @@ export function resolvePlaceholderSource({
   return thumbUrl
 }
 
-export function getAdjacentMediaPreloadIndexes(
-  mediaCount: number,
-  activeMediaIndex: number
-): number[] {
-  if (mediaCount <= 1) return []
-  const next = (activeMediaIndex + 1) % mediaCount
-  return mediaCount === 2 ? [next] : [next, (activeMediaIndex - 1 + mediaCount) % mediaCount]
-}
+export { getAdjacentMediaPreloadIndexes }
 
 export function resolveAdjacentImagePreloadTargets({
   mediaFiles,

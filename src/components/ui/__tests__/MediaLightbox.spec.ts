@@ -118,6 +118,31 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
   })
 
+  it.each([1, 2, 3])('warms each visible or adjacent image once in a %i-image gallery', (count) => {
+    const images = [...mediaList, { id: 'img-3', file_type: 'image' }].slice(0, count)
+    createWrapper({ mediaList: images })
+
+    expect(mediaMocks.warmDecodedImage.mock.calls).toEqual(
+      images.map(({ id }) => [`https://cdn.example.com/media/${id}`])
+    )
+  })
+
+  it.each([{ saveData: true }, { effectiveType: '2g' }])(
+    'loads only the requested image on a constrained connection %o',
+    async (connection) => {
+      vi.stubGlobal('navigator', { onLine: true, connection })
+      const wrapper = createWrapper()
+      expect(mediaMocks.warmDecodedImage.mock.calls).toEqual([
+        ['https://cdn.example.com/media/img-1'],
+      ])
+
+      await wrapper.get('.lightbox-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('img').attributes('src')).toBe('https://cdn.example.com/media/img-2')
+      expect(mediaMocks.warmDecodedImage).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('keeps horizontal arrow keys on the zoom slider from changing images', async () => {
     const wrapper = createWrapper()
     const slider = wrapper.get<HTMLInputElement>('input[type="range"]')

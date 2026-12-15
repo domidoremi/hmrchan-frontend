@@ -410,6 +410,7 @@ import {
   getMediaThumbnailSrcset,
   getMediaThumbnailUrl,
 } from '@/utils/mediaOptimizer'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import { postCache } from '@/utils/cache'
@@ -816,6 +817,7 @@ function cancelThumbnailPreloads() {
 }
 
 function preloadAdjacentMedia() {
+  if (!shouldPrefetch()) return
   const preloadTargets = resolveAdjacentImagePreloadTargets({
     mediaFiles: post.value?.media_files,
     activeMediaIndex: activeMediaIndex.value,

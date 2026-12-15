@@ -4,6 +4,7 @@ import { defineComponent, reactive, ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
+import { warmDecodedImage } from '@/utils/performance'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
@@ -1262,6 +1263,21 @@ describe('PostDetailPage', () => {
     await current.trigger('load')
     return { wrapper, gallery, current, requests }
   }
+
+  it('skips adjacent thumbnails and large images offline and resumes when online', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const { current, requests } = await startAdjacentPreload()
+    expect(current.attributes('src')).toBe('/media/second/large.jpg')
+    expect(requests).toHaveLength(0)
+
+    vi.mocked(warmDecodedImage).mockClear()
+    await current.trigger('load')
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+    online.mockReturnValue(true)
+    await current.trigger('load')
+    expect(requests).toHaveLength(1)
+    expect(warmDecodedImage).toHaveBeenCalledWith('/media/first/large.jpg')
+  })
 
   it('shares a pending adjacent thumbnail and allows retries only after a failure', async () => {
     const { current, requests } = await startAdjacentPreload()

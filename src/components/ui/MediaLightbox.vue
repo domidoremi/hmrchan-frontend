@@ -186,7 +186,9 @@ import {
   AlertTriangle,
   RefreshCw,
 } from '@lucide/vue'
+import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
 import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
@@ -649,21 +651,11 @@ function downloadCurrent() {
   link.click()
 }
 
-function prefetchImage(url: string) {
-  void warmDecodedImage(url)
-}
-
 function prefetchAround(index: number) {
-  if (!props.mediaList.length) return
-  const nextIndex = (index + 1) % props.mediaList.length
-  const prevIndex = (index - 1 + props.mediaList.length) % props.mediaList.length
-  const nextItem = props.mediaList[nextIndex]
-  const prevItem = props.mediaList[prevIndex]
-  if (nextItem?.file_type === 'image') {
-    prefetchImage(getMediaStreamUrl(nextItem.id))
-  }
-  if (prevItem?.file_type === 'image') {
-    prefetchImage(getMediaStreamUrl(prevItem.id))
+  if (!shouldPrefetch()) return
+  for (const adjacentIndex of getAdjacentMediaPreloadIndexes(props.mediaList.length, index)) {
+    const item = props.mediaList[adjacentIndex]
+    if (item?.file_type === 'image') void warmDecodedImage(getMediaStreamUrl(item.id))
   }
 }
 
