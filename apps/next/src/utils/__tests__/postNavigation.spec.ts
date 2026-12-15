@@ -51,6 +51,34 @@ describe('post navigation hints', () => {
     expect(getPostNavigationSummary('post-2')).toBeNull()
   })
 
+  it('keeps a fresh list when replacing expired summaries', () => {
+    vi.useFakeTimers()
+    storePostNavigationContext(posts, 'post-1', 'search')
+    vi.advanceTimersByTime(30 * 60 * 1000 + 1)
+
+    const nextPosts = [{ id: 'post-3', title: 'Third post' }, ...posts.slice(1)]
+    storePostNavigationContext(nextPosts, 'post-2', 'author')
+
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-3', 'post-2'],
+      index: 1,
+      source: 'author',
+    })
+    expect(getPostNavigationSummary('post-1')).toBeNull()
+    expect(getPostNavigationSummary('post-3')?.title).toBe('Third post')
+  })
+
+  it('keeps the renewed navigation index when an older fallback summary expires', () => {
+    vi.useFakeTimers()
+    storePostNavigationContext(posts, 'post-1', 'search')
+    vi.advanceTimersByTime(20 * 60 * 1000)
+    updatePostNavigationIndex(1)
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1)
+
+    expect(getPostNavigationSummary('post-2')).toBeNull()
+    expect(getPostNavigationContext()?.index).toBe(1)
+  })
+
   it('expires both the adjacent-post context and its summaries', () => {
     vi.useFakeTimers()
     storePostNavigationContext(posts, 'post-1', 'search')

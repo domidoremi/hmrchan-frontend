@@ -130,7 +130,7 @@ function readStoredPostNavigationSummaries(): {
   }
   const timestamp = parsed.timestamp ?? Date.now()
   if (Date.now() - timestamp > EXPIRY_MS) {
-    clearExpiredNavigationState()
+    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return null
   }
 
