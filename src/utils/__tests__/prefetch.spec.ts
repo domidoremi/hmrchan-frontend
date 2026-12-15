@@ -215,6 +215,46 @@ describe('prefetch utilities', () => {
     )
   })
 
+  it('skips high priority routes on 2G and all prefetch work while offline', async () => {
+    const { prefetchRoute, prefetchAuthorsData } = await loadPrefetchModule()
+    const importFn = vi.fn().mockResolvedValue({})
+    setConnection({ effectiveType: '2g' })
+    await prefetchRoute('search', importFn, { priority: 'high' })
+
+    setConnection({ effectiveType: '4g' })
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    await prefetchRoute('profile', importFn, { priority: 'high' })
+    await prefetchAuthorsData()
+    expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+    expect(importFn).not.toHaveBeenCalled()
+    expect(mocks.authorsData).not.toHaveBeenCalled()
+  })
+
+  it('rechecks network limits before queued route and data imports and permits retry', async () => {
+    const { prefetchRoute, prefetchAuthorsData } = await loadPrefetchModule()
+    const importFn = vi.fn().mockResolvedValue({})
+    const idleTasks: Array<() => void> = []
+    mocks.runWhenIdle.mockImplementation((task) => {
+      idleTasks.push(task)
+      return vi.fn()
+    })
+    const prefetch = () => Promise.all([prefetchRoute('authors', importFn), prefetchAuthorsData()])
+    const pending = prefetch()
+    expect(idleTasks).toHaveLength(2)
+    setConnection({ saveData: true, effectiveType: '4g' })
+    for (const task of idleTasks.splice(0)) task()
+    await pending
+    expect(importFn).not.toHaveBeenCalled()
+    expect(mocks.authorsData).not.toHaveBeenCalled()
+
+    setConnection({ effectiveType: '4g' })
+    const retry = prefetch()
+    for (const task of idleTasks) task()
+    await retry
+    expect(importFn).toHaveBeenCalledOnce()
+    expect(mocks.authorsData).toHaveBeenCalledOnce()
+  })
+
   it('loads critical route modules without prefetching list data', async () => {
     Object.defineProperty(document, 'readyState', {
       configurable: true,

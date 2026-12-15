@@ -60,13 +60,8 @@ function getNetworkQuality(): 'slow' | 'fast' {
   return 'fast'
 }
 
-function isSavingData(): boolean {
-  if (typeof navigator === 'undefined') return false
-  if ('connection' in navigator) {
-    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-    return conn?.saveData ?? false
-  }
-  return false
+function networkAllowsPrefetch(priority?: PrefetchOptions['priority']): boolean {
+  return shouldPrefetch() && (priority === 'high' || getNetworkQuality() === 'fast')
 }
 
 function scheduleIdlePrefetchTask(
@@ -113,18 +108,13 @@ export async function prefetchRoute(
     return
   }
 
-  if (isSavingData()) {
-    return
-  }
-
-  if (getNetworkQuality() === 'slow' && options.priority !== 'high') {
-    return
-  }
+  if (!networkAllowsPrefetch(options.priority)) return
 
   const { timeout = DEFAULT_TIMEOUT_MS } = options
 
   try {
     await scheduleIdlePrefetchTask(async () => {
+      if (!networkAllowsPrefetch(options.priority)) return
       if (options.canStart && !options.canStart()) return
       await importFn()
       prefetchedRoutes.add(routeName)
@@ -296,24 +286,12 @@ function getRouteNameFromPath(path: string): RouteName | null {
   return null
 }
 
-async function prefetchData(
-  importFn: () => Promise<unknown>,
-  options: { skipOnSlowNetwork?: boolean } = {}
-): Promise<void> {
-  if (typeof window === 'undefined') return
-
-  const { skipOnSlowNetwork = true } = options
-
-  if (isSavingData()) {
-    return
-  }
-
-  if (skipOnSlowNetwork && getNetworkQuality() === 'slow') {
-    return
-  }
+async function prefetchData(importFn: () => Promise<unknown>): Promise<void> {
+  if (typeof window === 'undefined' || !networkAllowsPrefetch()) return
 
   try {
     await scheduleIdlePrefetchTask(async () => {
+      if (!networkAllowsPrefetch()) return
       try {
         await importFn()
       } catch {
