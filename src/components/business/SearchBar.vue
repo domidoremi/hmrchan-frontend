@@ -75,7 +75,7 @@
             </div>
             <button
               v-for="(suggestion, index) in suggestions"
-              :key="suggestion.text"
+              :key="`${suggestion.type}:${suggestion.id}`"
               type="button"
               class="dropdown-item"
               :class="{ selected: selectedIndex === displayedHistory.length + index }"
@@ -145,7 +145,8 @@ const suggestionKeyword = ref('')
 const isFocused = ref(false)
 const isExpanded = ref(false)
 const isLoading = ref(false)
-const suggestions = ref<SearchSuggestion[]>([])
+type VisibleSuggestion = Pick<SearchSuggestion, 'id' | 'type'> & { text: string }
+const suggestions = ref<VisibleSuggestion[]>([])
 const selectedIndex = ref(-1)
 const { debounced: debouncedSuggestionKeyword, flush: flushSuggestionDebounce } = useDebouncedRef(
   suggestionKeyword,
@@ -183,9 +184,7 @@ const selectionAnnouncement = computed(() => {
   const historyItem = displayedHistory.value[index]
   if (historyItem !== undefined) return `${t('search.history')} ${historyItem} ${position}`
   const suggestion = suggestions.value[index - displayedHistory.value.length]
-  return suggestion
-    ? `${getSuggestionLabel(suggestion.type)} ${suggestion.text ?? suggestion.label} ${position}`
-    : ''
+  return suggestion ? `${getSuggestionLabel(suggestion.type)} ${suggestion.text} ${position}` : ''
 })
 
 function loadHistory() {
@@ -314,7 +313,11 @@ async function fetchSuggestions(q: string) {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || requestToken !== suggestionRequestToken) return
-    suggestions.value = result.map((item) => ({ ...item, text: item.text ?? item.label }))
+    suggestions.value = result.map(({ type, id, text, label }) => ({
+      type,
+      id,
+      text: (typeof text === 'string' && text.trim()) || label.trim(),
+    }))
   } catch (error) {
     if (controller.signal.aborted || isAbortError(error) || requestToken !== suggestionRequestToken)
       return
@@ -368,8 +371,8 @@ function selectHistoryItem(item: string) {
   handleSearch()
 }
 
-function selectSuggestion(suggestion: SearchSuggestion) {
-  query.value = suggestion.text ?? suggestion.label ?? ''
+function selectSuggestion(suggestion: VisibleSuggestion) {
+  query.value = suggestion.text
   handleSearch()
 }
 

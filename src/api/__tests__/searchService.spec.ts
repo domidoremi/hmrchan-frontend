@@ -69,4 +69,26 @@ describe('searchService', () => {
       skipErrorToast: true,
     })
   })
+
+  it.each(['array', 'wrapped'])(
+    'keeps valid %s suggestions around malformed entries',
+    async (shape) => {
+      const post = { type: 'post', id: '1', label: 'Ocean', text: 'Ocean waves' }
+      const author = { type: 'author', id: '1', label: 'Ocean' }
+      const results = [
+        post,
+        null,
+        { type: 'post', id: '2', label: 4 },
+        { type: 'author', id: '3', label: '  ' },
+        { type: 'post', id: '4' },
+        { type: 'post', label: 'Missing ID' },
+        { id: '5', label: 'Missing type' },
+        author,
+        { ...post },
+      ]
+      clientMocks.get.mockResolvedValueOnce(shape === 'array' ? results : { query: 'oc', results })
+
+      await expect(searchService.getSuggestions('oc')).resolves.toEqual([post, author])
+    }
+  )
 })

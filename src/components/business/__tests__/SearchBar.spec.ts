@@ -176,6 +176,31 @@ describe('SearchBar', () => {
     }
   })
 
+  it('displays, announces and submits the label when the suggestion text is blank', async () => {
+    getSuggestions.mockResolvedValueOnce([
+      { type: 'post', id: '1', label: 'Ocean', text: 'Ocean' },
+      { type: 'author', id: '1', label: ' Ocean ', text: '  ' },
+    ])
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.setValue('oc')
+      await vi.advanceTimersByTimeAsync(300)
+
+      expect(wrapper.findAll('.dropdown-item .item-text').map((item) => item.text())).toEqual([
+        'Ocean',
+        'Ocean',
+      ])
+      await input.trigger('keydown', { key: 'ArrowUp' })
+      expect(wrapper.get('[role="status"]').text()).toBe('Author Ocean (2/2)')
+      await wrapper.get('.dropdown-item.selected').trigger('click')
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'Ocean' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['loaded', 'pending'])(
     'discards %s suggestions when the route replaces the query',
     async (state) => {
