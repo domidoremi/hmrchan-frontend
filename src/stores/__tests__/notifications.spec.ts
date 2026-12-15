@@ -188,6 +188,73 @@ describe('useNotificationsStore', () => {
     expect(store.hasMore).toBe(false)
   })
 
+  it.each([{}, { next_cursor: null }, { next_cursor: '  ' }, { next_cursor: 'inbox+/=2' }])(
+    'rejects invalid continuation cursors %j without changing rows or the retry position',
+    async (cursor) => {
+      const store = useNotificationsStore()
+      const first = createMessage('first')
+      const second = createMessage('second')
+      const getInbox = vi.mocked(inboxService.getInbox)
+      getInbox
+        .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'inbox+/=2' })
+        .mockResolvedValueOnce({ items: [second], has_more: true, next_cursor: 'page-3' })
+        .mockResolvedValueOnce({
+          items: [createMessage('invalid'), { ...first, last_event_at: '2026-04-01T00:00:00Z' }],
+          has_more: true,
+          ...cursor,
+        })
+
+      await store.fetchNotifications(true)
+      await store.loadMore()
+      const previous = [...store.items]
+      expect(await store.loadMoreWithAddedIds()).toBeNull()
+      expect(store.items).toEqual(previous)
+      expect(store.error).toBe('notification.error.fetchFailed')
+      expect(store.hasMore).toBe(true)
+      expect(store.nextCursor).toBe('page-3')
+
+      getInbox.mockResolvedValueOnce({ items: [createMessage('third')], has_more: false })
+      expect(await store.loadMoreWithAddedIds()).toEqual(new Set(['third']))
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([
+        null,
+        'inbox+/=2',
+        'page-3',
+        'page-3',
+      ])
+      expect(store.error).toBeNull()
+      expect(store.hasMore).toBe(false)
+      expect(store.nextCursor).toBeNull()
+    }
+  )
+
+  it.each(['refresh', 'status', 'category', 'session'])(
+    'accepts the same pagination cursors after a %s change',
+    async (change) => {
+      const store = useNotificationsStore()
+      const first = { items: [createMessage('first')], has_more: true, next_cursor: 'page-2' }
+      const second = { items: [createMessage('second')], has_more: true, next_cursor: 'page-3' }
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce(first)
+        .mockResolvedValueOnce(second)
+        .mockResolvedValueOnce(first)
+        .mockResolvedValueOnce(second)
+
+      await store.fetchNotifications(true)
+      await store.loadMore()
+      if (change === 'status') store.setStatus('unread')
+      else if (change === 'category') store.setCategory('interaction')
+      else {
+        if (change === 'session') store.$reset()
+        await store.fetchNotifications(true)
+      }
+      await flushPromises()
+      expect(store.items).toEqual(first.items)
+      expect(await store.loadMore()).toBe(true)
+      expect(store.nextCursor).toBe('page-3')
+      expect(store.error).toBeNull()
+    }
+  )
+
   it.each([
     { status: 'all', newerAggregate: false },
     { status: 'unread', newerAggregate: false },

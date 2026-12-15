@@ -2,6 +2,7 @@ import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import type { RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { readFeedCursor } from '@/utils/feedPagination'
 import {
   consumeInboxStream,
   inboxService,
@@ -110,6 +111,7 @@ function formatCappedCount(count: number, isCapped: boolean): string | undefined
 export const useNotificationsStore = defineStore('notifications', () => {
   const items = shallowRef<InboxMessage[]>([])
   const nextCursor = ref<string | null>(null)
+  const seenCursors = new Set<string>()
   const hasMore = ref(false)
   const isLoading = ref(false)
   const isSummaryLoading = ref(false)
@@ -271,6 +273,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     error.value = null
 
     if (reset) {
+      seenCursors.clear()
       nextCursor.value = null
       hasMore.value = false
     }
@@ -291,13 +294,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
 
+      const next = readFeedCursor(response, seenCursors)
       // The response replaces older pages, but it may omit updates delivered during the request.
       const nextItems = streamedRows?.size
         ? [...response.items, ...streamedRows.values()]
         : response.items
       const addedIds = applyInboxRows(nextItems, reset ? 'first-page' : 'continuation')
-      nextCursor.value = response.next_cursor ?? null
-      hasMore.value = Boolean(response.has_more && response.next_cursor)
+      if (next) seenCursors.add(next)
+      else seenCursors.clear()
+      nextCursor.value = next
+      hasMore.value = next !== null
       hasInitialized.value = true
       return addedIds ?? new Set<string>()
     } catch {
@@ -701,6 +707,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     abortFetchPreferences()
     stopStream()
     items.value = []
+    seenCursors.clear()
     nextCursor.value = null
     hasMore.value = false
     isLoading.value = false
