@@ -518,8 +518,10 @@ watch(
   () => route.query['q'],
   (q) => {
     const next = typeof q === 'string' ? q : ''
-    // Avoid fighting user typing.
-    if (isFocused.value || next === query.value) return
+    // During the dropdown's blur delay the input is no longer being edited.
+    if ((isFocused.value && blurTimer === null) || next === query.value) return
+    clearBlurTimer()
+    isFocused.value = false
     resetSuggestions()
     query.value = next
   }

@@ -584,6 +584,40 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
   })
 
+  it('syncs a recent search clicked before the dropdown finishes closing', async () => {
+    const pending = Promise.withResolvers<typeof options>()
+    getSuggestions.mockReturnValueOnce(pending.promise)
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('draft')
+    await vi.advanceTimersByTimeAsync(300)
+    input.element.blur()
+    route.query = { q: 'recent' }
+    await nextTick()
+    expect(getSuggestions.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    pending.resolve(options)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(input.element.value).toBe('recent')
+    input.element.focus()
+    await nextTick()
+    expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+  })
+
+  it('protects the new draft when the input has regained focus before navigation', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    input.element.blur()
+    input.element.focus()
+    await input.setValue('new draft')
+    route.query = { q: 'previous' }
+    await vi.advanceTimersByTimeAsync(300)
+    expect(input.element.value).toBe('new draft')
+    expect(getSuggestions).toHaveBeenCalledExactlyOnceWith('new draft', expect.any(Object))
+  })
+
   it.each(['skipped', 'in flight', 'completed'])(
     'discards %s suggestions when navigation replaces the blurred query',
     async (state) => {
