@@ -102,9 +102,11 @@ export async function prefetchPopularContent(isCurrent: () => boolean): Promise<
     if (!isCurrent()) break
     if (record.accessCount >= PREFETCH_THRESHOLD) {
       try {
-        await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
-        prefetched++
+        const completed = await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
+        if (completed) prefetched++
+        else skipped++
 
+        if (!isCurrent()) break
         await new Promise((resolve) => setTimeout(resolve, 100))
       } catch {
         skipped++

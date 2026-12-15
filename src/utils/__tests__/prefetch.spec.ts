@@ -309,7 +309,7 @@ describe('prefetch utilities', () => {
     vi.stubEnv('VITE_ENABLE_DATA_PREFETCH', 'false')
     const { prefetchExploreData, prefetchAuthorsData, prefetchPostDetail } =
       await loadPrefetchModule()
-    await prefetchPostDetail('post-one', { includeComments: true })
+    expect(await prefetchPostDetail('post-one', { includeComments: true })).toBe(false)
     await prefetchAuthorsData()
     await prefetchExploreData()
     expect(mocks.runWhenIdle).not.toHaveBeenCalled()
@@ -368,10 +368,47 @@ describe('prefetch utilities', () => {
       disposePrefetch()
       return fetcher(id)
     })
-    await prefetchPostDetail('old')
+    expect(await prefetchPostDetail('old')).toBe(false)
     expect(mocks.getPost).not.toHaveBeenCalled()
-    await prefetchPostDetail('new')
+    expect(await prefetchPostDetail('new')).toBe(true)
     expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('new', { skipErrorToast: true })
+  })
+
+  it('distinguishes a skipped or failed detail prefetch from a successful retry', async () => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    setConnection({ effectiveType: '3g' })
+    expect(await prefetchPostDetail('post-one')).toBe(false)
+    expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+
+    setConnection({ effectiveType: '4g' })
+    mocks.getPost.mockRejectedValueOnce(new Error('Network unavailable'))
+    expect(await prefetchPostDetail('post-one')).toBe(false)
+    mocks.getPost.mockResolvedValueOnce({ id: 'post-one' })
+    expect(await prefetchPostDetail('post-one')).toBe(true)
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not count a cancelled idle task as a completed detail prefetch', async () => {
+    const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+    const cancel = vi.fn()
+    mocks.runWhenIdle.mockImplementationOnce(() => cancel)
+    const pending = prefetchPostDetail('post-one')
+    disposePrefetch()
+    expect(await pending).toBe(false)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
+  })
+
+  it('ignores detail data returned after its caller became inactive', async () => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    let current = true
+    mocks.getPost.mockImplementationOnce(async () => {
+      current = false
+      return { id: 'post-one' }
+    })
+
+    expect(await prefetchPostDetail('post-one', { canStart: () => current })).toBe(false)
+    expect(mocks.getPost).toHaveBeenCalledOnce()
   })
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
@@ -534,11 +571,11 @@ describe('prefetch utilities', () => {
 
     const { prefetchPostDetail } = await loadPrefetchModule()
 
-    await prefetchPostDetail('post-cached')
+    expect(await prefetchPostDetail('post-cached')).toBe(true)
     expect(mocks.getPost).not.toHaveBeenCalled()
     expect(mocks.getPostComments).not.toHaveBeenCalled()
 
-    await prefetchPostDetail('post-fresh', { includeComments: true })
+    expect(await prefetchPostDetail('post-fresh', { includeComments: true })).toBe(true)
 
     expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', { skipErrorToast: true })
     expect(mocks.setPostEntity).not.toHaveBeenCalled()
@@ -557,7 +594,7 @@ describe('prefetch utilities', () => {
     const pending = prefetchPostDetail('post-stale', { canStart: () => current })
     current = false
     runIdleTask()
-    await pending
+    expect(await pending).toBe(false)
 
     expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
     expect(mocks.getPost).not.toHaveBeenCalled()
@@ -571,7 +608,7 @@ describe('prefetch utilities', () => {
     })
     const { prefetchPostDetail } = await loadPrefetchModule()
 
-    await prefetchPostDetail('post-stale', { canStart: () => current })
+    expect(await prefetchPostDetail('post-stale', { canStart: () => current })).toBe(false)
 
     expect(mocks.getPublicPostDetail).toHaveBeenCalledTimes(1)
     expect(mocks.getPost).not.toHaveBeenCalled()

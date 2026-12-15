@@ -289,24 +289,28 @@ function getRouteNameFromPath(path: string): RouteName | null {
 async function prefetchData(
   load: (checkCurrent: () => void) => Promise<void>,
   canStart?: () => boolean
-): Promise<void> {
-  if (!DATA_PREFETCH_ENABLED || typeof window === 'undefined') return
+): Promise<boolean> {
+  if (!DATA_PREFETCH_ENABLED || typeof window === 'undefined') return false
   const generation = prefetchGeneration
   const isCurrent = () =>
     generation === prefetchGeneration && networkAllowsPrefetch() && (canStart?.() ?? true)
-  if (!isCurrent()) return
+  if (!isCurrent()) return false
 
   const checkCurrent = () => {
     if (!isCurrent()) throw new DOMException('Data prefetch is no longer current', 'AbortError')
   }
 
+  let completed = false
   try {
     await scheduleIdlePrefetchTask(async () => {
       if (!isCurrent()) return
       await load(checkCurrent)
+      completed = isCurrent()
     }, DEFAULT_TIMEOUT_MS)
+    return completed
   } catch {
     // Cancellation and prefetch failures must not affect navigation.
+    return false
   }
 }
 
@@ -343,10 +347,10 @@ export async function prefetchAuthorsData(): Promise<void> {
 export async function prefetchPostDetail(
   postId: string,
   { includeComments, canStart }: { includeComments?: boolean; canStart?: () => boolean } = {}
-): Promise<void> {
-  if (!postId) return
+): Promise<boolean> {
+  if (!postId) return false
 
-  await prefetchData(async (checkCurrent) => {
+  return prefetchData(async (checkCurrent) => {
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
       import('@/api/commentService'),
@@ -374,5 +378,6 @@ export async function prefetchPostDetail(
       },
       { severity: 'warn' }
     )
+    return false
   })
 }

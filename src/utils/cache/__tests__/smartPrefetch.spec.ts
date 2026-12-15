@@ -112,6 +112,18 @@ describe('access history', () => {
 })
 
 describe('popular content prefetch', () => {
+  it('counts only completed detail loads as prefetched', async () => {
+    mocks.readHistory.mockResolvedValue([
+      recentPost('skipped'),
+      recentPost('ready'),
+      { ...recentPost('infrequent'), accessCount: 1 },
+    ])
+    mocks.prefetchDetail.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    expect(await prefetchPopularContent(() => true)).toEqual({ prefetched: 1, skipped: 2 })
+    expect(mocks.prefetchDetail).toHaveBeenCalledTimes(2)
+  })
+
   it('does not read browsing history for stale work', async () => {
     mocks.readHistory.mockResolvedValue([])
 
