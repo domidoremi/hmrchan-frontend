@@ -91,6 +91,7 @@
                 />
 
                 <VideoPlayer
+                  ref="videoPlayer"
                   v-else-if="currentMedia.file_type === 'video'"
                   class="lightbox-media is-loaded"
                   :src="fullSizeUrl"
@@ -241,13 +242,11 @@ const emit = defineEmits<{
 
 const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
+const videoPlayer = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayer')
 
 const isLightboxOpen = computed(() => props.isOpen)
 const { isTopMost } = useFocusTrap(containerRef, isLightboxOpen, {
-  autoFocus: true,
-  restoreFocus: true,
-  escapeDeactivates: true,
-  onEscape: close,
+  onEscape: handleEscape,
   initialFocus: '.lightbox-shell',
 })
 
@@ -374,6 +373,10 @@ watchSyncEffect(() => {
   if (translateX.value !== 0) translateX.value = 0
   if (translateY.value !== 0) translateY.value = 0
 })
+
+function handleEscape() {
+  if (!videoPlayer.value?.dismissPanel()) close()
+}
 
 function close() {
   emit('update:isOpen', false)
@@ -611,7 +614,7 @@ function handleKeydown(e: KeyboardEvent) {
 
   switch (e.key) {
     case 'Escape':
-      close()
+      handleEscape()
       break
     case 'ArrowLeft':
       prev()

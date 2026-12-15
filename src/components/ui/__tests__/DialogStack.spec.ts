@@ -2,6 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
+import vClickOutside from '@/directives/clickOutside'
 import Dialog from '../Dialog.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import MediaLightbox from '../MediaLightbox.vue'
@@ -18,10 +19,10 @@ const i18n = createI18n({
 })
 const globalOptions = {
   plugins: [i18n],
+  directives: { 'click-outside': vClickOutside },
   stubs: {
     transition: true,
     AnimatedIcon: { template: '<span aria-hidden="true" />' },
-    VideoPlayer: { template: '<div class="vp" />' },
   },
 }
 
@@ -170,6 +171,48 @@ describe('dialog focus and keyboard ownership', () => {
     expect(document.activeElement).toBe(trigger)
     expect(document.body.style.position).toBe('')
     expect(document.documentElement.style.overflow).toBe('')
+  })
+
+  it('dismisses the active video panel and restores its trigger before closing the lightbox', async () => {
+    const lightbox = mount(MediaLightbox, {
+      attachTo: document.body,
+      props: {
+        isOpen: true,
+        mediaList: [
+          {
+            id: 'video-1',
+            file_type: 'video',
+            stream_url: '/video.mp4',
+            subtitles: [{ language: 'en', url: '/en.vtt' }],
+          },
+        ],
+      },
+      global: globalOptions,
+    })
+    mounted.add(lightbox)
+    await flushFrame()
+
+    for (const selector of ['[aria-label="video.settings"]', '.vp__btn--cc']) {
+      const trigger = document.querySelector<HTMLButtonElement>(selector)
+      if (!trigger) throw new Error('Missing video panel trigger')
+      trigger.click()
+      await nextTick()
+      const control = document.querySelector<HTMLButtonElement>('.vp__panel button')
+      if (!control) throw new Error('Missing video panel control')
+      control.focus()
+      pressKey('Escape')
+      await flushFrame()
+
+      expect(lightbox.emitted('close')).toBeUndefined()
+      expect(lightbox.emitted('update:isOpen')).toBeUndefined()
+      expect(document.querySelector('.vp__panel')).toBeNull()
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(trigger)
+    }
+
+    pressKey('Escape')
+    expect(lightbox.emitted('close')).toHaveLength(1)
+    expect(lightbox.emitted('update:isOpen')).toEqual([[false]])
   })
 
   it('keeps a loading confirmation and the lower Dialog open on Escape', async () => {

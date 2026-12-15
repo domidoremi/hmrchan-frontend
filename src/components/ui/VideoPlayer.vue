@@ -1153,6 +1153,15 @@ function closeAllPanels() {
   showSubtitlePicker.value = false
 }
 
+function dismissPanel() {
+  if (!showSettings.value && !showSubtitlePicker.value) return false
+  const trigger = showSettings.value ? settingsBtnRef.value : subtitleBtnRef.value
+  closeAllPanels()
+  trigger?.focus({ preventScroll: true })
+  return true
+}
+defineExpose({ dismissPanel })
+
 async function togglePiP() {
   if (!videoRef.value || !document.pictureInPictureEnabled) return
   try {
@@ -1231,10 +1240,7 @@ function handleKeydown(event: KeyboardEvent) {
 
   switch (event.key) {
     case 'Escape':
-      if (showSettings.value || showSubtitlePicker.value) {
-        event.preventDefault()
-        closeAllPanels()
-      }
+      if (dismissPanel()) event.preventDefault()
       break
     case ' ':
     case 'k':
