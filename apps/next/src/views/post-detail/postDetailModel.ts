@@ -336,7 +336,7 @@ export function resolvePostDetailNavigationTarget({
   currentPostId: string
   offset: PostDetailNavigationDirection
 }): PostDetailNavigationTarget | null {
-  if (!context) return null
+  if (!context || context.ids[context.index] !== currentPostId) return null
 
   const nextIndex = context.index + offset
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null

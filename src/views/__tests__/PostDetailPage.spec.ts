@@ -1622,6 +1622,30 @@ describe('PostDetailPage', () => {
     }
   })
 
+  it.each([
+    { reason: 'an unrelated list', ids: ['post-1', 'post-2'], index: 0 },
+    { reason: 'the last post', ids: ['post-1', basePost.id], index: 1 },
+  ])('skips the next-post hint and navigation for $reason', async ({ ids, index }) => {
+    mocks.settingsRef.value.enableSwipeNavigation = true
+    mocks.getPostNavigationContextMock.mockReturnValue({ ids, index, timestamp: Date.now() })
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      window.dispatchEvent(new PointerEvent('pointerdown'))
+      const stage = wrapper.get('.post-stage').element
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160, cancelable: true }))
+      await flushPromises()
+      expect.soft(wrapper.find('.post-nav-hint').exists()).toBe(false)
+      expect.soft(wrapper.find('.is-peeking-left').exists()).toBe(false)
+      stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160, cancelable: true }))
+      await flushPromises()
+      expect(mocks.pushSpy).not.toHaveBeenCalled()
+      expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['changing posts', 'restoring the cached page'])(
     'requires fresh swipe confirmation after %s',
     async (scenario) => {

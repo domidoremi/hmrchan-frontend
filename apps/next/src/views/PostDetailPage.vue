@@ -862,34 +862,29 @@ function showPostNavHint(direction: 'left' | 'right') {
   }, 900)
 }
 
-function navigateToOffset(offset: 1 | -1) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+function requestPostNavigate(direction: 1 | -1) {
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
-    offset,
+    offset: direction,
   })
-  if (!target) return
+  if (!target) {
+    resetPostNavigationGestures()
+    return
+  }
 
-  isSwitchingPost.value = true
-
-  optionalSessionStorage.setItem('post-detail-transition', target.transition)
-
-  updatePostNavigationIndex(target.index)
-  router.push(`/post/${target.postId}`)
-}
-
-function requestPostNavigate(direction: 1 | -1) {
-  const now = Date.now()
   const request = resolvePostDetailNavigationRequest({
     direction,
     pending: pendingPostNav.value,
-    now,
+    now: Date.now(),
   })
 
   if (request.action === 'navigate') {
     pendingPostNav.value = null
-    navigateToOffset(direction)
+    isSwitchingPost.value = true
+    optionalSessionStorage.setItem('post-detail-transition', target.transition)
+    updatePostNavigationIndex(target.index)
+    router.push(`/post/${target.postId}`)
     return
   }
 
