@@ -197,6 +197,37 @@ describe('ProfilePage', () => {
     wrapper.unmount()
   })
 
+  it('renders account statistics without waiting for the notification summary', async () => {
+    const pendingNotificationSummary = Promise.withResolvers<boolean>()
+    state.notificationsStore.fetchSummary.mockReturnValueOnce(pendingNotificationSummary.promise)
+
+    const wrapper = mount(ProfilePage, {
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub,
+        },
+        mocks: {
+          $t: (key: string) => key,
+        },
+      },
+    })
+
+    try {
+      await flushPromises()
+
+      const summaryValues = () =>
+        wrapper.findAll('.summary-card__value').map((value) => value.text())
+      expect(summaryValues()).toEqual(['5', '3', '11', '7'])
+
+      pendingNotificationSummary.resolve(false)
+      await flushPromises()
+      expect(summaryValues()).toEqual(['5', '3', '11', '7'])
+    } finally {
+      pendingNotificationSummary.resolve(false)
+      wrapper.unmount()
+    }
+  })
+
   it('redirects to login when protected bootstrap fails and routes edit button to profile settings', async () => {
     state.ensureProtectedPageReady.mockResolvedValueOnce(false)
 

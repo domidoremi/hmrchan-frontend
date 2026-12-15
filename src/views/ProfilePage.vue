@@ -227,10 +227,8 @@ async function loadProfileOverview() {
     return
   }
 
-  const [summaryResult] = await Promise.allSettled([
-    userService.getDataSummary(),
-    notifStore.fetchSummary(),
-  ])
+  void notifStore.fetchSummary()
+  const [summaryResult] = await Promise.allSettled([userService.getDataSummary()])
 
   if (!isCurrent()) return
 
