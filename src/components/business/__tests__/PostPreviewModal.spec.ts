@@ -7,6 +7,7 @@ import type { PostListItem } from '@/api'
 import vClickOutside from '@/directives/clickOutside'
 import en from '@/i18n/locales/en.json'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { prefetchPostDetail } from '@/utils/prefetch'
 
 const previewModalMocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -90,7 +91,7 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
       isOpen,
       postId,
       initialPost,
-      initialThumbnailSrc: initialPost.thumbnail_url,
+      initialThumbnailSrc: initialPost.thumbnail_url ?? null,
     },
     global: {
       plugins: [i18n],
@@ -111,6 +112,31 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
 }
 
 describe('PostPreviewModal', () => {
+  it('starts only one cancellable detail load per preview and cancels on switch or close', async () => {
+    const pending = Promise.withResolvers<void>()
+    const signals: AbortSignal[] = []
+    const load = (_id: string, { signal }: { signal: AbortSignal }) => {
+      signals.push(signal)
+      return pending.promise
+    }
+    previewModalMocks.loadMock.mockReset().mockImplementation(load)
+    vi.mocked(prefetchPostDetail).mockClear()
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+    try {
+      await wrapper.setProps({ postId: 'post-2' })
+      expect(previewModalMocks.loadMock.mock.calls.map(([id]) => id)).toEqual(['post-1', 'post-2'])
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, false])
+      await wrapper.setProps({ isOpen: false })
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+      expect(prefetchPostDetail).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      pending.resolve()
+      previewModalMocks.loadMock.mockReset()
+    }
+  })
+
   it('lets the video settings panel consume Escape before dismissing the preview', async () => {
     previewModalMocks.loadMock.mockResolvedValueOnce({
       data: {

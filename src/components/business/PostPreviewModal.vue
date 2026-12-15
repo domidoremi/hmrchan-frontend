@@ -254,7 +254,6 @@ import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
 import { useCachedPost } from '@/composables/useCachedPosts'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
-import { prefetchPostDetail } from '@/utils/prefetch'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -554,12 +553,7 @@ watch(
       return
     }
 
-    // Load detail (cache-aware) for the preview itself.
     void reload()
-
-    // Warm post comments and other detail-only data for users that click "View detail".
-    // This is especially helpful on mobile where hover prefetch doesn't run.
-    void prefetchPostDetail(id)
   },
   { immediate: true }
 )
