@@ -1,14 +1,14 @@
 import { reportClientError } from './clientReporter'
+import { shouldPrefetch } from './modernAPIs'
 import { runWhenIdle } from './performance'
 
 interface PrefetchOptions {
   priority?: 'high' | 'low'
   timeout?: number
+  canStart?: () => boolean
 }
 
-let hoverPrefetchAttached = false
-let hoverHandler: ((e: MouseEvent) => void) | null = null
-let hoverTimer: number | null = null
+let cleanupHoverPrefetch: (() => void) | null = null
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
@@ -17,17 +17,10 @@ const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
 
 export function disposeHoverPrefetch(): void {
-  if (!hoverPrefetchAttached) return
-  if (hoverHandler) {
-    document.removeEventListener('mouseover', hoverHandler)
-    hoverHandler = null
-  }
-  if (hoverTimer) {
-    clearTimeout(hoverTimer)
-    hoverTimer = null
-  }
-  hoverPrefetchAttached = false
+  cleanupHoverPrefetch?.()
+  cleanupHoverPrefetch = null
 }
+
 export function disposePrefetch(): void {
   disposeHoverPrefetch()
 
@@ -130,6 +123,7 @@ export async function prefetchRoute(
 
   try {
     await scheduleIdlePrefetchTask(async () => {
+      if (options.canStart && !options.canStart()) return
       await importFn()
       prefetchedRoutes.add(routeName)
     }, timeout)
@@ -195,38 +189,51 @@ function executePrefetch(): void {
 }
 
 export function setupHoverPrefetch(): void {
-  if (typeof document === 'undefined') return
-  if (hoverPrefetchAttached) return
-  hoverPrefetchAttached = true
+  if (typeof document === 'undefined' || cleanupHoverPrefetch) return
 
-  const HOVER_DELAY = 100
-
-  hoverHandler = (e: MouseEvent) => {
-    const target = e.target as HTMLElement
-    const link = target.closest('a[href]') as HTMLAnchorElement | null
-
-    if (!link || !link.href) return
-
-    if (link.origin !== window.location.origin) return
-
-    if (hoverTimer) {
-      clearTimeout(hoverTimer)
-    }
-
-    hoverTimer = window.setTimeout(() => {
-      const path = new URL(link.href).pathname
-      const routeName = getRouteNameFromPath(path)
-
-      if (routeName) {
-        const importFn = getRouteImportFn(routeName)
-        if (importFn) {
-          prefetchRoute(routeName, importFn, { priority: 'high' })
-        }
-      }
-    }, HOVER_DELAY)
+  let active: { link: HTMLAnchorElement; href: string } | null = null
+  let timer: number | null = null
+  const clearHover = () => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    active = null
   }
 
-  document.addEventListener('mouseover', hoverHandler, { passive: true })
+  const onMouseOver = (event: MouseEvent) => {
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+    if (active && active.link === link && active.href === active.link.href) return
+    clearHover()
+    if (!(link instanceof HTMLAnchorElement) || link.origin !== window.location.origin) return
+    const routeName = getRouteNameFromPath(link.pathname)
+    if (!routeName) return
+
+    const intent = { link, href: link.href }
+    active = intent
+    const canStart = () =>
+      active === intent && link.isConnected && link.href === intent.href && shouldPrefetch()
+    timer = window.setTimeout(() => {
+      timer = null
+      if (!canStart()) return
+      void prefetchRoute(routeName, ROUTE_CONFIG[routeName].importFn, {
+        priority: 'high',
+        canStart,
+      })
+    }, 100)
+  }
+
+  const onMouseOut = (event: MouseEvent) => {
+    if (!active) return
+    if (event.relatedTarget instanceof Node && active.link.contains(event.relatedTarget)) return
+    clearHover()
+  }
+
+  document.addEventListener('mouseover', onMouseOver, { passive: true })
+  document.addEventListener('mouseout', onMouseOut, { passive: true })
+  cleanupHoverPrefetch = () => {
+    clearHover()
+    document.removeEventListener('mouseover', onMouseOver)
+    document.removeEventListener('mouseout', onMouseOut)
+  }
 }
 
 const ROUTE_CONFIG = {
@@ -283,11 +290,6 @@ function getRouteNameFromPath(path: string): RouteName | null {
   }
 
   return null
-}
-
-function getRouteImportFn(routeName: string): (() => Promise<unknown>) | null {
-  const config = ROUTE_CONFIG[routeName as RouteName]
-  return config?.importFn ?? null
 }
 
 async function prefetchData(

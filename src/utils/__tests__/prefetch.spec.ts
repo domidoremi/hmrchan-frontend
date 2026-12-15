@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
+  aboutViewLoaded: vi.fn(),
 }))
 
 vi.mock('../clientReporter', () => ({
@@ -102,6 +103,10 @@ vi.mock('@/views/ProfileSettingsPage.vue', () => {
   mocks.settingsViewLoaded()
   return { default: {} }
 })
+vi.mock('@/views/AboutPage.vue', () => {
+  mocks.aboutViewLoaded()
+  return { default: {} }
+})
 
 type PrefetchModule = Awaited<typeof import('../prefetch')>
 
@@ -152,6 +157,7 @@ describe('prefetch utilities', () => {
     mocks.communityViewLoaded.mockClear()
     mocks.profileViewLoaded.mockClear()
     mocks.settingsViewLoaded.mockClear()
+    mocks.aboutViewLoaded.mockClear()
     setConnection({ effectiveType: '4g', saveData: false })
     Object.defineProperty(document, 'readyState', {
       configurable: true,
@@ -291,6 +297,86 @@ describe('prefetch utilities', () => {
 
     disposeHoverPrefetch()
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
+    expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseout', expect.any(Function))
+  })
+
+  it.each(['leave', 'remove', 'replace', '2g', 'dispose'])(
+    'drops the delayed link prefetch on %s',
+    async (change) => {
+      const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+      const link = document.createElement('a')
+      link.href = '/search'
+      document.body.append(link)
+      setupHoverPrefetch()
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(90)
+      if (change === 'leave') link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+      if (change === 'remove') link.remove()
+      if (change === 'replace') link.href = 'https://example.org/profile'
+      if (change === '2g') setConnection({ effectiveType: '2g' })
+      if (change === 'dispose') disposeHoverPrefetch()
+      await vi.advanceTimersByTimeAsync(10)
+      disposeHoverPrefetch()
+
+      expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+    }
+  )
+
+  it('counts time across child elements of the same link', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = '/authors'
+    const icon = document.createElement('span')
+    link.append(icon)
+    document.body.append(link)
+    setupHoverPrefetch()
+    link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    vi.advanceTimersByTime(70)
+    link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: icon }))
+    icon.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: link }))
+    await vi.advanceTimersByTimeAsync(30)
+    disposeHoverPrefetch()
+
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks hover intent and network before an idle import and allows a later retry', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = '/about'
+    document.body.append(link)
+    const idleTasks: Array<() => void> = []
+    mocks.runWhenIdle.mockImplementation((task) => {
+      idleTasks.push(task)
+      return vi.fn()
+    })
+    setupHoverPrefetch()
+    const hover = () => {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(100)
+    }
+    const leave = () => link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+
+    hover()
+    leave()
+    hover()
+    idleTasks.shift()?.()
+    await vi.dynamicImportSettled()
+    expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+
+    setConnection({ saveData: true })
+    idleTasks.shift()?.()
+    await vi.dynamicImportSettled()
+    expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+
+    leave()
+    setConnection({ effectiveType: '4g' })
+    hover()
+    idleTasks.shift()?.()
+    await vi.dynamicImportSettled()
+    disposeHoverPrefetch()
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(3)
+    expect(mocks.aboutViewLoaded).toHaveBeenCalledOnce()
   })
 
   it('prefetches post detail using cache when available and comments when requested', async () => {
