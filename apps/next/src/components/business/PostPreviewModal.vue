@@ -392,7 +392,7 @@ function onSheetPointerDown(e: PointerEvent) {
   // Ignore interactive elements.
   if (
     target.closest(
-      'button, a, input, textarea, select, video, [role="button"], .post-preview-thumb'
+      'button, a, input, textarea, select, video, [role="button"], .post-preview-thumb, .post-preview-media-video'
     )
   ) {
     return

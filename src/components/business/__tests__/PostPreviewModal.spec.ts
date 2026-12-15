@@ -105,7 +105,10 @@ const globalOptions = {
       template:
         '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" :data-replace-navigation="String(replaceLinkedNavigation)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
     },
-    VideoPlayer: { template: '<video />' },
+    VideoPlayer: {
+      props: ['src'],
+      template: '<div><video :src="src" /><div role="slider"><span /></div></div>',
+    },
   },
 }
 
@@ -217,6 +220,34 @@ describe('PostPreviewModal', () => {
     expect(wrapper.emitted('update:isOpen')).toBeUndefined()
 
     control.dispatchEvent(escape())
+    expect(historyBack).toHaveBeenCalledOnce()
+  })
+
+  it('leaves video seeking to the player while allowing a header drag to dismiss', async () => {
+    previewModalMocks.loadMock.mockResolvedValueOnce({
+      data: {
+        ...createInitialPost(),
+        media_files: [{ id: 'clip', file_type: 'video', stream_url: '/uploads/preview.mp4' }],
+      },
+      fromCache: false,
+    })
+    const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+    await vi.waitFor(() => expect(wrapper.find('[role="slider"] span').exists()).toBe(true))
+    const sheet = wrapper.get<HTMLElement>('.post-preview-sheet')
+    const drag = async (selector: string) => {
+      const pointer = { pointerId: 1, pointerType: 'touch', bubbles: true }
+      const target = wrapper.get(selector).element
+      target.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: 100 }))
+      sheet.element.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: 350 }))
+      sheet.element.dispatchEvent(new PointerEvent('pointerup', { ...pointer, clientY: 350 }))
+      await nextTick()
+    }
+
+    await drag('[role="slider"] span')
+    expect(historyBack).not.toHaveBeenCalled()
+    expect(sheet.element.style.getPropertyValue('--sheet-drag-y')).toBe('0px')
+    await drag('.post-preview-heading')
     expect(historyBack).toHaveBeenCalledOnce()
   })
 
