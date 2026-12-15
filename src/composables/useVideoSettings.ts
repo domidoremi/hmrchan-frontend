@@ -79,6 +79,8 @@ function loadSettings(): VideoSettings {
     ...defaultSettings,
     ...parsed,
     volume: normalizeNumberSetting(parsed?.volume, defaultSettings.volume),
+    muted: typeof parsed?.muted === 'boolean' ? parsed.muted : defaultSettings.muted,
+    loop: typeof parsed?.loop === 'boolean' ? parsed.loop : defaultSettings.loop,
     playbackRate: normalizePlaybackRate(parsed?.playbackRate, defaultSettings.playbackRate),
     brightness: normalizeNumberSetting(brightness, defaultSettings.brightness),
     subtitleLanguage: typeof language === 'string' ? language.trim() || null : null,

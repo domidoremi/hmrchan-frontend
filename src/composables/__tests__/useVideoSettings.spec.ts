@@ -24,6 +24,36 @@ async function loadSettings() {
 }
 
 describe('useVideoSettings', () => {
+  it.each(['false', null, {}, 0, 1])(
+    'does not enable mute or loop for invalid saved booleans %j',
+    async (value) => {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ muted: value, loop: value, volume: 0.35 })
+      )
+      const { settings } = await loadSettings()
+      const video = document.createElement('video')
+      video.muted = settings.value.muted
+      video.loop = settings.value.loop
+
+      expect(settings.value).toMatchObject({ muted: false, loop: false, volume: 0.35 })
+      expect(video.muted).toBe(false)
+      expect(video.loop).toBe(false)
+    }
+  )
+
+  it.each([false, true])('preserves saved mute and loop preferences %s', async (value) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ muted: value, loop: value }))
+    const { settings } = await loadSettings()
+    const video = document.createElement('video')
+    video.muted = settings.value.muted
+    video.loop = settings.value.loop
+
+    expect(settings.value).toMatchObject({ muted: value, loop: value })
+    expect(video.muted).toBe(value)
+    expect(video.loop).toBe(value)
+  })
+
   it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', 'black'])(
     'uses a renderable subtitle background for invalid saved color %j',
     async (subtitleBgColor) => {
