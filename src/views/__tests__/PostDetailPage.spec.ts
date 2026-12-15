@@ -1352,11 +1352,12 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-viewer video').element).toBe(video)
   })
 
-  it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {
+  async function mountAutoPlayGallery() {
     vi.useFakeTimers()
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
         ...basePost,
+        description: 'Long description '.repeat(30),
         media_count: 2,
         media_files: [
           { id: 'media-1', file_type: 'image' },
@@ -1367,7 +1368,11 @@ describe('PostDetailPage', () => {
     })
     const wrapper = mountDetailPage()
     await flushPromises()
+    return wrapper
+  }
 
+  it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {
+    const wrapper = await mountAutoPlayGallery()
     await wrapper.get('.media-viewer-expand').trigger('click')
     await vi.advanceTimersByTimeAsync(8000)
     expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
@@ -1378,6 +1383,37 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
     await vi.advanceTimersByTimeAsync(1)
     expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps the current slide while reading the full post and restarts the interval on close', async () => {
+    const wrapper = await mountAutoPlayGallery()
+    await vi.advanceTimersByTimeAsync(4000)
+    await wrapper.get('.post-description-more').trigger('click')
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.post-text-close').trigger('click')
+    await vi.advanceTimersByTimeAsync(4499)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps a manually selected slide when the resume timer expires in a hidden tab', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const wrapper = await mountAutoPlayGallery()
+    await wrapper.get('.media-nav.next').trigger('click')
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(4499)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
   })
 
   it('supports media selection, lightbox opening, and full-text modal dismissal flows', async () => {

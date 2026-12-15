@@ -379,6 +379,7 @@ import {
 } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import { useDocumentVisibility } from '@vueuse/core'
 import {
   createLazyObserver,
   preconnect,
@@ -613,6 +614,17 @@ const isMediaPending = computed(() => computeIsMediaPending(post.value, detailFe
 const textOnlyPostText = computed(() => resolvePostDetailText(post.value))
 
 const isImageSequence = computed(() => mediaState.value.isImageSequence)
+const documentVisibility = useDocumentVisibility()
+const canAutoPlay = computed(
+  () =>
+    hasMultipleMedia.value &&
+    isImageSequence.value &&
+    documentVisibility.value === 'visible' &&
+    !isLightboxOpen.value &&
+    !isTextModalOpen.value &&
+    !isRecoveringImage.value &&
+    !isAutoPlayPaused.value
+)
 
 const canSwipeNavigate = computed(
   () =>
@@ -735,16 +747,7 @@ function retryImage(event: MouseEvent) {
 
 function syncAutoPlay() {
   stopAutoPlay()
-  if (
-    !isPageActive ||
-    !hasMultipleMedia.value ||
-    !isImageSequence.value ||
-    isLightboxOpen.value ||
-    isRecoveringImage.value ||
-    isAutoPlayPaused.value
-  ) {
-    return
-  }
+  if (!isPageActive || !canAutoPlay.value) return
   autoPlayTimer.value = window.setInterval(advanceMedia, 4500)
 }
 
@@ -765,7 +768,6 @@ function scheduleAutoPlayResume() {
   autoPlayResumeTimer.value = window.setTimeout(() => {
     autoPlayResumeTimer.value = null
     isAutoPlayPaused.value = false
-    syncAutoPlay()
   }, 3000)
 }
 
@@ -1284,7 +1286,7 @@ watch(
   { flush: 'post' }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen, isRecoveringImage], syncAutoPlay)
+watch(canAutoPlay, syncAutoPlay)
 
 watch(canSwipeNavigate, (enabled) => {
   if (!enabled) resetStageGestures()
