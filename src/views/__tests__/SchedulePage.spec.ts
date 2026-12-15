@@ -226,6 +226,54 @@ describe('SchedulePage', () => {
     }
   })
 
+  it('lets the user retry a failed month after the previous month used fallback events', async () => {
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockRejectedValueOnce(new ApiError('August calendar failed', 400))
+      .mockResolvedValueOnce([])
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    const { wrapper, router } = await mountSchedule('/schedule?view=month&month=2026-07')
+
+    try {
+      expect(getFallbackScheduleCalendar).toHaveBeenCalledOnce()
+      expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+
+      await router.replace('/schedule?view=month&month=2026-08')
+      await flushPromises()
+      const error = wrapper.get('[variant="error"]')
+      expect(error.attributes('description')).toBe('August calendar failed')
+      await error.get('button').trigger('click')
+      await flushPromises()
+
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(3)
+      expect(scheduleApi.calendar.mock.calls[2]?.[0]).toEqual({
+        start: new Date(2026, 6, 1).toISOString(),
+        end: new Date(2026, 9, 0).toISOString(),
+      })
+      expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('cancels a pending calendar retry on unmount and ignores its late result', async () => {
+    const retry = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('calendar failed', 400))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper } = await mountSchedule('/schedule?view=month&month=2026-07')
+
+    await wrapper.get('[variant="error"] button').trigger('click')
+    await flushPromises()
+    expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    retry.resolve([])
+    await flushPromises()
+
+    expect(setPublicSnapshot).not.toHaveBeenCalled()
+    expect(scheduleApi.calendar.mock.calls[1]?.[1]?.signal.aborted).toBe(true)
+  })
+
   it('shows the same all-day date in the next action and the month grid', async () => {
     vi.setSystemTime(new Date(2026, 5, 30, 20))
     scheduleApi.calendar.mockResolvedValue([

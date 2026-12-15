@@ -328,7 +328,7 @@
           v-if="!routeScheduleId && error && !isUsingFallback"
           variant="error"
           :description="error"
-          @action="fetchEvents"
+          @action="calendarRetry++"
         />
 
         <div class="schedule-workspace" :class="{ 'schedule-workspace--detail': routeScheduleId }">
@@ -799,7 +799,7 @@ const toastStore = useToastStore()
 const events = ref<ScheduleCalendarItem[]>([])
 const isLoading = ref(false)
 const error = ref<string | null>(null)
-const eventsSource = ref<PublicPageDataSource>('live')
+const eventsSource = ref<PublicPageDataSource | null>(null)
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
 const { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar } =
   useScheduleBrowseState()
@@ -827,7 +827,7 @@ const {
   onEnter: scrollDetailPanelIntoView,
   getErrorMessage: () => t('common.error'),
 })
-let latestFetchId = 0
+const calendarRetry = ref(0)
 
 const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
 
@@ -1308,10 +1308,14 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchEvents(signal?: AbortSignal) {
-  const fetchId = ++latestFetchId
+async function loadCalendar() {
+  if (initialDetailLoadPending.value) return
+  const controller = new AbortController()
+  onWatcherCleanup(() => controller.abort())
+  const { signal } = controller
   isLoading.value = true
   error.value = null
+  if (!routeScheduleId.value) eventsSource.value = null
   const start = new Date(currentYear.value, currentMonth.value - 1, 1).toISOString()
   const end = new Date(currentYear.value, currentMonth.value + 2, 0).toISOString()
 
@@ -1326,17 +1330,17 @@ async function fetchEvents(signal?: AbortSignal) {
   }
 
   try {
-    const result = await scheduleService.calendar({ start, end }, signal ? { signal } : undefined)
-    if (signal?.aborted || fetchId !== latestFetchId) return
+    const result = await scheduleService.calendar({ start, end }, { signal })
+    if (signal.aborted) return
     events.value = result
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-    if (signal?.aborted || fetchId !== latestFetchId) return
+    if (signal.aborted) return
     if (!selectedDay.value && plannerView.value !== 'month') {
       selectedDay.value = buildCalendarDay(new Date())
     }
   } catch (err) {
-    if (signal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
+    if (signal.aborted || isAbortError(err)) return
 
     if (err instanceof ApiError && err.status === 404) {
       events.value = []
@@ -1346,7 +1350,7 @@ async function fetchEvents(signal?: AbortSignal) {
         SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
         { start, end }
       )
-      if (signal?.aborted || fetchId !== latestFetchId) return
+      if (signal.aborted) return
       if (cachedEvents) {
         events.value = cachedEvents
         eventsSource.value = 'cached'
@@ -1354,7 +1358,6 @@ async function fetchEvents(signal?: AbortSignal) {
         events.value = getFallbackScheduleCalendar({ start, end })
         eventsSource.value = 'fallback'
       }
-      error.value = null
       if (!selectedDay.value && plannerView.value !== 'month') {
         selectedDay.value = buildCalendarDay(new Date())
       }
@@ -1362,20 +1365,15 @@ async function fetchEvents(signal?: AbortSignal) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
   } finally {
-    if (!signal?.aborted && fetchId === latestFetchId) isLoading.value = false
+    if (!signal.aborted) isLoading.value = false
   }
 }
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
-async function loadCalendar() {
-  if (initialDetailLoadPending.value) return
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
-  await fetchEvents(controller.signal)
-}
-
-watch([currentYear, currentMonth, initialDetailLoadPending], loadCalendar, { immediate: true })
+watch([currentYear, currentMonth, initialDetailLoadPending, calendarRetry], loadCalendar, {
+  immediate: true,
+})
 
 // Keep detail entry after calendar restoration and request watchers.
 connectRoute()
