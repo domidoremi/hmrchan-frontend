@@ -156,7 +156,7 @@ export function useJournalData(page: Ref<string>) {
           track('posts', async () => {
             const ok = await favorites.fetchFavorites(!more)
             if (!valid()) return
-            if (!ok) throw new Error('收藏暂时无法加载')
+            if (!ok && favorites.error) throw new Error('收藏暂时无法加载')
             posts.value = favoritePosts.value
           })
         )

@@ -372,9 +372,11 @@ describe('favorites store', () => {
     expect(await store.removeFavoriteByPostId(favorite.post_id)).toEqual({ success: true })
 
     pendingPage.resolve({ items: [favorite], has_more: false, next_cursor: null })
-    await pendingLoad
+    expect(await pendingLoad).toBe(false)
 
     expect(store.items).toEqual([])
     expect(pendingPageSignal?.aborted).toBe(true)
+    expect(store.error).toBeNull()
+    expect(store.nextCursor).toBe('cursor-2')
   })
 })

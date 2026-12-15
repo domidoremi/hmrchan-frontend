@@ -2,6 +2,7 @@ import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { useJournalData } from '../useJournalData'
 
 const mocks = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     items: [] as FavoriteResponse[],
     hasMore: false,
     isLoading: false,
+    error: null as string | null,
     fetchFavorites: vi.fn(),
   },
   posts: vi.fn(),
@@ -41,6 +43,11 @@ vi.mock('../models', () => ({
 }))
 let scope: EffectScope
 const response = (id: string) => ({ items: [{ id }], has_more: false, next_cursor: null })
+const favorite = (index: number): FavoriteResponse => ({
+  id: assertUuidV7String(`019ab001-0000-7000-8000-00000000000${index}`),
+  post_id: assertUuidV7String(`019ab002-0000-7000-8000-00000000000${index}`),
+  created_at: '2026-11-07',
+})
 function start(name: string) {
   scope = effectScope()
   return scope.run(() => useJournalData(ref(name)))!
@@ -53,6 +60,7 @@ beforeEach(() => {
     items: [],
     hasMore: false,
     isLoading: false,
+    error: null,
     fetchFavorites: vi.fn().mockResolvedValue(true),
   })
   mocks.posts.mockResolvedValue(response('post'))
@@ -111,7 +119,7 @@ describe('journal live data', () => {
   it('shows late favorite details without overwriting another card’s updated like', async () => {
     mocks.auth.user = { id: 'account' }
     mocks.auth.isAuthenticated = true
-    mocks.favorites.items = ['a', 'b'].map((id) => ({ id, post_id: id, created_at: '2026-11-07' }))
+    mocks.favorites.items = [favorite(1), favorite(2)]
     const pending = Promise.withResolvers<{ title: string }>()
     mocks.getPost.mockResolvedValueOnce({ title: 'First' }).mockReturnValueOnce(pending.promise)
     const data = start('favorites')
@@ -122,6 +130,56 @@ describe('journal live data', () => {
     await flushPromises()
     expect(data.posts.value.map((post) => post.title)).toEqual(['First', 'Second'])
     expect(data.posts.value[0]?.liked).toBe(true)
+  })
+
+  it('keeps pagination available when removing a favorite cancels a pending page', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    const remaining = favorite(2)
+    mocks.favorites.items = [favorite(1), remaining]
+    mocks.favorites.hasMore = true
+    const data = start('favorites')
+    await flushPromises()
+
+    const page = Promise.withResolvers<boolean>()
+    mocks.favorites.fetchFavorites.mockReturnValueOnce(page.promise)
+    const pending = data.load(true)
+    mocks.favorites.items = mocks.favorites.items.slice(1)
+    page.resolve(false)
+    await pending
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual([remaining.post_id])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.error.value).toBe('')
+    expect(data.hasMore.value).toBe(true)
+    const next = favorite(3)
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.items = [remaining, next]
+      mocks.favorites.hasMore = false
+      return true
+    })
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false], [false]])
+    expect(data.posts.value.map(({ id }) => id)).toEqual([remaining.post_id, next.post_id])
+  })
+
+  it('reports a failed favorites page and clears the failure on retry', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.hasMore = true
+    const data = start('favorites')
+    await flushPromises()
+
+    mocks.favorites.fetchFavorites.mockResolvedValueOnce(false)
+    mocks.favorites.error = 'favorite.error.fetchFailed'
+    await data.load(true)
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.error.value).toBeTruthy()
+
+    mocks.favorites.error = null
+    await data.load(true)
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.error.value).toBe('')
   })
 
   it('follows the latest favorites cursor when the store refreshes the page size', async () => {
