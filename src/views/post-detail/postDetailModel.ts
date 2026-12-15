@@ -1,3 +1,4 @@
+import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
@@ -20,14 +21,25 @@ export interface PostDetailLike {
   media_files?: PostDetailMediaLike[] | null | undefined
 }
 
-function isImageOrVideoType(type: string | null | undefined): boolean {
-  const normalized = (type ?? '').trim().toLowerCase()
-  return (
-    normalized === 'image' ||
-    normalized === 'video' ||
-    normalized.startsWith('image/') ||
-    normalized.startsWith('video/')
-  )
+function resolveVisualType(type: string | null | undefined): 'image' | 'video' | null {
+  if (typeof type !== 'string') return null
+  const normalized = type.trim().toLowerCase()
+  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
+  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
+  return null
+}
+
+export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
+  if (!post.media_files?.length) return post
+
+  const mediaFiles = post.media_files.flatMap((file) => {
+    const id = typeof file?.id === 'string' ? file.id.trim() : ''
+    if (!id) return []
+    const type = resolveVisualType(file.file_type)
+    if (!type) return []
+    return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
+  })
+  return { ...post, media_files: mediaFiles }
 }
 
 export type PostDetailMediaUrlResolver = {
@@ -595,12 +607,12 @@ export function hasDetailRenderableMedia(post: PostDetailLike | null | undefined
   if (!post) return false
   if (
     post.media_files?.some(
-      (media) => isImageOrVideoType(media.file_type) && Boolean((media.file_path ?? '').trim())
+      (media) => resolveVisualType(media.file_type) && Boolean((media.file_path ?? '').trim())
     )
   ) {
     return true
   }
-  return isImageOrVideoType(post.media_type) && Boolean((post.thumbnail_url ?? '').trim())
+  return resolveVisualType(post.media_type) !== null && Boolean((post.thumbnail_url ?? '').trim())
 }
 
 export function resolvePostDetailText(post: PostDetailLike | null | undefined): string {

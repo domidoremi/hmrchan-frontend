@@ -303,9 +303,9 @@ function mountDetailPage(options?: {
             '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
         },
         MediaLightbox: {
-          props: ['isOpen'],
+          props: ['isOpen', 'mediaList', 'initialIndex'],
           emits: ['update:isOpen'],
-          template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" @click="$emit('update:isOpen', false)" />`,
+          template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
         },
       },
       mocks: {
@@ -935,6 +935,75 @@ describe('PostDetailPage', () => {
     expect(wrapper.find('img.post-image').exists()).toBe(false)
     expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+  })
+
+  it('uses the same visual files in the viewer, thumbnails and lightbox after refreshing', async () => {
+    vi.useFakeTimers()
+    const cover = { id: 'cover', file_type: 'thumbnail' }
+    const captions = { id: 'captions', file_type: 'subtitle' }
+    const image = { id: 'photo', file_type: 'image/jpeg' }
+    const video = {
+      id: 'clip',
+      file_type: 'video/mp4',
+      subtitles: [{ language: 'en', url: '/en.vtt' }],
+    }
+    const cached = {
+      ...basePost,
+      media_count: 5,
+      media_files: [cover, image, captions, { id: ' ', file_type: 'image' }, video],
+    }
+    const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(cached)
+    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    expect(wrapper.findAll('.thumbnail-btn')).toHaveLength(2)
+    expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/photo/large.jpg')
+    await wrapper.get('.media-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    const player = wrapper.getComponent(VideoPlayer)
+    expect(player.props('subtitles')).toEqual(video.subtitles)
+    expect(player.props('src')).toBe('/media/clip/stream')
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-count')).toBe('2')
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('clip')
+    await wrapper.get('.media-lightbox-stub').trigger('click')
+
+    refresh.resolve({
+      data: { ...cached, media_files: [captions, video, cover, image] },
+      fromCache: false,
+    })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.getComponent(VideoPlayer).element).toBe(player.element)
+    expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toBe('/media/clip/small.jpg')
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('clip')
+    expect(cached.media_files).toHaveLength(5)
+    expect(video.file_type).toBe('video/mp4')
+  })
+
+  it('shows post text when all attachments are non-visual or missing an id', async () => {
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 3,
+        media_files: [
+          { id: 'captions', file_type: 'subtitle' },
+          { id: 'thumb', file_type: 'thumbnail' },
+          { id: '', file_type: 'video' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
+    expect(wrapper.find('.media-skeleton').exists()).toBe(false)
+    expect(wrapper.find('.media-thumbnails').exists()).toBe(false)
+    expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
   })
 
   it('renders loaded image galleries and routes author/back actions', async () => {

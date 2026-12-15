@@ -404,6 +404,7 @@ import {
   getThumbnailPlaceholderCount,
   isMediaPending as computeIsMediaPending,
   isPostDetailAbortError,
+  normalizePostDetailGallery,
   resolveActiveImageSource,
   resolveActiveImageSrcset,
   resolveAdjacentImagePreloadTargets,
@@ -996,7 +997,8 @@ function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
-function applyPostDetailContent(postDetail: PostDetailResponse, state: PostDetailContentState) {
+function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailContentState) {
+  const postDetail = normalizePostDetailGallery(detail)
   hintPostMedia(postDetail)
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
@@ -1008,7 +1010,8 @@ function applyPostDetailContent(postDetail: PostDetailResponse, state: PostDetai
   syncPostMeta(postDetail)
 }
 
-function refreshPostDetail(postDetail: PostDetailResponse) {
+function refreshPostDetail(detail: PostDetailResponse) {
+  const postDetail = normalizePostDetailGallery(detail)
   const selected = activeMedia.value
   const files = postDetail.media_files ?? []
   const retainedIndex = selected?.id
