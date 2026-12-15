@@ -192,6 +192,51 @@ describe('ProfileRelationsTab', () => {
     expect(state.routerPush).toHaveBeenCalledWith('/profile')
   })
 
+  it('keeps a public profile available for retry after a failed navigation', async () => {
+    state.getFollowing.mockResolvedValue(list('followed-user'))
+    state.getSummary.mockResolvedValue({ following: 1 })
+    state.routerPush.mockRejectedValueOnce(new Error('Navigation failed'))
+    const wrapper = mountRelations()
+    await flushPromises()
+    const button = wrapper.get('.relation-actions .button-stub')
+    await button.trigger('click')
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+      'toast.actionFailed',
+      undefined,
+      {
+        title: 'profile.tabs.following',
+      }
+    )
+    await button.trigger('click')
+    await flushPromises()
+    expect(state.routerPush).toHaveBeenCalledTimes(2)
+    expect(state.routerPush).toHaveBeenLastCalledWith({
+      name: 'user-public-profile',
+      params: { id: 'followed-user' },
+    })
+    expect(state.toastStore.error).toHaveBeenCalledOnce()
+    expect(state.unfollowUser).not.toHaveBeenCalled()
+  })
+
+  it('ignores an old profile navigation error after leaving and returning to the same list', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getFollowing.mockResolvedValue(list('followed-user'))
+    state.getFollowers.mockResolvedValue(list('follower'))
+    state.getSummary.mockResolvedValue({ following: 1, followers: 1 })
+    state.routerPush.mockReturnValueOnce(pending.promise)
+    const wrapper = mountRelations()
+    await flushPromises()
+    await wrapper.get('.relation-actions .button-stub').trigger('click')
+    expect(state.routerPush).toHaveBeenCalledOnce()
+    await wrapper.setProps({ mode: 'followers' })
+    await wrapper.setProps({ mode: 'following' })
+    pending.reject(new Error('Previous navigation failed'))
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('followed-user')
+  })
+
   it('handles following mode actions by removing the target locally and emitting a single success toast', async () => {
     state.getFollowing.mockResolvedValue({
       items: [

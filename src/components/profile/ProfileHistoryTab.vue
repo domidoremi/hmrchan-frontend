@@ -94,12 +94,12 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Trash2 } from '@lucide/vue'
 import { useToastStore } from '@/stores'
 import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
@@ -130,7 +130,6 @@ interface HistoryGroup {
   items: HistoryPreviewRecord[]
 }
 
-const router = useRouter()
 const { t } = useI18n()
 const toastStore = useToastStore()
 
@@ -144,6 +143,7 @@ const {
 } = useHistoryPagination((item: BrowsingHistoryItem) =>
   buildHistoryPostPreview(item, t('profile.unknownPost'))
 )
+const navigate = useNavigationFeedback(() => t('profile.tabs.history'), [isEmpty])
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const total = ref<number | null>(null)
@@ -314,7 +314,7 @@ function formatTime(dateStr: string): string {
 
 function goToPreview(preview: PostPreviewModel) {
   cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
-  router.push(preview.target)
+  return navigate(preview.target)
 }
 
 onMounted(() => {

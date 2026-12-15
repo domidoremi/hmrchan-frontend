@@ -92,11 +92,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { ApiError, userRelationsService, type UserListItem } from '@/api'
 import { normalizeRelationsSummaryCounts } from '@/api/summaryCounts'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { useAuthStore, useToastStore } from '@/stores'
@@ -120,7 +120,6 @@ const props = withDefaults(
   }
 )
 
-const router = useRouter()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -160,6 +159,8 @@ const tabTitle = computed(() => {
       return ''
   }
 })
+
+const navigate = useNavigationFeedback(() => tabTitle.value, [() => props.mode, currentUserId])
 
 const emptyDescription = computed(() => {
   switch (props.mode) {
@@ -276,11 +277,11 @@ async function refreshRelationsSummary() {
 }
 
 function openUserProfile(userId: string) {
-  if (userId === currentUserId.value) {
-    void router.push('/profile')
-    return
-  }
-  void router.push({ name: 'user-public-profile', params: { id: userId } })
+  return navigate(
+    userId === currentUserId.value
+      ? '/profile'
+      : { name: 'user-public-profile', params: { id: userId } }
+  )
 }
 
 async function handleRelationAction(target: UserListItem) {

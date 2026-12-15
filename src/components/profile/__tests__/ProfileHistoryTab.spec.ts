@@ -185,6 +185,48 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it('keeps the same preview available for retry after a failed navigation', async () => {
+    state.routerPush.mockRejectedValueOnce(new Error('Navigation failed'))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    const card = wrapper.get('.profile-post-preview-card-stub')
+    await card.trigger('click')
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+      'toast.actionFailed',
+      undefined,
+      {
+        title: 'profile.tabs.history',
+      }
+    )
+
+    await card.trigger('click')
+    await flushPromises()
+    expect(state.routerPush).toHaveBeenCalledTimes(2)
+    expect(state.routerPush).toHaveBeenLastCalledWith(
+      '/post/post-1?mediaId=323e4567-e89b-12d3-a456-426614174000'
+    )
+    expect(state.toastStore.error).toHaveBeenCalledOnce()
+  })
+
+  it.each(['another preview', 'unmount'])(
+    'ignores an earlier preview navigation failure after %s',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      state.routerPush.mockReturnValueOnce(pending.promise)
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      const cards = wrapper.findAll('.profile-post-preview-card-stub')
+      await cards[0]!.trigger('click')
+      expect(state.routerPush).toHaveBeenCalledOnce()
+      if (change === 'unmount') wrapper.unmount()
+      else await cards[1]!.trigger('click')
+      pending.reject(new Error('Previous navigation failed'))
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('offers a first-page retry when history has not loaded', async () => {
     state.getBrowsingHistory.mockRejectedValueOnce(new Error('Unavailable'))
     const wrapper = mountHistory(false)
