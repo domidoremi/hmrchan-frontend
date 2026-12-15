@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
     MockApiError,
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
+    reportClientError: vi.fn(),
     backSpy: vi.fn(),
     loadCachedPostMock:
       vi.fn<(id: string, config?: { signal?: AbortSignal }) => Promise<unknown>>(),
@@ -141,6 +142,8 @@ vi.mock('@/utils/performance', () => ({
 vi.mock('@/composables/useViewTracking', () => ({
   trackPostView: vi.fn(),
 }))
+
+vi.mock('@/utils/clientReporter', () => ({ reportClientError: mocks.reportClientError }))
 
 vi.mock('@/utils/postNavigation', () => ({
   getPostNavigationContext: mocks.getPostNavigationContextMock,
@@ -1703,13 +1706,67 @@ describe('PostDetailPage', () => {
     }
   )
 
+  it.each(['cancelled', 'rejected'])(
+    'allows a fresh swipe after a %s navigation',
+    async (outcome) => {
+      mocks.settingsRef.value.enableSwipeNavigation = true
+      mocks.getPostNavigationContextMock.mockReturnValue({
+        ids: [basePost.id, 'post-2'],
+        index: 0,
+        timestamp: Date.now(),
+      })
+      const navigation = createDeferred<Error>()
+      mocks.pushSpy.mockReturnValueOnce(navigation.promise)
+      const wrapper = mountDetailPage({ stubTransition: true })
+      try {
+        await flushPromises()
+        window.dispatchEvent(new PointerEvent('pointerdown'))
+        const stage = wrapper.get('.post-stage').element
+        const swipe = () => stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+        const confirmSwipe = () => {
+          swipe()
+          swipe()
+        }
+        confirmSwipe()
+        await flushPromises()
+        confirmSwipe()
+        expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith('/post/post-2')
+        expect.soft(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+
+        const failure = new Error('Navigation failed')
+        if (outcome === 'cancelled') navigation.resolve(failure)
+        else navigation.reject(failure)
+        await flushPromises()
+        expect(mocks.reportClientError.mock.calls).toEqual(
+          outcome === 'cancelled' ? [] : [['post.navigation_failed', failure]]
+        )
+        expect.soft(wrapper.find('.post-nav-hint').exists()).toBe(false)
+        swipe()
+        await flushPromises()
+        expect(mocks.pushSpy).toHaveBeenCalledTimes(1)
+        expect(wrapper.find('.post-nav-hint').exists()).toBe(true)
+        swipe()
+        expect(mocks.pushSpy).toHaveBeenCalledTimes(2)
+        expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const nextId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
     mocks.settingsRef.value.enableSwipeNavigation = true
-    mocks.getPostNavigationContextMock.mockReturnValue({
-      ids: [basePost.id, 'post-2'],
+    const context = {
+      ids: [basePost.id, nextId],
       index: 0,
       source: 'search',
       timestamp: Date.now(),
+    }
+    mocks.getPostNavigationContextMock.mockReturnValue(context)
+    mocks.updatePostNavigationIndexMock.mockImplementation((index: number) => {
+      context.index = index
     })
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
@@ -1747,7 +1804,12 @@ describe('PostDetailPage', () => {
     stage.dispatchEvent(secondWheel)
     await flushPromises()
 
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextId}`)
+    expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+    mocks.loadCachedPostMock.mockResolvedValueOnce({ data: { ...basePost, id: nextId } })
+    mocks.mockedRoute.params.id = nextId
+    await flushPromises()
     expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(1)
-    expect(mocks.pushSpy).toHaveBeenCalledWith('/post/post-2')
+    wrapper.unmount()
   })
 })

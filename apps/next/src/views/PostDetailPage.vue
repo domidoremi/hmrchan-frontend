@@ -357,6 +357,7 @@ import {
   warmDecodedImage,
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
+import { reportClientError } from '@/utils/clientReporter'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
@@ -426,6 +427,7 @@ import {
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
   type PostDetailMediaTransition,
+  type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
 
 const PostActionStrip = defineAsyncComponent({
@@ -515,7 +517,7 @@ const handleScroll = throttleRAF(() => {
   })
 })
 
-const isSwitchingPost = ref(false)
+let switchingPost: PostDetailNavigationTarget | null = null
 const wheelAccumulator = ref(0)
 const touchStartX = ref<number | null>(null)
 const touchStartY = ref<number | null>(null)
@@ -833,6 +835,7 @@ function observeCommentsSection() {
 }
 
 function resetPostNavigationGestures() {
+  switchingPost = null
   pendingPostNav.value = null
   wheelAccumulator.value = 0
   lastWheelTime.value = 0
@@ -862,7 +865,7 @@ function showPostNavHint(direction: 'left' | 'right') {
   }, 900)
 }
 
-function requestPostNavigate(direction: 1 | -1) {
+async function requestPostNavigate(direction: 1 | -1) {
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
@@ -880,11 +883,15 @@ function requestPostNavigate(direction: 1 | -1) {
   })
 
   if (request.action === 'navigate') {
-    pendingPostNav.value = null
-    isSwitchingPost.value = true
-    optionalSessionStorage.setItem('post-detail-transition', target.transition)
-    updatePostNavigationIndex(target.index)
-    router.push(`/post/${target.postId}`)
+    resetPostNavigationGestures()
+    switchingPost = target
+    try {
+      await router.push(`/post/${target.postId}`)
+    } catch (error) {
+      reportClientError('post.navigation_failed', error)
+    } finally {
+      if (switchingPost === target) switchingPost = null
+    }
     return
   }
 
@@ -895,11 +902,11 @@ function requestPostNavigate(direction: 1 | -1) {
 
 function applyPostNavigationDirection(direction: 1 | -1) {
   if (direction > 0 ? nextMedia() : prevMedia()) return
-  requestPostNavigate(direction)
+  void requestPostNavigate(direction)
 }
 
 function handleWheel(event: WheelEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
@@ -920,7 +927,7 @@ function handleWheel(event: WheelEvent) {
 }
 
 function handleTouchStart(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (event.touches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
@@ -930,7 +937,7 @@ function handleTouchStart(event: TouchEvent) {
 }
 
 function handleTouchEnd(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
@@ -1166,7 +1173,6 @@ watch(postId, (nextId, prevId) => {
   resetPostNavigationGestures()
 
   cancelPostDetailIdleWork()
-  isSwitchingPost.value = false
 
   if (prevId && prevId !== nextId) {
     optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
