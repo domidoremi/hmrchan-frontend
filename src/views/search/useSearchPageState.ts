@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, onWatcherCleanup, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -434,8 +434,6 @@ export function useSearchPageState() {
   watch(query, (nextQuery) => {
     lastRecordedSearchKey = ''
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
-    const controller = new AbortController()
-    onWatcherCleanup(() => controller.abort())
     abortPostsLoadMoreRequest()
 
     if (nextQuery) {
@@ -450,7 +448,7 @@ export function useSearchPageState() {
       isDiscoverLoading.value = false
       isHistoryLoading.value = false
       discoverError.value = null
-      void search(controller.signal)
+      void search()
       void searchAuthors()
     } else {
       postsRequestToken += 1
@@ -467,7 +465,7 @@ export function useSearchPageState() {
       nextCursor.value = null
       seenCursors.clear()
       activeTab.value = 'posts'
-      void fetchDiscoverPosts(controller.signal)
+      void fetchDiscoverPosts()
       void fetchSearchInsights()
     }
   })
@@ -485,11 +483,8 @@ export function useSearchPageState() {
   })
 
   watch(pageSize, (_size, previousSize) => {
-    const controller = new AbortController()
-    onWatcherCleanup(() => controller.abort())
-
     if (query.value) {
-      void search(controller.signal)
+      void search()
       if (
         activeTab.value === 'authors' ||
         authorPageSize.value !== Math.min(previousSize, AUTHOR_PAGE_LIMIT)
@@ -499,7 +494,7 @@ export function useSearchPageState() {
       return
     }
 
-    void fetchDiscoverPosts(controller.signal)
+    void fetchDiscoverPosts()
     void fetchSearchInsights()
   })
 

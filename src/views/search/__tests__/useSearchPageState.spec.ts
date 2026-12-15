@@ -475,8 +475,12 @@ describe('useSearchPageState', () => {
     }
   })
 
-  it('replaces a pending query-driven author search when its limit changes', async () => {
+  it('replaces pending post and author searches when their limits change', async () => {
     const older = Promise.withResolvers<unknown>()
+    mocks.searchPosts
+      .mockResolvedValueOnce({ items: [] })
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'current-post' }] })
     mocks.searchAuthors
       .mockResolvedValueOnce({ items: [] })
       .mockReturnValueOnce(older.promise)
@@ -495,15 +499,20 @@ describe('useSearchPageState', () => {
       await flushAsync()
       routeState.query = { q: 'revised' }
       await flushAsync()
+      const previousPosts = mocks.searchPosts.mock.lastCall?.[1]?.signal
       const previous = mocks.searchAuthors.mock.lastCall?.[1]?.signal
+      expect(previousPosts?.aborted).toBe(false)
       expect(previous?.aborted).toBe(false)
       pageSizeState.value = 10
       await flushAsync()
+      expect(previousPosts?.aborted).toBe(true)
       expect(previous?.aborted).toBe(true)
+      expect(state.isLoading.value).toBe(false)
       expect(state.isLoadingAuthors.value).toBe(false)
 
       older.resolve({ items: [{ id: 'outdated' }] })
       await flushAsync()
+      expect(state.results.value.map((post) => post.id)).toEqual(['current-post'])
       expect(state.authors.value.map((author) => author.id)).toEqual(['current'])
       expect(state.authorTotal.value).toBe(1)
     } finally {
@@ -899,6 +908,47 @@ describe('useSearchPageState', () => {
 
     emptyWrapper.unmount()
     void emptyState
+  })
+
+  it('cancels pending requests across page size changes, clearing and resuming a search', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.searchPosts.mockResolvedValueOnce({ items: [] }).mockReturnValueOnce(pending.promise)
+    mocks.listPosts.mockReturnValue(pending.promise)
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      pageSizeState.value = 10
+      await flushAsync()
+      const search = mocks.searchPosts.mock.lastCall?.[1]?.signal
+      expect(search?.aborted).toBe(false)
+
+      routeState.query = {}
+      await flushAsync()
+      expect(search?.aborted).toBe(true)
+      const discovery = mocks.listPosts.mock.lastCall?.[1]?.signal
+      expect(discovery?.aborted).toBe(false)
+
+      pageSizeState.value = 20
+      await flushAsync()
+      expect(discovery?.aborted).toBe(true)
+      const resized = mocks.listPosts.mock.lastCall?.[1]?.signal
+      expect(resized?.aborted).toBe(false)
+
+      routeState.query = { q: 'revised' }
+      await flushAsync()
+      expect(resized?.aborted).toBe(true)
+    } finally {
+      pending.resolve({ items: [] })
+      wrapper.unmount()
+    }
   })
 
   it('replaces an in-flight discover request when page size changes', async () => {
