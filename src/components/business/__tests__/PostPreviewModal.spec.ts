@@ -1,35 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
-import type { PostListItem } from '@/api'
+import { ApiError, postService, type PostDetailResponse, type PostListItem } from '@/api'
 import vClickOutside from '@/directives/clickOutside'
 import en from '@/i18n/locales/en.json'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { postCache } from '@/utils/cache'
 import { prefetchPostDetail } from '@/utils/prefetch'
 
-const previewModalMocks = vi.hoisted(() => {
-  class MockApiError extends Error {
-    status: number
-
-    constructor(message: string, status: number) {
-      super(message)
-      this.status = status
-      this.name = 'ApiError'
-    }
-  }
-
-  return {
-    loadMock: vi.fn(),
-    MockApiError,
-  }
-})
-
-vi.mock('@/composables/useCachedPosts', () => ({
-  useCachedPost: () => ({
-    load: previewModalMocks.loadMock,
-  }),
+vi.mock('@/utils/cache', () => ({
+  postCache: {
+    getPostEntity: vi.fn(),
+    setPostEntity: vi.fn(),
+  },
 }))
 
 vi.mock('@/utils/prefetch', () => ({
@@ -40,9 +25,11 @@ vi.mock('@/api', async () => {
   const actual = await vi.importActual<typeof import('@/api')>('@/api')
   return {
     ...actual,
-    ApiError: previewModalMocks.MockApiError,
+    postService: { ...actual.postService, getPost: vi.fn() },
   }
 })
+
+const getPost = vi.mocked(postService.getPost)
 
 const i18n = createI18n({
   legacy: false,
@@ -84,6 +71,21 @@ function createInitialPost(overrides: Partial<PostListItem> = {}): PostListItem 
   }
 }
 
+function createDetail(overrides: Partial<PostDetailResponse> = {}): PostDetailResponse {
+  return {
+    id: 'post-1',
+    platform: 'twitter',
+    description: 'Detail',
+    created_at: '',
+    view_count: 100,
+    like_count: 10,
+    comment_count: 5,
+    media_count: 0,
+    external_links: [],
+    ...overrides,
+  }
+}
+
 function createWrapper(initialPost: PostListItem, postId: string | null = null, isOpen = true) {
   return mount(PostPreviewModal, {
     attachTo: document.body,
@@ -112,41 +114,48 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
 }
 
 describe('PostPreviewModal', () => {
+  beforeEach(() => {
+    getPost.mockReset().mockResolvedValue(createDetail())
+    vi.mocked(postCache.getPostEntity).mockReset()
+  })
+
   it('starts only one cancellable detail load per preview and cancels on switch or close', async () => {
-    const pending = Promise.withResolvers<void>()
-    const signals: AbortSignal[] = []
-    const load = (_id: string, { signal }: { signal: AbortSignal }) => {
-      signals.push(signal)
-      return pending.promise
-    }
-    previewModalMocks.loadMock.mockReset().mockImplementation(load)
+    const pending = Promise.withResolvers<PostDetailResponse>()
+    getPost.mockReturnValue(pending.promise)
     vi.mocked(prefetchPostDetail).mockClear()
     const wrapper = createWrapper(createInitialPost(), 'post-1')
 
     try {
+      await flushPromises()
       await wrapper.setProps({ postId: 'post-2' })
-      expect(previewModalMocks.loadMock.mock.calls.map(([id]) => id)).toEqual(['post-1', 'post-2'])
-      expect(signals.map((signal) => signal.aborted)).toEqual([true, false])
+      await flushPromises()
+      expect(getPost.mock.calls.map(([id]) => id)).toEqual(['post-1', 'post-2'])
+      const signals = getPost.mock.calls.map(([, config]) => config?.signal)
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false])
       await wrapper.setProps({ isOpen: false })
-      expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true])
       expect(prefetchPostDetail).not.toHaveBeenCalled()
     } finally {
       wrapper.unmount()
-      pending.resolve()
-      previewModalMocks.loadMock.mockReset()
+      pending.resolve(createDetail())
     }
   })
 
   it('lets the video settings panel consume Escape before dismissing the preview', async () => {
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: {
-        ...createInitialPost({ media_count: 1 }),
-        description: 'Detail',
-        created_at: '',
-        media_files: [{ id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a336', file_type: 'video' }],
-      },
-      fromCache: false,
-    })
+    getPost.mockResolvedValueOnce(
+      createDetail({
+        media_count: 1,
+        media_files: [
+          {
+            id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a336',
+            file_type: 'video',
+            file_path: 'video.mp4',
+            is_downloaded: true,
+            created_at: '',
+          },
+        ],
+      })
+    )
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
     const wrapper = createWrapper(createInitialPost(), 'post-1')
 
@@ -257,7 +266,6 @@ describe('PostPreviewModal', () => {
   )
 
   it('restores focus without requesting scroll when the preview closes', async () => {
-    previewModalMocks.loadMock.mockReset()
     const trigger = document.createElement('button')
     trigger.type = 'button'
     document.body.appendChild(trigger)
@@ -281,11 +289,8 @@ describe('PostPreviewModal', () => {
 
   it('closes and releases body scroll before linked-post navigation continues', async () => {
     const targetPostId = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: {
-        ...createInitialPost(),
-        description: 'Detail',
-        created_at: '',
+    getPost.mockResolvedValueOnce(
+      createDetail({
         external_links: [
           {
             platform: 'youtube',
@@ -293,9 +298,8 @@ describe('PostPreviewModal', () => {
             target_post_id: targetPostId,
           },
         ],
-      },
-      fromCache: false,
-    })
+      })
+    )
     const wrapper = createWrapper(createInitialPost(), 'post-1')
     await vi.waitFor(() =>
       expect(wrapper.find('.post-action-strip-stub').attributes('data-links')).toContain(
@@ -315,10 +319,6 @@ describe('PostPreviewModal', () => {
   })
 
   it('preserves another dialog lock after linked navigation, closure, and unmount', async () => {
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: { ...createInitialPost(), description: 'Detail', created_at: '' },
-      fromCache: false,
-    })
     lockBodyScroll()
     const wrapper = createWrapper(
       createInitialPost({
@@ -342,35 +342,37 @@ describe('PostPreviewModal', () => {
     expect(document.body.style.position).toBe('')
   })
 
-  it('keeps rendering the initial summary when detail fetch returns 404', async () => {
-    previewModalMocks.loadMock.mockRejectedValueOnce(
-      new previewModalMocks.MockApiError('Post not found', 404)
-    )
+  it.each([
+    [404, false, 'Test post', 'Preview content'],
+    [404, true, 'Test post', 'Preview content'],
+    [503, true, 'Cached post', 'Cached detail'],
+  ] as const)(
+    'shows the right summary after HTTP %i (cached: %s)',
+    async (status, cached, title, content) => {
+      if (cached) {
+        vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(
+          createDetail({ title: 'Cached post', description: 'Cached detail' })
+        )
+      }
+      getPost.mockRejectedValueOnce(new ApiError('Detail unavailable', status))
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
 
-    const wrapper = createWrapper(createInitialPost(), 'post-1')
-
-    await Promise.resolve()
-    await Promise.resolve()
-
-    expect(wrapper.find('.post-preview-error').exists()).toBe(false)
-    expect(wrapper.find('.post-preview-heading').text()).toContain('Test post')
-    expect(wrapper.find('.post-preview-text').text()).toContain('Preview content')
-
-    wrapper.unmount()
-  })
+      try {
+        await flushPromises()
+        expect(getPost).toHaveBeenCalledOnce()
+        expect(wrapper.find('.post-preview-error').exists()).toBe(false)
+        expect(wrapper.get('.post-preview-heading').text()).toBe(title)
+        expect(wrapper.get('.post-preview-text').text()).toBe(content)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('revalidates cached summary links with detail and falls back to list links on failure', async () => {
     const listLinks = [{ platform: 'youtube' as const, url: 'https://youtu.be/list' }]
     const detailLinks = [{ platform: 'tiktok' as const, url: 'https://tiktok.com/detail' }]
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: {
-        ...createInitialPost(),
-        description: 'Detail',
-        created_at: '',
-        external_links: detailLinks,
-      },
-      fromCache: false,
-    })
+    getPost.mockResolvedValueOnce(createDetail({ external_links: detailLinks }))
 
     const detailWrapper = createWrapper(createInitialPost({ external_links: listLinks }), 'post-1')
     expect(detailWrapper.find('.post-action-strip-stub').attributes('data-links')).toBe(
@@ -381,29 +383,26 @@ describe('PostPreviewModal', () => {
         JSON.stringify(detailLinks)
       )
     )
-    expect(previewModalMocks.loadMock).toHaveBeenCalledWith(
+    expect(getPost).toHaveBeenCalledWith(
       'post-1',
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
     detailWrapper.unmount()
 
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: {
-        ...createInitialPost(),
-        description: 'Cached summary',
-        created_at: '',
-        external_links: [],
-      },
-      fromCache: true,
-    })
+    vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(
+      createDetail({ description: 'Cached summary' })
+    )
+    getPost.mockRejectedValueOnce(new Error('offline'))
     const staleWrapper = createWrapper(createInitialPost({ external_links: listLinks }), 'post-1')
-    await vi.waitFor(() => expect(previewModalMocks.loadMock).toHaveBeenCalledTimes(2))
+    await flushPromises()
+    expect(getPost).toHaveBeenCalledTimes(2)
+    expect(staleWrapper.get('.post-preview-text').text()).toBe('Cached summary')
     expect(staleWrapper.find('.post-action-strip-stub').attributes('data-links')).toBe(
       JSON.stringify(listLinks)
     )
     staleWrapper.unmount()
 
-    previewModalMocks.loadMock.mockRejectedValueOnce(new Error('offline'))
+    getPost.mockRejectedValueOnce(new Error('offline'))
     const fallbackWrapper = createWrapper(
       createInitialPost({ external_links: listLinks }),
       'post-1'
@@ -416,15 +415,6 @@ describe('PostPreviewModal', () => {
   })
 
   it('treats an explicit empty detail link array as authoritative', async () => {
-    previewModalMocks.loadMock.mockResolvedValueOnce({
-      data: {
-        ...createInitialPost(),
-        description: 'Detail',
-        created_at: '',
-        external_links: [],
-      },
-      fromCache: false,
-    })
     const wrapper = createWrapper(
       createInitialPost({
         external_links: [{ platform: 'youtube', url: 'https://youtu.be/list' }],
@@ -439,7 +429,6 @@ describe('PostPreviewModal', () => {
   })
 
   it('renders media section when thumbnail is available (even if media_count is 0)', () => {
-    previewModalMocks.loadMock.mockReset()
     const wrapper = createWrapper(
       createInitialPost({
         media_count: 0,
@@ -457,7 +446,6 @@ describe('PostPreviewModal', () => {
   })
 
   it('keeps media section when media exists and thumbnail is used as placeholder', () => {
-    previewModalMocks.loadMock.mockReset()
     const wrapper = createWrapper(
       createInitialPost({
         media_count: 2,
