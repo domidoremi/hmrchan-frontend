@@ -222,6 +222,38 @@ describe('VideoPlayer', () => {
     })
   })
 
+  it('keeps the mounted video and speed controls in sync with a settings reset', async () => {
+    const { useVideoSettings } = await import('@/composables/useVideoSettings')
+    const preferences = useVideoSettings()
+    preferences.resetSettings()
+    preferences.setVolume(0.2)
+    preferences.setMuted(true)
+    preferences.setPlaybackRate(1.5)
+    const wrapper = createWrapper({ src: '/video.mp4' })
+    const video = wrapper.get('video').element
+
+    try {
+      expect(video.volume).toBe(0.2)
+      expect(video.muted).toBe(true)
+      expect(video.playbackRate).toBe(1.5)
+      expect(video.defaultPlaybackRate).toBe(1.5)
+      await wrapper.get('[aria-label="Settings"]').trigger('click')
+      const selectedSpeed = () => wrapper.get('.vp__chip[aria-pressed="true"]').text()
+      expect(selectedSpeed()).toBe('1.5x')
+
+      preferences.resetSettings()
+      await nextTick()
+      expect(video.volume).toBe(0.5)
+      expect(video.muted).toBe(false)
+      expect(video.playbackRate).toBe(1)
+      expect(video.defaultPlaybackRate).toBe(1)
+      expect(selectedSpeed()).toBe('1x')
+    } finally {
+      wrapper.unmount()
+      preferences.resetSettings()
+    }
+  })
+
   describe('Brightness', () => {
     it('applies saved brightness on mount and follows later updates and a settings reset', async () => {
       const { useVideoSettings } = await import('@/composables/useVideoSettings')

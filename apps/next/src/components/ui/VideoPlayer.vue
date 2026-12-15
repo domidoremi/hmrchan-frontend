@@ -628,6 +628,7 @@ import {
   onMounted,
   onBeforeUnmount,
   watch,
+  watchPostEffect,
   getCurrentInstance,
   useTemplateRef,
 } from 'vue'
@@ -746,7 +747,6 @@ const {
     canplay: clearSeekPending,
   },
 })
-const playbackRate = ref(1)
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
@@ -790,6 +790,7 @@ const {
 } = useVideoSettings()
 
 const volume = computed(() => videoSettings.value.volume)
+const playbackRate = computed(() => videoSettings.value.playbackRate)
 const isMuted = computed(() => videoSettings.value.muted)
 const brightness = computed(() => videoSettings.value.brightness)
 const loopEnabled = computed(() => props.loop || videoSettings.value.loop)
@@ -807,7 +808,6 @@ const {
   showSeekIndicator,
   indicatorValue,
   seekDirection,
-  currentVolume,
   currentBrightness,
   triggerVolumeIndicator,
   triggerSeekIndicator,
@@ -1076,9 +1076,6 @@ function handleVolumeInput(event: Event) {
 }
 
 function setPlaybackRate(rate: number) {
-  if (!videoRef.value) return
-  videoRef.value.playbackRate = rate
-  playbackRate.value = rate
   updatePlaybackRate(rate)
   showSettings.value = false
 }
@@ -1294,20 +1291,18 @@ onDeactivated(unbindPlayerEvents)
 onMounted(() => {
   startHintTimer()
   bindPlayerEvents()
-
-  if (videoRef.value) {
-    videoRef.value.volume = videoSettings.value.volume
-    videoRef.value.muted = videoSettings.value.muted
-    videoRef.value.playbackRate = videoSettings.value.playbackRate
-    videoRef.value.style.filter = `brightness(${videoSettings.value.brightness})`
-    playbackRate.value = videoSettings.value.playbackRate
-  }
-  currentVolume.value = videoSettings.value.volume
-  currentBrightness.value = videoSettings.value.brightness
 })
 
-watch(brightness, (val) => {
-  if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
+watchPostEffect(() => {
+  const video = videoRef.value
+  if (!video) return
+  if (video.volume !== volume.value) video.volume = volume.value
+  if (video.muted !== isMuted.value) video.muted = isMuted.value
+  if (video.defaultPlaybackRate !== playbackRate.value)
+    video.defaultPlaybackRate = playbackRate.value
+  if (video.playbackRate !== playbackRate.value) video.playbackRate = playbackRate.value
+  video.style.filter = `brightness(${brightness.value})`
+  currentBrightness.value = brightness.value
 })
 
 watch(
