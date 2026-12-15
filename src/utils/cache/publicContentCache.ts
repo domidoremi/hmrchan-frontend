@@ -202,33 +202,47 @@ export async function getPublicPostList(
   }
 }
 
+async function refreshPublicDetail<T>(
+  fetcher: () => Promise<T>,
+  save: (fresh: T) => Promise<void> | undefined,
+  signal?: AbortSignal
+): Promise<T> {
+  let fresh: T
+  try {
+    fresh = await fetcher()
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw error
+  }
+  signal?.throwIfAborted()
+  await save(fresh)
+  return fresh
+}
+
 export async function getPublicPostDetail(
   postId: string,
   fetcher: (postId: string, config?: CachedLoadConfig) => Promise<PostDetailResponse>,
   config?: CachedLoadConfig
 ): Promise<PublicCacheResult<PostDetailResponse>> {
   const key = keyFor('post-detail', { postId })
+  const signal = config?.signal
+  signal?.throwIfAborted()
   const cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+  signal?.throwIfAborted()
 
+  const refresh = refreshPublicDetail(
+    () => fetcher(postId, config),
+    (fresh) => (isCacheablePublicData(fresh) ? postCache.setPostEntity(postId, fresh) : undefined),
+    signal
+  )
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    if (!config?.signal?.aborted) {
-      void fetcher(postId, config)
-        .then((fresh) => {
-          if (isCacheablePublicData(fresh)) {
-            return postCache.setPostEntity(postId, fresh)
-          }
-          return undefined
-        })
-        .catch(() => undefined)
-    }
+    void refresh.catch(() => undefined)
     return { data: cached, source: 'cache', stale: false, key }
   }
 
-  const fresh = await fetcher(postId, config)
-  if (isCacheablePublicData(fresh)) {
-    await postCache.setPostEntity(postId, fresh)
-  }
+  const fresh = await refresh
+  signal?.throwIfAborted()
   cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }
@@ -295,20 +309,24 @@ export async function getPublicAuthorDetail(
   config?: CachedLoadConfig
 ): Promise<PublicCacheResult<AuthorResponse>> {
   const key = keyFor('author-detail', { authorId })
+  const signal = config?.signal
+  signal?.throwIfAborted()
   const cached = await authorCache.getAuthor(authorId)
+  signal?.throwIfAborted()
 
+  const refresh = refreshPublicDetail(
+    () => fetcher(authorId, config),
+    (fresh) => authorCache.setAuthor(authorId, fresh),
+    signal
+  )
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_AUTHOR_DETAIL', 'idb')
-    if (!config?.signal?.aborted) {
-      void fetcher(authorId, config)
-        .then((fresh) => authorCache.setAuthor(authorId, fresh))
-        .catch(() => undefined)
-    }
+    void refresh.catch(() => undefined)
     return { data: cached.data as AuthorResponse, source: 'cache', stale: false, key }
   }
 
-  const fresh = await fetcher(authorId, config)
-  await authorCache.setAuthor(authorId, fresh)
+  const fresh = await refresh
+  signal?.throwIfAborted()
   cacheStats.recordLayerHit('PUBLIC_AUTHOR_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }

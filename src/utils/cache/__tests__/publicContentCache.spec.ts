@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorListItem } from '@/api/authorService'
-import type { PostListItem } from '@/api/postService'
+import type { PostDetailResponse, PostListItem } from '@/api/postService'
 import {
+  getPublicAuthorDetail,
   getPublicAuthorList,
+  getPublicPostDetail,
   getPublicPostList,
   isPublicCacheableUrl,
   shouldBypassPublicCache,
@@ -13,6 +15,8 @@ import { getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
 
 vi.mock('../authorCache', () => ({
   authorCache: {
+    getAuthor: vi.fn(),
+    setAuthor: vi.fn(),
     getList: vi.fn(),
     setList: vi.fn(),
   },
@@ -20,6 +24,8 @@ vi.mock('../authorCache', () => ({
 
 vi.mock('../postCache', () => ({
   postCache: {
+    getPostEntity: vi.fn(),
+    setPostEntity: vi.fn(),
     getList: vi.fn(),
     setList: vi.fn(),
   },
@@ -38,13 +44,19 @@ vi.mock('../cacheStats', () => ({
   },
 }))
 
-const firstPost: PostListItem = {
+const firstPost = {
   id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
   platform: 'youtube',
   view_count: 1,
   like_count: 0,
   comment_count: 0,
   media_count: 1,
+} satisfies PostListItem
+
+const postDetail: PostDetailResponse = {
+  ...firstPost,
+  created_at: '2026-01-01T00:00:00Z',
+  external_links: [],
 }
 
 const firstAuthor: AuthorListItem = {
@@ -174,6 +186,115 @@ describe('publicContentCache', () => {
       expect(cache.setList).not.toHaveBeenCalled()
       expect(setPublicSnapshot).not.toHaveBeenCalled()
     })
+  })
+
+  describe.each([
+    {
+      name: 'post',
+      load: getPublicPostDetail,
+      read: postCache.getPostEntity,
+      write: postCache.setPostEntity,
+      cached: postDetail,
+      fresh: { ...postDetail, view_count: 2 },
+      mockHit: () => vi.mocked(postCache.getPostEntity).mockResolvedValue(postDetail),
+    },
+    {
+      name: 'author',
+      load: getPublicAuthorDetail,
+      read: authorCache.getAuthor,
+      write: authorCache.setAuthor,
+      cached: firstAuthor,
+      fresh: { ...firstAuthor, username: 'updated' },
+      mockHit: () =>
+        vi.mocked(authorCache.getAuthor).mockResolvedValue({
+          id: firstAuthor.id,
+          data: firstAuthor,
+          cached_at: Date.now(),
+        }),
+    },
+  ])('$name detail cancellation', ({ load, read, write, cached, fresh, mockHit }) => {
+    const { id } = cached
+
+    it('skips both cache and network for a canceled request', async () => {
+      const signal = AbortSignal.abort()
+      const fetcher = vi.fn()
+      await expect(load(id, fetcher, { signal })).rejects.toBe(signal.reason)
+      expect(read).not.toHaveBeenCalled()
+      expect(fetcher).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('stops during a cache lookup (hit: %s)', async (hit) => {
+      const controller = new AbortController()
+      const fetcher = vi.fn()
+      if (hit) mockHit()
+      const result = load(id, fetcher, { signal: controller.signal })
+      expect(read).toHaveBeenCalledWith(id)
+      controller.abort()
+      await expect(result).rejects.toBe(controller.signal.reason)
+      expect(fetcher).not.toHaveBeenCalled()
+    })
+
+    it('drops a late network response without writing it', async () => {
+      const controller = new AbortController()
+      const fetcher = vi.fn().mockImplementation(async () => {
+        controller.abort()
+        return fresh
+      })
+      await expect(load(id, fetcher, { signal: controller.signal })).rejects.toMatchObject({
+        name: 'AbortError',
+      })
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('preserves the reason if the client maps cancellation to a timeout', async () => {
+      const controller = new AbortController()
+      const reason = new Error('canceled')
+      const fetcher = async () => {
+        controller.abort(reason)
+        throw Object.assign(new Error('timeout'), { status: 408 })
+      }
+      await expect(load(id, fetcher, { signal: controller.signal })).rejects.toBe(reason)
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('stores and returns the network response on an active cache miss', async () => {
+      const fetcher = vi.fn().mockResolvedValue(fresh)
+      const result = await load(id, fetcher)
+      expect(result).toMatchObject({ data: fresh, source: 'network', stale: false })
+      expect(write).toHaveBeenCalledWith(id, fresh)
+    })
+
+    it('does not return a response if canceled during the cache write', async () => {
+      const controller = new AbortController()
+      vi.mocked(write).mockImplementation(async () => controller.abort())
+      const fetcher = vi.fn().mockResolvedValue(fresh)
+      await expect(load(id, fetcher, { signal: controller.signal })).rejects.toMatchObject({
+        name: 'AbortError',
+      })
+    })
+
+    it.each([true, false])('returns cached data before refreshing (cancel: %s)', async (cancel) => {
+      mockHit()
+      const controller = new AbortController()
+      const refresh = Promise.withResolvers<typeof fresh>()
+      const fetcher = vi.fn().mockReturnValue(refresh.promise)
+      const result = await load(id, fetcher, { signal: controller.signal })
+      expect(result).toMatchObject({ data: cached, source: 'cache', stale: false })
+      expect(fetcher).toHaveBeenCalledWith(id, { signal: controller.signal })
+      expect(write).not.toHaveBeenCalled()
+
+      if (cancel) controller.abort()
+      refresh.resolve(fresh)
+      await refresh.promise
+      expect(vi.mocked(write).mock.calls).toEqual(cancel ? [] : [[id, fresh]])
+    })
+  })
+
+  it('keeps non-cacheable post details out of the cache', async () => {
+    const fresh = { ...postDetail, session: null }
+    const result = await getPublicPostDetail(postDetail.id, async () => fresh)
+    expect(result.data).toBe(fresh)
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
   })
 
   it('does not read a snapshot if canceled during the list lookup', async () => {
