@@ -286,52 +286,55 @@ function getRouteNameFromPath(path: string): RouteName | null {
   return null
 }
 
-async function prefetchData(importFn: () => Promise<unknown>): Promise<void> {
-  if (typeof window === 'undefined' || !networkAllowsPrefetch()) return
+async function prefetchData(
+  load: (checkCurrent: () => void) => Promise<void>,
+  canStart?: () => boolean
+): Promise<void> {
+  if (!DATA_PREFETCH_ENABLED || typeof window === 'undefined') return
+  const generation = prefetchGeneration
+  const isCurrent = () =>
+    generation === prefetchGeneration && networkAllowsPrefetch() && (canStart?.() ?? true)
+  if (!isCurrent()) return
+
+  const checkCurrent = () => {
+    if (!isCurrent()) throw new DOMException('Data prefetch is no longer current', 'AbortError')
+  }
 
   try {
     await scheduleIdlePrefetchTask(async () => {
-      if (!networkAllowsPrefetch()) return
-      try {
-        await importFn()
-      } catch {
-        // Data prefetch is best-effort and must not affect route availability.
-      }
+      if (!isCurrent()) return
+      await load(checkCurrent)
     }, DEFAULT_TIMEOUT_MS)
   } catch {
-    // Idle scheduler failures are also non-blocking for navigation.
+    // Cancellation and prefetch failures must not affect navigation.
   }
 }
 
 export async function prefetchExploreData(): Promise<void> {
-  if (!DATA_PREFETCH_ENABLED) {
-    return
-  }
-
-  await prefetchData(async () => {
+  await prefetchData(async (checkCurrent) => {
     const { postService } = await import('@/api/postService')
     const { getPublicPostList } = await import('@/utils/cache')
+    checkCurrent()
 
-    await getPublicPostList({ limit: 20, cursor: null }, (params, config) =>
-      postService.listPosts(params, { ...config, skipErrorToast: true })
-    )
+    await getPublicPostList({ limit: 20, cursor: null }, (params, config) => {
+      checkCurrent()
+      return postService.listPosts(params, { ...config, skipErrorToast: true })
+    })
   }).catch((error) => {
     reportClientError('prefetch.explore_data_failed', error, undefined, { severity: 'warn' })
   })
 }
 
 export async function prefetchAuthorsData(): Promise<void> {
-  if (!DATA_PREFETCH_ENABLED) {
-    return
-  }
-
-  await prefetchData(async () => {
+  await prefetchData(async (checkCurrent) => {
     const { authorService } = await import('@/api/authorService')
     const { getPublicAuthorList } = await import('@/utils/cache')
+    checkCurrent()
 
-    await getPublicAuthorList({ cursor: null, limit: 20 }, (params, config) =>
-      authorService.listAuthors(params, { ...config, skipErrorToast: true })
-    )
+    await getPublicAuthorList({ cursor: null, limit: 20 }, (params, config) => {
+      checkCurrent()
+      return authorService.listAuthors(params, { ...config, skipErrorToast: true })
+    })
   }).catch((error) => {
     reportClientError('prefetch.authors_data_failed', error, undefined, { severity: 'warn' })
   })
@@ -339,26 +342,20 @@ export async function prefetchAuthorsData(): Promise<void> {
 
 export async function prefetchPostDetail(
   postId: string,
-  {
-    includeComments,
-    canStart = () => true,
-  }: { includeComments?: boolean; canStart?: () => boolean } = {}
+  { includeComments, canStart }: { includeComments?: boolean; canStart?: () => boolean } = {}
 ): Promise<void> {
-  if (!postId || !canStart()) {
-    return
-  }
+  if (!postId) return
 
-  await prefetchData(async () => {
-    if (!canStart()) return
+  await prefetchData(async (checkCurrent) => {
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
       import('@/api/commentService'),
       import('@/utils/cache'),
     ])
-    if (!canStart()) return
+    checkCurrent()
 
     const postPromise = getPublicPostDetail(postId, async (id, config) => {
-      if (!canStart()) throw new DOMException('Post prefetch is no longer current', 'AbortError')
+      checkCurrent()
       return postService.getPost(id, { ...config, skipErrorToast: true })
     })
 
@@ -367,7 +364,7 @@ export async function prefetchPostDetail(
     } else {
       await postPromise
     }
-  }).catch((error) => {
+  }, canStart).catch((error) => {
     reportClientError(
       'prefetch.post_detail_failed',
       error,

@@ -305,6 +305,75 @@ describe('prefetch utilities', () => {
     )
   })
 
+  it('does not schedule post or list requests when data prefetch is disabled', async () => {
+    vi.stubEnv('VITE_ENABLE_DATA_PREFETCH', 'false')
+    const { prefetchExploreData, prefetchAuthorsData, prefetchPostDetail } =
+      await loadPrefetchModule()
+    await prefetchPostDetail('post-one', { includeComments: true })
+    await prefetchAuthorsData()
+    await prefetchExploreData()
+    expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+    expect(mocks.getPost).not.toHaveBeenCalled()
+    expect(mocks.getPostComments).not.toHaveBeenCalled()
+  })
+
+  it('skips caches and comments if data saving starts during module loading', async () => {
+    const { prefetchExploreData, prefetchAuthorsData, prefetchPostDetail } =
+      await loadPrefetchModule()
+    const pending = Promise.all([
+      prefetchExploreData(),
+      prefetchAuthorsData(),
+      prefetchPostDetail('post-one', { includeComments: true }),
+    ])
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(3)
+    setConnection({ effectiveType: '4g', saveData: true })
+    await pending
+
+    expect(mocks.getPublicPostList).not.toHaveBeenCalled()
+    expect(mocks.getPublicAuthorList).not.toHaveBeenCalled()
+    expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
+    expect(mocks.getPostComments).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['explore', mocks.getPublicPostList, mocks.exploreData],
+    ['authors', mocks.getPublicAuthorList, mocks.authorsData],
+    ['detail', mocks.getPublicPostDetail, mocks.getPost],
+  ] as const)(
+    'rechecks data saving after the %s cache read and allows retry',
+    async (kind, cache, request) => {
+      const { prefetchExploreData, prefetchAuthorsData, prefetchPostDetail } =
+        await loadPrefetchModule()
+      const prefetch = {
+        explore: prefetchExploreData,
+        authors: prefetchAuthorsData,
+        detail: () => prefetchPostDetail('post-one'),
+      }[kind]
+      cache.mockImplementationOnce(async (key, fetcher) => {
+        setConnection({ effectiveType: '4g', saveData: true })
+        return fetcher(key)
+      })
+      await prefetch()
+      expect(cache).toHaveBeenCalledOnce()
+      expect(request).not.toHaveBeenCalled()
+      setConnection({ effectiveType: '4g' })
+      await prefetch()
+      expect(request).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('skips a pending detail refresh after disposal and permits a new prefetch', async () => {
+    const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+    mocks.getPublicPostDetail.mockImplementationOnce(async (id, fetcher) => {
+      disposePrefetch()
+      return fetcher(id)
+    })
+    await prefetchPostDetail('old')
+    expect(mocks.getPost).not.toHaveBeenCalled()
+    await prefetchPostDetail('new')
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('new', { skipErrorToast: true })
+  })
+
   it('cancels pending route imports when disposed before idle work runs', async () => {
     const idleCleanup = vi.fn()
     mocks.runWhenIdle.mockImplementation(() => idleCleanup)
