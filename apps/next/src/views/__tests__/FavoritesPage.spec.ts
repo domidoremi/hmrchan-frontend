@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
 import { assertUuidV7String } from '@/types/publicId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const testState = vi.hoisted(() => {
   let resolveFreshAuthz: ((value: boolean) => void) | null = null
@@ -253,7 +254,7 @@ describe('FavoritesPage', () => {
       testState.favoritesStore.currentTag = tag
     })
     testState.favoritesStore.updateFavorite.mockReset()
-    testState.favoritesStore.removeFavorite.mockClear()
+    testState.favoritesStore.removeFavorite.mockReset()
     testState.favoritesStore.$reset.mockReset().mockImplementation(() => {
       testState.favoritesStore.currentFolder = undefined
       testState.favoritesStore.currentTag = undefined
@@ -654,6 +655,94 @@ describe('FavoritesPage', () => {
     expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(60)
     expect(testState.favoritesStore.loadMore).not.toHaveBeenCalled()
     expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+  })
+
+  it.each(['owner', 'session', 'unmount', 'reactivate'])(
+    'ignores a pending removal after a change to %s',
+    async (change) => {
+      const store = testState.favoritesStore
+      store.items = createFavorites(1)
+      const removal = Promise.withResolvers<{ success: boolean }>()
+      store.removeFavorite.mockReturnValueOnce(removal.promise)
+      const visible = ref(true)
+      const wrapper = mount(
+        defineComponent({
+          setup: () => () =>
+            h(KeepAlive, null, { default: () => (visible.value ? h(FavoritesPage) : null) }),
+        }),
+        { global: globalConfig }
+      )
+      await flushPromises()
+      testState.resolveFreshAuthz()
+      await flushPromises()
+      await wrapper.get('button[aria-label="favorites.remove"]').trigger('click')
+      expect(store.removeFavorite).toHaveBeenCalledWith('favorite-1')
+
+      if (change === 'owner') {
+        testState.authStore.user.id = 'bob'
+      } else if (change === 'session') {
+        transitionAuthSessionScope('alice')
+      } else if (change === 'unmount') {
+        wrapper.unmount()
+      } else {
+        visible.value = false
+        await flushPromises()
+        visible.value = true
+      }
+      await flushPromises()
+      testState.authStore.ensureFreshAuthz.mockClear()
+      removal.resolve({ success: change === 'unmount' || change === 'reactivate' })
+      await flushPromises()
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.authStore.ensureFreshAuthz).not.toHaveBeenCalled()
+    }
+  )
+
+  it('ignores a superseded metadata check without losing removal feedback', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(3)
+    const wrapper = await mountReadyFavorites()
+    const earlier = Promise.withResolvers<boolean>()
+    testState.authStore.ensureFreshAuthz
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce(true)
+    store.removeFavorite
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: false })
+
+    for (const button of wrapper.findAll('button[aria-label="favorites.remove"]')) {
+      await button.trigger('click')
+      await flushPromises()
+    }
+    earlier.resolve(false)
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledTimes(2)
+    expect(testState.toastStore.error).toHaveBeenCalledWith('common.error')
+    expect(store.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(store.fetchTags).toHaveBeenCalledTimes(2)
+    expect(store.$reset).not.toHaveBeenCalled()
+  })
+
+  it('finishes bootstrap when a cached favorite is removed while refreshing the list', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(2)
+    const list = Promise.withResolvers<boolean>()
+    store.fetchFavorites.mockReturnValueOnce(list.promise)
+    store.removeFavorite.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountReadyFavorites()
+    expect(store.fetchFavorites).toHaveBeenCalledOnce()
+    await wrapper.get('button[aria-label="favorites.remove"]').trigger('click')
+    await flushPromises()
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledWith('favorites.removed')
+    expect(store.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(store.fetchTags).toHaveBeenCalledTimes(2)
+    list.resolve(true)
+    await flushPromises()
+    expect(wrapper.get('select').attributes('disabled')).toBeUndefined()
   })
 
   it('shows the cached filters and waits for bootstrap before allowing changes', async () => {

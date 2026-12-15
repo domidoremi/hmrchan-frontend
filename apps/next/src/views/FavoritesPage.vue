@@ -129,6 +129,7 @@
                     icon-only
                     :title="$t('favorites.remove')"
                     :aria-label="$t('favorites.remove')"
+                    :disabled="!isProtectedDataReady"
                     @click.stop="removeFavorite(favorite.id)"
                   >
                     <template #start>
@@ -232,6 +233,10 @@ import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
 import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
+import {
   ControlButton,
   PageHeroShell,
   PageMetaChip,
@@ -275,6 +280,7 @@ const isProtectedDataReady = ref(false)
 const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
+let metadataRequestToken = 0
 
 const filtersDisabled = computed(
   () => !isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value
@@ -369,23 +375,30 @@ async function fetchFavorites(reset = true): Promise<boolean> {
 }
 
 async function fetchFavoriteMetadata() {
-  if (!isAuthenticated.value) return
-  const runId = nextBootstrapRunId()
-  if (!(await ensureFavoritesSessionReady(runId))) return
+  const runId = bootstrapRunId
   if (!isBootstrapRunActive(runId)) return
+  const requestToken = ++metadataRequestToken
+  if (!(await ensureFavoritesSessionReady(runId, requestToken))) return
+  if (requestToken !== metadataRequestToken || !isBootstrapRunActive(runId)) return
   await Promise.allSettled([favStore.fetchFolders(), favStore.fetchTags()])
 }
 
-async function ensureFavoritesSessionReady(runId = bootstrapRunId): Promise<boolean> {
+async function ensureFavoritesSessionReady(
+  runId: number,
+  metadataToken?: number
+): Promise<boolean> {
+  const session = captureAuthSessionSnapshot()
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-
-  if (!isBootstrapRunActive(runId)) {
+  if (
+    (metadataToken !== undefined && metadataToken !== metadataRequestToken) ||
+    !isBootstrapRunActive(runId) ||
+    !isAuthSessionSnapshotCurrent(session)
+  ) {
     return false
   }
 
   if (!ready) {
-    isProtectedDataReady.value = false
-    favStore.$reset()
+    invalidateFavoritesBootstrap()
     return false
   }
 
@@ -457,7 +470,17 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 async function removeFavorite(favoriteId: string) {
+  const runId = bootstrapRunId
+  if (!isBootstrapRunActive(runId) || !isProtectedDataReady.value) return
+  const owner = authStore.user?.id
+  const session = captureAuthSessionSnapshot()
   const result = await favStore.removeFavorite(favoriteId)
+  if (
+    !isBootstrapRunActive(runId) ||
+    owner !== authStore.user?.id ||
+    !isAuthSessionSnapshotCurrent(session)
+  )
+    return
   if (result.success) {
     toastStore.success(t('favorites.removed'))
     await fetchFavoriteMetadata()
