@@ -287,6 +287,63 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('refreshes history and stats when a search is recorded after returning to discovery', async () => {
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const pending = deferred<void>()
+    mocks.recordSearch.mockReturnValueOnce(pending.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(mocks.recordSearch).toHaveBeenCalledTimes(1)
+      routeState.query = {}
+      routeState.fullPath = '/search'
+      await flushAsync()
+      expect(state.searchHistory.value).toEqual([])
+      expect(state.searchStats.value?.top_searches).toEqual([])
+
+      const item = { id: 'new-search', query: 'editorial' }
+      const stats = { top_searches: [{ query: 'editorial', count: 1 }] }
+      mocks.getSearchHistory.mockResolvedValueOnce({ items: [item] })
+      mocks.getStats.mockResolvedValueOnce(stats)
+      pending.resolve()
+      await flushAsync()
+      expect(state.searchHistory.value).toEqual([item])
+      expect(state.searchStats.value).toEqual(stats)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['account change', 'unmount'])('ignores a late search write after %s', async (reason) => {
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const pending = deferred<void>()
+    mocks.recordSearch.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(mocks.recordSearch).toHaveBeenCalledTimes(1)
+      routeState.query = {}
+      routeState.fullPath = '/search'
+      await flushAsync()
+      if (reason === 'unmount') wrapper.unmount()
+      else transitionAuthSessionScope('user-b')
+      await flushAsync()
+
+      mocks.getSearchHistory.mockClear()
+      mocks.getStats.mockClear()
+      pending.resolve()
+      await flushAsync()
+      expect(mocks.getSearchHistory).not.toHaveBeenCalled()
+      expect(mocks.getStats).not.toHaveBeenCalled()
+    } finally {
+      if (reason !== 'unmount') wrapper.unmount()
+    }
+  })
+
   it('clears cached results and cancels pagination when the account changes off the search route', async () => {
     authState.value = true
     transitionAuthSessionScope('user-a')

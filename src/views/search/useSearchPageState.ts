@@ -470,6 +470,7 @@ export function useSearchPageState() {
     lastRecordedSearchKey = normalizedQuery
     const session = captureAuthSessionSnapshot()
     const operation = session.principalId ? createAuthSessionOperation(session.principalId) : null
+    const isCurrent = () => operation?.isCurrent() ?? isAuthSessionSnapshotCurrent(session)
     void historyService
       .recordSearch(
         query.value.trim(),
@@ -478,9 +479,11 @@ export function useSearchPageState() {
         buildSearchHistoryFilters(searchTab),
         ...(operation ? [{ signal: operation.signal }] : [])
       )
+      .then(() => {
+        if (isCurrent()) void fetchSearchInsights()
+      })
       .catch(() => {
-        const isCurrent = operation?.isCurrent() ?? isAuthSessionSnapshotCurrent(session)
-        if (isCurrent && lastRecordedSearchKey === normalizedQuery) {
+        if (isCurrent() && lastRecordedSearchKey === normalizedQuery) {
           lastRecordedSearchKey = ''
         }
       })
