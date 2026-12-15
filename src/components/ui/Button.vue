@@ -6,9 +6,8 @@
     :type="type"
     :aria-busy="loading ? 'true' : undefined"
     @click="handleClick"
-    @mousedown="handleMouseDown"
-    @mouseup="handleMouseUp"
-    @mouseleave="handleMouseLeave"
+    @pointerdown="pressSource = $event.button === 0 ? 'pointer' : null"
+    @keydown.space="pressSource = 'keyboard'"
   >
     <span
       class="btn-ripple-container"
@@ -93,7 +92,7 @@ const slots = useSlots()
 const buttonRef = useTemplateRef<HTMLButtonElement>('buttonRef')
 const activeRipple = shallowRef<{ id: number; style: CSSProperties } | null>(null)
 let rippleId = 0
-const isPressed = ref(false)
+const pressSource = ref<'pointer' | 'keyboard' | null>('pointer')
 
 const VARIANT_MAP: Record<string, string> = {
   primary: 'default',
@@ -131,7 +130,8 @@ const buttonClass = computed(() => [
     'btn-loading': props.loading,
     'btn-full-width': props.fullWidth,
     'btn-icon-only': isIconOnly.value,
-    'btn-pressed': isPressed.value,
+    'btn-with-spring': props.springAnimation && pressSource.value !== null,
+    'btn-keyboard': pressSource.value === 'keyboard',
     'btn-with-ripple': shouldUseRipple.value,
   },
 ])
@@ -164,24 +164,6 @@ function handleClick(event: MouseEvent) {
   if (!props.disabled && !props.loading) {
     createRipple(event)
     emit('click', event)
-  }
-}
-
-function handleMouseDown() {
-  if (!props.disabled && !props.loading) {
-    isPressed.value = true
-  }
-}
-
-function handleMouseUp() {
-  if (isPressed.value) {
-    isPressed.value = false
-  }
-}
-
-function handleMouseLeave() {
-  if (isPressed.value) {
-    isPressed.value = false
   }
 }
 </script>
@@ -243,8 +225,11 @@ function handleMouseLeave() {
   }
 }
 
-.btn-pressed {
-  transform: scale(0.96);
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='none'], [data-motion='reduced'])
+    .btn-with-spring:enabled:active:is(:hover, .btn-keyboard) {
+    transform: scale(0.96);
+  }
 }
 
 .btn:not(:disabled) {

@@ -8,6 +8,24 @@ describe('Button', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['disabled', 'loading'] as const)(
+    'restores the resting appearance when %s interrupts a press',
+    async (state) => {
+      const wrapper = mount(Button)
+      const resting = wrapper.classes()
+      wrapper.element.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }))
+      await wrapper.trigger('mousedown')
+      await wrapper.setProps({ [state]: true })
+      expect(wrapper.attributes('disabled')).toBeDefined()
+      await wrapper.setProps({ [state]: false })
+
+      expect(wrapper.classes()).toEqual(resting)
+      expect(wrapper.emitted('click')).toBeUndefined()
+      await wrapper.trigger('click')
+      expect(wrapper.emitted('click')).toHaveLength(1)
+    }
+  )
+
   it('restarts one ripple on repeated clicks and removes it on completion or cancellation', async () => {
     const wrapper = mount(Button)
     await wrapper.trigger('click')
