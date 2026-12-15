@@ -442,6 +442,67 @@ describe('ProfileRelationsTab', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
   })
 
+  it('retries the same cursor when an empty followers page has a continuation', async () => {
+    state.getFollowers
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'more' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce(list('follower'))
+    state.getSummary.mockResolvedValue({ followers: 1 })
+    const wrapper = mountRelations('followers')
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getFollowers.mock.calls[2]?.[0]?.cursor).toBe('more')
+    expect(wrapper.get('.relation-name').text()).toBe('follower')
+  })
+
+  it.each(['page-2', '  ', null])(
+    'rejects invalid continuation %j before appending users and retries from the last page',
+    async (cursor) => {
+      state.getFollowing
+        .mockResolvedValueOnce({ ...list('first'), has_more: true, next_cursor: 'page-2' })
+        .mockResolvedValueOnce({ ...list('discarded'), has_more: true, next_cursor: cursor })
+        .mockResolvedValueOnce(list('second'))
+      state.getSummary.mockResolvedValue({ following: 2 })
+      const wrapper = mountRelations()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(state.getFollowing.mock.calls[2]?.[0]?.cursor).toBe('page-2')
+      expect(wrapper.findAll('.relation-name').map((name) => name.text())).toEqual([
+        'first',
+        'second',
+      ])
+    }
+  )
+
+  it('shows each blocked user once within and across pages', async () => {
+    const first = list('first').items
+    const second = list('second').items
+    state.getBlockedUsers
+      .mockResolvedValueOnce({ items: [...first, ...first], has_more: true, next_cursor: 'more' })
+      .mockResolvedValueOnce({ items: [...first, ...second, ...second], has_more: false })
+    state.getSummary.mockResolvedValue({ blocked: 2 })
+    const wrapper = mountRelations('blocked')
+    await flushPromises()
+    expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.relation-name').map((name) => name.text())).toEqual([
+      'first',
+      'second',
+    ])
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
   it('keeps the loaded users and cursor for a visible pagination retry', async () => {
     const pending = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
     state.getFollowing

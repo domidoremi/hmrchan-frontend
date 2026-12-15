@@ -7,13 +7,13 @@
     <ProfileTabHeader v-if="props.showHeader" :title="tabTitle" :count="displayTotal" />
 
     <StateIndicator
-      v-if="error && users.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="() => fetchRelations(true)"
     />
 
-    <div v-else-if="isLoading && users.length === 0" class="relations-skeleton">
+    <div v-else-if="isLoading && isEmpty" class="relations-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-card">
         <Skeleton variant="avatar" width="3rem" height="3rem" />
         <div class="skeleton-copy">
@@ -25,9 +25,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="users.length === 0" variant="empty" :description="emptyDescription" />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="emptyDescription" />
 
-      <div v-else class="relations-list">
+      <div v-else-if="users.length" class="relations-list">
         <article v-for="item in users" :key="item.id" class="relation-card glass-surface--elevated">
           <div class="relation-main">
             <Avatar
@@ -82,7 +82,7 @@
         :count="users.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
+        :loading="isLoading || isLoadingMore"
         :error-message="error"
         @load-more="loadMore"
       />
@@ -106,6 +106,7 @@ import Button from '@/components/ui/Button.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useHistoryPagination } from './useHistoryPagination'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -125,8 +126,14 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const { user } = storeToRefs(authStore)
 
-const users = ref<UserListItem[]>([])
-const nextCursor = ref<string | null>(null)
+const {
+  items: users,
+  nextCursor,
+  hasMore,
+  isEmpty,
+  applyPage,
+  clear,
+} = useHistoryPagination((item: UserListItem) => item)
 const total = ref<number | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
@@ -139,8 +146,6 @@ let relationsViewToken = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (users.value.length || undefined))
 
 const tabTitle = computed(() => {
@@ -218,16 +223,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
           ? await userRelationsService.getFollowing(options, config)
           : await userRelationsService.getBlockedUsers(options, config)
     if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
-    const nextItems = Array.isArray(response.items) ? response.items : []
-
-    if (reset) {
-      users.value = nextItems
-    } else {
-      const existingIds = new Set(users.value.map((item) => item.id))
-      users.value.push(...nextItems.filter((item) => !existingIds.has(item.id)))
-    }
-    nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = Boolean(response.has_more && response.next_cursor)
+    applyPage(response, reset)
     if (reset) {
       void refreshRelationsSummary()
     }
@@ -309,6 +305,7 @@ async function handleRelationAction(target: UserListItem) {
       total.value = Math.max(0, total.value - 1)
     }
     if (users.value.length === 0 && hasMore.value) {
+      clear()
       void fetchRelations(true)
     }
     toastStore.success(
@@ -331,15 +328,14 @@ watch(
   () => {
     relationsViewToken += 1
     actionUserId.value = null
-    users.value = []
+    clear()
     total.value = null
-    hasMoreState.value = false
     void fetchRelations(true)
   }
 )
 
 watch(pageSize, () => {
-  if (users.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchRelations(true)
 })
 
