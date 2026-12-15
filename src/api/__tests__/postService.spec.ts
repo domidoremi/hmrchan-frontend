@@ -173,6 +173,62 @@ describe('postService', () => {
     await expect(postService.getPost(id)).resolves.toMatchObject({ external_links: [] })
   })
 
+  it('recognizes video MIME types and attaches post subtitles only to video files', async () => {
+    const subtitles = [{ language: 'en', url: '/captions.vtt' }]
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      files: [
+        { id: 'clip', mime_type: ' VIDEO/MP4 ' },
+        { id: 'movie', file_type: 'video/webm' },
+        { id: 'photo', mime_type: 'image/png' },
+        { id: 'legacy' },
+        { id: 'cover', file_type: 'thumbnail', mime_type: 'image/png' },
+        { id: 'meta', file_type: 'metadata' },
+      ],
+      subtitles,
+    })
+
+    const post = await postService.getPost('post-1')
+    expect(post.media_files).toMatchObject([
+      { id: 'clip', file_type: 'video', subtitles },
+      { id: 'movie', file_type: 'video', subtitles },
+      { id: 'photo', file_type: 'image' },
+      { id: 'legacy', file_type: 'image' },
+      { id: 'cover', file_type: 'thumbnail' },
+    ])
+    expect(post.media_files?.slice(2).every((file) => !file.subtitles)).toBe(true)
+  })
+
+  it('keeps per-video captions when merging post subtitles into media_files', async () => {
+    const local = { language: 'en', url: '/local.vtt' }
+    const extra = { language: 'fr', url: '/fr.vtt' }
+    const video = {
+      id: 'clip',
+      file_type: 'video/mp4',
+      file_path: '',
+      is_downloaded: true,
+      created_at: '',
+      subtitles: [local],
+    }
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      media_files: [video],
+      subtitles: [{ language: 'en', url: '/global.vtt' }, extra],
+    })
+
+    const post = await postService.getPost('post-1')
+    expect(post.media_files).toMatchObject([{ file_type: 'video', subtitles: [local, extra] }])
+    expect(video.subtitles).toEqual([local])
+  })
+
   it('calls the post like and unlike endpoints with request config', async () => {
     vi.mocked(clientMocks.post).mockResolvedValueOnce(undefined)
     vi.mocked(clientMocks.delete).mockResolvedValueOnce(undefined)
