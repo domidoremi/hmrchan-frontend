@@ -8,6 +8,7 @@ interface CacheEntry<T> {
 
 class MemoryCache {
   private cache = new Map<string, CacheEntry<unknown>>()
+  private readonly pendingReads = new Map<string, Promise<unknown>>()
   private maxSize = 150
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private readonly CLEANUP_INTERVAL = 60 * 1000
@@ -105,7 +106,38 @@ class MemoryCache {
     return entry.data
   }
 
+  async getOrLoad<T extends { cached_at: number }>(
+    key: string,
+    ttl: number,
+    memoryTtl: number,
+    load: () => Promise<T | undefined>
+  ): Promise<T | undefined> {
+    const isFresh = (record: T | undefined): record is T =>
+      record !== undefined && Date.now() - record.cached_at < ttl
+    const cached = this.get<T>(key)
+    if (isFresh(cached)) return cached
+
+    let pending = this.pendingReads.get(key) as Promise<T | undefined> | undefined
+    if (!pending) {
+      pending = load()
+        .then((record) => {
+          // A write or invalidation during the read takes precedence, even in the same millisecond.
+          if (this.pendingReads.get(key) !== pending) return this.get<T>(key)
+          if (isFresh(record)) this.set(key, record, memoryTtl)
+          return record
+        })
+        .finally(() => {
+          if (this.pendingReads.get(key) === pending) this.pendingReads.delete(key)
+        })
+      this.pendingReads.set(key, pending)
+    }
+
+    const record = await pending
+    return isFresh(record) ? record : undefined
+  }
+
   set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
+    this.pendingReads.delete(key)
     if (this.cache.size >= this.maxSize) {
       const oldestKey = this.cache.keys().next().value
       if (oldestKey) this.cache.delete(oldestKey)
@@ -120,11 +152,15 @@ class MemoryCache {
   }
 
   delete(key: string): void {
+    this.pendingReads.delete(key)
     this.cache.delete(key)
     cacheStats.recordDelete('MEMORY')
   }
 
   deleteByPrefix(prefix: string): void {
+    for (const key of this.pendingReads.keys()) {
+      if (key.startsWith(prefix)) this.pendingReads.delete(key)
+    }
     for (const key of this.cache.keys()) {
       if (key.startsWith(prefix)) {
         this.cache.delete(key)
@@ -133,6 +169,7 @@ class MemoryCache {
   }
 
   clear(): void {
+    this.pendingReads.clear()
     this.cache.clear()
   }
 

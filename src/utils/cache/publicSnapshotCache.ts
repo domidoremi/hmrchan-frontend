@@ -35,21 +35,10 @@ export async function getPublicSnapshot<T>(
   ttl = CACHE_TTL.PUBLIC_SNAPSHOT
 ): Promise<T | undefined> {
   const key = buildSnapshotKey(scope, params)
-  const memCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
-  if (memCached) {
-    return cloneSnapshotData(memCached.data)
-  }
-
-  const idbCached = await idbGet<PublicSnapshotRecord<T>>(STORES.META, key)
-  if (!idbCached) return undefined
-
-  if (Date.now() - idbCached.cached_at >= ttl) {
-    await idbDelete(STORES.META, key)
-    return undefined
-  }
-
-  memoryCache.set(key, idbCached, CACHE_TTL.MEMORY_EXTENDED)
-  return cloneSnapshotData(idbCached.data)
+  const record = await memoryCache.getOrLoad(key, ttl, CACHE_TTL.MEMORY_EXTENDED, () =>
+    idbGet<PublicSnapshotRecord<T>>(STORES.META, key)
+  )
+  return record ? cloneSnapshotData(record.data) : undefined
 }
 
 export async function setPublicSnapshot<T>(
