@@ -129,6 +129,13 @@ export function useVideoGestures(options: GestureOptions) {
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
+    if (
+      ('pointerType' in event && event.pointerType === 'touch' && !event.isPrimary) ||
+      ('touches' in event && event.touches.length !== 1)
+    ) {
+      handleCancel()
+      return
+    }
     if (isInteractiveTarget(event)) return
 
     if ('button' in event && event.button !== 0) return

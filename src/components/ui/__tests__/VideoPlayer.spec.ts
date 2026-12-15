@@ -1421,6 +1421,36 @@ describe('VideoPlayer', () => {
       }
     )
 
+    it('ignores multi-touch starts and stops seeking when a second finger lands elsewhere', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      const progress = wrapper.get('.vp__progress').element
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      vi.spyOn(progress, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 12))
+      const touch = (target: EventTarget, type: string, ...positions: number[]) => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        const touches = positions.map((clientX, identifier) => ({ clientX, identifier }))
+        Object.defineProperty(event, 'touches', { value: touches })
+        return target.dispatchEvent(event)
+      }
+
+      try {
+        await video.trigger('loadedmetadata')
+        touch(progress, 'touchstart', 85, 55)
+        expect(video.element.currentTime).toBe(0)
+        touch(progress, 'touchend')
+        touch(progress, 'touchstart', 40)
+        touch(document.body, 'touchstart', 40, 60)
+        expect(touch(progress, 'touchmove', 75, 60)).toBe(true)
+        expect(video.element.currentTime).toBe(40)
+        touch(progress, 'touchend')
+        touch(progress, 'touchstart', 90)
+        expect(video.element.currentTime).toBe(90)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each(['touchend', 'touchcancel'])('stops seeking after %s', async (endEvent) => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
       const video = wrapper.get('video')
@@ -1509,6 +1539,7 @@ describe('VideoPlayer', () => {
           clientY: y,
           pointerId: 1,
           pointerType: 'touch',
+          isPrimary: true,
         })
       } else {
         const type = { start: 'touchstart', move: 'touchmove', end: 'touchend' }[phase]

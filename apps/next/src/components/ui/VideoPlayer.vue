@@ -992,11 +992,14 @@ function handleProgressKeydown(event: KeyboardEvent) {
 
 function startSeekDrag(event: MouseEvent | TouchEvent) {
   if (!videoRef.value) return
+  if ('touches' in event && event.touches.length !== 1) return
   isSeeking.value = true
   showControls.value = true
   updateSeek(event)
   window.addEventListener('blur', stopSeekDrag)
   if ('touches' in event) {
+    // Capture the next contact even if it lands outside the progress bar.
+    document.addEventListener('touchstart', stopSeekDrag, true)
     document.addEventListener('touchmove', updateSeek, { passive: false })
     document.addEventListener('touchend', stopSeekDrag)
     document.addEventListener('touchcancel', stopSeekDrag)
@@ -1041,6 +1044,7 @@ function stopSeekDrag() {
   window.removeEventListener('blur', stopSeekDrag)
   document.removeEventListener('mousemove', updateSeek)
   document.removeEventListener('mouseup', stopSeekDrag)
+  document.removeEventListener('touchstart', stopSeekDrag, true)
   document.removeEventListener('touchmove', updateSeek)
   document.removeEventListener('touchend', stopSeekDrag)
   document.removeEventListener('touchcancel', stopSeekDrag)

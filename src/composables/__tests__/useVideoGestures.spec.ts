@@ -199,6 +199,35 @@ describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', 
 })
 
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it('第二指按到进度条或画面时取消手势，不触发播放或全屏', async () => {
+    await withGestureHost(input, (host) => {
+      for (const target of [host.controls.progress, host.video]) {
+        host.send('start')
+        const second =
+          input === 'pointer'
+            ? new PointerEvent('pointerdown', {
+                bubbles: true,
+                buttons: 1,
+                pointerType: 'touch',
+                pointerId: 2,
+                isPrimary: false,
+              })
+            : new Event('touchstart', { bubbles: true })
+        if (input === 'touch') Object.defineProperty(second, 'touches', { value: [{}, {}] })
+        target.dispatchEvent(second)
+        host.send('end')
+      }
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+    })
+  })
+
   it('音量拖动以 video 当前音量为基准', async () => {
     await withGestureHost(input, (host) => {
       host.video.volume = 0.5
