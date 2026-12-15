@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
   route: {
+    name: 'search',
     query: { q: 'editorial' } as Record<string, unknown>,
     fullPath: '/search?q=editorial',
   },
@@ -140,6 +141,7 @@ function mountAuthorSearch() {
 describe('useSearchPageState', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    routeState.name = 'search'
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
     mocks.searchPosts.mockReset()
@@ -722,6 +724,33 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it.each(['login', 'switch', 'sign in again'] as const)(
+    'does not record a previous search after %s and records the next query normally',
+    async (change) => {
+      authState.value = change !== 'login'
+      const posts = Promise.withResolvers<unknown>()
+      mocks.searchPosts.mockReturnValueOnce(posts.promise)
+      const { state, wrapper } = mountSearchState()
+      try {
+        if (change === 'switch') accountId.value = 'account-b'
+        if (change === 'sign in again') authState.value = false
+        authState.value = true
+        posts.resolve({ items: [{ id: 'old' }] })
+        await flushAsync()
+        await state.search()
+        expect(mocks.recordSearch).not.toHaveBeenCalled()
+
+        routeState.query = { q: 'new search' }
+        await flushAsync()
+        expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('new search', 'posts', 0, {
+          tab: 'posts',
+        })
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps a repeated query recorded when an earlier write for the same term fails late', async () => {
     authState.value = true
     const firstWrite = Promise.withResolvers<void>()
@@ -1043,6 +1072,38 @@ describe('useSearchPageState', () => {
     expect(mocks.getStats).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('stops history work off the search route and resumes an empty search exactly once', async () => {
+    routeState.query = {}
+    authState.value = true
+    const pending = Promise.withResolvers<void>()
+    mocks.clearSearchHistory.mockReturnValueOnce(pending.promise)
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      const clearing = state.clearSearchHistory()
+      routeState.name = 'authors'
+      await flushAsync()
+      expect(mocks.clearSearchHistory.mock.calls[0]?.[0].signal.aborted).toBe(true)
+
+      accountId.value = 'account-b'
+      pageSizeState.value = 30
+      pending.resolve()
+      await clearing
+      await flushAsync()
+      expect(mocks.listPosts).toHaveBeenCalledOnce()
+      expect(mocks.getSearchHistory).toHaveBeenCalledOnce()
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+
+      routeState.name = 'search'
+      await flushAsync()
+      expect(mocks.listPosts).toHaveBeenCalledTimes(2)
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+      expect(mocks.getSearchHistory).toHaveBeenLastCalledWith({ limit: 30 }, expect.anything())
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('cancels history requests when the route switches to a query', async () => {

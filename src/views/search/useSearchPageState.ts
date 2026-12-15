@@ -40,6 +40,8 @@ export function useSearchPageState() {
   const { isAuthenticated } = storeToRefs(authStore)
 
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  // An empty search shows discovery. Other routes can also have a q parameter while this page is cached.
+  const activeQuery = computed(() => (route.name === 'search' ? query.value : null))
   const activeTab = ref<SearchTabId>('posts')
 
   const results = ref<PostListItem[]>([])
@@ -82,7 +84,10 @@ export function useSearchPageState() {
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
   let historyController: AbortController | null = null
-  let queryHistory = { tab: activeTab.value, recordedKey: '' }
+  let queryHistory: { tab: SearchTabId; recordedKey: string } | null = {
+    tab: activeTab.value,
+    recordedKey: '',
+  }
   let isDisposed = false
 
   const hasMore = computed(() => nextCursor.value !== null)
@@ -367,7 +372,7 @@ export function useSearchPageState() {
 
   function recordSearchHistory(tab: SearchTabId, resultCount: number) {
     const record = queryHistory
-    if (!isAuthenticated.value || tab !== record.tab) return
+    if (!isAuthenticated.value || !record || tab !== record.tab) return
 
     const normalizedQuery = buildSearchRecordKey(query.value)
     if (!normalizedQuery || normalizedQuery === record.recordedKey) {
@@ -383,7 +388,7 @@ export function useSearchPageState() {
   }
 
   async function fetchSearchInsights() {
-    if (!isAuthenticated.value || query.value) return
+    if (!isAuthenticated.value || activeQuery.value !== '') return
 
     abortHistoryRequest()
     const controller = new AbortController()
@@ -460,7 +465,11 @@ export function useSearchPageState() {
     return mutateSearchHistory('clear')
   }
 
-  watch(query, (nextQuery) => {
+  watch(activeQuery, (nextQuery) => {
+    if (nextQuery === null) {
+      cancelPageRequests()
+      return
+    }
     queryHistory = { tab: activeTab.value, recordedKey: '' }
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
     abortPostsLoadMoreRequest()
@@ -503,7 +512,7 @@ export function useSearchPageState() {
     if (
       tab === 'authors' &&
       authors.value.length === 0 &&
-      query.value &&
+      activeQuery.value &&
       !isLoadingAuthors.value &&
       settledAuthorQuery !== query.value
     ) {
@@ -512,6 +521,7 @@ export function useSearchPageState() {
   })
 
   watch(pageSize, (_size, previousSize) => {
+    if (activeQuery.value === null) return
     if (query.value) {
       void search()
       if (
@@ -530,6 +540,7 @@ export function useSearchPageState() {
   watch(
     () => authStore.user?.id,
     (accountId) => {
+      queryHistory = null
       historyRequestToken += 1
       abortHistoryRequest()
       abortHistoryMutation()
@@ -538,7 +549,7 @@ export function useSearchPageState() {
       searchStats.value = null
       historyError.value = null
 
-      if (accountId && !query.value) void fetchSearchInsights()
+      if (accountId && activeQuery.value === '') void fetchSearchInsights()
     },
     { flush: 'sync' }
   )
@@ -555,8 +566,8 @@ export function useSearchPageState() {
     }
   })
 
-  onBeforeUnmount(() => {
-    isDisposed = true
+  function cancelPageRequests() {
+    queryHistory = null
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1
@@ -572,6 +583,11 @@ export function useSearchPageState() {
     isLoadingAuthors.value = false
     isDiscoverLoading.value = false
     isHistoryLoading.value = false
+  }
+
+  onBeforeUnmount(() => {
+    isDisposed = true
+    cancelPageRequests()
   })
 
   return {

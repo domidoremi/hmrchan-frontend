@@ -133,6 +133,64 @@ it('cancels a manual discovery refresh when a search starts', async () => {
   }
 })
 
+it('cancels searches while cached and resumes once with the returning route query', async () => {
+  const firstSearch = Promise.withResolvers<unknown>()
+  const secondSearches: string[] = []
+  get.mockReset().mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (searchParams.get('q') === 'first') return firstSearch.promise
+    if (searchParams.get('q') === 'second') {
+      secondSearches.push(pathname)
+      if (pathname === '/search/posts') return { items: [{ id: 'post-2', title: 'Second result' }] }
+    }
+    return { items: [] }
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/search', name: 'search', component: SearchPage },
+      { path: '/other', component: { template: '<main />' } },
+      { path: '/plain', component: { template: '<main />' } },
+    ],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=first')
+  await router.isReady()
+  const wrapper = mount(
+    {
+      template: `
+        <RouterView v-slot="{ Component, route }">
+          <KeepAlive><component :is="Component" :key="route.path" /></KeepAlive>
+        </RouterView>`,
+    },
+    { global: { plugins: [router, createPinia(), i18n] } }
+  )
+  try {
+    await flushPromises()
+    const page = wrapper.get('.search-page').element
+    const signals = get.mock.calls.map(([, config]) => config?.signal)
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false, false])
+
+    await router.push('/other?q=other')
+    await flushPromises()
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true])
+    await router.push('/plain')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+
+    await router.push('/search?q=second')
+    await flushPromises()
+    expect(wrapper.get('.search-page').element).toBe(page)
+    expect(secondSearches.sort()).toEqual(['/search/authors', '/search/posts'])
+    expect(get).toHaveBeenCalledTimes(4)
+    expect(wrapper.get('.posts-masonry__item').text()).toBe('Second result')
+  } finally {
+    firstSearch.resolve({ items: [] })
+    wrapper.unmount()
+  }
+})
+
 it('refreshes the title of an existing result when the page size changes', async () => {
   get.mockReset()
   const limits: string[] = []
