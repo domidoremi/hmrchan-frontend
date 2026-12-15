@@ -97,6 +97,26 @@ describe('usePostDetailTextModal', () => {
     expect(document.activeElement).toBe(subject.trigger)
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }])(
+    'leaves the text open while another control handles Escape (%j)',
+    async (options) => {
+      const subject = createTextModalSubject()
+      scopes.push(subject.scope)
+      subject.modal.openTextModal()
+      await nextTick()
+      await nextTick()
+
+      const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, ...options })
+      if ('defaultPrevented' in options) event.preventDefault()
+      window.dispatchEvent(event)
+      await nextTick()
+
+      expect(subject.modal.isTextModalOpen.value).toBe(true)
+      expect(unlockBodyScroll).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(subject.panel)
+    }
+  )
+
   it('balances repeated activation and release without taking focus from the next page', async () => {
     const subject = createTextModalSubject()
     scopes.push(subject.scope)

@@ -1,5 +1,6 @@
 import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
 
+import { isFocusTrapCovered } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 import { shouldShowReadFullText as computeShouldShowReadFullText } from './postDetailModel'
@@ -30,7 +31,9 @@ export function usePostDetailTextModal({
   }
 
   function onTextModalKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') closeTextModal()
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    if (event.isComposing || event.keyCode === 229) return
+    if (!isFocusTrapCovered(textModalPanelRef.value)) closeTextModal()
   }
 
   function resumeTextModalBindings() {

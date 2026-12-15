@@ -189,7 +189,7 @@ import {
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
 import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { shouldPrefetch } from '@/utils/modernAPIs'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
 import Button from './Button.vue'
@@ -587,7 +587,7 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!props.isOpen || e.defaultPrevented) return
+  if (!props.isOpen || e.defaultPrevented || isFocusTrapCovered(containerRef.value)) return
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return
   if (
     e.key !== 'Escape' &&
@@ -597,6 +597,7 @@ function handleKeydown(e: KeyboardEvent) {
     return
   switch (e.key) {
     case 'Escape':
+      e.stopPropagation()
       close()
       break
     case 'ArrowLeft':

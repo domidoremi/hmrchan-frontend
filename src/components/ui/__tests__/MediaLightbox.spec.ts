@@ -163,6 +163,36 @@ describe('MediaLightbox', () => {
     wrapper.unmount()
   })
 
+  it('handles Escape without closing another overlay listening on the window', async () => {
+    const wrapper = createWrapper()
+    const onKeydown = vi.fn()
+    window.addEventListener('keydown', onKeydown)
+    try {
+      await wrapper.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(onKeydown).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', onKeydown)
+    }
+  })
+
+  it('only routes global shortcuts to the top viewer until it closes', async () => {
+    const outer = createWrapper()
+    const inner = createWrapper()
+    await vi.advanceTimersByTimeAsync(40)
+    await inner.get('.lightbox-shell').trigger('keydown', { key: 'ArrowRight' })
+    expect(inner.get('.lightbox-count').text()).toBe('2 / 2')
+    expect(outer.get('.lightbox-count').text()).toBe('1 / 2')
+
+    await inner.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+    expect(inner.emitted('close')).toHaveLength(1)
+    expect(outer.emitted('close')).toBeUndefined()
+    await inner.setProps({ isOpen: false })
+    await vi.advanceTimersByTimeAsync(40)
+    await outer.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+    expect(outer.emitted('close')).toHaveLength(1)
+  })
+
   it('seeks the focused video without also switching the lightbox media', async () => {
     const wrapper = createWrapper(
       { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },

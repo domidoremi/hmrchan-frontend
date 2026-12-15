@@ -26,6 +26,12 @@ interface FocusTrapEntry {
 
 const activeTraps: FocusTrapEntry[] = []
 
+// Global shortcuts also run for events outside the component that registered them.
+export function isFocusTrapCovered(container: HTMLElement | null) {
+  const top = activeTraps.at(-1)
+  return !!top && top.container !== container
+}
+
 export interface UseFocusTrapOptions {
   autoFocus?: boolean
 
