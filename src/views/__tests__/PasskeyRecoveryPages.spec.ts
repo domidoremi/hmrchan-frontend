@@ -233,6 +233,23 @@ describe('Passkey recovery pages', () => {
     wrapper.unmount()
   })
 
+  it('shows a fallback for invalid recovery dates', async () => {
+    state.api.getPasskeyRecoveryStatus.mockResolvedValue({
+      status: 'pending',
+      approval_status: 'pending',
+      cooldown_until: 'not-a-date',
+      expires_at: 'also-not-a-date',
+      can_register: false,
+    })
+
+    const wrapper = mountStatus()
+    await flushPromises()
+
+    const dateValues = wrapper.findAll('.status-row dd').map((value) => value.text())
+    expect(dateValues.filter((value) => value === 'common.notFound')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
   it.each(['expired', 'denied', 'completed'])(
     'explains the %s outcome and offers the appropriate next step',
     async (status) => {

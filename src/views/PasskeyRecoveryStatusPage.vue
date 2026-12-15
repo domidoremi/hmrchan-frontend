@@ -104,6 +104,7 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
 import { getDeviceInfo } from '@/utils/device'
+import { parseServerDate } from '@/utils/date'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { createWebAuthnCredential, serializePublicKeyCredential } from '@/utils/webauthn'
 import { AuthEntryShell } from '@/components/auth/entry'
@@ -166,13 +167,16 @@ function handleBack() {
 function formatDateTime(value?: string | null) {
   if (!value) return t('common.notFound')
 
+  const date = parseServerDate(value)
+  if (!Number.isFinite(date.getTime())) return t('common.notFound')
+
   try {
     return new Intl.DateTimeFormat(locale.value, {
       dateStyle: 'medium',
       timeStyle: 'short',
-    }).format(new Date(value))
+    }).format(date)
   } catch {
-    return value
+    return t('common.notFound')
   }
 }
 
