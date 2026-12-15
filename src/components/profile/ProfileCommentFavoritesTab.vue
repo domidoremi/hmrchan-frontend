@@ -96,6 +96,7 @@
       :message="$t('profile.confirmUnfavoriteCommentMessage')"
       variant="warning"
       :confirm-text="$t('profile.unfavorite')"
+      :confirm-disabled="unfavoritingId !== null"
       @confirm="confirmUnfavorite"
     />
   </div>
@@ -397,7 +398,8 @@ function handleUnfavorite(item: CommentFavorite) {
 }
 
 async function confirmUnfavorite() {
-  if (!pendingUnfavoriteItem.value || !pendingUnfavoriteScope?.()) return
+  if (unfavoritingId.value !== null || !pendingUnfavoriteItem.value || !pendingUnfavoriteScope?.())
+    return
   const isCurrent = pendingUnfavoriteScope
   const item = pendingUnfavoriteItem.value
   abortUnfavoriteRequest()

@@ -146,11 +146,11 @@ function mountFavoritesTab() {
         Bookmark: true,
         BookmarkMinus: true,
         ConfirmDialog: {
-          props: ['isOpen'],
+          props: ['isOpen', 'confirmDisabled'],
           emits: ['update:isOpen', 'confirm'],
           template: `
             <div class="confirm-dialog-stub" :data-open="String(isOpen)">
-              <button v-if="isOpen" class="confirm-dialog-confirm"
+              <button v-if="isOpen" class="confirm-dialog-confirm" :disabled="confirmDisabled"
                 @click="$emit('confirm'); $emit('update:isOpen', false)" />
             </div>
           `,
@@ -622,12 +622,20 @@ describe('ProfileCommentFavoritesTab', () => {
       expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
 
       await second.trigger('click')
+      const confirm = wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm')
+      expect.soft(confirm.element.disabled).toBe(true)
+      await confirm.trigger('click')
+      wrapper.getComponent('.confirm-dialog-stub').vm.$emit('confirm')
+      await nextTick()
+      expect.soft(state.apiDelete).toHaveBeenCalledTimes(1)
+      expect.soft(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(false)
       if (outcome === 'success') previous.resolve()
       else previous.reject(new Error('Unfavorite failed'))
       await flushPromises()
       expect(wrapper.find('.unfav-btn:disabled').exists()).toBe(false)
       expect(state.apiDelete).toHaveBeenCalledTimes(1)
 
+      expect(wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm').element.disabled).toBe(false)
       await wrapper.get('.confirm-dialog-confirm').trigger('click')
       await flushPromises()
       expect(state.apiDelete.mock.calls.map(([id]) => id)).toEqual([

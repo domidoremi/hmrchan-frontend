@@ -159,6 +159,52 @@ describe('Dialog', () => {
     wrapper.unmount()
   })
 
+  it.each(['cancel', 'backdrop', 'escape'] as const)(
+    'allows %s while confirmation is disabled and restores confirmation when enabled',
+    async (method) => {
+      const wrapper = mount(ConfirmDialog, {
+        attachTo: document.body,
+        props: { isOpen: true, message: 'Delete comment?', confirmDisabled: true },
+        global: {
+          plugins: [i18n],
+          stubs: {
+            teleport: true,
+            transition: true,
+            AnimatedIcon: { template: '<span aria-hidden="true" />' },
+          },
+        },
+      })
+
+      try {
+        await flushAnimationFrame()
+        const cancel = wrapper.get<HTMLButtonElement>('.confirm-dialog__btn:first-child')
+        const confirm = wrapper.get<HTMLButtonElement>('.confirm-dialog__btn:last-child')
+        expect(cancel.element.disabled).toBe(false)
+        expect(confirm.element.disabled).toBe(true)
+        await confirm.trigger('click')
+        expect(wrapper.emitted('confirm')).toBeUndefined()
+        expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+
+        if (method === 'cancel') await cancel.trigger('click')
+        else if (method === 'backdrop')
+          await wrapper.get('.confirm-dialog-overlay').trigger('click')
+        else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(wrapper.emitted('cancel')).toHaveLength(1)
+        expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+
+        await wrapper.setProps({ confirmDisabled: false })
+        const enabledConfirm = wrapper.get<HTMLButtonElement>('.confirm-dialog__btn:last-child')
+        expect(enabledConfirm.element.disabled).toBe(false)
+        await enabledConfirm.trigger('click')
+        expect(wrapper.emitted('confirm')).toHaveLength(1)
+        expect(wrapper.emitted('update:isOpen')).toEqual([[false], [false]])
+      } finally {
+        wrapper.unmount()
+        await flushAnimationFrame()
+      }
+    }
+  )
+
   it.each<{
     name: string
     component: Component
