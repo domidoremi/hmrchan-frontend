@@ -107,4 +107,13 @@ describe('historyService', () => {
     expect(clientMocks.get).toHaveBeenNthCalledWith(1, '/history/search?limit=12', config)
     expect(clientMocks.get).toHaveBeenNthCalledWith(2, '/history/stats', config)
   })
+
+  it('forwards cancellation and error handling for search history changes', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await historyService.deleteSearchHistory('item-1', config)
+    await historyService.clearSearchHistory(config)
+
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/history/search/item-1', config)
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(2, '/history/search', config)
+  })
 })

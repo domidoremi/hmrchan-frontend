@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -63,7 +63,8 @@ export function useSearchPageState() {
   const isDiscoverLoading = ref(false)
   const isHistoryLoading = ref(false)
   const isStatsLoading = ref(false)
-  const isHistoryMutating = ref(false)
+  const historyMutation = shallowRef<AbortController | null>(null)
+  const isHistoryMutating = computed(() => historyMutation.value !== null)
   const error = ref<string | null>(null)
   const loadMoreError = ref<string | null>(null)
   const authorError = ref<string | null>(null)
@@ -422,46 +423,41 @@ export function useSearchPageState() {
     }
   }
 
-  async function deleteSearchHistoryItem(historyId: string) {
-    if (isDisposed || isHistoryMutating.value) return
-
-    isHistoryMutating.value = true
-    try {
-      await historyService.deleteSearchHistory(historyId)
-      if (isDisposed) return
-      await fetchSearchInsights()
-    } catch {
-      if (!isDisposed) {
-        toastStore.error(t('common.error'))
-      }
-    } finally {
-      if (!isDisposed) {
-        isHistoryMutating.value = false
-      }
-    }
+  function abortHistoryMutation() {
+    historyMutation.value?.abort()
+    historyMutation.value = null
   }
 
-  async function clearSearchHistory() {
-    if (isDisposed || isHistoryMutating.value) return
+  async function mutateSearchHistory(change: 'clear' | { id: string }) {
+    if (isDisposed || !isAuthenticated.value || isHistoryMutating.value) return
 
-    isHistoryMutating.value = true
+    const controller = new AbortController()
+    historyMutation.value = controller
+    const config = { signal: controller.signal, skipErrorToast: true }
     try {
-      await historyService.clearSearchHistory()
-      if (isDisposed) return
-      searchHistory.value = []
+      if (change === 'clear') await historyService.clearSearchHistory(config)
+      else await historyService.deleteSearchHistory(change.id, config)
+      if (controller.signal.aborted) return
+      if (change === 'clear') searchHistory.value = []
       await fetchSearchInsights()
-      if (!isDisposed) {
+      if (!controller.signal.aborted && change === 'clear') {
         toastStore.success(t('search.historyCleared'))
       }
     } catch {
-      if (!isDisposed) {
+      if (!controller.signal.aborted) {
         toastStore.error(t('common.error'))
       }
     } finally {
-      if (!isDisposed) {
-        isHistoryMutating.value = false
-      }
+      if (historyMutation.value === controller) historyMutation.value = null
     }
+  }
+
+  function deleteSearchHistoryItem(historyId: string) {
+    return mutateSearchHistory({ id: historyId })
+  }
+
+  function clearSearchHistory() {
+    return mutateSearchHistory('clear')
   }
 
   watch(query, (nextQuery) => {
@@ -531,21 +527,21 @@ export function useSearchPageState() {
     void fetchSearchInsights()
   })
 
-  watch(isAuthenticated, (authenticated) => {
-    if (!authenticated) {
+  watch(
+    () => authStore.user?.id,
+    (accountId) => {
       historyRequestToken += 1
       abortHistoryRequest()
+      abortHistoryMutation()
       isHistoryLoading.value = false
       searchHistory.value = []
       searchStats.value = null
       historyError.value = null
-      return
-    }
 
-    if (!query.value) {
-      void fetchSearchInsights()
-    }
-  })
+      if (accountId && !query.value) void fetchSearchInsights()
+    },
+    { flush: 'sync' }
+  )
 
   onMounted(() => {
     if (query.value) {
@@ -570,6 +566,7 @@ export function useSearchPageState() {
     abortAuthorsSearchRequest()
     abortDiscoverRequest()
     abortHistoryRequest()
+    abortHistoryMutation()
     isLoading.value = false
     isLoadingMore.value = false
     isLoadingAuthors.value = false

@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 const routeState = reactive(mocks.route)
 const authState = ref(false) as typeof mocks.isAuthenticated
+const accountId = ref('account-a')
 const pageSizeState = ref(20) as typeof mocks.pageSize
 
 mocks.isAuthenticated = authState
@@ -60,6 +61,9 @@ vi.mock('pinia', () => ({
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
     isAuthenticated: mocks.isAuthenticated,
+    get user() {
+      return mocks.isAuthenticated.value ? { id: accountId.value } : null
+    },
   }),
   useToastStore: () => ({
     error: mocks.toastError,
@@ -151,6 +155,7 @@ describe('useSearchPageState', () => {
     mocks.storePostNavigationContext.mockReset()
     mocks.cachePostThumbnailPreview.mockReset()
     authState.value = false
+    accountId.value = 'account-a'
     pageSizeState.value = 20
 
     mocks.searchPosts.mockResolvedValue({ items: [], next_cursor: null, has_more: false })
@@ -866,7 +871,10 @@ describe('useSearchPageState', () => {
 
     await state.deleteSearchHistoryItem('history-1')
     await flushAsync()
-    expect(mocks.deleteSearchHistory).toHaveBeenCalledWith('history-1')
+    expect(mocks.deleteSearchHistory).toHaveBeenCalledWith('history-1', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
 
     await state.clearSearchHistory()
@@ -926,6 +934,53 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it.each(['clear', 'delete'] as const)(
+    'drops a pending %s after an account change without disturbing a newer mutation',
+    async (action) => {
+      routeState.query = {}
+      authState.value = true
+      const oldMutation = Promise.withResolvers<void>()
+      const newMutation = Promise.withResolvers<void>()
+      const first = action === 'clear' ? mocks.clearSearchHistory : mocks.deleteSearchHistory
+      first.mockReturnValueOnce(oldMutation.promise)
+      mocks.deleteSearchHistory.mockReturnValueOnce(newMutation.promise)
+      const newItems = [{ id: 'new', query: 'dogs' }]
+      mocks.getSearchHistory
+        .mockResolvedValueOnce({ items: [{ id: 'old', query: 'cats' }] })
+        .mockResolvedValueOnce({ items: newItems })
+      const { state, wrapper } = mountSearchState()
+      try {
+        await flushAsync()
+        const pending =
+          action === 'clear' ? state.clearSearchHistory() : state.deleteSearchHistoryItem('old')
+        expect(state.isHistoryMutating.value).toBe(true)
+
+        accountId.value = 'account-b'
+        await flushAsync()
+        expect(state.searchHistory.value).toEqual(newItems)
+        expect(first.mock.calls[0]?.at(-1).signal.aborted).toBe(true)
+        expect(state.isHistoryMutating.value).toBe(false)
+
+        const current = state.deleteSearchHistoryItem('new')
+        if (action === 'clear') oldMutation.resolve()
+        else oldMutation.reject(new Error('old request failed'))
+        await pending
+        expect(state.searchHistory.value).toEqual(newItems)
+        expect(state.isHistoryMutating.value).toBe(true)
+        expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+        expect(mocks.toastSuccess).not.toHaveBeenCalled()
+        expect(mocks.toastError).not.toHaveBeenCalled()
+
+        newMutation.resolve()
+        await current
+        expect(state.isHistoryMutating.value).toBe(false)
+        expect(state.searchHistory.value).toEqual([])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('does not refresh history or notify after a pending delete completes on an unmounted page', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
@@ -948,6 +1003,7 @@ describe('useSearchPageState', () => {
     mocks.getStats.mockClear()
     const deletion = state.deleteSearchHistoryItem('history-1')
     wrapper.unmount()
+    expect(mocks.deleteSearchHistory.mock.calls[0]?.[1].signal.aborted).toBe(true)
     pendingDelete.resolve()
     await deletion
 
@@ -979,6 +1035,7 @@ describe('useSearchPageState', () => {
     mocks.getStats.mockClear()
     const clearing = state.clearSearchHistory()
     wrapper.unmount()
+    expect(mocks.clearSearchHistory.mock.calls[0]?.[0].signal.aborted).toBe(true)
     pendingClear.resolve()
     await clearing
 

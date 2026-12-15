@@ -162,12 +162,17 @@ export const historyService = {
     }
   },
 
-  async deleteSearchHistory(historyId: string): Promise<void> {
-    return apiClient.delete(`/history/search/${historyId}`)
+  async deleteSearchHistory(
+    historyId: string,
+    config?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+  ): Promise<void> {
+    return apiClient.delete(`/history/search/${historyId}`, config)
   },
 
-  async clearSearchHistory(): Promise<void> {
-    return apiClient.delete('/history/search')
+  async clearSearchHistory(
+    config?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+  ): Promise<void> {
+    return apiClient.delete('/history/search', config)
   },
 
   async recordBrowsing(
