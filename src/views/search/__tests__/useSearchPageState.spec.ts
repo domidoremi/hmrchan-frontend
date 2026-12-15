@@ -998,6 +998,39 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('allows clearing the remaining history while the previous deletion stats are pending', async () => {
+    routeState.query = {}
+    authState.value = true
+    const first = { id: 'h1', query: 'cats' }
+    const second = { id: 'h2', query: 'dogs' }
+    const stats = Promise.withResolvers<{ top_searches: { query: string; count: number }[] }>()
+    mocks.getSearchHistory
+      .mockResolvedValueOnce({ items: [first, second] })
+      .mockResolvedValueOnce({ items: [second] })
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      mocks.getStats.mockReturnValueOnce(stats.promise)
+      const deletion = state.deleteSearchHistoryItem(first.id)
+      await flushAsync()
+      expect(state.searchHistory.value).toEqual([second])
+      expect(state.isStatsLoading.value).toBe(true)
+      expect(state.isHistoryMutating.value).toBe(false)
+
+      await state.clearSearchHistory()
+      expect(mocks.clearSearchHistory).toHaveBeenCalledOnce()
+      expect(mocks.getStats.mock.calls[1]?.[0].signal.aborted).toBe(true)
+      expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith('search.historyCleared')
+      stats.resolve({ top_searches: [{ query: 'dogs', count: 1 }] })
+      await deletion
+      await flushAsync()
+      expect(state.searchHistory.value).toEqual([])
+      expect(state.topSearchQueries.value).toEqual([])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('cancels pending stats immediately when history fails and ignores their late response', async () => {
     routeState.query = {}
     authState.value = true

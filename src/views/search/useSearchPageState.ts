@@ -457,11 +457,13 @@ export function useSearchPageState() {
       if (change === 'clear') await historyService.clearSearchHistory(config)
       else await historyService.deleteSearchHistory(change.id, config)
       if (controller.signal.aborted) return
-      if (change === 'clear') searchHistory.value = []
-      await fetchSearchInsights()
-      if (!controller.signal.aborted && change === 'clear') {
+      if (change === 'clear') {
+        searchHistory.value = []
         toastStore.success(t('search.historyCleared'))
+      } else {
+        searchHistory.value = searchHistory.value.filter((item) => item.id !== change.id)
       }
+      void fetchSearchInsights()
     } catch {
       if (!controller.signal.aborted) {
         toastStore.error(t('common.error'))
