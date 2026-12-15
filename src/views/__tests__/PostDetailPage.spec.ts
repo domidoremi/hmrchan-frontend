@@ -1582,6 +1582,63 @@ describe('PostDetailPage', () => {
     }
   })
 
+  it.each(['changing posts', 'restoring the cached page'])(
+    'requires fresh swipe confirmation after %s',
+    async (scenario) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mocks.settingsRef.value.enableSwipeNavigation = true
+      const secondId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+      const context = {
+        ids: [basePost.id, secondId, 'post-3'],
+        index: 0,
+        source: 'search',
+        timestamp: Date.now(),
+      }
+      mocks.getPostNavigationContextMock.mockReturnValue(context)
+      const active = ref(true)
+      const wrapper = mountDetailPage({ active, attachToBody: true, stubTransition: true })
+      const swipe = async () => {
+        const stage = wrapper.get('.post-stage').element
+        stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160, cancelable: true }))
+        await flushPromises()
+      }
+
+      try {
+        await flushPromises()
+        window.dispatchEvent(new PointerEvent('pointerdown'))
+        await swipe()
+        expect(wrapper.find('.post-nav-hint').exists()).toBe(true)
+
+        if (scenario === 'changing posts') {
+          context.index = 1
+          mocks.loadCachedPostMock.mockResolvedValueOnce({
+            data: { ...basePost, id: secondId },
+            fromCache: false,
+          })
+          mocks.mockedRoute.params.id = secondId
+        } else {
+          active.value = false
+          await flushPromises()
+          active.value = true
+        }
+        await flushPromises()
+        window.dispatchEvent(new PointerEvent('pointerdown'))
+        expect.soft(wrapper.find('.post-nav-hint').exists()).toBe(false)
+        expect.soft(wrapper.find('.is-peeking-left').exists()).toBe(false)
+        await swipe()
+        expect(mocks.pushSpy).not.toHaveBeenCalled()
+        expect(wrapper.find('.post-nav-hint').exists()).toBe(true)
+        await swipe()
+        const target = scenario === 'changing posts' ? 'post-3' : secondId
+        expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${target}`)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
     mocks.settingsRef.value.enableSwipeNavigation = true
     mocks.getPostNavigationContextMock.mockReturnValue({

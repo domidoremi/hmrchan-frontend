@@ -832,6 +832,20 @@ function observeCommentsSection() {
   }
 }
 
+function resetPostNavigationGestures() {
+  pendingPostNav.value = null
+  wheelAccumulator.value = 0
+  lastWheelTime.value = 0
+  touchStartX.value = null
+  touchStartY.value = null
+  peekDirection.value = null
+  postNavHint.value = null
+  if (peekTimer !== null) window.clearTimeout(peekTimer)
+  if (postNavHintTimer !== null) window.clearTimeout(postNavHintTimer)
+  peekTimer = null
+  postNavHintTimer = null
+}
+
 function showPeek(direction: 'left' | 'right') {
   peekDirection.value = direction
   if (peekTimer) window.clearTimeout(peekTimer)
@@ -1149,6 +1163,7 @@ onUnmounted(() => {
 watch(postId, (nextId, prevId) => {
   isLightboxOpen.value = false
   resetAutoPlay()
+  resetPostNavigationGestures()
 
   cancelPostDetailIdleWork()
   isSwitchingPost.value = false
@@ -1225,6 +1240,7 @@ function attachStageListeners() {
 }
 
 function detachStageListeners() {
+  resetPostNavigationGestures()
   cancelIdleStageListenerArming?.()
   cancelIdleStageListenerArming = null
   clearPendingStageListenerArming?.()
@@ -1314,16 +1330,6 @@ onUnmounted(() => {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   releaseTextModalBindings()
-
-  if (peekTimer) {
-    window.clearTimeout(peekTimer)
-    peekTimer = null
-  }
-
-  if (postNavHintTimer) {
-    window.clearTimeout(postNavHintTimer)
-    postNavHintTimer = null
-  }
 
   optionalSessionStorage.removeItem(`post-thumbnail-${postId.value}`)
 })
