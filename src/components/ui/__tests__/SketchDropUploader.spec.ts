@@ -57,6 +57,46 @@ function mountUploader(uploadFn?: Upload) {
   return { wrapper, select, queue: () => queue }
 }
 
+it('keeps the visible dropzone as the only file picker in keyboard navigation', async () => {
+  const { wrapper } = mountUploader()
+  const input = wrapper.get<HTMLInputElement>('input[type=file]').element
+  const open = vi.fn()
+  input.addEventListener('click', open)
+  expect(input.hidden).toBe(true)
+  const picker = wrapper.get<HTMLButtonElement>('button')
+  expect(picker.element.tabIndex).toBe(0)
+  expect(picker.text()).toContain('Select')
+  picker.element.click()
+  expect(open).toHaveBeenCalledOnce()
+
+  await wrapper.setProps({ disabled: true })
+  picker.element.click()
+  expect(open).toHaveBeenCalledOnce()
+})
+
+it('identifies the file described by each queue action', async () => {
+  const pending = Promise.withResolvers<{ id: string }>()
+  const upload = vi
+    .fn<Upload>()
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new Error('offline'))
+  const app = mountUploader(upload)
+  await app.select(png('first'), png('second'))
+
+  const rows = app.wrapper.findAll('li')
+  expect(rows).toHaveLength(2)
+  const ids = rows.map((row) => row.get('.sketch-uploader__name').attributes('id'))
+  expect(new Set(ids).size).toBe(2)
+  for (const [index, row] of rows.entries()) {
+    expect(ids[index]).toBeTruthy()
+    expect(row.get('img').attributes('alt')).toBe('')
+    expect(row.findAll('button').map((button) => button.attributes('aria-describedby'))).toEqual([
+      ids[index],
+      ids[index],
+    ])
+  }
+})
+
 it('keeps the IDs of two concurrent uploads when the second finishes first', async () => {
   const a = Promise.withResolvers<{ id: string }>(),
     b = Promise.withResolvers<{ id: string }>()

@@ -3,11 +3,10 @@
     <input
       ref="inputRef"
       type="file"
-      class="sr-only"
+      hidden
       :accept="accept"
       :multiple="multiple"
       :disabled="disabled"
-      :aria-label="selectLabel"
       @change="handleInputChange"
     />
 
@@ -47,7 +46,7 @@
           <img
             v-if="item.previewUrl && item.mimeType.startsWith('image/')"
             :src="item.previewUrl"
-            :alt="item.name"
+            alt=""
             class="sketch-uploader__thumb"
           />
           <span v-else class="sketch-uploader__file-icon" aria-hidden="true">
@@ -58,7 +57,9 @@
 
         <div class="sketch-uploader__meta">
           <div class="sketch-uploader__headline">
-            <strong class="sketch-uploader__name">{{ item.name }}</strong>
+            <strong :id="'upload-name-' + item.id" class="sketch-uploader__name">{{
+              item.name
+            }}</strong>
             <span class="sketch-uploader__size">{{ formatFileSize(item.size) }}</span>
           </div>
 
@@ -89,6 +90,7 @@
             class="sketch-uploader__action"
             :disabled="disabled"
             :aria-label="t('common.cancel')"
+            :aria-describedby="'upload-name-' + item.id"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
@@ -99,6 +101,7 @@
             class="sketch-uploader__action"
             :disabled="disabled"
             :aria-label="t('common.retry')"
+            :aria-describedby="'upload-name-' + item.id"
             @click="retryUpload(item.id)"
           >
             <RotateCcw :size="16" />
@@ -109,6 +112,7 @@
             :disabled="disabled || removingIds.has(item.id)"
             :aria-busy="removingIds.has(item.id)"
             :aria-label="t('common.remove')"
+            :aria-describedby="'upload-name-' + item.id"
             @click="removeItem(item.id)"
           >
             <LoaderCircle v-if="removingIds.has(item.id)" :size="16" class="is-spinning" />
