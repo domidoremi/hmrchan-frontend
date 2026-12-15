@@ -702,6 +702,11 @@ export function resolvePostDetailMediaHintSource(
   return resolveFallbackMediaSource(post, resolver) || null
 }
 
+interface PreloadedImages {
+  has(thumbnailUrl: string): boolean
+  get?(thumbnailUrl: string): string | undefined
+}
+
 export function resolvePlaceholderSource({
   activeMedia,
   activeMediaIndex,
@@ -712,13 +717,13 @@ export function resolvePlaceholderSource({
   activeMedia: PostDetailMediaLike | null | undefined
   activeMediaIndex: number
   cachedThumbnailUrl: string | null
-  preloadedImages: ReadonlySet<string>
+  preloadedImages: PreloadedImages
   getMediaThumbnailUrl: (mediaId: string, size: MediaThumbnailSize) => string
 }): string | null {
   if (!activeMedia?.id) return cachedThumbnailUrl
 
   const thumbUrl = getMediaThumbnailUrl(activeMedia.id, 'medium')
-  if (preloadedImages.has(thumbUrl)) return thumbUrl
+  if (preloadedImages.has(thumbUrl)) return preloadedImages.get?.(thumbUrl) ?? thumbUrl
   if (activeMediaIndex === 0 && cachedThumbnailUrl) return cachedThumbnailUrl
   return thumbUrl
 }
@@ -733,7 +738,7 @@ export function resolveAdjacentImagePreloadTargets({
 }: {
   mediaFiles: readonly PostDetailMediaLike[] | null | undefined
   activeMediaIndex: number
-  preloadedImages: ReadonlySet<string>
+  preloadedImages: PreloadedImages
   getMediaThumbnailUrl: (mediaId: string, size: MediaThumbnailSize) => string
 }): PostDetailAdjacentMediaPreloadTarget[] {
   if (!mediaFiles || mediaFiles.length <= 1) return []

@@ -1426,7 +1426,7 @@ describe('PostDetailPage', () => {
     expect(hints[0]?.hasAttribute('imagesrcset')).toBe(false)
   })
 
-  async function startAdjacentPreload() {
+  async function startAdjacentPreload(firstImageSrc?: string) {
     vi.useFakeTimers()
     const requests: HTMLImageElement[] = []
     vi.stubGlobal('Image', function () {
@@ -1446,6 +1446,11 @@ describe('PostDetailPage', () => {
     mocks.loadCachedPostMock.mockResolvedValueOnce({ data: gallery, fromCache: false })
     const wrapper = mountDetailPage()
     await flushPromises()
+    if (firstImageSrc) {
+      const first = wrapper.get('.media-viewer-item')
+      Object.defineProperty(first.element, 'currentSrc', { value: firstImageSrc })
+      await first.trigger('load')
+    }
     await wrapper.get('.media-nav.next').trigger('click')
     await vi.advanceTimersByTimeAsync(100)
     const current = wrapper.get('.media-viewer-item')
@@ -1453,32 +1458,55 @@ describe('PostDetailPage', () => {
     return { wrapper, gallery, current, requests }
   }
 
-  it('skips adjacent thumbnails and large images offline and resumes when online', async () => {
+  it('uses an already displayed image when navigating back without fetching it again', async () => {
+    const chosen = new URL('/media/first/small.jpg', document.baseURI).href
+    const { wrapper, requests } = await startAdjacentPreload(chosen)
+    expect(requests).toHaveLength(0)
+    await wrapper.get('.media-nav.prev').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get<HTMLImageElement>('.media-placeholder').element.src).toBe(chosen)
+  })
+
+  it('skips adjacent images offline and resumes responsive loading when online', async () => {
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     const { current, requests } = await startAdjacentPreload()
     expect(current.attributes('src')).toBe('/media/second/large.jpg')
     expect(requests).toHaveLength(0)
 
-    vi.mocked(warmDecodedImage).mockClear()
     await current.trigger('load')
+    expect(requests).toHaveLength(0)
     expect(warmDecodedImage).not.toHaveBeenCalled()
     online.mockReturnValue(true)
     await current.trigger('load')
     expect(requests).toHaveLength(1)
-    expect(warmDecodedImage).toHaveBeenCalledWith('/media/first/large.jpg')
+    expect(requests[0]?.getAttribute('src')).toBe('/media/first/large.jpg')
+    expect(requests[0]?.srcset).toBe('/media/first/small.jpg 1x')
+    expect(requests[0]?.sizes).toBe(current.attributes('sizes'))
+    expect(warmDecodedImage).not.toHaveBeenCalled()
   })
 
-  it('shares a pending adjacent thumbnail and allows retries only after a failure', async () => {
-    const { current, requests } = await startAdjacentPreload()
-    expect(requests.map((image) => image.getAttribute('src'))).toEqual(['/media/first/medium.jpg'])
+  it('shares pending adjacent requests, retries failures and reuses the chosen image', async () => {
+    const { current, requests, wrapper } = await startAdjacentPreload()
+    expect(requests).toHaveLength(1)
     await current.trigger('load')
     expect(requests).toHaveLength(1)
     requests[0]?.dispatchEvent(new Event('error'))
     await current.trigger('load')
     expect(requests).toHaveLength(2)
-    requests[1]?.dispatchEvent(new Event('load'))
+    const retry = requests[1]
+    if (!retry) throw new Error('Expected a second adjacent image request')
+    const chosen = new URL('/media/first/small.jpg', document.baseURI).href
+    Object.defineProperty(retry, 'currentSrc', { value: chosen })
+    retry.dispatchEvent(new Event('load'))
     await current.trigger('load')
     expect(requests).toHaveLength(2)
+    expect(warmDecodedImage).not.toHaveBeenCalled()
+
+    await wrapper.get('.media-nav.prev').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    const placeholder = wrapper.get<HTMLImageElement>('.media-placeholder')
+    expect(placeholder.element.src).toBe(chosen)
+    expect(wrapper.get('.media-viewer-item').attributes('srcset')).toBe(retry.srcset)
   })
 
   it('keeps the next post preview when an old thumbnail preload finishes late', async () => {
@@ -1496,6 +1524,7 @@ describe('PostDetailPage', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.get('.media-placeholder').attributes('src')).toBe('/cached-preview.jpg')
     expect(requests[0]?.hasAttribute('src')).toBe(false)
+    expect(requests[0]?.hasAttribute('srcset')).toBe(false)
   })
 
   it('releases only its own image hints on post changes and unmount', async () => {
@@ -1550,10 +1579,12 @@ describe('PostDetailPage', () => {
     }
   })
 
-  it('releases unfinished thumbnail requests on unmount', async () => {
+  it('releases unfinished responsive image requests on unmount', async () => {
     const { wrapper, requests } = await startAdjacentPreload()
+    expect(requests[0]?.hasAttribute('srcset')).toBe(true)
     wrapper.unmount()
     expect(requests[0]?.hasAttribute('src')).toBe(false)
+    expect(requests[0]?.hasAttribute('srcset')).toBe(false)
     expect(requests[0]?.onload).toBeNull()
     expect(requests[0]?.onerror).toBeNull()
   })
@@ -1574,6 +1605,7 @@ describe('PostDetailPage', () => {
     const wrapper = mountDetailPage()
     await flushPromises()
     const previous = wrapper.get('.media-viewer-item')
+    Object.defineProperty(previous.element, 'currentSrc', { value: '/media/first/small.jpg' })
     await wrapper.get('.media-nav.next').trigger('click')
     await previous.trigger('load')
     await vi.advanceTimersByTimeAsync(100)

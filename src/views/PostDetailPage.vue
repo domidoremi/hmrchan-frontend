@@ -386,7 +386,6 @@ import {
   preloadResource,
   runWhenIdle,
   throttleRAF,
-  warmDecodedImage,
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
@@ -474,6 +473,7 @@ import {
   shouldIgnorePostDetailInteractionTarget,
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
+  type PostDetailAdjacentMediaPreloadTarget,
   type PostDetailMediaTransition,
   type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
@@ -529,8 +529,8 @@ const isRecoveringImage = computed(
   () => mediaLoadState.value === 'error' || mediaLoadState.value === 'retrying'
 )
 const cachedThumbnailUrl = ref<string | null>(null)
-const preloadedImages = ref<Set<string>>(new Set())
-const pendingThumbnails = new Map<string, HTMLImageElement>()
+const preloadedImages = ref(new Map<string, string>())
+const pendingImages = new Map<string, HTMLImageElement>()
 const autoPlayTimer = ref<number | null>(null)
 const autoPlayResumeTimer = ref<number | null>(null)
 const isAutoPlayPaused = ref(false)
@@ -746,6 +746,10 @@ function nextMedia(): boolean {
 function onMediaLoad(event?: Event) {
   if (event && event.currentTarget !== activeImageRef.value) return
   mediaLoadState.value = 'loaded'
+  if (event && activeImageRef.value?.currentSrc && activeMedia.value?.id) {
+    const key = getMediaThumbnailUrl(activeMedia.value.id, 'medium')
+    preloadedImages.value.set(key, activeImageRef.value.currentSrc)
+  }
 
   if (isPageActive && allowAdjacentMediaPreload.value) {
     preloadAdjacentMedia()
@@ -800,30 +804,43 @@ function advanceMedia() {
   commitMediaTransition(resolveAutoAdvanceMediaTransition(activeMediaIndex.value, mediaCount.value))
 }
 
-function preloadThumbnail(url: string) {
-  if (pendingThumbnails.has(url)) return
+function preloadAdjacentImage({
+  mediaId,
+  thumbnailUrl,
+  fullSizeUrl,
+  shouldPreloadThumbnail,
+}: PostDetailAdjacentMediaPreloadTarget) {
+  if (!shouldPreloadThumbnail || pendingImages.has(thumbnailUrl)) return
   const image = new Image()
-  pendingThumbnails.set(url, image)
+  pendingImages.set(thumbnailUrl, image)
   const finish = () => {
     image.onload = null
     image.onerror = null
-    pendingThumbnails.delete(url)
+    pendingImages.delete(thumbnailUrl)
   }
   image.onload = () => {
     finish()
-    preloadedImages.value.add(url)
+    preloadedImages.value.set(thumbnailUrl, image.currentSrc || image.src)
   }
   image.onerror = finish
-  image.src = url
+  image.fetchPriority = 'low'
+  image.decoding = 'async'
+  const srcset = getMediaThumbnailSrcset(mediaId)
+  if (srcset) {
+    image.sizes = detailMediaImageSizes
+    image.srcset = srcset
+  }
+  image.src = fullSizeUrl
 }
 
-function cancelThumbnailPreloads() {
-  for (const image of pendingThumbnails.values()) {
+function cancelAdjacentPreloads() {
+  for (const image of pendingImages.values()) {
     image.onload = null
     image.onerror = null
     image.removeAttribute('src')
+    image.removeAttribute('srcset')
   }
-  pendingThumbnails.clear()
+  pendingImages.clear()
 }
 
 function preloadAdjacentMedia() {
@@ -835,10 +852,7 @@ function preloadAdjacentMedia() {
     getMediaThumbnailUrl,
   })
 
-  preloadTargets.forEach(({ thumbnailUrl, fullSizeUrl, shouldPreloadThumbnail }) => {
-    if (shouldPreloadThumbnail) preloadThumbnail(thumbnailUrl)
-    void warmDecodedImage(fullSizeUrl)
-  })
+  preloadTargets.forEach(preloadAdjacentImage)
 }
 
 function syncNavigationContext() {
@@ -1164,7 +1178,7 @@ async function redirectToPostNotFound(currentPostId: string) {
 }
 
 function cancelPostRequest() {
-  cancelThumbnailPreloads()
+  cancelAdjacentPreloads()
   postLifetime?.abort()
   postLifetime = null
   isLoading.value = false
@@ -1274,7 +1288,7 @@ watch(postId, (nextId, prevId) => {
     optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
   }
   cachedThumbnailUrl.value = null
-  preloadedImages.value = new Set()
+  preloadedImages.value.clear()
   shouldLoadComments.value = false
   allowAdjacentMediaPreload.value = false
   disconnectCommentsObserver()
