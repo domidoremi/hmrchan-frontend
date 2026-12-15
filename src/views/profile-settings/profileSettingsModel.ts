@@ -1,5 +1,26 @@
 export type PasswordStrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
 
+export const SETTINGS_DASHBOARD_GROUPS = [
+  {
+    id: 'account',
+    title: 'profile.basicInfo',
+    description: 'profile.basicInfoHint',
+    iconName: 'user',
+  },
+  {
+    id: 'appearance',
+    title: 'settings.categoryAppearance',
+    description: 'settings.display',
+    iconName: 'sparkle',
+  },
+  {
+    id: 'privacy',
+    title: 'settings.categoryPrivacy',
+    description: 'profile.accountToolsHint',
+    iconName: 'explore',
+  },
+] as const
+
 export type PasswordStrengthTextKey =
   | 'profile.passwordWeak'
   | 'profile.passwordFair'

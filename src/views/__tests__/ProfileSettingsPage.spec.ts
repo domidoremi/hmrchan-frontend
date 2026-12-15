@@ -129,7 +129,8 @@ vi.mock('@/api/verificationBridge', () => ({
   isVerificationCancelledError: profileMocks.isVerificationCancelledError,
 }))
 
-vi.mock('@/views/profile-settings/profileSettingsModel', () => ({
+vi.mock('@/views/profile-settings/profileSettingsModel', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/views/profile-settings/profileSettingsModel')>()),
   buildDataSummaryItems: profileMocks.buildDataSummaryItems,
   buildPasswordToggleLabel: profileMocks.buildPasswordToggleLabel,
   buildRestoreAccountRouteQuery: profileMocks.buildRestoreAccountRouteQuery,

@@ -562,6 +562,7 @@ import {
   resolveAuthSourceSummaryKey,
   resolveIdentityProvider,
   resolveProfileDisplayName,
+  SETTINGS_DASHBOARD_GROUPS,
 } from '@/views/profile-settings/profileSettingsModel'
 
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
@@ -616,29 +617,15 @@ const userDisplayName = computed(() =>
     username: profile.value?.username,
   })
 )
-const settingsDashboardGroups = computed(() => [
-  {
-    id: 'account' as const,
-    title: t('profile.basicInfo'),
-    description: t('profile.basicInfoHint'),
-    icon: User,
-    iconName: 'user',
-  },
-  {
-    id: 'appearance' as const,
-    title: t('settings.categoryAppearance'),
-    description: t('settings.display'),
-    icon: Palette,
-    iconName: 'sparkle',
-  },
-  {
-    id: 'privacy' as const,
-    title: t('settings.categoryPrivacy'),
-    description: t('profile.accountToolsHint'),
-    icon: Download,
-    iconName: 'explore',
-  },
-])
+const settingsDashboardIcons = { account: User, appearance: Palette, privacy: Download }
+const settingsDashboardGroups = computed(() =>
+  SETTINGS_DASHBOARD_GROUPS.map(({ title, description, ...group }) => ({
+    ...group,
+    title: t(title),
+    description: t(description),
+    icon: settingsDashboardIcons[group.id],
+  }))
+)
 const dataSummaryItems = computed(() => {
   return buildDataSummaryItems(dataSummary.value?.data_counts).map((item) => ({
     key: item.key,
