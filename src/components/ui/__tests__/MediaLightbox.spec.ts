@@ -503,6 +503,64 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('close') ?? []).toHaveLength(point.direction === 'downward' ? 1 : 0)
   })
 
+  it.each(['touchstart', 'touchmove', 'touchend'] as const)(
+    'discards a swipe when another touch is detected at %s',
+    async (phase) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get<HTMLElement>('.media-stage')
+      const resting = stage.element.style.transform
+      const start = { clientX: 200, clientY: 100 }
+      const left = { clientX: 50, clientY: 100 }
+      const second = { clientX: 280, clientY: 160 }
+      await stage.trigger('touchstart', { touches: [start] })
+      if (phase === 'touchstart') await stage.trigger('touchstart', { touches: [start, second] })
+      await stage.trigger('touchmove', { touches: phase === 'touchmove' ? [left, second] : [left] })
+      await stage.trigger('touchend', { touches: phase === 'touchend' ? [second] : [] })
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      expect(stage.element.style.transform).toBe(resting)
+
+      await stage.trigger('touchstart', { touches: [start] })
+      await stage.trigger('touchmove', { touches: [left] })
+      await stage.trigger('touchend', { touches: [] })
+      expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    }
+  )
+
+  it('does not dismiss the viewer on a two-finger downward gesture', async () => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get('.media-stage')
+    const second = { clientX: 260, clientY: 100 }
+    await stage.trigger('touchstart', { touches: [{ clientX: 200, clientY: 100 }, second] })
+    await stage.trigger('touchmove', { touches: [{ clientX: 200, clientY: 250 }, second] })
+    await stage.trigger('touchend', { touches: [] })
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it.each([1, 2])('does not pan with mouse button %i', async (button) => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    const resting = stage.element.style.transform
+    await stage.trigger('mousedown', { button, clientX: 100, clientY: 100 })
+    await stage.trigger('mousemove', { clientX: 150, clientY: 130 })
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    expect(stage.element.style.transform).toBe(resting)
+  })
+
+  it('ends a zoomed pan when a second finger joins and ignores remaining movement', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('input[type="range"]').setValue('2')
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    const start = { clientX: 100, clientY: 100 }
+    const second = { clientX: 250, clientY: 150 }
+    await stage.trigger('touchstart', { touches: [start] })
+    const resting = stage.element.style.transform
+    await stage.trigger('touchstart', { touches: [start, second] })
+    await stage.trigger('touchmove', { touches: [second] })
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    expect(stage.element.style.transform).toBe(resting)
+  })
+
   it('stops panning after touch cancellation without moving on a later touchmove', async () => {
     const wrapper = createWrapper()
     await wrapper.get('input[type="range"]').setValue('2')

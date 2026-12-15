@@ -52,7 +52,7 @@
               <div
                 class="media-stage"
                 :style="mediaStyle"
-                @mousedown="startDrag"
+                @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
@@ -476,10 +476,10 @@ function toggleZoom(event: MouseEvent) {
 function startDrag(e: MouseEvent | TouchEvent) {
   if (!isImageMedia.value) return
   if (scale.value <= 1) return
-  isDragging.value = true
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return
 
+  isDragging.value = true
   dragStart.value = {
     x: point.clientX,
     y: point.clientY,
@@ -494,8 +494,8 @@ function startDrag(e: MouseEvent | TouchEvent) {
 }
 
 function handleStageTouchStart(e: TouchEvent) {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length !== 1) return resetGesture()
 
   // When zoomed, drag to pan.
   if (scale.value > 1) {
@@ -513,8 +513,8 @@ function handleStageTouchStart(e: TouchEvent) {
 }
 
 function handleStageTouchMove(e: TouchEvent) {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length !== 1) return resetGesture()
   if (!swipeStart.value) return
   if (scale.value > 1) return
 
@@ -542,9 +542,9 @@ function handleStageTouchMove(e: TouchEvent) {
   }
 }
 
-function handleStageTouchEnd() {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+function handleStageTouchEnd(e: TouchEvent) {
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length) return resetGesture()
   if (scale.value > 1) return
 
   const dx = swipeOffsetX.value
@@ -577,11 +577,10 @@ function resetGesture() {
 
 function onDrag(e: MouseEvent | TouchEvent) {
   if (!isDragging.value) return
-  if ('preventDefault' in e) {
-    e.preventDefault()
-  }
+  if ('touches' in e && e.touches.length !== 1) return stopDrag()
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return
+  e.preventDefault()
   const deltaX = point.clientX - dragStart.value.x
   const deltaY = point.clientY - dragStart.value.y
   translateX.value = dragStart.value.translateX + deltaX
