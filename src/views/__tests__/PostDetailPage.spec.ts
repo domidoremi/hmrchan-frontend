@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
+import VideoPlayer from '@/components/ui/VideoPlayer.vue'
+import vClickOutside from '@/directives/clickOutside'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
@@ -86,6 +88,7 @@ vi.mock('vue-router', async () => {
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale: ref('en'),
     t: (key: string, params?: Record<string, unknown>) => {
       if (key === 'post.publishedAt' && params?.['date']) {
         return `${key}:${params['date']}`
@@ -110,6 +113,8 @@ vi.mock('@/api', () => ({
   },
   ApiError: mocks.MockApiError,
 }))
+
+vi.mock('@/api/client', () => ({ apiClient: {} }))
 
 vi.mock('@/composables/useCachedPosts', () => ({
   shouldUseStalePostDetailOnError: vi.fn(() => false),
@@ -241,13 +246,6 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/VideoPlayer.vue', () => ({
-  default: {
-    name: 'VideoPlayer',
-    template: '<div data-testid="video-player" />',
-  },
-}))
-
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   default: {
     name: 'AnimatedIcon',
@@ -291,6 +289,7 @@ function mountDetailPage(options?: {
     ...(options?.attachToBody ? { attachTo: document.body } : {}),
     global: {
       ...(options?.errorHandler ? { config: { errorHandler: options.errorHandler } } : {}),
+      directives: { 'click-outside': vClickOutside },
       stubs: {
         Transition: false,
         Suspense: false,
@@ -1031,6 +1030,30 @@ describe('PostDetailPage', () => {
     await current.trigger('load')
     expect(current.classes()).toContain('is-loaded')
     expect(wrapper.find('.media-placeholder').exists()).toBe(false)
+  })
+
+  it('suspends the inline video only while the lightbox is open without replacing it', async () => {
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: {
+        ...basePost,
+        media_count: 1,
+        media_files: [{ id: 'media-1', file_type: 'video' }],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const player = wrapper.getComponent(VideoPlayer)
+    const video = wrapper.get('.media-viewer video').element
+    expect(player.props('suspended')).toBe(false)
+
+    await wrapper.get('.media-viewer-expand--video').trigger('click')
+    expect(player.props('suspended')).toBe(true)
+    expect(wrapper.get('.media-viewer video').element).toBe(video)
+
+    await wrapper.get('.media-lightbox-stub').trigger('click')
+    expect(player.props('suspended')).toBe(false)
+    expect(wrapper.get('.media-viewer video').element).toBe(video)
   })
 
   it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {

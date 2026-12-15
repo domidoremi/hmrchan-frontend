@@ -119,6 +119,7 @@
                     :style="activeMediaElementStyle"
                     playsinline
                     preload="none"
+                    :suspended="isLightboxOpen"
                     :subtitles="activeMedia.subtitles ?? null"
                     @ready="onMediaLoad"
                   />
