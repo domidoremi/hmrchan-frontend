@@ -186,4 +186,40 @@ describe('useVideoSettings', () => {
     expect(saved).not.toHaveProperty('brightness')
     expect(sessionStorage.getItem(BRIGHTNESS_KEY)).toBe('0.6')
   })
+
+  it.each([
+    [{ subtitleOffset: -2, subtitleFontSize: -100, subtitleBgOpacity: -1 }, [0, 0.75, 0]],
+    [{ subtitleOffset: 99, subtitleFontSize: 100, subtitleBgOpacity: 2 }, [5, 2, 1]],
+    [{ subtitleOffset: 'late', subtitleFontSize: null, subtitleBgOpacity: true }, [0, 1, 0.75]],
+    [{ subtitleOffset: 1.7, subtitleFontSize: 1.25, subtitleBgOpacity: 0.4 }, [2, 1.25, 0.4]],
+  ])('restores subtitle numbers within their supported ranges (%j)', async (stored, expected) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...stored, volume: 0.35 }))
+    const { settings } = await loadSettings()
+
+    expect([
+      settings.value.subtitleOffset,
+      settings.value.subtitleFontSize,
+      settings.value.subtitleBgOpacity,
+    ]).toEqual(expected)
+    expect(settings.value.volume).toBe(0.35)
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'keeps valid subtitle settings when setters receive %s',
+    async (value) => {
+      const { settings, setSubtitleOffset, setSubtitleFontSize, setSubtitleBgOpacity } =
+        await loadSettings()
+      setSubtitleOffset(2)
+      setSubtitleFontSize(1.25)
+      setSubtitleBgOpacity(0.4)
+      setSubtitleOffset(value)
+      setSubtitleFontSize(value)
+      setSubtitleBgOpacity(value)
+      await nextTick()
+
+      const expected = { subtitleOffset: 2, subtitleFontSize: 1.25, subtitleBgOpacity: 0.4 }
+      expect(settings.value).toMatchObject(expected)
+      expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject(expected)
+    }
+  )
 })

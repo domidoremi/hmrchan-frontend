@@ -53,9 +53,9 @@ const defaultSettings: VideoSettings = {
   subtitleAlign: 'center',
 }
 
-function normalizeUnitSetting(value: unknown, fallback: number): number {
+function normalizeNumberSetting(value: unknown, fallback: number, min = 0, max = 1): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return Math.max(0, Math.min(1, value))
+  return Math.max(min, Math.min(max, value))
 }
 
 function normalizePlaybackRate(value: unknown, fallback: number): number {
@@ -72,10 +72,23 @@ function loadSettings(): VideoSettings {
   return {
     ...defaultSettings,
     ...parsed,
-    volume: normalizeUnitSetting(parsed?.volume, defaultSettings.volume),
+    volume: normalizeNumberSetting(parsed?.volume, defaultSettings.volume),
     playbackRate: normalizePlaybackRate(parsed?.playbackRate, defaultSettings.playbackRate),
-    brightness: normalizeUnitSetting(brightness, defaultSettings.brightness),
+    brightness: normalizeNumberSetting(brightness, defaultSettings.brightness),
     subtitleLanguage: typeof language === 'string' ? language.trim() || null : null,
+    subtitleOffset: Math.round(
+      normalizeNumberSetting(parsed?.subtitleOffset, defaultSettings.subtitleOffset, 0, 5)
+    ),
+    subtitleFontSize: normalizeNumberSetting(
+      parsed?.subtitleFontSize,
+      defaultSettings.subtitleFontSize,
+      0.75,
+      2
+    ),
+    subtitleBgOpacity: normalizeNumberSetting(
+      parsed?.subtitleBgOpacity,
+      defaultSettings.subtitleBgOpacity
+    ),
   }
 }
 
@@ -103,7 +116,7 @@ if (import.meta.hot) {
 
 export function useVideoSettings() {
   function setVolume(volume: number) {
-    settings.value.volume = normalizeUnitSetting(volume, settings.value.volume)
+    settings.value.volume = normalizeNumberSetting(volume, settings.value.volume)
   }
 
   function setMuted(muted: boolean) {
@@ -119,7 +132,7 @@ export function useVideoSettings() {
   }
 
   function setBrightness(brightness: number) {
-    settings.value.brightness = normalizeUnitSetting(brightness, settings.value.brightness)
+    settings.value.brightness = normalizeNumberSetting(brightness, settings.value.brightness)
   }
 
   function setSubtitleLanguage(language: string | null) {
@@ -127,11 +140,18 @@ export function useVideoSettings() {
   }
 
   function setSubtitleOffset(offset: number) {
-    settings.value.subtitleOffset = Math.max(0, Math.min(5, Math.round(offset)))
+    settings.value.subtitleOffset = Math.round(
+      normalizeNumberSetting(offset, settings.value.subtitleOffset, 0, 5)
+    )
   }
 
   function setSubtitleFontSize(size: number) {
-    settings.value.subtitleFontSize = Math.max(0.75, Math.min(2, size))
+    settings.value.subtitleFontSize = normalizeNumberSetting(
+      size,
+      settings.value.subtitleFontSize,
+      0.75,
+      2
+    )
   }
 
   function setSubtitleColor(color: string) {
@@ -143,7 +163,10 @@ export function useVideoSettings() {
   }
 
   function setSubtitleBgOpacity(opacity: number) {
-    settings.value.subtitleBgOpacity = Math.max(0, Math.min(1, opacity))
+    settings.value.subtitleBgOpacity = normalizeNumberSetting(
+      opacity,
+      settings.value.subtitleBgOpacity
+    )
   }
 
   function setSubtitleShadow(shadow: SubtitleShadowPreset) {
