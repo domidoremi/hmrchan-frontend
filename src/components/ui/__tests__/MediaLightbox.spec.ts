@@ -412,6 +412,55 @@ describe('MediaLightbox', () => {
     expect(retry.classes()).toContain('is-loaded')
   })
 
+  it('keeps image recovery centered and releases the drag when loading fails', async () => {
+    const wrapper = createWrapper()
+    await vi.advanceTimersByTimeAsync(40)
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('dblclick')
+    await stage.trigger('mousedown', { clientX: 20, clientY: 30 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 480, clientY: 390 }))
+    await wrapper.get('img').trigger('error')
+
+    const move = new MouseEvent('mousemove', { clientX: 490, clientY: 410, cancelable: true })
+    document.dispatchEvent(move)
+    expect(move.defaultPrevented).toBe(false)
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('error.mediaLoadFailed')
+    expect(wrapper.find('.lightbox-toolbar').exists()).toBe(false)
+    await wrapper.get('.media-error').trigger('dblclick')
+    await wrapper.get('.lightbox-shell').trigger('keydown', { key: '+' })
+    expect(stage.element.style.transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(1\)$/)
+
+    const retry = wrapper.get<HTMLButtonElement>('.media-error-actions button')
+    retry.element.focus()
+    await retry.trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(wrapper.get('.lightbox-shell').element)
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    expect(wrapper.get('.zoom-indicator').text()).toBe('100%')
+    await wrapper.get('img').trigger('load')
+    expect(wrapper.get('img').classes()).toContain('is-loaded')
+  })
+
+  it('leaves buffering and error recovery to the video player', async () => {
+    const wrapper = createWrapper(
+      { mediaList: [{ id: 'video-1', file_type: 'video' }, mediaList[0]!] },
+      { renderVideo: true }
+    )
+    const video = wrapper.get('video')
+    await video.trigger('waiting')
+    expect(wrapper.findAll('.spinner')).toHaveLength(1)
+    await video.trigger('error')
+    expect(wrapper.find('.media-loading').exists()).toBe(false)
+    expect(wrapper.get('.vp__retry').text()).toBe('common.retry')
+
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.find('.media-loading').exists()).toBe(true)
+    await wrapper.get('img').trigger('load')
+    expect(wrapper.find('.media-loading').exists()).toBe(false)
+  })
+
   it('does not prefetch replacement media while the viewer is closed', async () => {
     const wrapper = createWrapper({ isOpen: false })
 

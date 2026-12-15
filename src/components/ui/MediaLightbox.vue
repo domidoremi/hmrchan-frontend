@@ -59,15 +59,17 @@
                 @touchcancel="stopDrag"
                 @dblclick="toggleZoom"
               >
-                <div v-if="loadState === 'loading'" class="media-loading">
+                <div v-if="isImageMedia && loadState === 'loading'" class="media-loading">
                   <span class="spinner spinner-lg" />
                 </div>
 
                 <div v-if="loadState === 'error'" class="media-error glass-card">
                   <AnimatedIcon name="sparkle" :fallback-icon="AlertTriangle" size="lg" />
-                  <p>{{ $t('error.mediaLoadFailed') || $t('common.loadingFailed') }}</p>
+                  <p role="alert">
+                    {{ $t('error.mediaLoadFailed') || $t('common.loadingFailed') }}
+                  </p>
                   <div class="media-error-actions">
-                    <Button size="sm" variant="secondary" @click="resetMediaLoad">
+                    <Button size="sm" variant="secondary" @click="retryImage">
                       <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                       {{ $t('common.retry') }}
                     </Button>
@@ -78,7 +80,7 @@
                 </div>
 
                 <img
-                  v-if="currentMedia.file_type === 'image'"
+                  v-else-if="isImageMedia"
                   ref="imageRef"
                   class="lightbox-media"
                   :class="{ 'is-loaded': loadState === 'loaded', 'is-dragging': isDragging }"
@@ -95,7 +97,6 @@
                   :src="fullSizeUrl"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
-                  @ready="loadState = 'loaded'"
                 />
               </div>
             </div>
@@ -281,8 +282,9 @@ function releaseScrollLock() {
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
 const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
+const canZoomImage = computed(() => isImageMedia.value && loadState.value !== 'error')
 const hasMultiple = computed(() => props.mediaList.length > 1)
-const showImageToolbar = computed(() => props.showToolbar && isImageMedia.value)
+const showImageToolbar = computed(() => props.showToolbar && canZoomImage.value)
 const fullSizeUrl = computed(() => {
   if (!currentMedia.value) return ''
   return getMediaStreamUrl(currentMedia.value.id)
@@ -387,6 +389,14 @@ function next() {
 function onImageResult(event: Event) {
   if (event.currentTarget !== imageRef.value) return
   loadState.value = event.type === 'load' ? 'loaded' : 'error'
+  if (loadState.value === 'error') resetZoom()
+}
+
+function retryImage(event: MouseEvent) {
+  if (event.currentTarget === document.activeElement) {
+    containerRef.value?.focus({ preventScroll: true })
+  }
+  resetMediaLoad()
 }
 
 function resetMediaLoad() {
@@ -395,12 +405,12 @@ function resetMediaLoad() {
 }
 
 function zoomIn() {
-  if (!isImageMedia.value) return
+  if (!canZoomImage.value) return
   setScale(scale.value + ZOOM_STEP)
 }
 
 function zoomOut() {
-  if (!isImageMedia.value) return
+  if (!canZoomImage.value) return
   setScale(scale.value - ZOOM_STEP)
 }
 
@@ -429,7 +439,7 @@ function setScale(value: number, anchor?: { x: number; y: number }) {
 }
 
 function onZoomInput(event: Event) {
-  if (!isImageMedia.value) return
+  if (!canZoomImage.value) return
   const value = Number((event.target as HTMLInputElement).value)
   if (!Number.isNaN(value)) {
     setScale(value)
@@ -437,7 +447,7 @@ function onZoomInput(event: Event) {
 }
 
 function handleWheel(e: WheelEvent) {
-  if (!isImageMedia.value || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return
+  if (!canZoomImage.value || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return
   if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
   e.preventDefault()
   const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
@@ -445,7 +455,7 @@ function handleWheel(e: WheelEvent) {
 }
 
 function toggleZoom(event: MouseEvent) {
-  if (!isImageMedia.value) return
+  if (!canZoomImage.value) return
   if (scale.value > 1) {
     resetZoom()
     return
@@ -473,7 +483,7 @@ function startDrag(point: MouseEvent | Touch) {
 
 function handleStageTouchStart(e: TouchEvent) {
   if (!props.isOpen) return
-  if (!isImageMedia.value) return
+  if (!canZoomImage.value) return
   if (e.touches.length !== 1) return stopDrag()
   const point = e.touches[0]
   if (!point) return
@@ -808,8 +818,6 @@ onUnmounted(() => {
 }
 
 .media-error {
-  position: absolute;
-  inset: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
