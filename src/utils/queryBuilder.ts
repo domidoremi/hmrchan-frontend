@@ -1,5 +1,9 @@
 type QueryValue = string | number | boolean | undefined | null
 
+export function readQueryText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 export function buildQuery(params: Record<string, QueryValue>): string {
   const query = new URLSearchParams()
 

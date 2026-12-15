@@ -111,6 +111,7 @@ import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
 import { useToastStore } from '@/stores/toast'
 import { optionalLocalStorage } from '@/utils/optionalStorage'
+import { readQueryText } from '@/utils/queryBuilder'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -138,7 +139,7 @@ function abortSuggestionRequest() {
 const router = useRouter()
 const route = useRoute()
 const toastStore = useToastStore()
-const routeQuery = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+const routeQuery = computed(() => readQueryText(route.query['q']))
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')

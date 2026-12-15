@@ -16,6 +16,7 @@ import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { storePostNavigationContext } from '@/utils/postNavigation'
+import { readQueryText } from '@/utils/queryBuilder'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
 import {
@@ -39,7 +40,7 @@ export function useSearchPageState() {
   const toastStore = useToastStore()
   const { isAuthenticated } = storeToRefs(authStore)
 
-  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const query = computed(() => readQueryText(route.query['q']))
   // An empty search shows discovery. Other routes can also have a q parameter while this page is cached.
   const activeQuery = computed(() => (route.name === 'search' ? query.value : null))
   const activeTab = ref<SearchTabId>('posts')
@@ -395,7 +396,7 @@ export function useSearchPageState() {
 
     record.recordedKey = normalizedQuery
     void historyService
-      .recordSearch(query.value.trim(), tab, resultCount, buildSearchHistoryFilters(tab))
+      .recordSearch(query.value, tab, resultCount, buildSearchHistoryFilters(tab))
       .catch(() => {
         record.recordedKey = ''
       })

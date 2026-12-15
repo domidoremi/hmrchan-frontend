@@ -103,6 +103,42 @@ it('recovers from a repeated search query and retries a failed search from the p
   }
 })
 
+it('treats blank links as discovery and searches once per trimmed query', async () => {
+  get.mockReset().mockResolvedValue({ items: [] })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=+%20%E3%80%80')
+  const wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  try {
+    await flushPromises()
+    const input = wrapper.get<HTMLInputElement>('.search-input')
+    expect(input.element.value).toBe('')
+    expect(wrapper.find('.search-empty').exists()).toBe(true)
+    expect(get.mock.calls.map(([url]) => url.split('?')[0])).toEqual(['/posts'])
+
+    const term = 'summer  sky'
+    await router.push({ name: 'search', query: { q: `  ${term} ` } })
+    await flushPromises()
+    expect(input.element.value).toBe(term)
+    expect(wrapper.get('.search-query-info strong').text()).toBe(`"${term}"`)
+    await router.push({ name: 'search', query: { q: term } })
+    await flushPromises()
+    const requests = get.mock.calls.slice(1).map(([endpoint]) => {
+      const url = new URL(endpoint, 'https://fixture.invalid')
+      return [url.pathname, url.searchParams.get('q')]
+    })
+    expect(requests).toEqual([
+      ['/search/posts', term],
+      ['/search/authors', term],
+    ])
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('cancels a manual discovery refresh when a search starts', async () => {
   const refresh = Promise.withResolvers<unknown>()
   get.mockReset().mockResolvedValue({ items: [] })
