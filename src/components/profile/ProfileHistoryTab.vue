@@ -172,9 +172,12 @@ function abortHistorySummary() {
 
 const groupedHistory = computed<HistoryGroup[]>(() => {
   const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today.getTime() - 86400000)
-  const weekAgo = new Date(today.getTime() - 7 * 86400000)
+  const year = now.getFullYear()
+  const month = now.getMonth()
+  const day = now.getDate()
+  const today = new Date(year, month, day)
+  const yesterday = new Date(year, month, day - 1)
+  const weekAgo = new Date(year, month, day - 7)
 
   const groups: Record<string, HistoryPreviewRecord[]> = {}
   const order: string[] = []

@@ -185,6 +185,53 @@ describe('ProfileHistoryTab', () => {
     )
   })
 
+  it.each([
+    ['2026-03-09', '2026-03-08', '2026-03-02'],
+    ['2026-11-02', '2026-11-01', '2026-10-26'],
+    ['2027-01-01', '2026-12-31', '2026-12-25'],
+  ])('groups visits by local midnight on %s', async (today, yesterday, weekAgo) => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(`${today}T12:00:00`))
+      const visit = (id: number, date: string, minutes = 0) => {
+        const midnight = new Date(`${date}T00:00:00`)
+        midnight.setMinutes(minutes)
+        return {
+          id,
+          post_id: `post-${id}`,
+          post_title: `Visit ${id}`,
+          created_at: midnight.toISOString(),
+        }
+      }
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [
+          visit(1, today),
+          visit(2, yesterday),
+          visit(3, yesterday, -1),
+          visit(4, weekAgo),
+          visit(5, weekAgo, -1),
+        ],
+        has_more: false,
+      })
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      const groups = wrapper.findAll('.history-group').map((group) => ({
+        label: group.get('.group-label').text(),
+        titles: group.findAll('.history-card').map((card) => card.text().split('|')[0]),
+      }))
+      expect(groups).toEqual([
+        { label: 'common.today', titles: ['Visit 1'] },
+        { label: 'common.yesterday', titles: ['Visit 2'] },
+        { label: 'common.thisWeek', titles: ['Visit 3', 'Visit 4'] },
+        { label: 'common.earlier', titles: ['Visit 5'] },
+      ])
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('keeps the same preview available for retry after a failed navigation', async () => {
     state.routerPush.mockRejectedValueOnce(new Error('Navigation failed'))
     const wrapper = mountHistory(false)
