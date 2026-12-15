@@ -132,6 +132,23 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
   })
 
+  it('retries from the next cursor after an empty first page of comments', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page([], 'next'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(page(['second']))
+    const wrapper = mountComments()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[2]?.[0]?.cursor).toBe('next')
+    expect(wrapper.get('.card-body').text()).toBe('second')
+  })
+
   it('retains visible comments and retries the failed page with the previous cursor', async () => {
     const retry = Promise.withResolvers<ReturnType<typeof page>>()
     state.getMyComments
@@ -398,6 +415,24 @@ describe('ProfileCommentsTab', () => {
     await flushPromises()
     expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['kept', 'another'])
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('retries from the start if reloading after the last visible deletion fails', async () => {
+    state.getMyComments
+      .mockResolvedValueOnce(page(['removed'], 'old-cursor'))
+      .mockRejectedValueOnce(new Error('Reload unavailable'))
+      .mockResolvedValueOnce(page(['remaining']))
+    state.apiDelete.mockResolvedValue(undefined)
+    const wrapper = mountComments()
+    await flushPromises()
+    await wrapper.get('.delete-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('error')
+    await wrapper.get('.state-indicator-stub').trigger('click')
+    await flushPromises()
+    expect(state.getMyComments.mock.calls[2]?.[0]?.cursor).toBeNull()
+    expect(wrapper.get('.card-body').text()).toBe('remaining')
   })
 
   it('reloads remaining comments without restoring a deleted comment from a pending page', async () => {

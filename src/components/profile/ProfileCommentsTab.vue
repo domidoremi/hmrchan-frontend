@@ -1,13 +1,13 @@
 <template>
   <div class="comments-tab" data-testid="profile-comments-tab">
     <StateIndicator
-      v-if="error && comments.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchComments"
     />
 
-    <div v-else-if="isLoading && comments.length === 0" class="skeleton-timeline">
+    <div v-else-if="isLoading && isEmpty" class="skeleton-timeline">
       <div v-for="i in 4" :key="i" class="skeleton-item">
         <div class="skeleton-dot" />
         <div class="skeleton-card">
@@ -19,13 +19,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="comments.length === 0"
-        variant="empty"
-        :description="$t('profile.noComments')"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noComments')" />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="comments.length" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
@@ -82,7 +78,7 @@
         :count="comments.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
+        :loading="isLoading || isLoadingMore"
         :error-message="error"
         @load-more="loadMore"
       />
@@ -136,7 +132,9 @@ const {
   items: comments,
   nextCursor,
   hasMore,
+  isEmpty,
   applyPage,
+  clear,
 } = useHistoryPagination(normalizeUserComment)
 const showConfirmDialog = ref(false)
 const pendingDeleteId = ref<string | null>(null)
@@ -267,7 +265,7 @@ async function refreshCommentsSummary() {
 }
 
 watch(pageSize, () => {
-  if (comments.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchComments(true)
 })
 
@@ -295,6 +293,7 @@ async function confirmDelete() {
       total.value = Math.max(0, total.value - 1)
     }
     if (comments.value.length === 0 && hasMore.value) {
+      clear()
       void fetchComments(true)
     }
     toastStore.success(t('comment.deleteSuccess'))

@@ -7,13 +7,13 @@
     />
 
     <StateIndicator
-      v-if="error && items.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchFavorites"
     />
 
-    <div v-else-if="isLoading && items.length === 0" class="loading-skeleton">
+    <div v-else-if="isLoading && isEmpty" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
         <div class="skeleton-accent" />
         <div class="skeleton-body">
@@ -26,12 +26,12 @@
 
     <template v-else>
       <StateIndicator
-        v-if="items.length === 0"
+        v-if="isEmpty"
         variant="empty"
         :description="$t('profile.noCommentFavorites')"
       />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="items.length" class="timeline content-auto-xl">
         <article
           v-for="(item, idx) in items"
           :key="item.id"
@@ -90,7 +90,7 @@
         :count="items.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
+        :loading="isLoading || isLoadingMore"
         :error-message="error"
         @load-more="loadMore"
       />
@@ -156,7 +156,8 @@ function normalizeCommentFavorite(item: MyCommentFavoriteItem): CommentFavorite 
   }
 }
 
-const { items, nextCursor, hasMore, applyPage } = useHistoryPagination(normalizeCommentFavorite)
+const { items, nextCursor, hasMore, isEmpty, applyPage, clear } =
+  useHistoryPagination(normalizeCommentFavorite)
 const isUnfavoriting = ref(false)
 const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
@@ -274,7 +275,7 @@ async function refreshCommentFavoritesSummary() {
 }
 
 watch(pageSize, () => {
-  if (items.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchFavorites(true)
 })
 
@@ -302,6 +303,7 @@ async function confirmUnfavorite() {
       total.value = Math.max(0, total.value - 1)
     }
     if (items.value.length === 0 && hasMore.value) {
+      clear()
       void fetchFavorites(true)
     }
     toastStore.success(t('profile.unfavoriteSuccess'))

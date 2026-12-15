@@ -3,13 +3,13 @@
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.likes')" :count="displayTotal" />
 
     <StateIndicator
-      v-if="error && comments.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchLikes"
     />
 
-    <div v-else-if="isLoading && comments.length === 0" class="loading-skeleton">
+    <div v-else-if="isLoading && isEmpty" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
         <div class="skeleton-accent" />
         <div class="skeleton-body">
@@ -21,13 +21,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="comments.length === 0"
-        variant="empty"
-        :description="$t('profile.noLikes')"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noLikes')" />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="comments.length" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
@@ -87,7 +83,7 @@
         :count="comments.length"
         :total="displayTotal"
         :has-more="hasMore"
-        :loading="isLoadingMore"
+        :loading="isLoading || isLoadingMore"
         :error-message="error"
         @load-more="loadMore"
       />
@@ -162,7 +158,9 @@ const {
   items: comments,
   nextCursor,
   hasMore,
+  isEmpty,
   applyPage,
+  clear,
 } = useHistoryPagination(normalizeLikedComment)
 const isUnliking = ref(false)
 const showConfirmDialog = ref(false)
@@ -281,7 +279,7 @@ async function refreshLikesSummary() {
 }
 
 watch(pageSize, () => {
-  if (comments.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchLikes(true)
 })
 
@@ -309,6 +307,7 @@ async function confirmUnlike() {
       total.value = Math.max(0, total.value - 1)
     }
     if (comments.value.length === 0 && hasMore.value) {
+      clear()
       void fetchLikes(true)
     }
     toastStore.success(t('profile.unlikeSuccess'))

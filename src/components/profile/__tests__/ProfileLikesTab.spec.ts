@@ -139,6 +139,23 @@ describe('ProfileLikesTab', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
   })
 
+  it('retries from the next cursor after an empty first page of likes', async () => {
+    state.getMyLikes
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce(page('second'))
+    const wrapper = mountLikes()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyLikes.mock.calls[2]?.[0]?.cursor).toBe('page-2')
+    expect(wrapper.get('.comment-text').text()).toBe('second')
+  })
+
   it('keeps previous likes visible and retries a failed page using the same cursor', async () => {
     const retry = Promise.withResolvers<ReturnType<typeof page>>()
     state.getMyLikes

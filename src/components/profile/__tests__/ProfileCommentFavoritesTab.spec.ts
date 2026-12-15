@@ -140,6 +140,23 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
   })
 
+  it('retries from the next cursor after an empty first page of favorites', async () => {
+    state.getMyCommentFavorites
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce(page('second'))
+    const wrapper = mountFavorites()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getMyCommentFavorites.mock.calls[2]?.[0]?.cursor).toBe('page-2')
+    expect(wrapper.get('.card-text').text()).toBe('second')
+  })
+
   it('keeps loaded comments visible and retries the failed page with its cursor', async () => {
     const retry = Promise.withResolvers<ReturnType<typeof page>>()
     state.getMyCommentFavorites

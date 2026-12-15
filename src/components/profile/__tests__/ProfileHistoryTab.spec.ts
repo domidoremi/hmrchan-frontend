@@ -200,6 +200,33 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
   })
 
+  it('keeps the next page available for retry when the first page is empty', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page(2))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+    pending.reject(new Error('Unavailable'))
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(state.getBrowsingHistory.mock.calls.map(([query]) => query.cursor)).toEqual([
+      null,
+      'cursor-2',
+      'cursor-2',
+    ])
+    expect(wrapper.get('.history-card').text()).toContain('Page 2')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
   it('keeps history visible and retries a failed page with its original cursor', async () => {
     const retry = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory

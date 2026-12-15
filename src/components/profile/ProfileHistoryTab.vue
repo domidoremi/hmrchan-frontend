@@ -21,13 +21,13 @@
     </ProfileTabHeader>
 
     <StateIndicator
-      v-if="error && history.length === 0"
+      v-if="error && isEmpty"
       variant="error"
       :description="error"
       @action="fetchHistory"
     />
 
-    <div v-else-if="isLoading && history.length === 0" class="history-skeleton">
+    <div v-else-if="isLoading && isEmpty" class="history-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-row">
         <div class="skeleton-thumb skeleton-enhanced" />
         <div class="skeleton-info">
@@ -38,13 +38,9 @@
     </div>
 
     <template v-else>
-      <StateIndicator
-        v-if="history.length === 0"
-        variant="empty"
-        :description="$t('profile.noHistory')"
-      />
+      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noHistory')" />
 
-      <div v-else class="history-groups">
+      <div v-else-if="history.length" class="history-groups">
         <section v-for="group in groupedHistory" :key="group.label" class="history-group">
           <div class="group-header">
             <span class="group-label">{{ group.label }}</span>
@@ -142,6 +138,7 @@ const {
   items: history,
   nextCursor,
   hasMore,
+  isEmpty,
   applyPage,
   clear: clearHistory,
 } = useHistoryPagination((item: BrowsingHistoryItem) =>
@@ -237,7 +234,7 @@ async function fetchHistory(reset = true) {
   } catch (err) {
     if (controller.signal.aborted || requestToken !== historyRequestToken) return
     const message = err instanceof ApiError ? err.message : t('common.error')
-    if (reset && history.value.length > 0) {
+    if (reset && !isEmpty.value) {
       toastStore.error(message)
     } else {
       error.value = message
@@ -325,7 +322,7 @@ onMounted(() => {
 })
 
 watch(pageSize, () => {
-  if (history.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchHistory(true)
 })
 

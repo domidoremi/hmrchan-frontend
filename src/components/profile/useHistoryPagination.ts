@@ -8,6 +8,7 @@ export function useHistoryPagination<RecordType, Item extends { id: string }>(
   const items = shallowRef<Item[]>([])
   const nextCursor = ref<string | null>(null)
   const hasMore = computed(() => nextCursor.value !== null)
+  const isEmpty = computed(() => items.value.length === 0 && !hasMore.value)
   const seenCursors = new Set<string>()
 
   function applyPage(page: CursorCollectionResponse<RecordType>, reset: boolean) {
@@ -25,5 +26,5 @@ export function useHistoryPagination<RecordType, Item extends { id: string }>(
     nextCursor.value = null
   }
 
-  return { items, nextCursor, hasMore, applyPage, clear }
+  return { items, nextCursor, hasMore, isEmpty, applyPage, clear }
 }
