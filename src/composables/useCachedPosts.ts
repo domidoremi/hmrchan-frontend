@@ -70,7 +70,8 @@ async function loadWithCache<T, P>(
   totalRef: { value: number } | null,
   options: UseCachedPostsOptions,
   isCurrent: () => boolean,
-  requestConfig?: CachedLoadConfig
+  requestConfig?: CachedLoadConfig,
+  onCached?: (data: T) => void
 ): Promise<LoadResult<T>> {
   const { revalidate = true, onStale, onUpdate, shouldUseStaleOnError } = options
   const previousTotal = totalRef?.value
@@ -84,18 +85,20 @@ async function loadWithCache<T, P>(
       state.value.revalidating = false
     }
 
-    cached = await getCached(params)
+    const entry = await getCached(params)
     requestConfig?.signal?.throwIfAborted()
 
-    if (cached) {
+    if (entry) {
       if (isCurrent()) {
-        dataRef.value = cached.data
-        if (totalRef && cached.total !== undefined) {
-          totalRef.value = cached.total
+        dataRef.value = entry.data
+        if (totalRef && entry.total !== undefined) {
+          totalRef.value = entry.total
         }
         state.value.source = 'cache'
+        onCached?.(entry.data)
       }
 
+      cached = entry
       if (!revalidate) {
         return {
           data: cached.data,
@@ -238,7 +241,11 @@ export function useCachedPost<T>(
     source: null,
   })
 
-  async function load(uuid: string, requestConfig?: CachedLoadConfig) {
+  async function load(
+    uuid: string,
+    requestConfig?: CachedLoadConfig,
+    onCached?: (post: T) => void
+  ) {
     return loadWithCache(
       uuid,
       async (id) => {
@@ -254,7 +261,8 @@ export function useCachedPost<T>(
       null,
       options,
       beginLoad(),
-      requestConfig
+      requestConfig,
+      onCached
     )
   }
 

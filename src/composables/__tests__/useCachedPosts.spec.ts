@@ -217,22 +217,38 @@ describe('useCachedPosts', () => {
       expect(state.value.source).toBe('network')
     })
 
-    it('should revalidate cached post in background when revalidate is true', async () => {
+    it('delivers the first cached read before starting the refresh', async () => {
       const cachedPost = { id: '1', title: 'Cached Post' }
       const freshPost = { id: '1', title: 'Fresh Post' }
       const mockFetch = vi.fn().mockResolvedValue(freshPost)
+      const onCached = vi.fn()
 
       vi.mocked(postCache.getPostEntity).mockResolvedValue(cachedPost)
 
       const { load, data } = useCachedPost(mockFetch, { revalidate: true })
-      const result = await load('1')
+      const result = await load('1', undefined, onCached)
 
-      // Should return fresh data after revalidation
+      expect(postCache.getPostEntity).toHaveBeenCalledExactlyOnceWith('1')
+      expect(onCached).toHaveBeenCalledExactlyOnceWith(cachedPost)
+      expect(onCached).toHaveBeenCalledBefore(mockFetch)
       expect(result.fromCache).toBe(false)
       expect(result.data).toEqual(freshPost)
       expect(data.value).toEqual(freshPost)
       expect(mockFetch).toHaveBeenCalledWith('1')
       expect(postCache.setPostEntity).toHaveBeenCalledWith('1', freshPost)
+    })
+
+    it('does not treat a cache presentation failure as an offline fallback', async () => {
+      vi.mocked(postCache.getPostEntity).mockResolvedValueOnce({ id: '1' })
+      const fetchPost = vi.fn()
+      const { load } = useCachedPost(fetchPost)
+      const failure = new Error('Could not present post')
+      const pending = load('1', undefined, () => {
+        throw failure
+      })
+
+      await expect(pending).rejects.toBe(failure)
+      expect(fetchPost).not.toHaveBeenCalled()
     })
 
     it('should handle network errors gracefully when no cache exists', async () => {
@@ -250,15 +266,18 @@ describe('useCachedPosts', () => {
     it('should fall back to cached post when network fails but cache exists', async () => {
       const cachedPost = { id: '1', title: 'Cached Post' }
       const mockFetch = vi.fn().mockRejectedValue(new Error('Network error'))
+      const onCached = vi.fn()
 
       vi.mocked(postCache.getPostEntity).mockResolvedValue(cachedPost)
 
       const { load, state } = useCachedPost(mockFetch)
 
-      await expect(load('1')).resolves.toMatchObject({
+      await expect(load('1', undefined, onCached)).resolves.toMatchObject({
         data: cachedPost,
         fromCache: true,
       })
+      expect(postCache.getPostEntity).toHaveBeenCalledOnce()
+      expect(onCached).toHaveBeenCalledExactlyOnceWith(cachedPost)
       expect(state.value.error).toBeNull()
       expect(state.value.source).toBe('cache')
     })
@@ -309,17 +328,36 @@ describe('useCachedPosts', () => {
 
     it('does not replace the current post with a late cache read', async () => {
       const older = Promise.withResolvers<unknown>()
+      const onCached = vi.fn()
       vi.mocked(postCache.getPostEntity)
         .mockReturnValueOnce(older.promise)
         .mockResolvedValueOnce({ id: 'current' })
       const { load, data } = useCachedPost(vi.fn(), { revalidate: false })
 
-      const previous = load('older')
-      await load('current')
+      const previous = load('older', undefined, onCached)
+      await load('current', undefined, onCached)
       older.resolve({ id: 'older' })
       await expect(previous).resolves.toMatchObject({ data: { id: 'older' }, fromCache: true })
 
       expect(data.value).toEqual({ id: 'current' })
+      expect(onCached).toHaveBeenCalledExactlyOnceWith({ id: 'current' })
+    })
+
+    it('does not deliver a cached post or refresh when cancelled during the read', async () => {
+      const cached = Promise.withResolvers<unknown>()
+      vi.mocked(postCache.getPostEntity).mockReturnValueOnce(cached.promise)
+      const mockFetch = vi.fn()
+      const onCached = vi.fn()
+      const { load } = useCachedPost(mockFetch)
+      const controller = new AbortController()
+
+      const pending = load('older', { signal: controller.signal }, onCached)
+      controller.abort()
+      cached.resolve({ id: 'older' })
+
+      await expect(pending).rejects.toBe(controller.signal.reason)
+      expect(onCached).not.toHaveBeenCalled()
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('preserves the current loading state when an older request fails', async () => {

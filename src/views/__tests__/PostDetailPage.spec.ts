@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
-import type { PostDetailResponse } from '@/api/postService'
+import type { MediaFile, PostDetailResponse } from '@/api/postService'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
@@ -11,6 +11,17 @@ import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils
 import PostDetailPage from '../PostDetailPage.vue'
 
 enableAutoUnmount(afterEach)
+
+type MockPost = Partial<Omit<PostDetailResponse, 'media_files'>> & {
+  id: string
+  media_files?: Partial<MediaFile>[]
+}
+type MockPostLoadResult = { data: MockPost; fromCache: boolean }
+type MockPostLoader = (
+  id: string,
+  options?: { signal?: AbortSignal },
+  onCached?: (detail: MockPost) => void
+) => Promise<MockPostLoadResult>
 
 const mocks = vi.hoisted(() => {
   const DEFAULT_POST_ID = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
@@ -31,9 +42,7 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
-    loadCachedPostMock:
-      vi.fn<(id: string, options?: { signal?: AbortSignal }) => Promise<unknown>>(),
-    getPostEntityMock: vi.fn(),
+    loadCachedPostMock: vi.fn<MockPostLoader>(),
     applyPageMetaMock: vi.fn(),
     reportClientErrorMock: vi.fn(),
     getFallbackPostDetailMock: vi.fn(),
@@ -227,12 +236,6 @@ vi.mock('@/utils/bodyScrollLock', () => ({
   unlockBodyScroll: vi.fn(),
 }))
 
-vi.mock('@/utils/cache', () => ({
-  postCache: {
-    getPostEntity: mocks.getPostEntityMock,
-  },
-}))
-
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     name: 'StateIndicator',
@@ -330,6 +333,16 @@ function createDeferred<T>() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+function mockCachedPost(
+  cached: MockPost,
+  refresh: () => Promise<MockPostLoadResult> = async () => ({ data: cached, fromCache: false })
+) {
+  mocks.loadCachedPostMock.mockImplementationOnce((_id, _options, onCached) => {
+    onCached?.(cached)
+    return refresh()
+  })
 }
 
 async function flushAnimationFrame() {
@@ -440,7 +453,6 @@ describe('PostDetailPage', () => {
     mocks.pushSpy.mockReset()
     mocks.backSpy.mockReset()
     mocks.loadCachedPostMock.mockReset()
-    mocks.getPostEntityMock.mockReset()
     mocks.applyPageMetaMock.mockReset()
     mocks.getFallbackPostDetailMock.mockReset()
     mocks.isServiceUnavailableErrorMock.mockReset()
@@ -453,7 +465,6 @@ describe('PostDetailPage', () => {
     mocks.getMediaThumbnailSrcsetMock.mockReset()
     mocks.resolveThumbnailSrcMock.mockReset()
     mocks.resolveThumbnailSrcsetMock.mockReset()
-    mocks.getPostEntityMock.mockResolvedValue(null)
     mocks.loadCachedPostMock.mockResolvedValue({
       data: basePost,
       fromCache: false,
@@ -523,7 +534,7 @@ describe('PostDetailPage', () => {
     it.each([false, true])(
       'records a visible post once after late session restoration (cached: %s)',
       async (cached) => {
-        if (cached) mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
+        if (cached) mockCachedPost(basePost)
         const wrapper = mountDetailPage()
         await flushPromises()
         expect(wrapper.get('.post-title').text()).toContain('Sample post')
@@ -586,8 +597,9 @@ describe('PostDetailPage', () => {
     })
 
     it('does not track a cached summary replaced with a fallback during session restoration', async () => {
-      mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
-      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Unavailable', 503))
+      mockCachedPost(basePost, async () => {
+        throw new mocks.MockApiError('Unavailable', 503)
+      })
       mocks.isServiceUnavailableErrorMock.mockReturnValue(true)
       mocks.getFallbackPostDetailMock.mockReturnValue({ ...basePost, title: 'Fallback' })
       const wrapper = mountDetailPage()
@@ -625,11 +637,16 @@ describe('PostDetailPage', () => {
   })
 
   it.each([false, true])('redirects on a 404 (cached summary: %s)', async (hasCache) => {
-    mocks.getPostEntityMock.mockResolvedValueOnce(hasCache ? basePost : null)
-    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+    const refresh = createDeferred<MockPostLoadResult>()
+    if (hasCache) mockCachedPost(basePost, () => refresh.promise)
+    else mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
 
     const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.find('.post-title').exists()).toBe(hasCache)
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
 
+    refresh.reject(new mocks.MockApiError('Post not found', 404))
     await flushPromises()
 
     expect(wrapper.find('.post-title').exists()).toBe(false)
@@ -729,10 +746,13 @@ describe('PostDetailPage', () => {
     async (mode) => {
       mocks.mockedRoute = reactive(mocks.mockedRoute)
       const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
-      if (mode === 'cached refresh') mocks.getPostEntityMock.mockResolvedValueOnce(basePost)
-      if (mode === 'manual retry')
-        mocks.loadCachedPostMock.mockRejectedValueOnce(new Error('Offline'))
-      mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+      if (mode === 'cached refresh') {
+        mockCachedPost(basePost, () => pending.promise)
+      } else {
+        if (mode === 'manual retry')
+          mocks.loadCachedPostMock.mockRejectedValueOnce(new Error('Offline'))
+        mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+      }
       const wrapper = mountDetailPage()
       await flushPromises()
       if (mode === 'manual retry') {
@@ -995,18 +1015,20 @@ describe('PostDetailPage', () => {
       data: Omit<typeof basePost, 'thumbnail_url'> & Pick<PostDetailResponse, 'thumbnail_url'>
       fromCache: boolean
     }>()
-    mocks.getPostEntityMock.mockResolvedValue({
+    const cached = {
       ...basePost,
+      title: 'Cached post',
       media_count: 3,
       media_files: [],
       media_type: 'image',
       thumbnail_url: 'https://cdn.example.com/cached.jpg',
-    })
-    mocks.loadCachedPostMock.mockReturnValue(deferredRefresh.promise)
+    }
+    mockCachedPost(cached, () => deferredRefresh.promise)
 
     const wrapper = mountDetailPage({ attachToBody: true })
     await flushPromises()
 
+    expect(wrapper.get('.post-title').text()).toBe('Cached post')
     expect(wrapper.find('.media-viewer .media-skeleton').exists()).toBe(true)
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(3)
 
@@ -1074,8 +1096,7 @@ describe('PostDetailPage', () => {
   it('only shows a skeleton for an empty post while the details are pending', async () => {
     const emptyPost = { ...basePost, description: '' }
     const request = createDeferred<{ data: typeof emptyPost; fromCache: boolean }>()
-    mocks.getPostEntityMock.mockResolvedValueOnce(emptyPost)
-    mocks.loadCachedPostMock.mockReturnValueOnce(request.promise)
+    mockCachedPost(emptyPost, () => request.promise)
     const wrapper = mountDetailPage()
     await flushPromises()
     expect(wrapper.find('.post-media-empty .skeleton').exists()).toBe(true)
@@ -1086,21 +1107,16 @@ describe('PostDetailPage', () => {
   })
 
   it('displays text when a refresh reports zero media but still includes a thumbnail URL', async () => {
-    mocks.getPostEntityMock.mockResolvedValueOnce({
+    const cached = {
       ...basePost,
       media_type: 'image',
       media_count: 3,
       thumbnail_url: 'https://cdn.example.com/thumb.jpg',
-    })
-    mocks.loadCachedPostMock.mockResolvedValueOnce({
-      data: {
-        ...basePost,
-        media_type: 'image',
-        media_count: 0,
-        thumbnail_url: 'https://cdn.example.com/thumb.jpg',
-      },
+    }
+    mockCachedPost(cached, async () => ({
+      data: { ...cached, media_count: 0 },
       fromCache: false,
-    })
+    }))
     const wrapper = mountDetailPage()
     await flushPromises()
 
@@ -1125,8 +1141,7 @@ describe('PostDetailPage', () => {
       media_files: [cover, image, captions, { id: ' ', file_type: 'image' }, video],
     }
     const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
-    mocks.getPostEntityMock.mockResolvedValueOnce(cached)
-    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    mockCachedPost(cached, () => refresh.promise)
     const wrapper = mountDetailPage()
     await flushPromises()
 
@@ -1260,8 +1275,7 @@ describe('PostDetailPage', () => {
         media_files: images.map((id) => ({ id, file_type: 'image' })),
       })
       const refresh = createDeferred<{ data: ReturnType<typeof gallery>; fromCache: boolean }>()
-      mocks.getPostEntityMock.mockResolvedValueOnce(gallery(['first', 'second']))
-      mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+      mockCachedPost(gallery(['first', 'second']), () => refresh.promise)
       const wrapper = mountDetailPage()
       await flushPromises()
       await wrapper.get('.media-nav.next').trigger('click')

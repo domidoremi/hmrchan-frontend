@@ -417,7 +417,6 @@ import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
 } from '@/services/authSessionScope'
-import { postCache } from '@/utils/cache'
 import {
   getPostNavigationContext,
   getPostNavigationSummary,
@@ -1192,20 +1191,17 @@ async function fetchPost() {
   }
 
   try {
-    const cached = await postCache.getPostEntity(currentPostId)
-    if (signal.aborted) return
-
-    if (cached) {
-      applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
+    let receivedCache = false
+    const result = await loadCachedPost(currentPostId, { signal }, (cached) => {
+      receivedCache = true
+      applyPostDetailContent(cached, 'cached-summary')
       isLoading.value = false
       schedulePostViewTracking(currentPostId, signal)
-    }
-
-    const result = await loadCachedPost(currentPostId, { signal })
+    })
     if (signal.aborted) return
 
     const source = result.fromCache ? 'cached' : 'live'
-    if (cached) {
+    if (receivedCache) {
       refreshPostDetail(result.data)
       detailFetched.value = true
       dataSource.value = source
