@@ -618,17 +618,33 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
   })
 
-  it('preserves pointer selection of a suggestion', async () => {
-    const wrapper = mountBar()
-    await showSuggestions(wrapper)
-    await wrapper.get('.dropdown-item').trigger('click')
-    await nextTick()
+  it.each(['history', 'suggestion'])(
+    'keeps the input focused until a held %s option is clicked',
+    async (kind) => {
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      if (kind === 'suggestion') await showSuggestions(wrapper)
+      else {
+        input.element.focus()
+        await nextTick()
+      }
 
-    expect(push).toHaveBeenCalledExactlyOnceWith({
-      name: 'search',
-      query: { q: options[0]!.label },
-    })
-  })
+      const option = wrapper.get<HTMLButtonElement>('.dropdown-item')
+      const press = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+      // jsdom does not transfer focus on an uncancelled mousedown.
+      if (option.element.dispatchEvent(press)) option.element.focus()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(document.activeElement).toBe(input.element)
+      expect(wrapper.get('.dropdown-item').element).toBe(option.element)
+      expect(push).not.toHaveBeenCalled()
+      await option.trigger('mouseup')
+      await option.trigger('click')
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: kind === 'suggestion' ? options[0]!.label : savedTerms[0] },
+      })
+    }
+  )
 
   it('clears the active descendant when Escape closes the popup', async () => {
     const wrapper = mountBar()

@@ -71,6 +71,7 @@
                 tabindex="-1"
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
+                @mousedown.left.prevent
                 @click="selectHistoryItem(item)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
@@ -94,6 +95,7 @@
                 tabindex="-1"
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
+                @mousedown.left.prevent
                 @click="selectSuggestion(suggestion)"
               >
                 <AnimatedIcon
