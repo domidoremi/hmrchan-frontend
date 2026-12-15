@@ -109,6 +109,7 @@ import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
+import { useToastStore } from '@/stores/toast'
 import { optionalLocalStorage } from '@/utils/optionalStorage'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
@@ -136,6 +137,7 @@ function abortSuggestionRequest() {
 
 const router = useRouter()
 const route = useRoute()
+const toastStore = useToastStore()
 const routeQuery = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
 const { t } = useI18n()
 
@@ -353,17 +355,29 @@ async function handleSearch() {
   abortSuggestionRequest()
   saveHistory(term)
 
-  const failure = await router.push({ name: 'search', query: { q: term } })
+  let outcome: 'success' | 'cancelled' | 'failed'
+  try {
+    const failure = await router.push({ name: 'search', query: { q: term } })
+    outcome = isNavigationFailure(
+      failure,
+      NavigationFailureType.aborted | NavigationFailureType.cancelled
+    )
+      ? 'cancelled'
+      : 'success'
+  } catch {
+    outcome = 'failed'
+  }
   if (requestToken !== searchSubmissionToken || query.value.trim() !== term) return
-  if (
-    isNavigationFailure(failure, NavigationFailureType.aborted | NavigationFailureType.cancelled)
-  ) {
-    isLoading.value = false
-    suggestions.value = []
-    selectedIndex.value = -1
+  if (outcome === 'success') {
+    handleClose()
     return
   }
-  handleClose()
+  isLoading.value = false
+  suggestions.value = []
+  selectedIndex.value = -1
+  if (outcome === 'failed') {
+    toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
+  }
 }
 
 function selectHistoryItem(item: string) {

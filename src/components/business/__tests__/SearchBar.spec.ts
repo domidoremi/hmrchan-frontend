@@ -10,6 +10,7 @@ import SearchBar from '../SearchBar.vue'
 const push = vi.fn()
 const route = shallowReactive({ query: {} as Record<string, unknown> })
 const getSuggestions = vi.fn()
+const toastError = vi.fn()
 const searchBarSource = readFileSync(
   resolve(process.cwd(), 'src/components/business/SearchBar.vue'),
   'utf8'
@@ -27,11 +28,14 @@ vi.mock('@/api/searchService', () => ({
   },
 }))
 
+vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: toastError }) }))
+
 const i18n = createI18n({
   legacy: false,
   locale: 'en',
   messages: {
     en: {
+      toast: { actionFailed: 'Please try again.' },
       common: {
         search: 'Search',
         clear: 'Clear',
@@ -57,6 +61,7 @@ describe('SearchBar', () => {
     vi.useFakeTimers()
     push.mockReset()
     getSuggestions.mockReset()
+    toastError.mockReset()
     route.query = {}
     getSuggestions.mockResolvedValue([{ text: 'editorial', type: 'post', label: 'editorial' }])
     localStorage.clear()
@@ -328,6 +333,7 @@ describe('SearchBar', () => {
         expect(router.currentRoute.value.fullPath).toBe('/search')
         expect(input.element.value).toBe('editorial')
         expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+        expect(toastError).not.toHaveBeenCalled()
 
         await input.trigger('keydown', { key: 'Enter' })
         await flushPromises()
@@ -344,6 +350,65 @@ describe('SearchBar', () => {
       }
     }
   )
+
+  it('stops loading and lets the user retry when a search guard throws', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/search', name: 'search', component: SearchBar }],
+    })
+    await router.push('/search')
+    const onError = vi.fn()
+    router.onError(onError)
+    const removeGuard = router.beforeEach(() => {
+      throw new Error('Navigation failed')
+    })
+    push.mockImplementation(router.push)
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('editorial')
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(onError).toHaveBeenCalledOnce()
+      expect(input.element.value).toBe('editorial')
+      expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      expect(toastError).toHaveBeenCalledExactlyOnceWith('Please try again.', undefined, {
+        title: 'Search',
+      })
+
+      removeGuard()
+      await wrapper.get('.search-submit-btn').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.q).toBe('editorial')
+      expect(input.element.value).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('ignores a rejected submission after the user starts a new search', async () => {
+    const navigation = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(navigation.promise)
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.setValue('first query')
+      await wrapper.get('.search-submit-btn').trigger('click')
+      await input.setValue('edi')
+      await vi.advanceTimersByTimeAsync(300)
+      await input.trigger('keydown', { key: 'ArrowDown' })
+
+      navigation.reject(new Error('Previous navigation failed'))
+      await flushPromises()
+      expect(input.element.value).toBe('edi')
+      expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('editorial')
+      expect(toastError).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
 
   it('waits for the latest submission of the same query before closing', async () => {
     const older = Promise.withResolvers<void>()
