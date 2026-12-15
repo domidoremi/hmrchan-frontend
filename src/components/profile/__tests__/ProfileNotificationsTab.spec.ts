@@ -286,6 +286,40 @@ describe('ProfileNotificationsTab navigation', () => {
     }
   )
 
+  it.each(['category', 'status'] as const)(
+    'drops pending navigation after changing the %s filter',
+    async (filter) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+      const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('.notification-item__open').trigger('click')
+      expect(inboxService.markInboxRead).toHaveBeenCalledOnce()
+
+      const fresh = { ...message('fresh', '/fresh'), category: 'security' as const }
+      getInbox.mockResolvedValueOnce({ items: [fresh], has_more: false })
+      if (filter === 'category') {
+        store.setCategory('security')
+      } else {
+        store.setStatus('unread')
+        getInbox.mockResolvedValueOnce({ items: [fresh], has_more: false })
+        store.setStatus('all')
+      }
+      await flushPromises()
+      expect(wrapper.get('article').text()).toContain('Notification fresh')
+
+      if (filter === 'category')
+        pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+      else pendingRead.reject(apiUnavailable)
+      await flushPromises()
+      expect(navigate).not.toHaveBeenCalled()
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/fresh')
+    }
+  )
+
   it.each(['first', 'second'] as const)(
     'only opens the last selected notification when the %s read finishes first',
     async (finishesFirst) => {

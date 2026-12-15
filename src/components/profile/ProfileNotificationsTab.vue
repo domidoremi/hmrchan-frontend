@@ -248,6 +248,14 @@ onBeforeUnmount(() => {
 })
 
 watch(
+  [() => notifStore.status, () => notifStore.category],
+  () => {
+    latestNavigation++
+  },
+  { flush: 'sync' }
+)
+
+watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
     if (!refreshing) return
