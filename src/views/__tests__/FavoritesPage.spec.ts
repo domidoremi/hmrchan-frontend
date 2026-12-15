@@ -30,6 +30,8 @@ const testState = vi.hoisted(() => {
       items: [] as Array<Record<string, unknown>>,
       folders: [] as Array<Record<string, unknown>>,
       tags: [] as Array<Record<string, unknown>>,
+      currentFolder: undefined as string | undefined,
+      currentTag: undefined as string | undefined,
       isLoading: false,
       error: null as string | null,
       total: 0,
@@ -137,13 +139,6 @@ const stubFactories = vi.hoisted(() => ({
     template:
       '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" @click="$emit(\'load-more\')">More</button>',
   },
-  select: {
-    name: 'Select',
-    props: ['modelValue'],
-    emits: ['update:modelValue'],
-    template:
-      '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
-  },
   stateIndicator: {
     name: 'StateIndicator',
     props: ['variant'],
@@ -168,7 +163,6 @@ vi.mock('@/components/appearance', () => ({
 vi.mock('@/components/ui/Button.vue', () => ({ default: stubFactories.button }))
 vi.mock('@/components/ui/Dialog.vue', () => ({ default: stubFactories.dialog }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({ default: stubFactories.loadMoreSection }))
-vi.mock('@/components/ui/Select.vue', () => ({ default: stubFactories.select }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({ default: stubFactories.stateIndicator }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: stubFactories.skeleton }))
 vi.mock('@/components/ui/ThumbnailImage.vue', () => ({ default: stubFactories.thumbnailImage }))
@@ -242,6 +236,8 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.items = []
     testState.favoritesStore.folders = []
     testState.favoritesStore.tags = []
+    testState.favoritesStore.currentFolder = undefined
+    testState.favoritesStore.currentTag = undefined
     testState.favoritesStore.isLoading = false
     testState.favoritesStore.error = null
     testState.favoritesStore.total = 0
@@ -252,10 +248,16 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.fetchTags.mockClear()
     testState.favoritesStore.loadMore.mockReset()
     testState.favoritesStore.loadMore.mockResolvedValue(false)
-    testState.favoritesStore.setFilter.mockClear()
+    testState.favoritesStore.setFilter.mockReset().mockImplementation(({ folder, tag }) => {
+      testState.favoritesStore.currentFolder = folder
+      testState.favoritesStore.currentTag = tag
+    })
     testState.favoritesStore.updateFavorite.mockReset()
     testState.favoritesStore.removeFavorite.mockClear()
-    testState.favoritesStore.$reset.mockReset()
+    testState.favoritesStore.$reset.mockReset().mockImplementation(() => {
+      testState.favoritesStore.currentFolder = undefined
+      testState.favoritesStore.currentTag = undefined
+    })
     vi.mocked(favoriteService.get).mockReset()
   })
 
@@ -652,6 +654,56 @@ describe('FavoritesPage', () => {
     expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(60)
     expect(testState.favoritesStore.loadMore).not.toHaveBeenCalled()
     expect(button.attributes('data-error')).toBe('journal.browse.moreRetryHint')
+  })
+
+  it('shows the cached filters and waits for bootstrap before allowing changes', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(1)
+    store.folders = [{ folder_name: 'work', count: 1 }]
+    store.tags = [{ tag: 'later', count: 1 }]
+    store.currentFolder = 'work'
+    store.currentTag = 'later'
+    const pending = Promise.withResolvers<boolean>()
+    store.fetchFavorites.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(FavoritesPage, { global: globalConfig })
+    await flushPromises()
+    const filters = wrapper.findAll('select')
+    expect(filters.map(({ element }) => element.value)).toEqual(['work', 'later'])
+    expect(filters.every(({ element }) => element.disabled)).toBe(true)
+
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(filters.every(({ element }) => element.disabled)).toBe(true)
+    pending.resolve(true)
+    await flushPromises()
+    expect(filters.every(({ element }) => !element.disabled)).toBe(true)
+    expect(store.setFilter).not.toHaveBeenCalled()
+    await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('')
+    expect(store.setFilter).toHaveBeenCalledWith({ folder: undefined, tag: 'later' })
+  })
+
+  it.each(['switch', 'logout'])('discards both filters after account %s', async (change) => {
+    const store = testState.favoritesStore
+    store.folders = [{ folder_name: 'work', count: 1 }]
+    store.tags = [{ tag: 'later', count: 1 }]
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('work')
+    await wrapper.get('select[aria-label="favorites.allTags"]').setValue('later')
+    expect(store.setFilter).toHaveBeenLastCalledWith({ folder: 'work', tag: 'later' })
+
+    if (change === 'logout') {
+      testState.authStore.isAuthenticated = false
+      await flushPromises()
+    }
+    testState.authStore.user.id = 'bob'
+    testState.authStore.isAuthenticated = true
+    await flushPromises()
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(store.setFilter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('select').map(({ element }) => element.value)).toEqual(['', ''])
+    await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('work')
+    expect(store.setFilter).toHaveBeenLastCalledWith({ folder: 'work', tag: undefined })
   })
 
   it.each(['folder', 'tag', 'route', 'owner'] as const)(

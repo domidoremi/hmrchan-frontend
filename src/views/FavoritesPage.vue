@@ -53,6 +53,7 @@
             <div class="favorites-toolbar__controls">
               <Select
                 v-model="selectedFolder"
+                :disabled="filtersDisabled"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allFolders')"
               >
@@ -68,6 +69,7 @@
 
               <Select
                 v-model="selectedTag"
+                :disabled="filtersDisabled"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allTags')"
               >
@@ -274,8 +276,23 @@ const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
 
-const selectedFolder = ref('')
-const selectedTag = ref('')
+const filtersDisabled = computed(
+  () => !isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value
+)
+const selectedFolder = computed({
+  get: () => favStore.currentFolder ?? '',
+  set(folder: string) {
+    if (filtersDisabled.value) return
+    favStore.setFilter({ folder: folder || undefined, tag: favStore.currentTag })
+  },
+})
+const selectedTag = computed({
+  get: () => favStore.currentTag ?? '',
+  set(tag: string) {
+    if (filtersDisabled.value) return
+    favStore.setFilter({ folder: favStore.currentFolder, tag: tag || undefined })
+  },
+})
 const showEditDialog = ref(false)
 const isLoadingFavoriteDetail = ref(false)
 const isSavingFavoriteMeta = ref(false)
@@ -582,14 +599,6 @@ function goToPreview(preview: PostPreviewModel) {
 function goToLogin() {
   router.push('/login')
 }
-
-watch([selectedFolder, selectedTag], () => {
-  if (!isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value) return
-  favStore.setFilter({
-    folder: selectedFolder.value || undefined,
-    tag: selectedTag.value || undefined,
-  })
-})
 
 watch(
   () => ({ authenticated: isAuthenticated.value, ownerId: authStore.user?.id ?? null }),
