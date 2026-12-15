@@ -113,7 +113,7 @@
                 >
                   <VideoPlayer
                     class="media-viewer-item is-loaded"
-                    :src="getMediaStreamUrl(activeMedia.id)"
+                    :src="getMediaStreamUrl(activeMedia.id, activeMedia.stream_url)"
                     :poster="getMediaThumbnailUrl(activeMedia.id, 'medium')"
                     :style="activeMediaElementStyle"
                     playsinline

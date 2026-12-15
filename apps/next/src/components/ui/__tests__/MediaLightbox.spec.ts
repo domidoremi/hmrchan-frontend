@@ -2,15 +2,10 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mediaMocks = vi.hoisted(() => ({
-  getMediaStreamUrl: vi.fn((id: string) => `https://cdn.example.com/media/${id}`),
   warmDecodedImage: vi.fn(),
   useFocusTrap: vi.fn(() => ({ isTopMost: () => true })),
   lockBodyScroll: vi.fn(),
   unlockBodyScroll: vi.fn(),
-}))
-
-vi.mock('@/utils/mediaOptimizer', () => ({
-  getMediaStreamUrl: mediaMocks.getMediaStreamUrl,
 }))
 
 vi.mock('@/utils/performance', () => ({
@@ -31,6 +26,7 @@ vi.mock('@/utils/bodyScrollLock', async (importOriginal) => {
 })
 
 import MediaLightbox from '../MediaLightbox.vue'
+import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 
 enableAutoUnmount(afterEach)
 
@@ -80,7 +76,6 @@ describe('MediaLightbox', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-    mediaMocks.getMediaStreamUrl.mockClear()
     mediaMocks.warmDecodedImage.mockClear()
     mediaMocks.useFocusTrap.mockClear()
     mediaMocks.lockBodyScroll.mockClear()
@@ -125,11 +120,25 @@ describe('MediaLightbox', () => {
     expect(document.documentElement.style.overflow).toBe('')
   })
 
+  it('uses per-file streams for playback, neighboring images and navigation', async () => {
+    const wrapper = createWrapper({
+      mediaList: [
+        { id: 'video', file_type: 'video', stream_url: '/uploads/clip.mp4' },
+        { id: 'photo', file_type: 'image', stream_url: '/uploads/full.png' },
+      ],
+    })
+    expect(wrapper.get('[data-testid="video-player"]').attributes('src')).toBe('/uploads/clip.mp4')
+    expect(mediaMocks.warmDecodedImage.mock.calls).toEqual([['/uploads/full.png']])
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toBe('/uploads/full.png')
+  })
+
   it('locks body scroll on open, supports navigation, and closes from UI / keyboard', async () => {
     const wrapper = createWrapper()
 
     expect(mediaMocks.lockBodyScroll).toHaveBeenCalledTimes(1)
-    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith('https://cdn.example.com/media/img-1')
+    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith(getMediaStreamUrl('img-1'))
     expect(wrapper.text()).toContain('1 / 2')
 
     await wrapper.find('.lightbox-nav.next').trigger('click')
@@ -266,7 +275,7 @@ describe('MediaLightbox', () => {
     await wrapper.setProps({ isOpen: true })
 
     expect(mediaMocks.warmDecodedImage).toHaveBeenCalledTimes(1)
-    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith('https://cdn.example.com/media/img-1')
+    expect(mediaMocks.warmDecodedImage).toHaveBeenCalledWith(getMediaStreamUrl('img-1'))
     expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
     expect(wrapper.emitted('close')).toBeUndefined()
   })
@@ -281,8 +290,8 @@ describe('MediaLightbox', () => {
 
     await wrapper.setProps({ isOpen: true })
     expect(mediaMocks.warmDecodedImage.mock.calls).toEqual([
-      ['https://cdn.example.com/media/img-2'],
-      ['https://cdn.example.com/media/img-1'],
+      [getMediaStreamUrl('img-2')],
+      [getMediaStreamUrl('img-1')],
     ])
   })
 
@@ -557,12 +566,15 @@ describe('MediaLightbox', () => {
       return originalCreateElement(tagName)
     }) as typeof document.createElement)
 
-    const wrapper = createWrapper({ isOpen: false })
+    const wrapper = createWrapper({
+      isOpen: false,
+      mediaList: [{ id: 'img-1', file_type: 'image', stream_url: '/uploads/full.png' }],
+    })
 
     await wrapper.setProps({ isOpen: true })
     await wrapper.find('[aria-label="common.download"]').trigger('click')
 
-    expect(anchorStub.href).toBe('https://cdn.example.com/media/img-1')
+    expect(anchorStub.href).toBe('/uploads/full.png')
     expect(anchorStub.download).toBe('media-img-1')
     expect(clickMock).toHaveBeenCalledTimes(1)
 

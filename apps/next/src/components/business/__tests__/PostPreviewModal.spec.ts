@@ -288,6 +288,21 @@ describe('PostPreviewModal', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('plays the stream supplied by the detail response', async () => {
+    previewModalMocks.loadMock.mockResolvedValueOnce({
+      data: {
+        ...createInitialPost(),
+        media_count: 1,
+        media_files: [{ id: 'clip', file_type: 'video', stream_url: '/uploads/preview.mp4' }],
+      },
+      fromCache: false,
+    })
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+    await vi.waitFor(() =>
+      expect(wrapper.get('video').attributes('src')).toBe('/uploads/preview.mp4')
+    )
+  })
+
   it('closes and releases body scroll before linked-post navigation continues', async () => {
     lockBodyScroll()
     const targetPostId = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'

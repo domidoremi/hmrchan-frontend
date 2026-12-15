@@ -182,7 +182,7 @@ describe('postService', () => {
       like_count: 0,
       comment_count: 0,
       files: [
-        { id: 'clip', mime_type: ' VIDEO/MP4 ' },
+        { id: 'clip', mime_type: ' VIDEO/MP4 ', stream_url: '/uploads/clip.mp4' },
         { id: 'movie', file_type: 'video/webm' },
         { id: 'photo', mime_type: 'image/png' },
         { id: 'legacy' },
@@ -194,7 +194,7 @@ describe('postService', () => {
 
     const post = await postService.getPost('post-1')
     expect(post.media_files).toMatchObject([
-      { id: 'clip', file_type: 'video', subtitles },
+      { id: 'clip', file_type: 'video', stream_url: '/uploads/clip.mp4', subtitles },
       { id: 'movie', file_type: 'video', subtitles },
       { id: 'photo', file_type: 'image' },
       { id: 'legacy', file_type: 'image' },
@@ -209,6 +209,7 @@ describe('postService', () => {
     const video = {
       id: 'clip',
       file_type: 'video/mp4',
+      stream_url: '/uploads/video.mp4',
       file_path: '',
       is_downloaded: true,
       created_at: '',
@@ -225,7 +226,9 @@ describe('postService', () => {
     })
 
     const post = await postService.getPost('post-1')
-    expect(post.media_files).toMatchObject([{ file_type: 'video', subtitles: [local, extra] }])
+    expect(post.media_files).toMatchObject([
+      { file_type: 'video', stream_url: '/uploads/video.mp4', subtitles: [local, extra] },
+    ])
     expect(video.subtitles).toEqual([local])
   })
 

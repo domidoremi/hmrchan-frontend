@@ -72,6 +72,7 @@ export interface MediaFile {
   file_path: string
   file_type: string
   media_type?: string | null
+  stream_url?: string | null
   file_size?: number | null
   width?: number | null
   height?: number | null
@@ -168,6 +169,7 @@ interface RawFile {
   duration_sec?: number | null
   mime_type?: string | null
   media_type?: string | null
+  stream_url?: string | null
 }
 
 export interface RawPostDetail {
@@ -336,6 +338,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       id: f.id,
       file_path: f.file_name ?? '',
       file_type: resolveFileType(f),
+      stream_url: f.stream_url ?? null,
       file_size: f.file_size_bytes ?? null,
       width: f.width ?? null,
       height: f.height ?? null,

@@ -5,6 +5,7 @@ export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
   file_path?: string | null
+  stream_url?: string | null
   width?: number | null
   height?: number | null
   subtitles?: SubtitleTrack[] | null

@@ -36,7 +36,6 @@ const mocks = vi.hoisted(() => {
     getPostNavigationSummaryMock: vi.fn<typeof getPostNavigationSummary>(() => null),
     updatePostNavigationIndexMock: vi.fn(),
     formatDateMock: vi.fn(() => 'Apr 14, 2026'),
-    getMediaStreamUrlMock: vi.fn((id: string) => `/media/${id}/stream`),
     getMediaThumbnailUrlMock: vi.fn((id: string, size: string) => `/media/${id}/${size}.jpg`),
     getMediaThumbnailSrcsetMock: vi.fn((id: string) => `/media/${id}/small.jpg 1x`),
     resolveThumbnailSrcMock: vi.fn((url: string | null) => (url ? `${url}?resolved=1` : '')),
@@ -200,8 +199,8 @@ vi.mock('@/fallbacks/publicPageFallback', () => ({
   isServiceUnavailableError: mocks.isServiceUnavailableErrorMock,
 }))
 
-vi.mock('@/utils/mediaOptimizer', () => ({
-  getMediaStreamUrl: mocks.getMediaStreamUrlMock,
+vi.mock('@/utils/mediaOptimizer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/mediaOptimizer')>()),
   getMediaThumbnailSrcset: mocks.getMediaThumbnailSrcsetMock,
   getMediaThumbnailUrl: mocks.getMediaThumbnailUrlMock,
 }))
@@ -450,7 +449,6 @@ describe('PostDetailPage', () => {
     mocks.getPostNavigationSummaryMock.mockReset()
     mocks.updatePostNavigationIndexMock.mockReset()
     mocks.formatDateMock.mockReset()
-    mocks.getMediaStreamUrlMock.mockReset()
     mocks.getMediaThumbnailUrlMock.mockReset()
     mocks.getMediaThumbnailSrcsetMock.mockReset()
     mocks.resolveThumbnailSrcMock.mockReset()
@@ -465,7 +463,6 @@ describe('PostDetailPage', () => {
     mocks.getPostNavigationContextMock.mockReturnValue(null)
     mocks.getPostNavigationSummaryMock.mockReturnValue(null)
     mocks.formatDateMock.mockReturnValue('Apr 14, 2026')
-    mocks.getMediaStreamUrlMock.mockImplementation((id: string) => `/media/${id}/stream`)
     mocks.getMediaThumbnailUrlMock.mockImplementation(
       (id: string, size: string) => `/media/${id}/${size}.jpg`
     )
@@ -1033,6 +1030,25 @@ describe('PostDetailPage', () => {
 
     expect(wrapper.find('.post-image').attributes('src')).toContain('thumb.jpg?resolved=1')
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+  })
+
+  it('plays the explicit stream for the selected video', async () => {
+    const stream = '/uploads/selected.mp4'
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: {
+        ...basePost,
+        media_count: 1,
+        media_files: [{ id: 'clip', file_type: 'video', stream_url: stream }],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="video-player"]').attributes('src')).toBe(stream)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('refreshes cached content and metadata while preserving media selected during the request', async () => {

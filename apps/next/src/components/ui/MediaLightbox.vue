@@ -202,6 +202,7 @@ import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 export interface MediaItem {
   id: string
   file_type: string
+  stream_url?: string | null
   width?: number | null
   height?: number | null
   duration?: number | null
@@ -292,8 +293,8 @@ const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
 const hasMultiple = computed(() => props.mediaList.length > 1)
 const showImageToolbar = computed(() => props.showToolbar && isImageMedia.value)
 const fullSizeUrl = computed(() => {
-  if (!currentMedia.value) return ''
-  return getMediaStreamUrl(currentMedia.value.id)
+  const media = currentMedia.value
+  return media ? getMediaStreamUrl(media.id, media.stream_url) : ''
 })
 
 const currentMediaKey = computed(
@@ -692,10 +693,10 @@ function prefetchAround(index: number) {
   const nextItem = props.mediaList[nextIndex]
   const prevItem = prevIndex === nextIndex ? null : props.mediaList[prevIndex]
   if (nextItem?.file_type === 'image') {
-    prefetchImage(getMediaStreamUrl(nextItem.id))
+    prefetchImage(getMediaStreamUrl(nextItem.id, nextItem.stream_url))
   }
   if (prevItem?.file_type === 'image') {
-    prefetchImage(getMediaStreamUrl(prevItem.id))
+    prefetchImage(getMediaStreamUrl(prevItem.id, prevItem.stream_url))
   }
 }
 

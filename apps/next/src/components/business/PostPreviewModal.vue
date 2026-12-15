@@ -718,7 +718,7 @@ const durationLabel = computed(() => {
 const videoSrc = computed(() => {
   const m = primaryMedia.value
   if (!m) return ''
-  return getMediaStreamUrl(m.id)
+  return getMediaStreamUrl(m.id, m.stream_url)
 })
 
 const videoPoster = computed(() => {
