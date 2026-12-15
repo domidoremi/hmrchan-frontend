@@ -618,6 +618,53 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
   })
 
+  async function focusClearHistory() {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    const clear = wrapper.get<HTMLButtonElement>('.clear-history-btn')
+    clear.element.focus()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(document.activeElement).toBe(clear.element)
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    return { wrapper, input, clear }
+  }
+
+  it('returns focus to the input after clearing history and accepts new searches', async () => {
+    const { wrapper, input, clear } = await focusClearHistory()
+    await clear.trigger('click')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(localStorage.getItem('search_history')).toBeNull()
+    expect(document.activeElement).toBe(input.element)
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(2)
+  })
+
+  it('dismisses the clear button on Escape without deleting or selecting history', async () => {
+    const { wrapper, input, clear } = await focusClearHistory()
+    await clear.trigger('keydown', { key: 'Escape' })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(localStorage.getItem('search_history')).not.toBeNull()
+    expect(document.activeElement).toBe(input.element)
+    expect(push).not.toHaveBeenCalled()
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe(savedTerms[0])
+  })
+
+  it('closes history without stealing focus when leaving the clear button', async () => {
+    const { input, clear } = await focusClearHistory()
+    clear.element.blur()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(localStorage.getItem('search_history')).not.toBeNull()
+    expect(document.activeElement).not.toBe(input.element)
+    expect(push).not.toHaveBeenCalled()
+  })
+
   it.each(['history', 'suggestion'])(
     'keeps the input focused until a held %s option is clicked',
     async (kind) => {

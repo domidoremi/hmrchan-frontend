@@ -15,6 +15,7 @@
         :aria-label="$t('common.search')"
         :placeholder="$t('search.placeholder')"
         @focus="handleFocus"
+        @click="isExpanded = true"
         @blur="handleBlur"
         @input="handleInput"
         @keydown.enter="handleEnter"
@@ -56,7 +57,15 @@
           <div v-if="visibleHistory.length > 0" class="dropdown-section">
             <div class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
-              <ControlButton class="clear-history-btn" size="compact" @click="clearHistory">
+              <ControlButton
+                class="clear-history-btn"
+                size="compact"
+                @focus="focusHistoryClear"
+                @blur="handleBlur"
+                @mousedown.left.prevent
+                @keydown.escape.stop.prevent="dismissHistory"
+                @click="clearHistory"
+              >
                 {{ $t('search.clearHistory') }}
               </ControlButton>
             </div>
@@ -200,7 +209,7 @@ interface HistoryItem {
 const searchHistory = ref<HistoryItem[]>([])
 
 const showDropdown = computed(
-  () => isFocused.value && (query.value || searchHistory.value.length > 0)
+  () => isFocused.value && isExpanded.value && (query.value || searchHistory.value.length > 0)
 )
 const hasSearchText = computed(() => Boolean(query.value.trim()))
 const visibleHistory = computed(() =>
@@ -265,10 +274,21 @@ function saveHistory(term: string) {
   optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
 }
 
+function focusHistoryClear() {
+  clearBlurTimer()
+  selectedIndex.value = -1
+}
+
+function dismissHistory() {
+  inputRef.value?.focus()
+  isExpanded.value = false
+}
+
 function clearHistory() {
   selectedIndex.value = -1
   searchHistory.value = []
   optionalLocalStorage.removeItem(HISTORY_KEY)
+  dismissHistory()
 }
 
 let blurTimer: ReturnType<typeof setTimeout> | null = null
@@ -341,6 +361,7 @@ async function fetchSuggestions(normalizedQuery: string) {
 }
 
 function handleInput() {
+  isExpanded.value = true
   if (!query.value.trim()) {
     resetSuggestions()
     return
@@ -386,14 +407,18 @@ function selectSuggestion(suggestion: SearchSuggestion) {
 }
 
 function selectNext(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  isExpanded.value = true
+  if (!hasVisibleOptions.value) return
   event.preventDefault()
   const total = visibleOptions.value.length
   selectedIndex.value = (selectedIndex.value + 1) % total
 }
 
 function selectPrev(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  isExpanded.value = true
+  if (!hasVisibleOptions.value) return
   event.preventDefault()
   const total = visibleOptions.value.length
   selectedIndex.value = selectedIndex.value <= 0 ? total - 1 : selectedIndex.value - 1
