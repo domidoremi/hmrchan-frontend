@@ -53,6 +53,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
   let fetchFavoritesController: AbortController | null = null
   let fetchFavoritesToken = 0
   let restoreSessionVersion = 0
+  let summaryRequestToken = 0
+  let totalRevision = 0
   let fetchFoldersController: AbortController | null = null
   let fetchFoldersToken = 0
   let fetchTagsController: AbortController | null = null
@@ -143,15 +145,36 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return fetchFavorites(false)
   }
 
-  async function refreshSummary(): Promise<void> {
+  function adjustTotal(delta: number) {
+    totalRevision += 1
+    if (typeof total.value === 'number') {
+      total.value = Math.max(0, total.value + delta)
+    }
+  }
+
+  async function refreshSummary(fallbackToLoadedItems = true): Promise<void> {
     const sessionVersion = restoreSessionVersion
+    const revision = totalRevision
+    const requestToken = ++summaryRequestToken
     try {
       const summary = await favoriteService.getSummary({ skipErrorToast: true })
-      if (sessionVersion !== restoreSessionVersion) return
+      if (
+        sessionVersion !== restoreSessionVersion ||
+        revision !== totalRevision ||
+        requestToken !== summaryRequestToken
+      ) {
+        return
+      }
       total.value = normalizeFavoritesSummaryCount(summary)
     } catch {
-      if (sessionVersion !== restoreSessionVersion) return
-      total.value = items.value.length > 0 ? items.value.length : null
+      if (
+        sessionVersion !== restoreSessionVersion ||
+        revision !== totalRevision ||
+        requestToken !== summaryRequestToken
+      ) {
+        return
+      }
+      if (fallbackToLoadedItems) total.value = items.value.length > 0 ? items.value.length : null
     }
   }
 
@@ -249,9 +272,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       items.value.unshift(res)
-      if (typeof total.value === 'number') {
-        total.value += 1
-      }
+      adjustTotal(1)
       rememberCheckedPost(postId, true)
       return { success: true, data: res }
     } catch {
@@ -288,14 +309,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
         })
       }
       rememberCheckedPost(original.post_id, true)
-      if (!alreadyPresent && typeof total.value === 'number') total.value += 1
-      try {
-        const summary = await favoriteService.getSummary({ skipErrorToast: true })
-        if (sessionVersion === restoreSessionVersion)
-          total.value = normalizeFavoritesSummaryCount(summary)
-      } catch {
-        /* Keep the confirmed local count when the summary is unavailable. */
-      }
+      if (!alreadyPresent) adjustTotal(1)
+      await refreshSummary(false)
       return { success: sessionVersion === restoreSessionVersion }
     } catch {
       return { success: false }
@@ -310,9 +325,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       abortFetchFavorites()
       items.value = items.value.filter((f) => f.id !== favoriteId)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      adjustTotal(-1)
       if (item) {
         rememberCheckedPost(item.post_id, false)
       }
@@ -332,9 +345,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       abortFetchFavorites()
       items.value = items.value.filter((f) => f.post_id !== postId)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      adjustTotal(-1)
       rememberCheckedPost(postId, false)
       return { success: true }
     } catch {
@@ -366,6 +377,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   function $reset() {
     restoreSessionVersion += 1
+    totalRevision += 1
+    summaryRequestToken += 1
     abortFetchFavorites()
     abortFetchFolders()
     abortFetchTags()

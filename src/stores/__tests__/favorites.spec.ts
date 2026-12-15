@@ -242,6 +242,96 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    ['add', 'resolve', 8],
+    ['remove', 'reject', 6],
+  ] as const)(
+    'preserves the confirmed total after %s when the earlier summary %s',
+    async (action, outcome, expectedTotal) => {
+      const store = useFavoritesStore()
+      const favorite = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+      } as FavoriteResponse
+      const pendingSummary = Promise.withResolvers<{ total: number }>()
+      store.total = 7
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [favorite],
+        has_more: false,
+        next_cursor: null,
+      })
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(pendingSummary.promise)
+      expect(await store.fetchFavorites(true)).toBe(true)
+
+      let succeeded: boolean
+      if (action === 'add') {
+        favoriteServiceMocks.create.mockResolvedValueOnce({
+          ...favorite,
+          id: postId(20),
+          post_id: postId(2),
+        })
+        succeeded = (await store.addFavorite(postId(2))).success
+      } else {
+        favoriteServiceMocks.remove.mockResolvedValueOnce(undefined)
+        succeeded = (await store.removeFavorite(favorite.id)).success
+      }
+      expect(succeeded).toBe(true)
+      expect(store.total).toBe(expectedTotal)
+
+      if (outcome === 'resolve') pendingSummary.resolve({ total: 7 })
+      else pendingSummary.reject(new Error('Summary unavailable'))
+      await pendingSummary.promise.catch(() => undefined)
+      await nextTick()
+
+      expect(store.total).toBe(expectedTotal)
+    }
+  )
+
+  it('keeps the newer undo summary when an earlier refresh finishes later', async () => {
+    const store = useFavoritesStore()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const original = {
+      ...favorite,
+      id: postId(20),
+      post_id: postId(2),
+    } as FavoriteResponse
+    const oldSummary = Promise.withResolvers<{ total: number }>()
+    const undoSummary = Promise.withResolvers<{ total: number }>()
+    store.items = [favorite]
+    store.total = 7
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [favorite],
+      has_more: false,
+      next_cursor: null,
+    })
+    favoriteServiceMocks.getSummary
+      .mockReturnValueOnce(oldSummary.promise)
+      .mockReturnValueOnce(undoSummary.promise)
+    expect(await store.fetchFavorites(true)).toBe(true)
+
+    favoriteServiceMocks.create.mockResolvedValueOnce({
+      ...original,
+      id: postId(30),
+    })
+    const restoring = store.restoreFavorite(original)
+    await Promise.resolve()
+    expect(favoriteServiceMocks.getSummary).toHaveBeenCalledTimes(2)
+
+    undoSummary.resolve({ total: 8 })
+    expect(await restoring).toEqual({ success: true })
+    expect(store.total).toBe(8)
+    oldSummary.resolve({ total: 7 })
+    await oldSummary.promise
+    await nextTick()
+
+    expect(store.total).toBe(8)
+  })
+
   it('restores the original collection metadata and keeps a usable preview', async () => {
     const store = useFavoritesStore()
     const original = {
