@@ -362,11 +362,35 @@ describe('useSearchPageState', () => {
     }
   })
 
-  it('keeps an author tab request running through rapid tab switches', async () => {
+  it('reuses an empty author result across tab switches until the query changes', async () => {
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      for (const tab of ['authors', 'posts', 'authors'] as const) {
+        state.activeTab.value = tab
+        await flushAsync()
+      }
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+      expect(state.authors.value).toEqual([])
+      expect(state.authorError.value).toBeNull()
+
+      mocks.searchAuthors.mockResolvedValueOnce({ items: [{ id: 'new-author' }] })
+      routeState.query = { q: 'new query' }
+      await flushAsync()
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+      expect(state.authors.value.map((author) => author.id)).toEqual(['new-author'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('retries a failed author request once through rapid tab switches', async () => {
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('offline'))
     const { state, wrapper } = mountSearchState()
 
     try {
       await flushAsync()
+      expect(state.authorError.value).not.toBeNull()
       const request = deferred<{ items: Array<{ id: string }> }>()
       mocks.searchAuthors.mockReturnValueOnce(request.promise)
       state.activeTab.value = 'authors'

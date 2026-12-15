@@ -682,14 +682,7 @@ export function useSearchPageState() {
     if (!authenticated) resetHistoryState()
   })
   watch(activeTab, (tab) => {
-    if (
-      isSearchPageActive.value &&
-      tab === 'authors' &&
-      !isLoadingAuthors.value &&
-      !hasMoreAuthors.value &&
-      authors.value.length === 0 &&
-      query.value
-    ) {
+    if (isSearchPageActive.value && tab === 'authors' && authorError.value !== null) {
       void searchAuthors()
     }
   })
