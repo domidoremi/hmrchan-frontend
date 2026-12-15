@@ -3,10 +3,13 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
 import { useSettingsStore } from '@/stores'
 import SearchPage from '../SearchPage.vue'
 
-const { get } = vi.hoisted(() => ({ get: vi.fn<(endpoint: string) => Promise<unknown>>() }))
+const { get } = vi.hoisted(() => ({
+  get: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<unknown>>(),
+}))
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -97,6 +100,36 @@ it('recovers from a repeated search query and retries a failed search from the p
         localStorage.setItem(historyKey, previousHistory)
       }
     }
+  }
+})
+
+it('cancels a manual discovery refresh when a search starts', async () => {
+  const refresh = Promise.withResolvers<unknown>()
+  get.mockReset().mockResolvedValue({ items: [] })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search')
+  await router.isReady()
+  const wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  try {
+    await flushPromises()
+    get.mockReturnValueOnce(refresh.promise)
+    await wrapper.get('.discover-refresh').trigger('click')
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get.mock.lastCall?.[0].split('?')[0]).toBe('/posts')
+    const signal = get.mock.lastCall?.[1]?.signal
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+
+    await router.push('/search?q=editorial')
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+  } finally {
+    refresh.resolve({ items: [] })
+    wrapper.unmount()
   }
 })
 

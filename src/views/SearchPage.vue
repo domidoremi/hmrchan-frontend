@@ -307,7 +307,7 @@
             <ControlButton
               class="discover-refresh"
               :disabled="isDiscoverLoading"
-              @click="fetchDiscoverPosts"
+              @click="fetchDiscoverPosts()"
             >
               <template #start>
                 <AnimatedIcon name="loading" :fallback-icon="RotateCcw" size="sm" />
