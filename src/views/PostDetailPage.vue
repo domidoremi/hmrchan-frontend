@@ -332,7 +332,7 @@
                 {{ t('common.close') }}
               </button>
             </header>
-            <div class="post-text-body">
+            <div class="post-text-body" tabindex="0" role="region" :aria-label="t('post.content')">
               <p class="post-text-content">{{ detailDescription }}</p>
             </div>
           </div>
@@ -403,6 +403,7 @@ import {
 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
 import { useI18n } from 'vue-i18n'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { postService, type PostDetailResponse, ApiError } from '@/api'
 import {
   getMediaStreamUrl,
@@ -594,6 +595,12 @@ const {
 } = usePostDetailTextModal({
   detailDescription,
   textModalPanelRef,
+})
+
+useFocusTrap(textModalPanelRef, isTextModalOpen, {
+  autoFocus: false,
+  restoreFocus: false,
+  escapeDeactivates: false,
 })
 
 const mediaState = computed(() => resolvePostDetailMediaState(post.value, activeMediaIndex.value))

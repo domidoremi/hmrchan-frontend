@@ -1399,6 +1399,39 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
   })
 
+  it('cycles keyboard focus between the full post and its close button', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return this.parentElement
+    })
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: { ...basePost, description: 'Full post '.repeat(60) },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+    const trigger = wrapper.get<HTMLButtonElement>('.post-description-more')
+    trigger.element.focus()
+    await trigger.trigger('click')
+    vi.advanceTimersToNextFrame()
+
+    const panel = wrapper.get('.post-text-panel')
+    const close = wrapper.get('.post-text-close')
+    const body = wrapper.get('.post-text-body')
+    expect(document.activeElement).toBe(panel.element)
+    await panel.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(body.element)
+    await body.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(close.element)
+    await close.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(body.element)
+    await body.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger.element)
+  })
+
   it('keeps a manually selected slide when the resume timer expires in a hidden tab', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const wrapper = await mountAutoPlayGallery()
