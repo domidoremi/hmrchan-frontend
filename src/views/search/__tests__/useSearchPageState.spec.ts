@@ -549,6 +549,82 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('records only the starting tab and its own result count when switching tabs mid-search', async () => {
+    authState.value = true
+    const posts = Promise.withResolvers<unknown>()
+    const authors = Promise.withResolvers<unknown>()
+    mocks.searchPosts.mockReturnValueOnce(posts.promise).mockResolvedValue({ items: [] })
+    mocks.searchAuthors.mockResolvedValueOnce({ items: [] }).mockReturnValueOnce(authors.promise)
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      expect(mocks.recordSearch).not.toHaveBeenCalled()
+      posts.resolve({ items: [{ id: 'first' }, { id: 'second' }] })
+      await flushAsync()
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 2, {
+        tab: 'posts',
+      })
+
+      mocks.recordSearch.mockClear()
+      routeState.query = { q: 'artist' }
+      await flushAsync()
+      expect(mocks.recordSearch).not.toHaveBeenCalled()
+      state.activeTab.value = 'posts'
+      authors.resolve({ items: [{ id: 'author' }] })
+      await flushAsync()
+      await state.searchAuthors()
+      expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('artist', 'authors', 1, {
+        tab: 'authors',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a repeated query recorded when an earlier write for the same term fails late', async () => {
+    authState.value = true
+    const firstWrite = Promise.withResolvers<void>()
+    mocks.recordSearch.mockReturnValueOnce(firstWrite.promise)
+    let state!: ReturnType<typeof useSearchPageState>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          state = useSearchPageState()
+          return () => h('div')
+        },
+      })
+    )
+
+    try {
+      await flushAsync()
+      routeState.query = { q: 'artist' }
+      await flushAsync()
+      routeState.query = { q: 'editorial' }
+      await flushAsync()
+      firstWrite.reject(new Error('Earlier write failed'))
+      await flushAsync()
+      await state.search()
+      expect(mocks.recordSearch.mock.calls.map(([term]) => term)).toEqual([
+        'editorial',
+        'artist',
+        'editorial',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
     mocks.isAuthenticated.value = true
     mocks.searchPosts.mockResolvedValue({

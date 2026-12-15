@@ -77,7 +77,7 @@ export function useSearchPageState() {
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
   let historyController: AbortController | null = null
-  let lastRecordedSearchKey = ''
+  let queryHistory = { tab: activeTab.value, recordedKey: '' }
   let isDisposed = false
 
   const hasMore = computed(() => nextCursor.value !== null)
@@ -203,7 +203,7 @@ export function useSearchPageState() {
       total.value = res.items.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
-      recordSearchHistory(res.items.length)
+      recordSearchHistory('posts', res.items.length)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')
@@ -295,6 +295,7 @@ export function useSearchPageState() {
       authors.value = res.items
       authorTotal.value = res.items.length
       settledAuthorQuery = searchQuery
+      recordSearchHistory('authors', res.items.length)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       authorError.value = t('common.error')
@@ -334,26 +335,20 @@ export function useSearchPageState() {
     void router.push({ name: 'search', query: { q: queryText } })
   }
 
-  function recordSearchHistory(resultCount: number) {
-    if (!isAuthenticated.value) return
+  function recordSearchHistory(tab: SearchTabId, resultCount: number) {
+    const record = queryHistory
+    if (!isAuthenticated.value || tab !== record.tab) return
 
     const normalizedQuery = buildSearchRecordKey(query.value)
-    if (!normalizedQuery || normalizedQuery === lastRecordedSearchKey) {
+    if (!normalizedQuery || normalizedQuery === record.recordedKey) {
       return
     }
 
-    lastRecordedSearchKey = normalizedQuery
+    record.recordedKey = normalizedQuery
     void historyService
-      .recordSearch(
-        query.value.trim(),
-        activeTab.value,
-        resultCount,
-        buildSearchHistoryFilters(activeTab.value)
-      )
+      .recordSearch(query.value.trim(), tab, resultCount, buildSearchHistoryFilters(tab))
       .catch(() => {
-        if (lastRecordedSearchKey === normalizedQuery) {
-          lastRecordedSearchKey = ''
-        }
+        record.recordedKey = ''
       })
   }
 
@@ -432,7 +427,7 @@ export function useSearchPageState() {
   }
 
   watch(query, (nextQuery) => {
-    lastRecordedSearchKey = ''
+    queryHistory = { tab: activeTab.value, recordedKey: '' }
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
     abortPostsLoadMoreRequest()
 
