@@ -666,12 +666,19 @@ export function resolveActiveImageSrcset(
   return resolver.getMediaThumbnailSrcset(media.id)
 }
 
+export function resolveFallbackThumbnailUrl(
+  post: PostDetailLike | null | undefined
+): string | null {
+  if (!post || (post.media_count ?? post.media_files?.length ?? 0) <= 0) return null
+  return post.thumbnail_url?.trim() || null
+}
+
 export function resolveFallbackMediaSource(
   post: PostDetailLike | null | undefined,
   resolver: Pick<PostDetailMediaUrlResolver, 'resolveThumbnailSrc'>
 ): string {
-  if (!post || (post.media_count ?? 0) === 0) return ''
-  return resolver.resolveThumbnailSrc(post?.thumbnail_url ?? null, 'large') || ''
+  const url = resolveFallbackThumbnailUrl(post)
+  return url ? resolver.resolveThumbnailSrc(url, 'large') || '' : ''
 }
 
 export function resolveFallbackMediaSrcset(
@@ -688,7 +695,7 @@ export function resolvePostDetailMediaHintSource(
   const primaryImage = post?.media_files?.find((media) => media.file_type === 'image' && media.id)
   if (primaryImage?.id) return resolver.getMediaThumbnailUrl(primaryImage.id, 'large')
 
-  return resolver.resolveThumbnailSrc(post?.thumbnail_url ?? null, 'large') || null
+  return resolveFallbackMediaSource(post, resolver) || null
 }
 
 export function resolvePlaceholderSource({

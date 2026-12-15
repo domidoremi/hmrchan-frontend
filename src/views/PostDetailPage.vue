@@ -172,23 +172,29 @@
             </div>
 
             <div v-else class="post-media-empty">
-              <img
-                v-if="fallbackMediaSrc"
+              <ThumbnailImage
+                :key="post.id"
                 class="post-image"
-                :src="fallbackMediaSrc"
-                :srcset="fallbackMediaSrcset || undefined"
+                :src="fallbackThumbnailUrl"
+                size="large"
+                responsive
                 :sizes="detailMediaImageSizes"
-                :alt="post?.title || ''"
+                :alt="post.title || ''"
                 width="1280"
                 height="720"
                 loading="eager"
-                decoding="async"
-                fetchpriority="high"
-              />
-              <div v-else-if="textOnlyPostText" class="post-media-text-only">
-                <p class="post-media-text-only__content">{{ textOnlyPostText }}</p>
-              </div>
-              <div class="post-image skeleton" v-else />
+                fetch-priority="high"
+              >
+                <template #fallback>
+                  <div v-if="textOnlyPostText" class="post-media-text-only">
+                    <p class="post-media-text-only__content">{{ textOnlyPostText }}</p>
+                  </div>
+                  <div v-else-if="!detailFetched" class="post-image skeleton" />
+                  <p v-else class="post-media-text-only" role="status">
+                    {{ t(fallbackThumbnailUrl ? 'error.mediaLoadFailed' : 'post.noMedia') }}
+                  </p>
+                </template>
+              </ThumbnailImage>
             </div>
           </div>
 
@@ -396,10 +402,11 @@ import {
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
-import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
+import { resolveThumbnailSrc } from '@/utils/thumbnailPresentation'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
 import { reportClientError } from '@/utils/clientReporter'
 import Button from '@/components/ui/Button.vue'
+import ThumbnailImage from '@/components/ui/ThumbnailImage.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -424,8 +431,7 @@ import {
   resolveActiveImageSrcset,
   resolveAdjacentImagePreloadTargets,
   resolveAutoAdvanceMediaTransition,
-  resolveFallbackMediaSource,
-  resolveFallbackMediaSrcset,
+  resolveFallbackThumbnailUrl,
   resolvePlaceholderSource,
   resolvePostDetailFallbackCandidate,
   resolvePostDetailFallbackRecoveryFromError,
@@ -611,13 +617,7 @@ const activeImageSrcset = computed(() =>
   resolveActiveImageSrcset(activeMedia.value, { getMediaThumbnailSrcset })
 )
 
-const fallbackMediaSrc = computed(() => {
-  return resolveFallbackMediaSource(post.value, { resolveThumbnailSrc })
-})
-
-const fallbackMediaSrcset = computed(() =>
-  resolveFallbackMediaSrcset(post.value, { resolveThumbnailSrcset })
-)
+const fallbackThumbnailUrl = computed(() => resolveFallbackThumbnailUrl(post.value))
 
 const shouldShowThumbnailRail = computed(() =>
   computeShouldShowThumbnailRail(post.value, detailFetched.value)

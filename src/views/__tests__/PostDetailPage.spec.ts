@@ -913,6 +913,61 @@ describe('PostDetailPage', () => {
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
   })
 
+  it('falls back to the post text when a thumbnail fails and recovers on navigation', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const post = { ...basePost, media_count: 1, thumbnail_url: '/first.jpg' }
+    mocks.loadCachedPostMock.mockResolvedValueOnce({ data: post, fromCache: false })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const thumbnail = wrapper.get('img.post-image')
+    expect(thumbnail.attributes()).toMatchObject({
+      src: '/first.jpg?resolved=1',
+      srcset: '/first.jpg?resolved=1 1x',
+      sizes: expect.stringContaining('100vw'),
+      loading: 'eager',
+      fetchpriority: 'high',
+    })
+    await thumbnail.trigger('error')
+    expect(wrapper.find('img.post-image').exists()).toBe(false)
+    expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
+
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: { ...post, id: nextPostId, thumbnail_url: '/next.jpg' },
+      fromCache: false,
+    })
+    mocks.mockedRoute.params.id = nextPostId
+    await flushPromises()
+    await thumbnail.trigger('error')
+    expect(wrapper.get('img.post-image').attributes('src')).toBe('/next.jpg?resolved=1')
+    expect(wrapper.find('.post-media-text-only').exists()).toBe(false)
+  })
+
+  it('reports a failed fallback thumbnail when there is no post text', async () => {
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: { ...basePost, description: '', media_count: 1, thumbnail_url: '/missing.jpg' },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    await wrapper.get('img.post-image').trigger('error')
+    expect(wrapper.get('.post-media-empty [role="status"]').text()).toBe('error.mediaLoadFailed')
+    expect(wrapper.find('.post-media-empty .skeleton').exists()).toBe(false)
+  })
+
+  it('only shows a skeleton for an empty post while the details are pending', async () => {
+    const emptyPost = { ...basePost, description: '' }
+    const request = createDeferred<{ data: typeof emptyPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(emptyPost)
+    mocks.loadCachedPostMock.mockReturnValueOnce(request.promise)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.find('.post-media-empty .skeleton').exists()).toBe(true)
+    request.resolve({ data: emptyPost, fromCache: false })
+    await flushPromises()
+    expect(wrapper.find('.post-media-empty .skeleton').exists()).toBe(false)
+    expect(wrapper.get('.post-media-empty [role="status"]').text()).toBe('post.noMedia')
+  })
+
   it('displays text when a refresh reports zero media but still includes a thumbnail URL', async () => {
     mocks.getPostEntityMock.mockResolvedValueOnce({
       ...basePost,

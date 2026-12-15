@@ -681,7 +681,18 @@ describe('postDetailModel', () => {
     ).toBe('/fallback.jpg?size=large')
     expect(calls).toEqual(['fallback:/fallback.jpg:large'])
 
+    calls.length = 0
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 0, thumbnail_url: '/old.jpg' }, resolver)
+    ).toBeNull()
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 1, thumbnail_url: '  ' }, resolver)
+    ).toBeNull()
     expect(resolvePostDetailMediaHintSource(null, resolver)).toBeNull()
+    expect(calls).toEqual([])
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 1, thumbnail_url: ' /cover.jpg ' }, resolver)
+    ).toBe('/cover.jpg?size=large')
   })
 
   it('returns adjacent media preload indexes with wraparound', () => {
