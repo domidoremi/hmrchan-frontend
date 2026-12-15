@@ -203,6 +203,68 @@ describe('PostCard', () => {
     }
   )
 
+  it.each([
+    { onLine: false },
+    { onLine: true, connection: { saveData: true } },
+    { onLine: true, connection: { effectiveType: '2g' } },
+    { onLine: true, connection: { effectiveType: 'slow-2g' } },
+  ])('skips automatic original probes on a restricted network %j', async (network) => {
+    const fetchMock = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchMock)
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174034/thumbnail',
+        media_type: 'image',
+      })
+    )
+    vi.stubGlobal('navigator', network)
+    const image = loadSmallThumbnail(host)
+    await nextTick()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(image.src).toContain('/thumbnail?size=large')
+    expect(image.classList.contains('is-loaded')).toBe(true)
+  })
+
+  it('keeps the thumbnail if data saver is enabled during the original probe', async () => {
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValue(pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174035/thumbnail',
+      })
+    )
+    const image = loadSmallThumbnail(host)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true } })
+    pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+    await flushPromises()
+    expect(image.src).toContain('/thumbnail?size=large')
+    expect(image.classList.contains('is-loaded')).toBe(true)
+  })
+
+  it.each([
+    { mediaType: 'video', preferOriginalImage: false },
+    { mediaType: 'Video/MP4', preferOriginalImage: true },
+  ])(
+    'skips original image probes for $mediaType without a duration or post type',
+    async ({ mediaType, preferOriginalImage }) => {
+      const fetchMock = vi.fn<typeof fetch>()
+      vi.stubGlobal('fetch', fetchMock)
+      const { host } = mountPostCard(
+        createPost({
+          thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174036/thumbnail',
+          media_type: mediaType,
+        }),
+        { preferOriginalImage }
+      )
+      const image = loadSmallThumbnail(host)
+      await nextTick()
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(image.src).toContain('/thumbnail?size=large')
+    }
+  )
+
   it('keeps the thumbnail when the media stream is not an image', async () => {
     vi.stubGlobal(
       'fetch',
@@ -227,7 +289,8 @@ describe('PostCard', () => {
     expect(image.src).toContain('/thumbnail?size=large')
   })
 
-  it('uses the original image stream before any thumbnail when requested', async () => {
+  it('uses the original image stream when explicitly requested even with data saver', async () => {
+    vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true }, userAgent: '' })
     const mediaId = '223e4567-e89b-12d3-a456-426614174000'
     const { host } = mountPostCard(
       createPost({

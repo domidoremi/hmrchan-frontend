@@ -128,6 +128,7 @@ import { IconYoutube, IconX, IconTiktok, IconInstagram } from '@/components/icon
 import type { PostListItem } from '@/api'
 import PublicAuthorAvatar from './PublicAuthorAvatar.vue'
 import { prefetchPostDetail } from '@/utils/prefetch'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { reportClientEvent } from '@/utils/clientReporter'
 import { warmDecodedImage } from '@/utils/performance'
 import {
@@ -355,12 +356,13 @@ const activeImageSrc = computed(() => highQualitySrc.value || thumbnailSrc.value
 // A card may only use the media placeholder when the post is genuinely typed
 // image/video. Text-only posts can still carry an inflated media_count from
 // list payloads, which must never be treated as "media present".
-const hasMediaTypedCard = computed(() => {
-  const type = (props.post.media_type ?? '').trim().toLowerCase()
-  return (
-    type === 'image' || type === 'video' || type.startsWith('image/') || type.startsWith('video/')
-  )
-})
+const mediaType = computed(() => (props.post.media_type ?? '').trim().toLowerCase())
+const hasVideoMedia = computed(
+  () => mediaType.value === 'video' || mediaType.value.startsWith('video/')
+)
+const hasMediaTypedCard = computed(
+  () => hasVideoMedia.value || mediaType.value === 'image' || mediaType.value.startsWith('image/')
+)
 
 const isTextOnlyPost = computed(() => {
   if (thumbnailSrc.value) return false
@@ -504,10 +506,9 @@ function resolvePreferredOriginalSource() {
     return
   }
 
-  const mediaType = props.post.media_type?.toLowerCase()
-  if (mediaType === 'image') {
+  if (mediaType.value === 'image') {
     preferredOriginalSrc.value = getMediaStreamUrl(mediaId)
-  } else if (mediaType === 'video') {
+  } else if (hasVideoMedia.value) {
     preferredOriginalSrc.value = getMediaThumbnailUrl(mediaId, 'large')
   } else {
     void probeOriginalImage(thumbnailUrl, (stream) => {
@@ -536,6 +537,8 @@ function onImageLoad(event: Event) {
     img &&
     props.post.thumbnail_url &&
     !props.preferOriginalImage &&
+    !hasVideoMedia.value &&
+    shouldPrefetch() &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
       pending: imageProbe !== null,
@@ -553,7 +556,7 @@ function onImageLoad(event: Event) {
   ) {
     qualityUpgradeAttempted.value = true
     void probeOriginalImage(props.post.thumbnail_url, (stream) => {
-      if (stream) highQualitySrc.value = stream
+      if (stream && shouldPrefetch()) highQualitySrc.value = stream
     })
   }
 
