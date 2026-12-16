@@ -1,9 +1,8 @@
 import { sw } from './types'
 
 interface ClientSyncResult {
-  ok: boolean
+  status: 'success' | 'failed' | 'unavailable'
   error?: string
-  failed?: number
 }
 
 export async function triggerClientSync(): Promise<void> {
@@ -13,44 +12,48 @@ export async function triggerClientSync(): Promise<void> {
   }
 
   const results = await Promise.all(
-    clients.map((client) => {
-      return new Promise<ClientSyncResult>((resolve) => {
-        const channel = new MessageChannel()
-        const timeout = setTimeout(() => resolve({ ok: false, error: 'timeout' }), 15000)
+    clients.map(async (client) => {
+      const channel = new MessageChannel()
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await new Promise<ClientSyncResult>((resolve) => {
+          timeout = setTimeout(() => resolve({ status: 'unavailable', error: 'timeout' }), 15000)
 
-        channel.port1.onmessage = (event) => {
-          clearTimeout(timeout)
-          const data: unknown = event.data
-          if (!data || typeof data !== 'object') {
-            resolve({ ok: false, error: 'invalid synchronization acknowledgement' })
-            return
+          channel.port1.onmessage = (event) => {
+            const data: unknown = event.data
+            if (!data || typeof data !== 'object') {
+              resolve({ status: 'unavailable', error: 'invalid synchronization acknowledgement' })
+              return
+            }
+            const response = data as {
+              ok?: unknown
+              error?: unknown
+              result?: { failed?: unknown }
+            }
+            const failed = response.result?.failed
+            if (response.ok === false && typeof response.error === 'string') {
+              resolve({ status: 'failed', error: response.error })
+            } else if (typeof failed === 'number' && failed > 0) {
+              resolve({ status: 'failed' })
+            } else {
+              resolve({ status: response.ok === true ? 'success' : 'unavailable' })
+            }
           }
-          const response = data as {
-            ok?: unknown
-            error?: unknown
-            result?: { failed?: unknown }
-          }
-          resolve({
-            ok: response.ok === true,
-            ...(typeof response.error === 'string' ? { error: response.error } : {}),
-            ...(typeof response.result?.failed === 'number'
-              ? { failed: response.result.failed }
-              : {}),
-          })
-        }
 
-        client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
-      })
+          client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
+        })
+      } finally {
+        clearTimeout(timeout)
+        channel.port1.onmessage = null
+        channel.port1.close()
+      }
     })
   )
 
-  if (results.some((result) => (result.failed ?? 0) > 0)) {
-    const error = results.map((result) => result.error).find(Boolean) ?? 'client sync failed'
-    throw new Error('Offline action synchronization was not acknowledged: ' + error)
-  }
-
-  if (!results.some((result) => result.ok)) {
-    const error = results.map((result) => result.error).find(Boolean) ?? 'client sync failed'
+  const failures = results.filter((result) => result.status === 'failed')
+  if (failures.length || !results.some((result) => result.status === 'success')) {
+    const sources = failures.length ? failures : results
+    const error = sources.find((result) => result.error)?.error ?? 'client sync failed'
     throw new Error(`Offline action synchronization was not acknowledged: ${error}`)
   }
 }
