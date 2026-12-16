@@ -55,6 +55,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   let restoreSessionVersion = 0
   let summaryRequestToken = 0
   let totalRevision = 0
+  const pendingTotalChanges = new Set<symbol>()
   let fetchFoldersController: AbortController | null = null
   let fetchFoldersToken = 0
   let fetchTagsController: AbortController | null = null
@@ -145,6 +146,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return fetchFavorites(false)
   }
 
+  function beginTotalChange() {
+    const change = Symbol()
+    pendingTotalChanges.add(change)
+    return () => pendingTotalChanges.delete(change)
+  }
+
   function adjustTotal(delta: number) {
     totalRevision += 1
     if (typeof total.value === 'number') {
@@ -159,6 +166,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     try {
       const summary = await favoriteService.getSummary({ skipErrorToast: true })
       if (
+        pendingTotalChanges.size > 0 ||
         sessionVersion !== restoreSessionVersion ||
         revision !== totalRevision ||
         requestToken !== summaryRequestToken
@@ -168,6 +176,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       total.value = normalizeFavoritesSummaryCount(summary)
     } catch {
       if (
+        pendingTotalChanges.size > 0 ||
         sessionVersion !== restoreSessionVersion ||
         revision !== totalRevision ||
         requestToken !== summaryRequestToken
@@ -264,6 +273,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     feedback?: FavoriteFeedbackConfig
   ) {
     const sessionVersion = restoreSessionVersion
+    const finishTotalChange = beginTotalChange()
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
@@ -271,12 +281,15 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      finishTotalChange()
       items.value.unshift(res)
       adjustTotal(1)
       rememberCheckedPost(postId, true)
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.addFailed' }
+    } finally {
+      finishTotalChange()
     }
   }
 
@@ -286,6 +299,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     feedback?: FavoriteFeedbackConfig
   ) {
     const sessionVersion = restoreSessionVersion
+    const finishTotalChange = beginTotalChange()
     try {
       const publicPostId = assertUuidV7String(original.post_id, 'favorite post id')
       const options = {
@@ -298,6 +312,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      finishTotalChange()
       const alreadyPresent = items.value.some((item) => item.post_id === restored.post_id)
       const matchesFolder =
         currentFolder.value === undefined || currentFolder.value === restored.folder_name
@@ -309,20 +324,30 @@ export const useFavoritesStore = defineStore('favorites', () => {
         })
       }
       rememberCheckedPost(original.post_id, true)
-      if (!alreadyPresent) adjustTotal(1)
+      if (alreadyPresent) {
+        // A refreshed list can contain the restored favorite before its total is confirmed.
+        totalRevision += 1
+        total.value = null
+      } else {
+        adjustTotal(1)
+      }
       await refreshSummary(false)
       return { success: sessionVersion === restoreSessionVersion }
     } catch {
       return { success: false }
+    } finally {
+      finishTotalChange()
     }
   }
 
   async function removeFavorite(favoriteId: string) {
     const sessionVersion = restoreSessionVersion
+    const finishTotalChange = beginTotalChange()
     try {
       const item = items.value.find((f) => f.id === favoriteId)
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      finishTotalChange()
       abortFetchFavorites()
       items.value = items.value.filter((f) => f.id !== favoriteId)
       adjustTotal(-1)
@@ -332,17 +357,21 @@ export const useFavoritesStore = defineStore('favorites', () => {
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
+    } finally {
+      finishTotalChange()
     }
   }
 
   async function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
     const sessionVersion = restoreSessionVersion
+    const finishTotalChange = beginTotalChange()
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
       if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
       else await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      finishTotalChange()
       abortFetchFavorites()
       items.value = items.value.filter((f) => f.post_id !== postId)
       adjustTotal(-1)
@@ -350,6 +379,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
+    } finally {
+      finishTotalChange()
     }
   }
 
@@ -379,6 +410,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     restoreSessionVersion += 1
     totalRevision += 1
     summaryRequestToken += 1
+    pendingTotalChanges.clear()
     abortFetchFavorites()
     abortFetchFolders()
     abortFetchTags()

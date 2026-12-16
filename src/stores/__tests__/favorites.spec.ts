@@ -288,6 +288,227 @@ describe('favorites store', () => {
     }
   )
 
+  it.each([
+    ['add', 7, 8],
+    ['restore', 7, 8],
+    ['remove', 7, 6],
+    ['removeByPost', 7, 6],
+    ['add', null, null],
+    ['restore', null, null],
+    ['remove', null, null],
+    ['removeByPost', null, null],
+  ] as const)(
+    'counts %s once when a newer server summary arrives before confirmation (initial total %s)',
+    async (action, initialTotal, expectedTotal) => {
+      const store = useFavoritesStore()
+      const favorite = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+      } as FavoriteResponse
+      const addedFavorite = { ...favorite, id: postId(20), post_id: postId(2) }
+      const summary = Promise.withResolvers<{ total: number }>()
+      const change = Promise.withResolvers<FavoriteResponse | undefined>()
+      store.total = initialTotal
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [favorite],
+        has_more: false,
+        next_cursor: null,
+      })
+      favoriteServiceMocks.getSummary
+        .mockReturnValueOnce(summary.promise)
+        .mockRejectedValue(new Error('Summary unavailable'))
+      expect(await store.fetchFavorites(true)).toBe(true)
+
+      favoriteServiceMocks.create.mockReturnValueOnce(change.promise)
+      favoriteServiceMocks.remove.mockReturnValueOnce(change.promise)
+      favoriteServiceMocks.removeByPostId.mockReturnValueOnce(change.promise)
+      const mutation =
+        action === 'add'
+          ? store.addFavorite(addedFavorite.post_id)
+          : action === 'restore'
+            ? store.restoreFavorite(addedFavorite)
+            : action === 'remove'
+              ? store.removeFavorite(favorite.id)
+              : store.removeFavoriteByPostId(favorite.post_id)
+
+      const adding = action === 'add' || action === 'restore'
+      summary.resolve({ total: adding ? 8 : 6 })
+      await summary.promise
+      await nextTick()
+      const totalBeforeConfirmation = store.total
+      change.resolve(adding ? addedFavorite : undefined)
+      expect(await mutation).toMatchObject({ success: true })
+
+      expect({ before: totalBeforeConfirmation, after: store.total }).toEqual({
+        before: initialTotal,
+        after: expectedTotal,
+      })
+    }
+  )
+
+  it('counts concurrent removals once when a refresh runs while both confirmations are pending', async () => {
+    const store = useFavoritesStore()
+    const first = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const second = { ...first, id: postId(20), post_id: postId(2) }
+    const firstRemoval = Promise.withResolvers<void>()
+    const secondRemoval = Promise.withResolvers<void>()
+    const summary = Promise.withResolvers<{ total: number }>()
+    store.items = [first, second]
+    store.total = 7
+    favoriteServiceMocks.remove
+      .mockReturnValueOnce(firstRemoval.promise)
+      .mockReturnValueOnce(secondRemoval.promise)
+    const removingFirst = store.removeFavorite(first.id)
+    const removingSecond = store.removeFavorite(second.id)
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [first, second],
+      has_more: false,
+      next_cursor: null,
+    })
+    favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+    expect(await store.fetchFavorites(true)).toBe(true)
+
+    summary.resolve({ total: 5 })
+    await summary.promise
+    await nextTick()
+    const totalBeforeConfirmation = store.total
+    firstRemoval.resolve()
+    expect(await removingFirst).toEqual({ success: true })
+    const totalAfterFirst = store.total
+    secondRemoval.resolve()
+    expect(await removingSecond).toEqual({ success: true })
+
+    expect([totalBeforeConfirmation, totalAfterFirst, store.total]).toEqual([7, 6, 5])
+    expect(store.items).toEqual([])
+  })
+
+  it.each(['add', 'restore', 'remove', 'removeByPost'] as const)(
+    'resumes summary updates after a failed %s without applying a pending fallback count',
+    async (action) => {
+      const store = useFavoritesStore()
+      const favorite = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+      } as FavoriteResponse
+      const change = Promise.withResolvers<FavoriteResponse | undefined>()
+      store.items = [favorite]
+      store.total = 7
+      favoriteServiceMocks.create.mockReturnValueOnce(change.promise)
+      favoriteServiceMocks.remove.mockReturnValueOnce(change.promise)
+      favoriteServiceMocks.removeByPostId.mockReturnValueOnce(change.promise)
+      const mutation =
+        action === 'add'
+          ? store.addFavorite(favorite.post_id)
+          : action === 'restore'
+            ? store.restoreFavorite(favorite)
+            : action === 'remove'
+              ? store.removeFavorite(favorite.id)
+              : store.removeFavoriteByPostId(favorite.post_id)
+      favoriteServiceMocks.list.mockResolvedValue({
+        items: [favorite],
+        has_more: false,
+        next_cursor: null,
+      })
+      favoriteServiceMocks.getSummary
+        .mockRejectedValueOnce(new Error('Summary unavailable'))
+        .mockResolvedValueOnce({ total: 8 })
+      expect(await store.fetchFavorites(true)).toBe(true)
+      const totalWhilePending = store.total
+      change.reject(new Error('Mutation failed'))
+      expect(await mutation).toMatchObject({ success: false })
+      expect(totalWhilePending).toBe(7)
+      expect(store.total).toBe(7)
+
+      expect(await store.fetchFavorites(true)).toBe(true)
+      expect(store.total).toBe(8)
+    }
+  )
+
+  it('keeps a new session mutation pending when an old session confirmation arrives', async () => {
+    const store = useFavoritesStore()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const addition = Promise.withResolvers<FavoriteResponse>()
+    favoriteServiceMocks.create.mockReturnValueOnce(addition.promise)
+    const oldAddition = store.addFavorite(favorite.post_id)
+    store.$reset()
+    favoriteServiceMocks.list.mockResolvedValue({
+      items: [favorite],
+      has_more: false,
+      next_cursor: null,
+    })
+    favoriteServiceMocks.getSummary
+      .mockResolvedValueOnce({ total: 7 })
+      .mockResolvedValueOnce({ total: 6 })
+      .mockResolvedValueOnce({ total: 9 })
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(store.total).toBe(7)
+
+    const removal = Promise.withResolvers<void>()
+    favoriteServiceMocks.remove.mockReturnValueOnce(removal.promise)
+    const currentRemoval = store.removeFavorite(favorite.id)
+    addition.resolve(favorite)
+    expect(await oldAddition).toEqual({ success: false })
+    expect(await store.fetchFavorites(true)).toBe(true)
+    const totalWhilePending = store.total
+    removal.resolve()
+    expect(await currentRemoval).toEqual({ success: true })
+    expect([totalWhilePending, store.total]).toEqual([7, 6])
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(store.total).toBe(9)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'keeps an uncertain restored total unknown when another removal blocks its summary (%s)',
+    async (outcome) => {
+      const store = useFavoritesStore()
+      const removed = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+      } as FavoriteResponse
+      const restored = { ...removed, id: postId(20), post_id: postId(2) }
+      const addition = Promise.withResolvers<FavoriteResponse>()
+      const removal = Promise.withResolvers<void>()
+      const undoSummary = Promise.withResolvers<{ total: number }>()
+      store.items = [removed]
+      store.total = 7
+      favoriteServiceMocks.create.mockReturnValueOnce(addition.promise)
+      favoriteServiceMocks.remove.mockReturnValueOnce(removal.promise)
+      const restoring = store.restoreFavorite(restored)
+      const removing = store.removeFavorite(removed.id)
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [removed, restored],
+        has_more: false,
+        next_cursor: null,
+      })
+      favoriteServiceMocks.getSummary
+        .mockResolvedValueOnce({ total: 8 })
+        .mockReturnValueOnce(undoSummary.promise)
+      expect(await store.fetchFavorites(true)).toBe(true)
+
+      addition.resolve(restored)
+      await nextTick()
+      if (outcome === 'resolve') undoSummary.resolve({ total: 8 })
+      else undoSummary.reject(new Error('Summary unavailable'))
+      expect(await restoring).toEqual({ success: true })
+      removal.resolve()
+      expect(await removing).toEqual({ success: true })
+      expect(store.items).toEqual([restored])
+      expect(store.total).toBeNull()
+    }
+  )
+
   it('keeps the newer undo summary when an earlier refresh finishes later', async () => {
     const store = useFavoritesStore()
     const favorite = {
