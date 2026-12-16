@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, shallowReactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
+import { thumbnailCache } from '@/utils/thumbnailCache'
 import PostCard from '../PostCard.vue'
 
 function createPost(overrides: Partial<PostListItem> = {}): PostListItem {
@@ -77,9 +78,32 @@ afterEach(() => {
     entry?.host.remove()
   }
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  thumbnailCache.clear()
 })
 
 describe('PostCard', () => {
+  it('does not retry a failed thumbnail during its cooldown, then retries after expiry', async () => {
+    const mediaId = '123e4567-e89b-12d3-a456-426614174099'
+    const post = createPost({
+      thumbnail_url: `/api/v1/media/${mediaId}/thumbnail`,
+      media_count: 1,
+    })
+    thumbnailCache.clear()
+    vi.useFakeTimers()
+
+    const firstCard = mountPostCard(post)
+    firstCard.host.querySelector('.post-image')?.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    const secondCard = mountPostCard(post)
+    expect(secondCard.host.querySelector('.post-image')).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1)
+    const thirdCard = mountPostCard(post)
+    expect(thirdCard.host.querySelector('.post-image')).not.toBeNull()
+  })
+
   it('updates displayed metadata and the platform fallback when the post changes', async () => {
     const { host, setProps } = mountPostCard(createPost({ tags: ['#first', 'second', 'third'] }))
 

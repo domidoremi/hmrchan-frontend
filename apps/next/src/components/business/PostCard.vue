@@ -271,6 +271,7 @@ const thumbnailSrc = computed(() => {
   if (mediaId) {
     const cached = thumbnailCache.get(mediaId, size)
     if (cached) return cached
+    if (thumbnailCache.isFailureCoolingDown(mediaId, size)) return null
   }
 
   const optimized =
