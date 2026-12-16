@@ -120,6 +120,146 @@ describe('publicContentCache', () => {
     expect(result.data).toEqual([firstPost])
   })
 
+  describe('post list refresh ordering', () => {
+    const params = { limit: 20, cursor: null }
+    const olderPage = {
+      items: [{ ...firstPost, title: 'Older prewarm' }],
+      next_cursor: null,
+      has_more: false,
+    }
+    const freshPage = {
+      items: [
+        { ...firstPost, title: 'Newer foreground' },
+        { ...firstPost, id: '01900000-0000-7000-8000-000000000002', title: 'New post' },
+      ],
+      next_cursor: 'fresh-cursor',
+      has_more: true,
+    }
+    const freshMeta = { next_cursor: freshPage.next_cursor, has_more: freshPage.has_more }
+
+    it('keeps the newer list and snapshot available offline after an older response arrives', async () => {
+      let cached: Awaited<ReturnType<typeof postCache.getList>>
+      let snapshot: unknown
+      vi.mocked(postCache.getList).mockImplementation(async () => cached)
+      vi.mocked(postCache.setList).mockImplementation(async (_params, data, total, _etag, meta) => {
+        cached = { data, total, fromCache: true, ...(meta === undefined ? {} : { meta }) }
+      })
+      vi.mocked(setPublicSnapshot).mockImplementation(async (_key, _params, data) => {
+        snapshot = data
+      })
+      const response = Promise.withResolvers<typeof olderPage>()
+      const older = getPublicPostList(params, () => response.promise)
+      await flushPromises()
+
+      const fresh = await getPublicPostList(params, async () => freshPage)
+      response.resolve(olderPage)
+      await older
+
+      expect
+        .soft(postCache.setList)
+        .toHaveBeenCalledExactlyOnceWith(
+          params,
+          freshPage.items,
+          freshPage.items.length,
+          undefined,
+          freshMeta
+        )
+      expect.soft(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(fresh.key, params, freshPage)
+      const offline = vi.fn().mockRejectedValue(new Error('offline'))
+      await expect(getPublicPostList(params, offline)).resolves.toMatchObject({
+        data: freshPage.items,
+        total: freshPage.items.length,
+        ...freshMeta,
+        source: 'cache',
+        stale: true,
+      })
+
+      vi.mocked(postCache.getList).mockResolvedValueOnce(undefined)
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)
+      await expect(getPublicPostList(params, offline)).resolves.toMatchObject({
+        data: freshPage.items,
+        total: freshPage.items.length,
+        ...freshMeta,
+        source: 'snapshot',
+        stale: true,
+      })
+    })
+
+    it('keeps refreshes for different list parameters independent', async () => {
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      const response = Promise.withResolvers<typeof olderPage>()
+      const older = getPublicPostList(params, () => response.promise)
+      await flushPromises()
+      const otherParams = { limit: 20, cursor: 'another-page' }
+      const other = await getPublicPostList(otherParams, async () => freshPage)
+      response.resolve(olderPage)
+      const first = await older
+
+      expect(postCache.setList).toHaveBeenCalledTimes(2)
+      expect(postCache.setList).toHaveBeenCalledWith(
+        params,
+        olderPage.items,
+        olderPage.items.length,
+        undefined,
+        { next_cursor: olderPage.next_cursor, has_more: olderPage.has_more }
+      )
+      expect(postCache.setList).toHaveBeenCalledWith(
+        otherParams,
+        freshPage.items,
+        freshPage.items.length,
+        undefined,
+        freshMeta
+      )
+      expect(setPublicSnapshot).toHaveBeenCalledTimes(2)
+      expect(setPublicSnapshot).toHaveBeenCalledWith(first.key, params, olderPage)
+      expect(setPublicSnapshot).toHaveBeenCalledWith(other.key, otherParams, freshPage)
+      expect(first.key).not.toBe(other.key)
+    })
+
+    it('keeps a delayed earlier cache read from replacing a later normalized-key refresh', async () => {
+      const read = Promise.withResolvers<Awaited<ReturnType<typeof postCache.getList>>>()
+      vi.mocked(postCache.getList)
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValueOnce(undefined)
+      const earlierFetch = vi.fn().mockResolvedValue(olderPage)
+      const older = getPublicPostList({ limit: 20 }, earlierFetch)
+      const fresh = await getPublicPostList(params, async () => freshPage)
+      read.resolve(undefined)
+      await older
+
+      expect(earlierFetch).toHaveBeenCalledOnce()
+      expect(postCache.setList).toHaveBeenCalledExactlyOnceWith(
+        params,
+        freshPage.items,
+        freshPage.items.length,
+        undefined,
+        freshMeta
+      )
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(fresh.key, params, freshPage)
+    })
+
+    it('does not start an older snapshot write after a new refresh begins during its list write', async () => {
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      const write = Promise.withResolvers<void>()
+      vi.mocked(postCache.setList).mockReturnValueOnce(write.promise).mockResolvedValue(undefined)
+      const older = getPublicPostList(params, async () => olderPage)
+      await flushPromises()
+      expect.soft(postCache.setList).toHaveBeenCalledOnce()
+      const response = Promise.withResolvers<typeof freshPage>()
+      const newer = getPublicPostList(params, () => response.promise)
+      await flushPromises()
+
+      write.resolve()
+      await older
+      expect.soft(setPublicSnapshot).not.toHaveBeenCalled()
+      response.resolve(freshPage)
+      const fresh = await newer
+
+      expect(postCache.setList).toHaveBeenCalledTimes(2)
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(fresh.key, params, freshPage)
+    })
+  })
+
   it('does not let an older detail refresh overwrite the latest cached entity', async () => {
     const cachedPost = { ...firstPost, title: 'Cached' }
     const stalePost = { ...firstPost, title: 'Older response' }

@@ -33,6 +33,7 @@ interface CachedLoadConfig {
 
 const PUBLIC_CACHE_VERSION_PREFIX = 'public-content:v1'
 const HOME_BOOTSTRAP_SCOPE = 'home/bootstrap'
+const postListRefreshes = new Map<string, symbol>()
 const postDetailRefreshes = new Map<string, symbol>()
 
 const PRIVATE_PATH_PATTERNS = [
@@ -131,82 +132,93 @@ export async function getPublicPostList(
   config?.signal?.throwIfAborted()
   const normalizedParams = normalizePostListParams(params)
   const key = keyFor('post-list', normalizedParams)
-  const cached = await postCache.getList(normalizedParams)
-  config?.signal?.throwIfAborted()
+  const refreshToken = Symbol(key)
+  postListRefreshes.set(key, refreshToken)
 
   try {
-    const response = await fetcher(params, config)
+    const cached = await postCache.getList(normalizedParams)
     config?.signal?.throwIfAborted()
-    const items = response.items ?? []
-    await postCache.setList(normalizedParams, items, items.length, undefined, {
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    config?.signal?.throwIfAborted()
-    await setPublicSnapshot(key, normalizedParams, {
-      items,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    config?.signal?.throwIfAborted()
-    cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'network')
-    return {
-      data: items,
-      total: items.length,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-      meta: {
+
+    try {
+      const response = await fetcher(params, config)
+      config?.signal?.throwIfAborted()
+      const items = response.items ?? []
+      if (postListRefreshes.get(key) === refreshToken) {
+        await postCache.setList(normalizedParams, items, items.length, undefined, {
+          next_cursor: response.next_cursor ?? null,
+          has_more: Boolean(response.has_more),
+        })
+        config?.signal?.throwIfAborted()
+        if (postListRefreshes.get(key) === refreshToken) {
+          await setPublicSnapshot(key, normalizedParams, {
+            items,
+            next_cursor: response.next_cursor ?? null,
+            has_more: Boolean(response.has_more),
+          })
+          config?.signal?.throwIfAborted()
+        }
+      }
+      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'network')
+      return {
+        data: items,
+        total: items.length,
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
-      },
-      source: 'network',
-      stale: false,
-      key,
-    }
-  } catch (error) {
-    config?.signal?.throwIfAborted()
-    if (!canUseStale(error)) throw error
-    if (cached) {
-      cacheStats.recordStale('PUBLIC_POST_LIST')
-      cacheStats.recordFallback('PUBLIC_POST_LIST')
-      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
-      const meta = cursorMeta(cached.meta)
-      return {
-        data: cached.data as PostListItem[],
-        total: cached.total,
-        meta: cached.meta,
-        next_cursor: meta.next_cursor,
-        has_more: meta.has_more,
-        source: 'cache',
-        stale: true,
+        meta: {
+          next_cursor: response.next_cursor ?? null,
+          has_more: Boolean(response.has_more),
+        },
+        source: 'network',
+        stale: false,
         key,
       }
-    }
+    } catch (error) {
+      config?.signal?.throwIfAborted()
+      if (!canUseStale(error)) throw error
+      if (cached) {
+        cacheStats.recordStale('PUBLIC_POST_LIST')
+        cacheStats.recordFallback('PUBLIC_POST_LIST')
+        cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
+        const meta = cursorMeta(cached.meta)
+        return {
+          data: cached.data as PostListItem[],
+          total: cached.total,
+          meta: cached.meta,
+          next_cursor: meta.next_cursor,
+          has_more: meta.has_more,
+          source: 'cache',
+          stale: true,
+          key,
+        }
+      }
 
-    const snapshot = await getPublicSnapshot<CursorCollectionResponse<PostListItem>>(
-      key,
-      normalizedParams
-    )
-    config?.signal?.throwIfAborted()
-    if (snapshot) {
-      cacheStats.recordFallback('PUBLIC_POST_LIST')
-      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
-      return {
-        data: snapshot.items ?? [],
-        total: snapshot.items?.length ?? 0,
-        meta: {
+      const snapshot = await getPublicSnapshot<CursorCollectionResponse<PostListItem>>(
+        key,
+        normalizedParams
+      )
+      config?.signal?.throwIfAborted()
+      if (snapshot) {
+        cacheStats.recordFallback('PUBLIC_POST_LIST')
+        cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
+        return {
+          data: snapshot.items ?? [],
+          total: snapshot.items?.length ?? 0,
+          meta: {
+            next_cursor: snapshot.next_cursor ?? null,
+            has_more: Boolean(snapshot.has_more),
+          },
           next_cursor: snapshot.next_cursor ?? null,
           has_more: Boolean(snapshot.has_more),
-        },
-        next_cursor: snapshot.next_cursor ?? null,
-        has_more: Boolean(snapshot.has_more),
-        source: 'snapshot',
-        stale: true,
-        key,
+          source: 'snapshot',
+          stale: true,
+          key,
+        }
       }
-    }
 
-    throw error
+      throw error
+    }
+  } finally {
+    if (postListRefreshes.get(key) === refreshToken) postListRefreshes.delete(key)
   }
 }
 
