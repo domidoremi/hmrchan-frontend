@@ -75,7 +75,7 @@ export function useProfileSecurityData() {
       profileError.value = resolveSecurityLoadErrorMessage({
         error: err,
         isApiError: (error): error is ApiError => error instanceof ApiError,
-        fallbackMessage: 'common.error',
+        fallbackMessage: t('common.error'),
       })
     } finally {
       if (requestToken === profileFetchToken && isCurrentSecuritySession(userId, generation)) {

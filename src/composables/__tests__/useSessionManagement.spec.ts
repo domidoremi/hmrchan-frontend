@@ -179,6 +179,31 @@ describe('useSessionManagement', () => {
     expect(sessionMocks.error).not.toHaveBeenCalled()
   })
 
+  it('tracks a failed list until retry or session reset and ignores a superseded failure', async () => {
+    const previous = Promise.withResolvers<{ items: Device[] }>()
+    sessionMocks.getDevices.mockReturnValueOnce(previous.promise).mockRejectedValueOnce(new Error())
+    const stale = session.fetchSessions()
+    await session.fetchSessions()
+    expect(session.fetchFailed.value).toBe(true)
+    expect(session.isLoading.value).toBe(false)
+
+    const retry = session.fetchSessions()
+    expect(session.fetchFailed.value).toBe(false)
+    expect(session.isLoading.value).toBe(true)
+    await retry
+    previous.reject(new Error())
+    await stale
+    expect(session.fetchFailed.value).toBe(false)
+    expect(session.sessions.value).toEqual([currentDevice])
+    expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith('devices.error.fetchFailed')
+
+    sessionMocks.getDevices.mockRejectedValueOnce(new Error())
+    await session.fetchSessions()
+    expect(session.fetchFailed.value).toBe(true)
+    session.resetSessionState()
+    expect(session.fetchFailed.value).toBe(false)
+  })
+
   it('clears and ignores an in-flight device list after the session is reset', async () => {
     const list = Promise.withResolvers<{ items: Device[] }>()
     sessionMocks.getDevices.mockReturnValueOnce(list.promise)

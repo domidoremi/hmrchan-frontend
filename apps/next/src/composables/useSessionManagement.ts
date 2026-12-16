@@ -50,6 +50,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
 
   const sessions = ref<Device[]>([])
   const isLoading = ref(true)
+  const fetchFailed = ref(false)
   const isRevoking = ref(false)
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
@@ -72,6 +73,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
     sessionsRequestToken += 1
     abortFetchSessions()
     sessions.value = []
+    fetchFailed.value = false
     isLoading.value = false
     isRevoking.value = false
   }
@@ -84,6 +86,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
     sessionsController = controller
     const requestToken = ++sessionsRequestToken
     isLoading.value = true
+    fetchFailed.value = false
     try {
       const response = await deviceService.getDevices({
         signal: controller.signal,
@@ -137,6 +140,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
         !isCurrentSession(generation)
       )
         return
+      fetchFailed.value = true
       toastStore.error(t('devices.error.fetchFailed'))
     } finally {
       if (isCurrentSession(generation) && requestToken === sessionsRequestToken) {
@@ -239,6 +243,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
   return {
     sessions,
     isLoading,
+    fetchFailed,
     isRevoking,
     otherSessionsCount,
     fetchSessions,

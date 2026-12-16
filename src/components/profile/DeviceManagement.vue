@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, shallowReactive, toRef, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -19,23 +19,29 @@ import { useSessionManagement } from '@/composables/useSessionManagement'
 import { useDeviceNameEditor } from '@/composables/useDeviceNameEditor'
 import { getDeviceIcon, formatRelativeTime } from '@/utils/deviceHelpers'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import StateIndicator from '@/components/ui/StateIndicator.vue'
 import type { Device } from '@/api'
 
-const props = defineProps<{
-  sessions?: Device[]
-  isLoading?: boolean
-  sessionManagement?: ReturnType<typeof useSessionManagement>
-}>()
+const props = withDefaults(
+  defineProps<{
+    sessions?: Device[]
+    isLoading?: boolean
+    sessionManagement?: ReturnType<typeof useSessionManagement>
+  }>(),
+  { isLoading: undefined }
+)
 
 const { t } = useI18n()
 
 const sessionManagement = props.sessionManagement ?? useSessionManagement()
 
-// If sessions are provided externally, use them; otherwise use own fetch
-const sessions =
-  props.sessions !== undefined ? toRef(props, 'sessions') : sessionManagement.sessions
-const isLoading =
-  props.isLoading !== undefined ? toRef(props, 'isLoading') : sessionManagement.isLoading
+const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
+const isLoading = computed(
+  () => props.isLoading ?? (props.sessions === undefined && sessionManagement.isLoading.value)
+)
+const fetchFailed = computed(
+  () => props.sessions === undefined && sessionManagement.fetchFailed.value
+)
 
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
@@ -151,6 +157,13 @@ function getLocationText(session: Device): string {
     <div v-if="isLoading" class="device-loading">
       <div v-for="i in 3" :key="i" class="skeleton-card" />
     </div>
+
+    <StateIndicator
+      v-else-if="fetchFailed"
+      variant="error"
+      :description="t('devices.error.fetchFailed')"
+      @action="sessionManagement.fetchSessions"
+    />
 
     <div v-else class="device-list">
       <div

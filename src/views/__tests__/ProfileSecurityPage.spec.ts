@@ -42,11 +42,12 @@ const authSessionState = reactive({
 const deviceSessionState = reactive<{
   sessions: { id: string; is_trusted: boolean }[]
   isLoading: boolean
-}>({ sessions: [], isLoading: false })
+  fetchFailed: boolean
+}>({ sessions: [], isLoading: false, fetchFailed: false })
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => (key === 'common.error' ? '出错了' : key),
   }),
 }))
 
@@ -54,6 +55,7 @@ vi.mock('@/composables/useSessionManagement', () => ({
   useSessionManagement: () => ({
     sessions: computed(() => deviceSessionState.sessions),
     isLoading: computed(() => deviceSessionState.isLoading),
+    fetchFailed: computed(() => deviceSessionState.fetchFailed),
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
     fetchSessions: securityPageState.fetchSessions,
     resetSessionState: securityPageState.resetSessionState,
@@ -163,6 +165,7 @@ describe('ProfileSecurityPage', () => {
       { id: 'user-a-other', is_trusted: false },
     ]
     deviceSessionState.isLoading = false
+    deviceSessionState.fetchFailed = false
     authSessionState.user = { ...securityPageState.authUser }
     authSessionState.isLoggingOut = false
     securityPageState.fetchSessions.mockClear()
@@ -370,6 +373,42 @@ describe('ProfileSecurityPage', () => {
     expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
     expect(securityPageState.getProfile).toHaveBeenCalledTimes(3)
     expect(securityPageState.getMySecuritySummary).toHaveBeenCalledTimes(3)
+  })
+
+  it('shows a translated fallback on a non-API profile error', async () => {
+    securityPageState.getProfile.mockRejectedValueOnce(new Error())
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-description')).toBe(
+      '出错了'
+    )
+  })
+
+  it('distinguishes unavailable device counts from an empty list and blocks stale actions', async () => {
+    const router = await createTestRouter('/profile/security#devices')
+    const wrapper = mount(ProfileSecurityPage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    const count = wrapper.get('.security-stat:nth-child(2) .security-stat__value')
+    const revoke = wrapper.get('[data-testid="profile-security-devices-section"] button')
+    expect(count.text()).toBe('2')
+    deviceSessionState.isLoading = true
+    await flushPromises()
+    expect(count.text()).toBe('—')
+    expect(revoke.attributes('disabled')).toBeDefined()
+    deviceSessionState.isLoading = false
+    deviceSessionState.fetchFailed = true
+    await flushPromises()
+    expect(count.text()).toBe('—')
+    expect(revoke.attributes('disabled')).toBeDefined()
+    deviceSessionState.sessions = []
+    deviceSessionState.fetchFailed = false
+    await flushPromises()
+    expect(count.text()).toBe('0')
   })
 
   it('opens the devices workspace and keeps revoke-all wired', async () => {

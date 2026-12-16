@@ -167,7 +167,7 @@
                     type="button"
                     variant="danger"
                     size="sm"
-                    :disabled="otherSessionsCount === 0"
+                    :disabled="sessionsUnavailable || otherSessionsCount === 0"
                     @click="revokeAllOthers"
                   >
                     {{ $t('devices.revokeAll') }}
@@ -298,7 +298,12 @@ const securityHeadline = computed(() => {
 const failedLoginCount = computed(() => formatSecurityCount(securitySummary.value?.failed_logins))
 const hasRiskSignals = computed(() => hasSecurityRiskSignals(securitySummary.value?.failed_logins))
 
-const sessionCountLabel = computed(() => formatSecurityCount(sessions.value?.length))
+const sessionsUnavailable = computed(
+  () => sessionManagement.isLoading.value || sessionManagement.fetchFailed.value
+)
+const sessionCountLabel = computed(() =>
+  sessionsUnavailable.value ? '—' : formatSecurityCount(sessions.value.length)
+)
 
 const lastLoginLabel = computed(() =>
   resolveLastLoginLabel({

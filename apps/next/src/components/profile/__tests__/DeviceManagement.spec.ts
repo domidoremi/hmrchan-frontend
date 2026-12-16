@@ -22,6 +22,7 @@ const deviceMocks = vi.hoisted(() => ({
 const ownSessionState = {
   sessions: ref<Device[]>([]),
   isLoading: ref(false),
+  fetchFailed: ref(false),
   fetchSessions: deviceMocks.fetchSessions,
   resetSessionState: deviceMocks.resetSessionState,
   revokeSession: deviceMocks.revokeSession,
@@ -88,6 +89,7 @@ describe('DeviceManagement', () => {
     deviceMocks.formatRelativeTime.mockClear()
     ownSessionState.sessions.value = []
     ownSessionState.isLoading.value = false
+    ownSessionState.fetchFailed.value = false
     editingState.editingSessionId.value = null
     editingState.editingDeviceName.value = ''
     deviceMocks.updateDeviceName.mockResolvedValue(true)
@@ -103,6 +105,19 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.fetchSessions).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+  })
+
+  it('uses its own loading state and offers a retry after the list fails', async () => {
+    ownSessionState.isLoading.value = true
+    const wrapper = mount(DeviceManagement)
+    expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+
+    ownSessionState.isLoading.value = false
+    ownSessionState.fetchFailed.value = true
+    await flushPromises()
+    expect(wrapper.text()).toContain('devices.error.fetchFailed')
+    await wrapper.get('.state-indicator button').trigger('click')
+    expect(deviceMocks.fetchSessions).toHaveBeenCalledTimes(2)
   })
 
   it('renders provided sessions and supports trust/revoke/edit actions', async () => {
@@ -496,6 +511,7 @@ describe('DeviceManagement', () => {
     const sessionManagement = {
       sessions,
       isLoading: ref(false),
+      fetchFailed: ref(false),
       isRevoking: ref(false),
       otherSessionsCount: computed(() => sessions.value.filter((s) => !s.is_current).length),
       fetchSessions: vi.fn().mockResolvedValue(undefined),
@@ -522,6 +538,15 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
     expect(sessionManagement.fetchSessions).not.toHaveBeenCalled()
     expect(wrapper.findAll('.device-card')).toHaveLength(2)
+
+    sessionManagement.fetchFailed.value = true
+    await flushPromises()
+    expect(wrapper.find('.device-card').exists()).toBe(false)
+    await wrapper.get('.state-indicator button').trigger('click')
+    expect(sessionManagement.fetchSessions).toHaveBeenCalledTimes(1)
+    expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
+    sessionManagement.fetchFailed.value = false
+    await flushPromises()
 
     await wrapper.get('.btn-trust').trigger('click')
     await flushPromises()
