@@ -1462,6 +1462,52 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('waits for a read refresh replacing the summary during automatic reconnect', async () => {
+    vi.useFakeTimers()
+    const previous = Promise.withResolvers<InboxSummary>()
+    const current = Promise.withResolvers<InboxSummary>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Initial stream failed'))
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      await flushPromises()
+      vi.mocked(inboxService.getInboxSummary)
+        .mockReturnValueOnce(previous.promise)
+        .mockReturnValueOnce(current.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const ready = mockLiveInbox()
+      const read = store.markAsRead('read-1')
+      await flushPromises()
+      previous.resolve(createSummary({ total: 9 }))
+      await flushPromises()
+      const callsBeforeRead = apiMocks.openInboxStreamResponse.mock.calls.length
+
+      current.resolve(createSummary({ total: 2 }))
+      await read
+      const emit = await ready
+      await emit({ event: 'snapshot', data: createSummary({ total: 3 }) })
+      expect(callsBeforeRead).toBe(1)
+      expect(store.unreadCount).toBe(3)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('stops the active stream and its idle timer when the store is disposed', async () => {
+    vi.useFakeTimers()
+    const store = useNotificationsStore()
+    const ready = mockLiveInbox()
+    await store.initialize()
+    await ready
+    const signal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[0]?.[0]?.signal
+
+    store.$dispose()
+    expect(signal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('keeps the new live stream when a stopped reconnect refresh finishes late', async () => {
     vi.useFakeTimers()
     const previousList = Promise.withResolvers<InboxListResponse>()

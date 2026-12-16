@@ -615,7 +615,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const lifecycleToken = streamLifecycleToken
     streamReconnectTimer = setTimeout(async () => {
       if (!isCurrentStreamLifecycle(lifecycleToken)) return
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
+      await refreshStreamData()
       if (!isCurrentStreamLifecycle(lifecycleToken)) return
       void openStreamConnection()
     }, delay)
@@ -766,6 +766,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
+  onScopeDispose(stopStream)
   onScopeDispose(registerPrivateSessionReset($reset))
 
   return {
