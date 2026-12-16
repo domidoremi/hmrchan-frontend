@@ -332,6 +332,42 @@ describe('useSessionManagement', () => {
     }
   )
 
+  it('ignores duplicate revoke-all requests until the refresh finishes and allows a later attempt', async () => {
+    const write = Promise.withResolvers<{ success: boolean }>()
+    const refresh = Promise.withResolvers<{ items: Device[] }>()
+    sessionMocks.revokeAllDevices.mockReturnValueOnce(write.promise)
+    sessionMocks.getDevices.mockReturnValueOnce(refresh.promise)
+
+    const pending = session.revokeAllOthers()
+    const duplicate = session.revokeAllOthers()
+
+    expect(window.confirm).toHaveBeenCalledOnce()
+    expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+    expect(session.isRevoking.value).toBe(true)
+    await duplicate
+
+    write.resolve({ success: true })
+    await flushPromises()
+    expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+    expect(session.isRevoking.value).toBe(true)
+
+    await session.revokeAllOthers()
+    expect(window.confirm).toHaveBeenCalledOnce()
+    expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+
+    refresh.resolve({ items: [currentDevice] })
+    await pending
+    expect(session.isRevoking.value).toBe(false)
+
+    await session.revokeAllOthers()
+    expect(window.confirm).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.revokeAllDevices).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.getDevices).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.success).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.error).not.toHaveBeenCalled()
+    expect(session.isRevoking.value).toBe(false)
+  })
+
   it('keeps a new revoke-all operation pending when the previous session write completes', async () => {
     const previousWrite = Promise.withResolvers<{ success: boolean }>()
     const currentWrite = Promise.withResolvers<{ success: boolean }>()

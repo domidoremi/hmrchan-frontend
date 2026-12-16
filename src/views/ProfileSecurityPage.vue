@@ -168,6 +168,7 @@
                     variant="danger"
                     size="sm"
                     :disabled="sessionsUnavailable || otherSessionsCount === 0"
+                    :loading="sessionManagement.isRevoking.value"
                     @click="revokeAllOthers"
                   >
                     {{ $t('devices.revokeAll') }}

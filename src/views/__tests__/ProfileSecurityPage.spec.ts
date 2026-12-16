@@ -43,7 +43,8 @@ const deviceSessionState = reactive<{
   sessions: { id: string; is_trusted: boolean }[]
   isLoading: boolean
   fetchFailed: boolean
-}>({ sessions: [], isLoading: false, fetchFailed: false })
+  isRevoking: boolean
+}>({ sessions: [], isLoading: false, fetchFailed: false, isRevoking: false })
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -56,6 +57,7 @@ vi.mock('@/composables/useSessionManagement', () => ({
     sessions: computed(() => deviceSessionState.sessions),
     isLoading: computed(() => deviceSessionState.isLoading),
     fetchFailed: computed(() => deviceSessionState.fetchFailed),
+    isRevoking: computed(() => deviceSessionState.isRevoking),
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
     fetchSessions: securityPageState.fetchSessions,
     resetSessionState: securityPageState.resetSessionState,
@@ -103,8 +105,10 @@ vi.mock('@/components/profile/DeviceManagement.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
+    props: ['disabled', 'loading'],
     emits: ['click'],
-    template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
+    template:
+      '<button type="button" :disabled="disabled || loading" :aria-busy="loading ? \'true\' : undefined" @click="$emit(\'click\')"><slot /></button>',
   },
 }))
 
@@ -166,6 +170,7 @@ describe('ProfileSecurityPage', () => {
     ]
     deviceSessionState.isLoading = false
     deviceSessionState.fetchFailed = false
+    deviceSessionState.isRevoking = false
     authSessionState.user = { ...securityPageState.authUser }
     authSessionState.isLoggingOut = false
     securityPageState.fetchSessions.mockClear()
@@ -448,6 +453,19 @@ describe('ProfileSecurityPage', () => {
     await revokeButton?.trigger('click')
 
     expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)
+    deviceSessionState.isRevoking = true
+    await flushPromises()
+    expect(revokeButton?.attributes('disabled')).toBeDefined()
+    expect(revokeButton?.attributes('aria-busy')).toBe('true')
+    await revokeButton?.trigger('click')
+    expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)
+
+    deviceSessionState.isRevoking = false
+    await flushPromises()
+    expect(revokeButton?.attributes('disabled')).toBeUndefined()
+    expect(revokeButton?.attributes('aria-busy')).toBeUndefined()
+    await revokeButton?.trigger('click')
+    expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
 

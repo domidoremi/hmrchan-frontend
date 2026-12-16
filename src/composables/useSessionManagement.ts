@@ -169,6 +169,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
   }
 
   async function revokeAllOthers() {
+    if (isRevoking.value) return
     const generation = sessionGeneration
     if (!isCurrentSession(generation) || !confirm(t('devices.confirm.revokeAll'))) return
     if (!isCurrentSession(generation)) return
