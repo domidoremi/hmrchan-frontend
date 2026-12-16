@@ -1,4 +1,4 @@
-import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
+import { IDBCursor, IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STORES, upgradeCacheDatabase } from '../idbSchema'
 
@@ -12,6 +12,7 @@ describe('atomic IndexedDB cache pruning', () => {
 
   beforeEach(async () => {
     vi.resetModules()
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
     const factory = new IDBFactory()
     database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open('prune-test', 5)
@@ -27,6 +28,7 @@ describe('atomic IndexedDB cache pruning', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     database.close()
   })
 
@@ -144,5 +146,59 @@ describe('atomic IndexedDB cache pruning', () => {
     await expect(prune(1)).resolves.toBe(0)
     expect(warn).toHaveBeenCalledOnce()
     expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(3)
+  })
+
+  describe.each(['lastAccess', 'fallbackTime'])('expiry cleanup by %s', (index) => {
+    beforeEach(async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(10_000)
+      await idb.idbPutMany(
+        STORES.ACCESS_HISTORY,
+        [
+          { id: 'expired', time: 8_999 },
+          { id: 'boundary', time: 9_000 },
+          { id: 'recent', time: 9_001 },
+        ].map(({ id, time }) => ({ id, lastAccess: time, fallbackTime: time }))
+      )
+    })
+
+    it('reports deletions only after the transaction commits', async () => {
+      const committed = vi.fn()
+      const transaction = database.transaction.bind(database)
+      vi.spyOn(database, 'transaction').mockImplementation((...args) => {
+        const tx = transaction(...args)
+        tx.addEventListener('complete', committed)
+        return tx
+      })
+
+      await expect(idb.idbDeleteExpired(STORES.ACCESS_HISTORY, index, 1_000)).resolves.toBe(2)
+      expect(committed).toHaveBeenCalledOnce()
+      expect(await idb.idbGetAllKeys(STORES.ACCESS_HISTORY)).toEqual(['recent'])
+    })
+
+    it('returns zero when deletion rolls back after the cursor is exhausted', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const continueCursor = IDBCursor.prototype.continue
+      vi.spyOn(IDBCursor.prototype, 'continue').mockImplementation(function (
+        this: IDBCursor,
+        ...args
+      ) {
+        const request = this.request
+        request.addEventListener(
+          'success',
+          () => {
+            if (!request.result) request.transaction?.abort()
+          },
+          { once: true }
+        )
+        return continueCursor.apply(this, args)
+      })
+
+      await expect(idb.idbDeleteExpired(STORES.ACCESS_HISTORY, index, 1_000)).resolves.toBe(0)
+      expect(await idb.idbGetAllKeys(STORES.ACCESS_HISTORY)).toEqual([
+        'boundary',
+        'expired',
+        'recent',
+      ])
+    })
   })
 })

@@ -378,6 +378,9 @@ export async function idbDeleteExpired(
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
         let deleted = 0
+        tx.oncomplete = () => resolve(deleted)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
 
         if (objectStore.indexNames.contains(indexName)) {
           const index = objectStore.index(indexName)
@@ -390,8 +393,6 @@ export async function idbDeleteExpired(
               objectStore.delete(cursor.primaryKey)
               deleted++
               cursor.continue()
-            } else {
-              resolve(deleted)
             }
           }
 
@@ -411,8 +412,6 @@ export async function idbDeleteExpired(
               deleted++
             }
             cursor.continue()
-          } else {
-            resolve(deleted)
           }
         }
         request.onerror = () => reject(request.error)
