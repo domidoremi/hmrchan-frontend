@@ -273,6 +273,38 @@ describe('ImageCropper', () => {
     { gesture: 'dragging', selector: '.crop-overlay' },
     { gesture: 'resizing', selector: '.resize-handle.se' },
   ])('interrupted $gesture', ({ selector }) => {
+    it.each(['touchend', 'touchcancel'])('ignores a second touch through %s', async (end) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const container = wrapper.get('.crop-container')
+      const overlay = wrapper.get('.crop-overlay')
+      const first = { identifier: 0, clientX: 100, clientY: 100 }
+      const second = { identifier: 4, clientX: 180, clientY: 180 }
+      await wrapper.get(selector).trigger('touchstart', { touches: [first] })
+      const initial = overlay.attributes('style')
+      await wrapper.get(selector).trigger('touchstart', { touches: [first, second] })
+      await container.trigger('touchmove', { touches: [second, first] })
+      expect(overlay.attributes('style')).toBe(initial)
+
+      await container.trigger(end, { touches: [first], changedTouches: [second] })
+      await container.trigger('touchmove', { touches: [{ ...first, clientX: 120 }] })
+      expect(overlay.attributes('style')).not.toBe(initial)
+    })
+
+    it('stops when the initiating finger lifts even with another touch remaining', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const container = wrapper.get('.crop-container')
+      const overlay = wrapper.get('.crop-overlay')
+      const first = { identifier: 1, clientX: 100, clientY: 100 }
+      const second = { identifier: 2, clientX: 150, clientY: 150 }
+      await wrapper.get(selector).trigger('touchstart', { touches: [first] })
+      const initial = overlay.attributes('style')
+      await container.trigger('touchend', { touches: [second], changedTouches: [first] })
+      await container.trigger('touchmove', { touches: [second] })
+      expect(overlay.attributes('style')).toBe(initial)
+    })
+
     it('stops after touch cancellation and accepts a new touch gesture', async () => {
       const wrapper = createWrapper()
       await loadImage(wrapper)
@@ -280,21 +312,27 @@ describe('ImageCropper', () => {
       const overlay = wrapper.get('.crop-overlay')
 
       await wrapper.get(selector).trigger('touchstart', {
-        touches: [{ clientX: 100, clientY: 100 }],
+        touches: [{ identifier: 1, clientX: 100, clientY: 100 }],
       })
       const initialStyle = overlay.attributes('style')
-      await container.trigger('touchmove', { touches: [{ clientX: 120, clientY: 120 }] })
+      await container.trigger('touchmove', {
+        touches: [{ identifier: 1, clientX: 120, clientY: 120 }],
+      })
       const interruptedStyle = overlay.attributes('style')
       expect(interruptedStyle).not.toBe(initialStyle)
 
       await container.trigger('touchcancel', { touches: [] })
-      await container.trigger('touchmove', { touches: [{ clientX: 160, clientY: 160 }] })
+      await container.trigger('touchmove', {
+        touches: [{ identifier: 1, clientX: 160, clientY: 160 }],
+      })
       expect(overlay.attributes('style')).toBe(interruptedStyle)
 
       await wrapper.get(selector).trigger('touchstart', {
-        touches: [{ clientX: 100, clientY: 100 }],
+        touches: [{ identifier: 2, clientX: 100, clientY: 100 }],
       })
-      await container.trigger('touchmove', { touches: [{ clientX: 110, clientY: 110 }] })
+      await container.trigger('touchmove', {
+        touches: [{ identifier: 2, clientX: 110, clientY: 110 }],
+      })
       await container.trigger('touchend', { touches: [] })
       expect(overlay.attributes('style')).not.toBe(interruptedStyle)
     })

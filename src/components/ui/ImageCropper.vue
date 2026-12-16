@@ -42,16 +42,16 @@
             class="crop-overlay"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
-            @mousedown="startDrag"
-            @touchstart.prevent="startDrag"
+            @mousedown="startGesture"
+            @touchstart.prevent="startGesture"
           >
             <div class="crop-border" />
             <div
               v-for="handle in resizeHandles"
               :key="handle"
               :class="['resize-handle', handle]"
-              @mousedown.stop="startResize($event, handle)"
-              @touchstart.prevent.stop="startResize($event, handle)"
+              @mousedown.stop="startGesture($event, handle)"
+              @touchstart.prevent.stop="startGesture($event, handle)"
             />
           </div>
           <div v-if="imageReady" class="crop-grid" aria-hidden="true">
@@ -169,10 +169,13 @@ const cropBox = ref({ x: 0, y: 0, size: 150 })
 const zoom = ref(1)
 const rotation = ref(0)
 
-const isDragging = ref(false)
-const isResizing = ref(false)
-const resizeHandle = ref('')
-const dragStart = ref({ x: 0, y: 0, boxX: 0, boxY: 0, boxSize: 0 })
+let gesture: {
+  touchId: number | null
+  handle: string
+  x: number
+  y: number
+  box: typeof cropBox.value
+} | null = null
 
 const resizeHandles = ['nw', 'ne', 'sw', 'se']
 
@@ -253,60 +256,44 @@ function onImageError(event: Event) {
   onMouseUp()
 }
 
-function getEventPosition(e: MouseEvent | TouchEvent) {
-  if ('touches' in e && e.touches.length > 0) {
-    return { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY }
-  }
-  return { x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY }
-}
-
-function startDrag(e: MouseEvent | TouchEvent) {
-  if (isResizing.value) return
-  isDragging.value = true
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
-  }
-}
-
-function startResize(e: MouseEvent | TouchEvent, handle: string) {
-  isResizing.value = true
-  resizeHandle.value = handle
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
+function startGesture(e: MouseEvent | TouchEvent, handle = '') {
+  if (gesture) return
+  const point = 'touches' in e ? e.touches[0] : e
+  if (!point || ('touches' in e && e.touches.length !== 1)) return
+  gesture = {
+    touchId: 'identifier' in point ? point.identifier : null,
+    handle,
+    x: point.clientX,
+    y: point.clientY,
+    box: { ...cropBox.value },
   }
 }
 
 function onMouseMove(e: MouseEvent | TouchEvent) {
-  if (!isDragging.value && !isResizing.value) return
+  if (!gesture) return
+  const { touchId, handle, box } = gesture
+  const point =
+    'touches' in e
+      ? Array.from(e.touches).find((touch) => touch.identifier === touchId)
+      : touchId === null
+        ? e
+        : null
+  if (!point) return
+  const deltaX = point.clientX - gesture.x
+  const deltaY = point.clientY - gesture.y
 
-  const pos = getEventPosition(e)
-  const deltaX = pos.x - dragStart.value.x
-  const deltaY = pos.y - dragStart.value.y
-
-  if (isDragging.value) {
-    let newX = dragStart.value.boxX + deltaX
-    let newY = dragStart.value.boxY + deltaY
+  if (!handle) {
+    let newX = box.x + deltaX
+    let newY = box.y + deltaY
 
     newX = Math.max(0, Math.min(newX, imageSize.value.width - cropBox.value.size))
     newY = Math.max(0, Math.min(newY, imageSize.value.height - cropBox.value.size))
 
     cropBox.value.x = newX
     cropBox.value.y = newY
-  } else if (isResizing.value) {
-    const handle = resizeHandle.value
-    let newSize = dragStart.value.boxSize
-    let newX = dragStart.value.boxX
-    let newY = dragStart.value.boxY
+  } else {
+    let newX = box.x
+    let newY = box.y
 
     const delta = Math.max(Math.abs(deltaX), Math.abs(deltaY))
     const sign =
@@ -314,17 +301,17 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
         ? 1
         : -1
 
-    newSize = dragStart.value.boxSize + delta * sign
+    let newSize = box.size + delta * sign
 
     const maxSize = Math.min(imageSize.value.width, imageSize.value.height)
     const minSize = Math.min(50, maxSize)
     newSize = Math.max(minSize, Math.min(newSize, maxSize))
 
     if (handle.includes('w')) {
-      newX = dragStart.value.boxX + dragStart.value.boxSize - newSize
+      newX = box.x + box.size - newSize
     }
     if (handle.includes('n')) {
-      newY = dragStart.value.boxY + dragStart.value.boxSize - newSize
+      newY = box.y + box.size - newSize
     }
 
     newX = Math.max(0, Math.min(newX, imageSize.value.width - newSize))
@@ -334,9 +321,15 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
   }
 }
 
-function onMouseUp() {
-  isDragging.value = false
-  isResizing.value = false
+function onMouseUp(event?: MouseEvent | TouchEvent | FocusEvent) {
+  if (!gesture) return
+  const { touchId } = gesture
+  if (event instanceof MouseEvent && touchId !== null) return
+  if (event && 'touches' in event) {
+    if (touchId === null || Array.from(event.touches).some((touch) => touch.identifier === touchId))
+      return
+  }
+  gesture = null
 }
 
 function crop() {
