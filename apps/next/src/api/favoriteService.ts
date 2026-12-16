@@ -134,7 +134,7 @@ export const favoriteService = {
     })
   },
 
-  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<void> {
+  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<boolean> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
     const seenCursors = new Set<string>()
     let cursor: string | null = null
@@ -146,10 +146,10 @@ export const favoriteService = {
 
       if (favorite) {
         await this.remove(favorite.id, config)
-        return
+        return true
       }
 
-      if (list.has_more === false) return
+      if (list.has_more === false) return false
       const next = list.next_cursor
       if (
         list.has_more !== true ||

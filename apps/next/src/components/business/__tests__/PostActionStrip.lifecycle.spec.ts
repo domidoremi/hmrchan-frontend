@@ -59,7 +59,7 @@ beforeEach(() => {
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
   vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: false })
   vi.spyOn(favoriteService, 'create').mockResolvedValue(favorite)
-  vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+  vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(true)
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -95,6 +95,7 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       if (initiallySaved)
         vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(async () => {
           await mutation.promise
+          return true
         })
       else vi.mocked(favoriteService.create).mockReturnValueOnce(mutation.promise)
       await wrapper.get('button').trigger('click')

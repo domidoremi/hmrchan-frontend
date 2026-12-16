@@ -55,7 +55,7 @@ async function seedFavorites(items: FavoriteResponse[]) {
   })
   favoriteServiceMocks.getSummary.mockResolvedValue({ total: items.length })
   favoriteServiceMocks.remove.mockResolvedValue(undefined)
-  favoriteServiceMocks.removeByPostId.mockResolvedValue(undefined)
+  favoriteServiceMocks.removeByPostId.mockResolvedValue(true)
   expect(await store.fetchFavorites(true)).toBe(true)
   return store
 }
@@ -114,6 +114,36 @@ describe('favorites store', () => {
     for (const method of ['check', 'create', 'remove', 'removeByPostId', 'update'] as const) {
       expect(favoriteServiceMocks[method]).not.toHaveBeenCalled()
     }
+  })
+
+  it('clears a stale local row without decrementing the total when the server finds no favorite', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([original])
+    store.total = 4
+    favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(false)
+
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(4)
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledOnce()
+  })
+
+  it('shares a concurrent removal request and decrements the total only once', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([original])
+    store.total = 4
+    const removal = Promise.withResolvers<boolean>()
+    favoriteServiceMocks.removeByPostId.mockReturnValueOnce(removal.promise)
+
+    const first = store.removeFavoriteByPostId(original.post_id)
+    const second = store.removeFavoriteByPostId(original.post_id)
+    expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledOnce()
+
+    removal.resolve(true)
+    expect(await Promise.all([first, second])).toEqual([{ success: true }, { success: true }])
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(3)
   })
 
   it('clears checked post cache on reset', async () => {

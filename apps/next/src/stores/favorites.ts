@@ -35,6 +35,9 @@ interface FavoriteCheckRead {
   confirmedValue?: boolean
 }
 
+type FavoriteRemovalResult =
+  { success: true } | { success: false; error?: 'favorite.error.removeFailed' }
+
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
   const items = ref<FavoriteResponse[]>([])
@@ -55,6 +58,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
+  const pendingFavoriteRemovals = new Map<string, Promise<FavoriteRemovalResult>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -386,18 +390,38 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
+  function removeFavoriteByPostId(
+    postId: string,
+    feedback?: FavoriteFeedbackConfig
+  ): Promise<FavoriteRemovalResult> {
+    const pending = pendingFavoriteRemovals.get(postId)
+    if (pending) return pending
+
+    const request = removeFavoriteByPostIdOnce(postId, feedback).finally(() => {
+      if (pendingFavoriteRemovals.get(postId) === request) {
+        pendingFavoriteRemovals.delete(postId)
+      }
+    })
+    pendingFavoriteRemovals.set(postId, request)
+    return request
+  }
+
+  async function removeFavoriteByPostIdOnce(
+    postId: string,
+    feedback?: FavoriteFeedbackConfig
+  ): Promise<FavoriteRemovalResult> {
     const sessionVersion = restoreSessionVersion
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
-      if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
-      else await favoriteService.removeByPostId(publicPostId)
+      const removed = requestConfig
+        ? await favoriteService.removeByPostId(publicPostId, requestConfig)
+        : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      favoriteCountRevision += 1
+      if (removed) favoriteCountRevision += 1
       activeFavoritesRead?.deletedPostIds.add(postId)
       items.value = items.value.filter((f) => f.post_id !== postId)
-      if (typeof total.value === 'number') {
+      if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
       confirmCheckedPost(postId, false)
@@ -449,6 +473,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     error.value = null
     checkedPosts.value.clear()
     pendingChecks.clear()
+    pendingFavoriteRemovals.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }

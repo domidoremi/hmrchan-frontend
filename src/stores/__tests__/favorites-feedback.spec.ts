@@ -69,7 +69,7 @@ describe('favorites feedback request boundary', () => {
       id: id(11),
       post: undefined,
     })
-    serviceMocks.removeByPostId.mockResolvedValue(undefined)
+    serviceMocks.removeByPostId.mockResolvedValue(true)
     serviceMocks.getSummary.mockResolvedValue({ total: 1 })
   })
 

@@ -59,7 +59,7 @@ describe('favoriteService', () => {
           has_more: false,
         })
 
-      await favoriteService.removeByPostId(postId, config)
+      await expect(favoriteService.removeByPostId(postId, config)).resolves.toBe(true)
 
       expect(clientMocks.get.mock.calls).toEqual([
         ['/favorites?limit=100', config],
@@ -71,9 +71,9 @@ describe('favoriteService', () => {
       })
     })
 
-    it('succeeds without a deletion when the final page confirms absence', async () => {
+    it('reports no deletion when the final page confirms absence', async () => {
       clientMocks.get.mockResolvedValueOnce({ items: [other], has_more: false })
-      await expect(favoriteService.removeByPostId(postId)).resolves.toBeUndefined()
+      await expect(favoriteService.removeByPostId(postId)).resolves.toBe(false)
       expect(clientMocks.get).toHaveBeenCalledOnce()
       expect(clientMocks.delete).not.toHaveBeenCalled()
     })
