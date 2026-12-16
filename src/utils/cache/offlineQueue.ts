@@ -108,17 +108,27 @@ export async function claimNextOfflineAction(
   const now = options.now ?? Date.now()
   const excludedIds = options.excludeIds ?? new Set<string>()
   const leaseId = createOfflineActionId('lease' as OfflineAction['type'], ownerId)
+  const blockedFavoritePosts = new Set<string>()
 
   return idbUpdateFirst<OfflineAction>(
     QUEUE_STORE,
-    (action) =>
-      action.ownerId === ownerId &&
-      action.retryCount < MAX_RETRY &&
-      !excludedIds.has(action.id) &&
-      (action.status === 'pending' ||
-        action.status === 'failed' ||
-        (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))),
+    (action) => {
+      if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
+
+      if (action.type === 'favorite' || action.type === 'unfavorite') {
+        if (blockedFavoritePosts.has(action.resourceId)) return false
+        // Keep later intent behind an earlier action, even when it is leased or excluded.
+        blockedFavoritePosts.add(action.resourceId)
+      }
+
+      return (
+        !excludedIds.has(action.id) &&
+        (action.status === 'pending' ||
+          action.status === 'failed' ||
+          (action.status === 'syncing' &&
+            (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now)))
+      )
+    },
     (action) => ({
       ...action,
       status: 'syncing',

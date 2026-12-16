@@ -18,7 +18,7 @@ function action(
     idempotencyKey: id,
     ownerId: 'user-a',
     type: 'favorite',
-    resourceId: 'post-1',
+    resourceId: id,
     timestamp,
     retryCount: 0,
     status: 'pending',
@@ -75,6 +75,8 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     const earlier = await queue.claimNextOfflineAction('user-a', { now })
     expect(earlier).toMatchObject({ id: earlierId, type: 'unfavorite', timestamp: 1_000 })
     expect(await idb.idbGet(STORES.OFFLINE_QUEUE, earlierId)).toEqual(earlier)
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toBeUndefined()
+    expect(await queue.completeClaimedAction(earlier!.id, earlier!.leaseId!)).toBe(true)
     expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({
       id: laterId,
       type: 'favorite',
@@ -143,6 +145,70 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     const claimed = results.filter((value) => value !== undefined)
     expect(claimed).toHaveLength(1)
     expect(await idb.idbGet(STORES.OFFLINE_QUEUE, 'only-action')).toEqual(claimed[0])
+  })
+
+  it('holds a later same-post favorite while another client owns the earlier action', async () => {
+    await seed([
+      action('earlier', 1, { type: 'unfavorite', resourceId: 'same-post' }),
+      action('later', 2, { resourceId: 'same-post' }),
+      action('independent', 3),
+    ])
+
+    const results = await Promise.all([
+      queue.claimNextOfflineAction('user-a', { now }),
+      queue.claimNextOfflineAction('user-a', { now }),
+    ])
+
+    expect(results.map((value) => value?.id)).toEqual(['earlier', 'independent'])
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toBeUndefined()
+    expect(await idb.idbGet(STORES.OFFLINE_QUEUE, 'later')).toMatchObject({ status: 'pending' })
+
+    const earlier = results[0]!
+    expect(await queue.completeClaimedAction(earlier.id, earlier.leaseId!)).toBe(true)
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: 'later' })
+  })
+
+  it('does not pass a failed same-post action excluded from the current sync', async () => {
+    await seed([
+      action('earlier', 1, { type: 'unfavorite', resourceId: 'same-post' }),
+      action('later', 2, { resourceId: 'same-post' }),
+      action('independent', 3),
+    ])
+    const earlier = await queue.claimNextOfflineAction('user-a', { now })
+    expect(await queue.failClaimedAction(earlier!.id, earlier!.leaseId!)).toBe(true)
+    const options = { now, excludeIds: new Set(['earlier']) }
+
+    expect(await queue.claimNextOfflineAction('user-a', options)).toMatchObject({
+      id: 'independent',
+    })
+    expect(await queue.claimNextOfflineAction('user-a', options)).toBeUndefined()
+    expect(await idb.idbGet(STORES.OFFLINE_QUEUE, 'later')).toMatchObject({ status: 'pending' })
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: 'earlier' })
+  })
+
+  it('keeps exhausted actions, other accounts and other action types from blocking a favorite', async () => {
+    await seed([
+      action('exhausted', 1, { resourceId: 'same-post', status: 'failed', retryCount: 3 }),
+      action('other-account', 2, {
+        resourceId: 'same-post',
+        ownerId: 'user-b',
+        status: 'syncing',
+        leaseId: 'other-lease',
+        leaseExpiresAt: now + 1,
+      }),
+      action('comment', 3, {
+        resourceId: 'same-post',
+        type: 'comment',
+        status: 'syncing',
+        leaseId: 'comment-lease',
+        leaseExpiresAt: now + 1,
+      }),
+      action('favorite', 4, { resourceId: 'same-post' }),
+    ])
+
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({
+      id: 'favorite',
+    })
   })
 
   it('retains distinct actions with equal timestamps', async () => {

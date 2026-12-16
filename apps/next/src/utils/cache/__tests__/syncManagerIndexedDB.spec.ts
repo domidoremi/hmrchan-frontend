@@ -1,0 +1,129 @@
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { favoriteService } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
+import { CACHE_DB_VERSION, upgradeCacheDatabase } from '../idbSchema'
+
+const mocks = vi.hoisted(() => ({
+  openDatabase: vi.fn<() => Promise<IDBDatabase>>(),
+  favoriteCreate: vi.fn<typeof favoriteService.create>(),
+  favoriteRemove: vi.fn<typeof favoriteService.removeByPostId>(),
+}))
+
+vi.mock('../idbConnection', () => ({ openCacheDatabase: mocks.openDatabase }))
+vi.mock('@/api/favoriteService', () => ({
+  favoriteService: {
+    create: mocks.favoriteCreate,
+    removeByPostId: mocks.favoriteRemove,
+  },
+}))
+vi.mock('@/api/commentService', () => ({
+  commentService: { createComment: vi.fn() },
+}))
+vi.mock('@/api/postService', () => ({
+  postService: { likePost: vi.fn(), unlikePost: vi.fn() },
+}))
+
+const postId = assertUuidV7String('01900000-0000-7000-8000-000000000001')
+const independentPostId = assertUuidV7String('01900000-0000-7000-8000-000000000002')
+
+describe('offline sync with IndexedDB claims', () => {
+  let database: IDBDatabase
+  let queue: typeof import('../offlineQueue')
+  let sync: typeof import('../syncManager')
+
+  beforeEach(async () => {
+    vi.resetModules()
+    vi.resetAllMocks()
+    vi.stubGlobal('navigator', {})
+    const factory = new IDBFactory()
+    database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('offline-sync-test', CACHE_DB_VERSION)
+      request.onupgradeneeded = () => {
+        upgradeCacheDatabase(request.result, request.transaction, 0)
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    mocks.openDatabase.mockResolvedValue(database)
+    queue = await import('../offlineQueue')
+    sync = await import('../syncManager')
+    const { transitionAuthSessionScope } = await import('@/services/authSessionScope')
+    transitionAuthSessionScope('user-a')
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    database.close()
+  })
+
+  it('preserves the last favorite intent across retries without blocking other posts', async () => {
+    const serverFavorites = new Set([postId])
+    mocks.favoriteCreate.mockImplementation(async (resourceId) => {
+      serverFavorites.add(resourceId)
+      return { id: resourceId, post_id: resourceId, created_at: '2026-12-17T00:00:00Z' }
+    })
+    mocks.favoriteRemove.mockImplementation(async (resourceId) =>
+      serverFavorites.delete(resourceId)
+    )
+    mocks.favoriteRemove.mockImplementationOnce(async (resourceId) => {
+      serverFavorites.delete(resourceId)
+      throw new Error('Response lost after deletion')
+    })
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const unfavoriteId = await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    clock.mockReturnValue(2_000)
+    const favoriteId = await queue.addOfflineAction('favorite', postId, 'user-a')
+    clock.mockReturnValue(3_000)
+    const independentFavoriteId = await queue.addOfflineAction(
+      'favorite',
+      independentPostId,
+      'user-a'
+    )
+    clock.mockReturnValue(10_000)
+
+    const firstResult = await sync.syncOfflineActions('user-a')
+
+    expect.soft(firstResult).toEqual({
+      success: 1,
+      failed: 1,
+      errors: [{ id: unfavoriteId, error: 'Response lost after deletion' }],
+    })
+    expect.soft(serverFavorites.has(postId)).toBe(false)
+    expect.soft(serverFavorites.has(independentPostId)).toBe(true)
+    expect.soft(await queue.getQueueStats()).toEqual({ total: 2, pending: 1, failed: 1 })
+    expect
+      .soft(await queue.getPendingActions('user-a'))
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: unfavoriteId, status: 'failed', retryCount: 1 }),
+          expect.objectContaining({ id: favoriteId, status: 'pending', retryCount: 0 }),
+        ])
+      )
+    expect.soft(mocks.favoriteCreate).toHaveBeenCalledExactlyOnceWith(
+      independentPostId,
+      {},
+      expect.objectContaining({
+        idempotencyKey: independentFavoriteId,
+        signal: expect.any(AbortSignal),
+      })
+    )
+
+    const retryResult = await sync.syncOfflineActions('user-a')
+
+    expect.soft(retryResult).toEqual({ success: 2, failed: 0, errors: [] })
+    expect.soft(serverFavorites.has(postId)).toBe(true)
+    expect.soft(serverFavorites.has(independentPostId)).toBe(true)
+    expect.soft(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+    expect.soft(mocks.favoriteRemove).toHaveBeenCalledTimes(2)
+    expect
+      .soft(mocks.favoriteCreate)
+      .toHaveBeenLastCalledWith(
+        postId,
+        {},
+        expect.objectContaining({ idempotencyKey: favoriteId, signal: expect.any(AbortSignal) })
+      )
+  })
+})
