@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick, ref } from 'vue'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
-import type { PostListItem } from '@/api'
+import type { PostDetailResponse, PostListItem } from '@/api'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { postCache } from '@/utils/cache'
+import { getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 
 const previewModalMocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -93,6 +95,30 @@ function createInitialPost(overrides: Partial<PostListItem> = {}): PostListItem 
   }
 }
 
+function createDetailPost(id: string, variant: string, mediaCount: number): PostDetailResponse {
+  return {
+    id,
+    platform: 'twitter',
+    title: `${id} ${variant} title`,
+    description: `${id} ${variant} full description`,
+    view_count: 100,
+    like_count: 10,
+    comment_count: 5,
+    media_count: mediaCount,
+    created_at: '2026-12-17T00:00:00Z',
+    external_links: [],
+    media_files: Array.from({ length: mediaCount }, (_, index) => ({
+      id: `${id}-${variant}-${index}`,
+      file_path: `/uploads/${id}-${variant}-${index}.jpg`,
+      file_type: 'image',
+      stream_url: `/uploads/${id}-${variant}-${index}.jpg`,
+      thumbnail_url: `/uploads/${id}-${variant}-${index}-thumb.jpg`,
+      is_downloaded: true,
+      created_at: '2026-12-17T00:00:00Z',
+    })),
+  }
+}
+
 const globalOptions = {
   plugins: [i18n],
   stubs: {
@@ -160,6 +186,7 @@ function createConditionalPreviewHost() {
 describe('PostPreviewModal', () => {
   beforeEach(() => {
     previewModalMocks.loadMock.mockReset()
+    vi.spyOn(postCache, 'getPostEntity').mockResolvedValue(undefined)
     vi.mocked(lockBodyScroll).mockClear()
     vi.mocked(unlockBodyScroll).mockClear()
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
@@ -457,27 +484,165 @@ describe('PostPreviewModal', () => {
     expect(document.documentElement.style.overflow).toBe('')
   })
 
-  it('keeps rendering the initial summary when detail fetch returns 404', async () => {
-    previewModalMocks.loadMock.mockRejectedValueOnce(
-      new previewModalMocks.MockApiError('Post not found', 404)
-    )
+  it.each([
+    {
+      selectionOutcome: 'preserves a valid media selection',
+      selectedIndex: 1,
+      refreshedMediaCount: 3,
+      expectedIndex: 1,
+    },
+    {
+      selectionOutcome: 'clamps a selection when the gallery shrinks',
+      selectedIndex: 2,
+      refreshedMediaCount: 2,
+      expectedIndex: 1,
+    },
+    {
+      selectionOutcome: 'clears a selection when the gallery becomes empty',
+      selectedIndex: 2,
+      refreshedMediaCount: 0,
+      expectedIndex: 0,
+    },
+  ])(
+    'shows cached detail before refresh and $selectionOutcome',
+    async ({ selectedIndex, refreshedMediaCount, expectedIndex }) => {
+      const cached = createDetailPost('post-1', 'cached', 3)
+      const fresh = createDetailPost('post-1', 'fresh', refreshedMediaCount)
+      const refresh = Promise.withResolvers<{ data: PostDetailResponse; fromCache: boolean }>()
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(cached)
+      previewModalMocks.loadMock.mockReturnValue(refresh.promise)
 
-    const wrapper = createWrapper(createInitialPost(), 'post-1')
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+      await flushPromises()
 
-    expect(previewModalMocks.useCachedPostMock).toHaveBeenCalledWith(expect.any(Function), {
-      revalidate: true,
-      shouldUseStaleOnError: previewModalMocks.shouldUseStalePostDetailOnErrorMock,
-    })
+      expect(wrapper.get('.post-preview-text').text()).toBe(cached.description)
+      expect(wrapper.findAll('.post-preview-thumb')).toHaveLength(3)
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+        getMediaThumbnailUrl('post-1-cached-0', 'large')
+      )
 
-    await Promise.resolve()
-    await Promise.resolve()
+      const selectedThumbnail = wrapper.get(`.post-preview-thumb:nth-child(${selectedIndex + 1})`)
+      await selectedThumbnail.trigger('click')
+      expect(selectedThumbnail.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+        getMediaThumbnailUrl(`post-1-cached-${selectedIndex}`, 'large')
+      )
 
-    expect(wrapper.find('.post-preview-error').exists()).toBe(false)
-    expect(wrapper.find('.post-preview-heading').text()).toContain('Test post')
-    expect(wrapper.find('.post-preview-text').text()).toContain('Preview content')
+      refresh.resolve({ data: fresh, fromCache: false })
+      await flushPromises()
 
-    wrapper.unmount()
-  })
+      expect(wrapper.get('.post-preview-text').text()).toBe(fresh.description)
+      expect(wrapper.findAll('.post-preview-thumb')).toHaveLength(refreshedMediaCount)
+      expect(
+        wrapper
+          .findAll('.post-preview-thumb[aria-pressed="true"]')
+          .map((thumbnail) => thumbnail.attributes('aria-label'))
+      ).toEqual(refreshedMediaCount === 0 ? [] : [`Preview ${expectedIndex + 1}`])
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+        refreshedMediaCount === 0
+          ? '/thumb.jpg'
+          : getMediaThumbnailUrl(`post-1-fresh-${expectedIndex}`, 'large')
+      )
+    }
+  )
+
+  it.each([
+    { pendingStage: 'cache', change: 'switching posts' },
+    { pendingStage: 'cache', change: 'closing and reopening' },
+    { pendingStage: 'network', change: 'switching posts' },
+    { pendingStage: 'network', change: 'closing and reopening' },
+  ] as const)(
+    'keeps the current detail when an old $pendingStage result resolves after $change',
+    async ({ pendingStage, change }) => {
+      const oldCached = createDetailPost('post-a', 'cached', 3)
+      const oldFresh = createDetailPost('post-a', 'fresh', 3)
+      const currentCached = createDetailPost('post-b', 'cached', 2)
+      const currentFresh = createDetailPost('post-b', 'fresh', 2)
+      const cacheRead = Promise.withResolvers<PostDetailResponse>()
+      const refresh = Promise.withResolvers<{ data: PostDetailResponse; fromCache: boolean }>()
+      let oldSignal: AbortSignal | undefined
+      vi.mocked(postCache.getPostEntity).mockImplementation((id) => {
+        if (id === 'post-a') {
+          return pendingStage === 'cache' ? cacheRead.promise : Promise.resolve(oldCached)
+        }
+        return Promise.resolve(id === 'post-b' ? currentCached : undefined)
+      })
+      previewModalMocks.loadMock.mockImplementation(
+        (id: string, options: { signal?: AbortSignal }) => {
+          if (id === 'post-a') {
+            oldSignal = options.signal
+            return refresh.promise
+          }
+          return Promise.resolve({ data: currentFresh, fromCache: false })
+        }
+      )
+
+      const wrapper = createWrapper(createInitialPost({ id: 'post-a' }), 'post-a')
+      await flushPromises()
+      expect(postCache.getPostEntity).toHaveBeenCalledWith('post-a')
+      expect(previewModalMocks.loadMock.mock.calls.map(([id]) => id)).toEqual(
+        pendingStage === 'cache' ? [] : ['post-a']
+      )
+
+      if (change === 'closing and reopening') {
+        await wrapper.setProps({ isOpen: false })
+        await flushPromises()
+      }
+      await wrapper.setProps({
+        isOpen: true,
+        postId: 'post-b',
+        initialPost: createInitialPost({ id: 'post-b', title: 'Post B summary' }),
+        initialThumbnailSrc: '/post-b-thumb.jpg',
+      })
+      await flushPromises()
+
+      expect(wrapper.get('.post-preview-text').text()).toBe(currentFresh.description)
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+        getMediaThumbnailUrl('post-b-fresh-0', 'large')
+      )
+      expect(oldSignal?.aborted).toBe(pendingStage === 'network' ? true : undefined)
+
+      if (pendingStage === 'cache') cacheRead.resolve(oldCached)
+      else refresh.resolve({ data: oldFresh, fromCache: false })
+      await flushPromises()
+
+      expect(wrapper.get('.post-preview-text').text()).toBe(currentFresh.description)
+      expect(wrapper.get('.post-preview-heading').text()).toContain('post-b fresh title')
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+        getMediaThumbnailUrl('post-b-fresh-0', 'large')
+      )
+      expect(previewModalMocks.loadMock.mock.calls.map(([id]) => id)).toEqual(
+        pendingStage === 'cache' ? ['post-b'] : ['post-a', 'post-b']
+      )
+    }
+  )
+
+  it.each([false, true])(
+    'keeps rendering the initial summary when detail fetch returns 404 (cached: %s)',
+    async (cached) => {
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(
+        cached ? createDetailPost('post-1', 'cached', 3) : undefined
+      )
+      previewModalMocks.loadMock.mockRejectedValueOnce(
+        new previewModalMocks.MockApiError('Post not found', 404)
+      )
+
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+      expect(previewModalMocks.useCachedPostMock).toHaveBeenCalledWith(expect.any(Function), {
+        revalidate: true,
+        shouldUseStaleOnError: previewModalMocks.shouldUseStalePostDetailOnErrorMock,
+      })
+
+      await flushPromises()
+
+      expect(wrapper.find('.post-preview-error').exists()).toBe(false)
+      expect(wrapper.find('.post-preview-heading').text()).toContain('Test post')
+      expect(wrapper.find('.post-preview-text').text()).toContain('Preview content')
+
+      wrapper.unmount()
+    }
+  )
 
   it('revalidates cached summary links with detail and falls back to list links on failure', async () => {
     const listLinks = [{ platform: 'youtube' as const, url: 'https://youtu.be/list' }]

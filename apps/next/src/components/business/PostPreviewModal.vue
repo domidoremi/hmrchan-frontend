@@ -259,6 +259,7 @@ import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { postCache } from '@/utils/cache'
 
 const PostActionStrip = defineAsyncComponent(
   () => import('@/components/business/PostActionStrip.vue')
@@ -476,6 +477,13 @@ function getInitialFallbackPost(postId: string): PostDetailResponse | null {
   return buildFallbackPostDetail(props.initialPost)
 }
 
+function applyPostDetail(detail: PostDetailResponse, isLive: boolean) {
+  const mediaCount = detail.media_files?.length ?? 0
+  activeMediaIndex.value = Math.min(activeMediaIndex.value, Math.max(0, mediaCount - 1))
+  post.value = detail
+  hasLiveDetail.value = isLive
+}
+
 async function reload() {
   const id = props.postId
   if (!props.isOpen || !id) return
@@ -500,17 +508,23 @@ async function reload() {
   loadError.value = null
 
   try {
+    const cached = await postCache.getPostEntity(id)
+    if (controller.signal.aborted || seq !== reloadSeq) return
+    if (cached) {
+      applyPostDetail(cached as PostDetailResponse, false)
+      clearLoadingTimer(seq)
+      isLoading.value = false
+    }
+
     const res = await load(id, { signal: controller.signal })
     if (controller.signal.aborted || seq !== reloadSeq) return
-    post.value = res.data
-    hasLiveDetail.value = !res.fromCache
+    applyPostDetail(res.data, !res.fromCache)
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
     if (e instanceof ApiError && e.status === 404) {
       const fallbackPost = getInitialFallbackPost(id)
       if (fallbackPost) {
-        post.value = fallbackPost
-        hasLiveDetail.value = false
+        applyPostDetail(fallbackPost, false)
         loadError.value = null
         return
       }
