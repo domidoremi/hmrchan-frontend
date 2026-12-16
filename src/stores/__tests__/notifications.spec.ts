@@ -1286,6 +1286,22 @@ describe('useNotificationsStore', () => {
     }
   })
 
+  it('closes a late stream response if stopped before consumption starts', async () => {
+    const pending = Promise.withResolvers<Response>()
+    vi.mocked(inboxService.openInboxStreamResponse).mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+    await store.initialize()
+
+    const cancel = vi.fn()
+    pending.resolve(new Response(new ReadableStream<Uint8Array>({ cancel })))
+    store.stopStream()
+    await flushPromises()
+
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(apiMocks.consumeInboxStream).not.toHaveBeenCalled()
+    expect(store.streamState).toBe('idle')
+  })
+
   it('times out while waiting for stream headers without retrying after stop', async () => {
     vi.useFakeTimers()
     let signal: AbortSignal | null | undefined

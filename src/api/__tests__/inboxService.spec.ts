@@ -122,6 +122,7 @@ describe('inboxService', () => {
       },
     })
 
+    expect(response.body?.locked).toBe(false)
     expect(events).toEqual([
       { event: 'heartbeat', data: null },
       {
@@ -205,6 +206,38 @@ describe('inboxService', () => {
     ])
   })
 
+  it.each(['before reading', 'during a pending read'])(
+    'releases the stream when aborted %s',
+    async (timing) => {
+      const cancel = vi.fn()
+      const response = new Response(new ReadableStream<Uint8Array>({ cancel }))
+      const controller = new AbortController()
+      if (timing === 'before reading') controller.abort()
+
+      const consuming = consumeInboxStream(response, {
+        signal: controller.signal,
+        onEvent: vi.fn(),
+      })
+      if (timing === 'during a pending read') controller.abort()
+
+      await expect(consuming).rejects.toMatchObject({ name: 'AbortError' })
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(response.body?.locked).toBe(false)
+    }
+  )
+
+  it('stops delivering buffered events when a callback aborts the stream', async () => {
+    const response = new Response('event: heartbeat\n\nevent: heartbeat\n\n')
+    const controller = new AbortController()
+    const onEvent = vi.fn(() => controller.abort())
+
+    await expect(
+      consumeInboxStream(response, { signal: controller.signal, onEvent })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    expect(response.body?.locked).toBe(false)
+  })
+
   it('accepts a large chunk containing individually bounded frames', async () => {
     const commentFrame = `: ${'x'.repeat(1024)}\n\n`
     const payload = commentFrame.repeat(
@@ -232,5 +265,6 @@ describe('inboxService', () => {
       'Inbox SSE frame exceeds'
     )
     expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
   })
 })

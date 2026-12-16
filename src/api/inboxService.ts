@@ -237,32 +237,22 @@ export async function consumeInboxStream(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  let abortHandler: (() => void) | null = null
-
-  if (signal?.aborted) {
-    await reader.cancel().catch(() => undefined)
-    throw new DOMException('Aborted', 'AbortError')
+  const checkAborted = () => {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+  }
+  const abortHandler = () => {
+    // Cancelling the reader wakes a pending read with done: true.
+    void reader.cancel().catch(() => undefined)
   }
 
-  const abortPromise = signal
-    ? new Promise<never>((_, reject) => {
-        abortHandler = () => {
-          void reader.cancel().catch(() => {})
-          reject(new DOMException('Aborted', 'AbortError'))
-        }
-        signal.addEventListener('abort', abortHandler, { once: true })
-      })
-    : null
-
   try {
+    checkAborted()
+    signal?.addEventListener('abort', abortHandler, { once: true })
     while (true) {
-      const readResult = abortPromise
-        ? await Promise.race([reader.read(), abortPromise])
-        : await reader.read()
+      const { done, value } = await reader.read()
+      checkAborted()
 
-      if (readResult.done) break
-
-      buffer += decoder.decode(readResult.value, { stream: true })
+      buffer += done ? decoder.decode() + '\n\n' : decoder.decode(value, { stream: true })
       const { frames, remainder } = splitInboxSseFrames(buffer)
       buffer = remainder
 
@@ -270,27 +260,17 @@ export async function consumeInboxStream(
         const parsed = decodeInboxStreamEvent(frame)
         if (parsed) {
           await onEvent(parsed)
+          checkAborted()
         }
       }
-    }
-
-    buffer += decoder.decode()
-    if (buffer.trim()) {
-      const { frames } = splitInboxSseFrames(`${buffer}\n\n`)
-      for (const frame of frames) {
-        const parsed = decodeInboxStreamEvent(frame)
-        if (parsed) {
-          await onEvent(parsed)
-        }
-      }
+      if (done) break
     }
   } catch (error) {
     await reader.cancel(error).catch(() => undefined)
     throw error
   } finally {
-    if (signal && abortHandler) {
-      signal.removeEventListener('abort', abortHandler)
-    }
+    signal?.removeEventListener('abort', abortHandler)
+    reader.releaseLock()
   }
 }
 

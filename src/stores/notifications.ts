@@ -634,7 +634,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
         skipErrorToast: true,
       })
 
-      if (!isCurrentConnection()) return
+      if (!isCurrentConnection()) {
+        await response.body?.cancel()
+        return
+      }
 
       streamState.value = 'live'
       streamError.value = null
