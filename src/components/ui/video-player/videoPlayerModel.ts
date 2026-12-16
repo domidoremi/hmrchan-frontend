@@ -135,12 +135,20 @@ export function pickDefaultSubtitle(options: {
   const { tracks, preferredLanguage, locale } = options
   if (!tracks.length) return null
 
+  function findLanguage(target: string) {
+    const normalized = target.toLowerCase()
+    return (
+      tracks.find((track) => track.language.toLowerCase() === normalized) ??
+      tracks.find((track) => toLocaleMatches(track.language, target))
+    )
+  }
+
   if (preferredLanguage) {
-    const match = tracks.find((track) => toLocaleMatches(track.language, preferredLanguage))
+    const match = findLanguage(preferredLanguage)
     if (match) return match.language
   }
 
-  const localeMatch = tracks.find((track) => toLocaleMatches(track.language, locale))
+  const localeMatch = findLanguage(locale)
   if (localeMatch) return localeMatch.language
   return tracks[0]?.language ?? null
 }

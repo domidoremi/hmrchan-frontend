@@ -622,6 +622,35 @@ describe('VideoPlayer', () => {
       }
     )
 
+    it('renders the exact saved subtitle language when another region is listed first', async () => {
+      const { settings, setSubtitleLanguage } = useVideoSettings()
+      const previous = settings.value.subtitleLanguage
+      setSubtitleLanguage('zh-TW')
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'zh-CN', url: '/zh-cn.vtt' },
+          { language: 'zh-TW', url: '/zh-tw.vtt' },
+        ],
+      })
+      const video = wrapper.get('video')
+      const simplified = subtitleTrack('zh-CN', '简体字幕')
+      const traditional = subtitleTrack('zh-TW', '繁體字幕')
+      Object.defineProperty(video.element, 'textTracks', { value: [simplified, traditional] })
+
+      try {
+        await video.trigger('loadedmetadata')
+        expect(wrapper.get('track[default]').attributes('srclang')).toBe('zh-TW')
+        expect(wrapper.get('.vp__subtitle-text').text()).toBe('繁體字幕')
+        expect(simplified.mode).toBe('disabled')
+        expect(traditional.mode).toBe('hidden')
+        expect(settings.value.subtitleLanguage).toBe('zh-TW')
+      } finally {
+        wrapper.unmount()
+        setSubtitleLanguage(previous)
+      }
+    })
+
     it('keeps subtitles off across file changes and retries until the source changes', async () => {
       const { settings, setSubtitleLanguage } = useVideoSettings()
       const previous = settings.value.subtitleLanguage
