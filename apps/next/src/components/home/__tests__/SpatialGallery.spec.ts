@@ -125,7 +125,12 @@ describe('spatial gallery', () => {
     })
   })
 
-  it('continues a touch drag when implicit card capture transfers to the stage', async () => {
+  it.each([
+    ['lostpointercapture', 11],
+    ['pointerup', 12],
+    ['pointercancel', 12],
+    ['lostpointercapture', 12],
+  ] as const)('continues dragging after %s on pointer %i', async (type, pointerId) => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
     const stage = wrapper.find('.spatial-gallery__stage')
     const element = stage.element as HTMLElement
@@ -147,41 +152,48 @@ describe('spatial gallery', () => {
       clientY: 100,
     })
     dispatch(element, 'pointermove', { pointerId: 11, clientX: 160, clientY: 100 })
-    dispatch(wrapper.find('.is-current').element, 'lostpointercapture', { pointerId: 11 })
+    dispatch(pointerId === 11 ? wrapper.get('.is-current').element : element, type, { pointerId })
+    expect(element.releasePointerCapture).not.toHaveBeenCalled()
     dispatch(element, 'pointermove', { pointerId: 11, clientX: 100, clientY: 100 })
     dispatch(element, 'pointerup', { pointerId: 11 })
     await nextTick()
     expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 1')
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    wrapper.get('.is-current').element.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
     expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
-  it('allows keyboard activation after a canceled horizontal drag', async () => {
-    const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
-    const stage = wrapper.get('.spatial-gallery__stage').element as HTMLElement
-    stage.setPointerCapture = vi.fn()
-    stage.hasPointerCapture = vi.fn(() => true)
-    stage.releasePointerCapture = vi.fn()
-    const dispatch = (target: Element, type: string, properties: Record<string, unknown>) => {
-      const event = new Event(type, { bubbles: true, cancelable: true })
-      for (const [key, value] of Object.entries(properties)) {
-        Object.defineProperty(event, key, { value })
+  it.each(['pointercancel', 'pointerup', 'lostpointercapture'])(
+    'allows keyboard activation after a horizontal drag ends with %s',
+    async (type) => {
+      const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
+      const stage = wrapper.get('.spatial-gallery__stage').element as HTMLElement
+      stage.setPointerCapture = vi.fn()
+      stage.hasPointerCapture = vi.fn(() => true)
+      stage.releasePointerCapture = vi.fn()
+      const dispatch = (target: Element, type: string, properties: Record<string, unknown>) => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        for (const [key, value] of Object.entries(properties)) {
+          Object.defineProperty(event, key, { value })
+        }
+        target.dispatchEvent(event)
       }
-      target.dispatchEvent(event)
+      const card = wrapper.get('.is-current').element
+      dispatch(card, 'pointerdown', {
+        isPrimary: true,
+        button: 0,
+        pointerId: 12,
+        clientX: 200,
+        clientY: 100,
+      })
+      dispatch(stage, 'pointermove', { pointerId: 12, clientX: 160, clientY: 100 })
+      dispatch(stage, type, { pointerId: 12 })
+      card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }))
+      expect(wrapper.emitted('select')).toEqual([[0]])
+      wrapper.unmount()
     }
-    const card = wrapper.get('.is-current').element
-    dispatch(card, 'pointerdown', {
-      isPrimary: true,
-      button: 0,
-      pointerId: 12,
-      clientX: 200,
-      clientY: 100,
-    })
-    dispatch(stage, 'pointermove', { pointerId: 12, clientX: 160, clientY: 100 })
-    dispatch(stage, 'pointercancel', { pointerId: 12 })
-    card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }))
-    expect(wrapper.emitted('select')).toEqual([[0]])
-    wrapper.unmount()
-  })
+  )
   it('provides a static arrangement and recovers when data changes', async () => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: false } })
     expect(wrapper.classes()).toContain('spatial-gallery--still')
