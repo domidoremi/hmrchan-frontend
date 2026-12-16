@@ -348,12 +348,12 @@ async function handleRelationAction(target: UserListItem) {
   actionUserId.value = target.id
   try {
     if (props.mode === 'following') {
-      await userRelationsService.unfollowUser(target.id)
+      await userRelationsService.unfollowUser(target.id, { skipErrorToast: true })
       if (!isCurrent()) return
       removeConfirmedRelation(target.id)
       toastStore.success(t('profile.unfollowSuccess'))
     } else if (props.mode === 'blocked') {
-      await userRelationsService.unblockUser(target.id)
+      await userRelationsService.unblockUser(target.id, { skipErrorToast: true })
       if (!isCurrent()) return
       removeConfirmedRelation(target.id)
       toastStore.success(t('profile.unblockSuccess'))

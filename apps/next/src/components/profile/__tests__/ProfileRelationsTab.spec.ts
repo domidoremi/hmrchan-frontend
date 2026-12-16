@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+import { handleErrorResponse } from '@/api/client/error-mapping'
+import { userRelationsService as realRelationsService } from '@/api/userRelationsService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
@@ -15,6 +17,10 @@ type RelationsRequest = (
 ) => Promise<RelationsResponse>
 
 const pageSize = ref(20)
+
+const transport = vi.hoisted(() => ({
+  delete: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<void>>(),
+}))
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -60,11 +66,15 @@ vi.mock('@/stores', () => {
   }
 })
 
-vi.mock('@/api', () => {
-  class MockApiError extends Error {}
+vi.mock('@/api/client', () => ({ apiClient: transport }))
 
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
+
+vi.mock('@/stores/toast', () => ({ useToastStore: () => state.toastStore }))
+
+vi.mock('@/api', async () => {
   return {
-    ApiError: MockApiError,
+    ApiError: (await import('@/api/client/error-mapping')).ApiError,
     userRelationsService: {
       getFollowers: state.getFollowers,
       getFollowing: state.getFollowing,
@@ -270,7 +280,7 @@ describe('ProfileRelationsTab', () => {
     await buttons[1]!.trigger('click')
     await flushPromises()
 
-    expect(state.unfollowUser).toHaveBeenCalledWith('followed-user')
+    expect(state.unfollowUser).toHaveBeenCalledWith('followed-user', { skipErrorToast: true })
     expect(wrapper.findAll('.relation-card')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unfollowSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -313,7 +323,7 @@ describe('ProfileRelationsTab', () => {
     await buttons[1]!.trigger('click')
     await flushPromises()
 
-    expect(state.unblockUser).toHaveBeenCalledWith('blocked-user')
+    expect(state.unblockUser).toHaveBeenCalledWith('blocked-user', { skipErrorToast: true })
     expect(wrapper.findAll('.relation-card')).toHaveLength(0)
     expect(state.toastStore.success).toHaveBeenCalledWith('profile.unblockSuccess')
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -479,7 +489,7 @@ describe('ProfileRelationsTab', () => {
         state.getSummary.mockResolvedValue({ [mode]: count - 1 })
         await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
         await flushPromises()
-        expect(state[action]).toHaveBeenCalledExactlyOnceWith('initial')
+        expect(state[action]).toHaveBeenCalledExactlyOnceWith('initial', { skipErrorToast: true })
         expect(wrapper.findAll('.relation-card')).toHaveLength(0)
         expect(publishedState(wrapper).total).toBe(count - 1)
 
@@ -599,6 +609,61 @@ describe('ProfileRelationsTab', () => {
         expect(state.getSummary).toHaveBeenCalledTimes(1)
         expect(state.toastStore.success).not.toHaveBeenCalled()
         expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  describe.each([
+    { mode: 'following', action: 'unfollowUser', count: 50 },
+    { mode: 'blocked', action: 'unblockUser', count: 60 },
+  ] as const)('real service failure feedback for $mode', ({ mode, action, count }) => {
+    beforeEach(() => {
+      state[action].mockImplementation(realRelationsService[action])
+      transport.delete.mockReset()
+    })
+
+    it.each(['current', 'another account', 'new session', 'unmount'] as const)(
+      'reports a removal failure only for the current view after %s',
+      async (transition) => {
+        const pending = Promise.withResolvers<Response>()
+        transport.delete.mockImplementation((_endpoint, config) =>
+          pending.promise.then((response) => handleErrorResponse(response, config?.skipErrorToast))
+        )
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+        expect(publishedState(wrapper).action).toBe('initial')
+
+        if (transition === 'another account' || transition === 'new session') {
+          const owner = transition === 'another account' ? 'another-user' : 'self-user'
+          transitionAuthSessionScope(owner)
+          state.authStore.user = { id: owner }
+          await flushPromises()
+        } else if (transition === 'unmount') {
+          wrapper.unmount()
+        }
+        const previous = publishedState(wrapper)
+
+        pending.resolve(
+          new Response(JSON.stringify({ message: 'Temporary removal failure' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+        await flushPromises()
+
+        expect(state.toastStore.error.mock.calls.map(([message]) => message)).toEqual(
+          transition === 'current' ? ['error.serverError'] : []
+        )
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.getSummary).toHaveBeenCalledTimes(
+          transition === 'another account' || transition === 'new session' ? 2 : 1
+        )
+        expect(publishedState(wrapper).total).toBe(count)
+        expect(publishedState(wrapper)).toEqual({
+          ...previous,
+          action: transition === 'current' ? null : previous.action,
+        })
       }
     )
   })
