@@ -64,6 +64,25 @@ describe('shared comment links', () => {
     await vi.runAllTimersAsync()
     expect(await pending).toEqual({ left: 0, top: 120, behavior: 'auto' })
   })
+
+  it.each(['wheel', 'touchmove'])('yields a pending history restoration to %s', async (event) => {
+    vi.useFakeTimers()
+    const pending = scroll(post, START_LOCATION, { left: 0, top: 120 })
+    await vi.advanceTimersToNextFrame()
+    window.dispatchEvent(new Event(event))
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await pending).toBe(false)
+  })
+
+  it('only restores the most recent history position', async () => {
+    vi.useFakeTimers()
+    const first = scroll(post, START_LOCATION, { left: 0, top: 120 })
+    const second = scroll(discussion, post, { left: 5, top: 0 })
+    await vi.advanceTimersToNextFrame()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await first).toBe(false)
+    expect(await second).toEqual({ left: 5, top: 0, behavior: 'auto' })
+  })
 })
 
 describe('router scroll preservation', () => {

@@ -551,10 +551,13 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
+let cancelSavedScroll: (() => void) | undefined
+
 const router = createRouter({
   history: createWebHistory(),
   routes,
   scrollBehavior(to, from, savedPosition) {
+    cancelSavedScroll?.()
     cancelPendingCommentScroll()
     const smoothBehavior: ScrollBehavior =
       typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
@@ -566,24 +569,35 @@ const router = createRouter({
         const targetLeft = savedPosition.left ?? 0
         const targetTop = savedPosition.top ?? 0
         const maxWaitMs = 2000
-        const startTime = Date.now()
+        let frame: number
+        const cancel = () => finish(false)
+        const finish = (restore: boolean) => {
+          cancelAnimationFrame(frame)
+          window.clearTimeout(timeout)
+          window.removeEventListener('wheel', cancel)
+          window.removeEventListener('touchmove', cancel)
+          cancelSavedScroll = undefined
+          resolve(restore ? { left: targetLeft, top: targetTop, behavior: 'auto' } : false)
+        }
 
         const check = () => {
           const maxScrollable = Math.max(
             0,
             document.documentElement.scrollHeight - window.innerHeight
           )
-          const waitedTooLong = Date.now() - startTime > maxWaitMs
-
-          if (maxScrollable >= targetTop || waitedTooLong) {
-            resolve({ left: targetLeft, top: targetTop, behavior: 'auto' })
+          if (maxScrollable >= targetTop) {
+            finish(true)
             return
           }
 
-          requestAnimationFrame(check)
+          frame = requestAnimationFrame(check)
         }
 
-        requestAnimationFrame(check)
+        cancelSavedScroll = cancel
+        window.addEventListener('wheel', cancel, { passive: true })
+        window.addEventListener('touchmove', cancel, { passive: true })
+        const timeout = window.setTimeout(() => finish(true), maxWaitMs)
+        frame = requestAnimationFrame(check)
       })
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
