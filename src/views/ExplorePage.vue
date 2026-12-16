@@ -230,6 +230,7 @@ defineOptions({ name: 'ExplorePage' })
 
 import {
   ref,
+  shallowReactive,
   computed,
   onMounted,
   onBeforeUnmount,
@@ -368,9 +369,7 @@ const activeEditorialFilter = computed({
   get: () => browse.value.source,
   set: (value) => updateBrowse('source', value),
 })
-const editorialImageSources = ref<Record<string, string>>({})
-const editorialImageCandidates = new Map<string, string[]>()
-const editorialImageResolutionKeys = new Set<string>()
+const editorialImages = shallowReactive(new Map<string, { key: string; candidates: string[] }>())
 const editorialFilters = computed<Array<{ id: ExploreEditorialFilter; label: string }>>(() => [
   { id: 'latest', label: t('spatial.all') },
   { id: 'youtube', label: 'YouTube' },
@@ -411,11 +410,17 @@ const editorialRailPosts = computed(() => filteredVisiblePosts.value.slice(3, 7)
 const masonryVisiblePosts = computed(() => filteredVisiblePosts.value.slice(7))
 
 watch(
-  () => [editorialLeadPost.value, ...editorialSupportPosts.value],
+  () =>
+    feedLayout.value === 'wall'
+      ? filteredVisiblePosts.value
+          .slice(0, 3)
+          .map((post) => ({ post, key: getEditorialImageResolutionKey(post) }))
+      : [],
   (editorialPosts) => {
-    editorialPosts.forEach((post) => {
-      if (post) void resolveEditorialImageSource(post)
-    })
+    for (const id of editorialImages.keys()) {
+      if (!editorialPosts.some(({ post }) => post.id === id)) editorialImages.delete(id)
+    }
+    for (const { post, key } of editorialPosts) void resolveEditorialImageSource(post, key)
   },
   { immediate: true }
 )
@@ -468,50 +473,36 @@ function goToSearch() {
 }
 
 function getEditorialImageResolutionKey(post: PostListItem): string {
-  return [
+  return JSON.stringify([
     post.id,
     post.media_id ?? '',
     post.media_type ?? '',
     post.stream_url ?? '',
     post.thumbnail_url ?? '',
-  ].join(':')
+  ])
 }
 
 function resolveEditorialImage(post: PostListItem): string {
-  return (
-    editorialImageSources.value[post.id] ||
-    resolveMediaSources(post).displayUrl ||
-    EDITORIAL_IMAGE_FALLBACK
+  return editorialImages.get(post.id)?.candidates[0] ?? EDITORIAL_IMAGE_FALLBACK
+}
+
+async function resolveEditorialImageSource(post: PostListItem, key: string): Promise<void> {
+  if (editorialImages.get(post.id)?.key === key) return
+  const initial = resolveMediaSources(post).imageCandidates
+  const entry = shallowReactive({ key, candidates: initial })
+  editorialImages.set(post.id, entry)
+  const candidates = await resolveMediaImageCandidates(post, { probeUnknown: true })
+  if (editorialImages.get(post.id) !== entry) return
+  // A poster may already have failed while the original was being probed.
+  entry.candidates = candidates.filter(
+    (url) => !initial.includes(url) || entry.candidates.includes(url)
   )
 }
 
-async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
-  const resolutionKey = getEditorialImageResolutionKey(post)
-  if (editorialImageResolutionKeys.has(resolutionKey)) return
-  editorialImageResolutionKeys.add(resolutionKey)
-
-  const candidates = await resolveMediaImageCandidates(post, { probeUnknown: true })
-  const currentPost = posts.value.find((candidate) => candidate.id === post.id)
-  if (!currentPost || getEditorialImageResolutionKey(currentPost) !== resolutionKey) return
-
-  editorialImageCandidates.set(post.id, [...candidates, EDITORIAL_IMAGE_FALLBACK])
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]: candidates[0] ?? EDITORIAL_IMAGE_FALLBACK,
-  }
-}
-
 function handleEditorialImageError(post: PostListItem): void {
-  const candidates = editorialImageCandidates.get(post.id) ?? [
-    ...resolveMediaSources(post).imageCandidates,
-    EDITORIAL_IMAGE_FALLBACK,
-  ]
-  const currentSource = editorialImageSources.value[post.id] || resolveEditorialImage(post)
-  const currentIndex = candidates.indexOf(currentSource)
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]: candidates[currentIndex + 1] ?? EDITORIAL_IMAGE_FALLBACK,
-  }
+  const entry = editorialImages.get(post.id)
+  if (!entry?.candidates.length) return
+  entry.candidates = entry.candidates.slice(1)
 }
 
 function formatEditorialMeta(post: PostListItem): string {
@@ -898,6 +889,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  editorialImages.clear()
   isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1

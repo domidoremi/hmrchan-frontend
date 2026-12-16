@@ -230,6 +230,7 @@ defineOptions({ name: 'ExplorePage' })
 
 import {
   ref,
+  shallowReactive,
   computed,
   onMounted,
   onBeforeUnmount,
@@ -262,6 +263,7 @@ import {
   extractMediaIdFromUrl,
   getMediaStreamUrl,
   getMediaThumbnailUrl,
+  normalizeMediaKind,
 } from '@/utils/mediaOptimizer'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -373,8 +375,7 @@ const activeEditorialFilter = computed({
   get: () => browse.value.source,
   set: (value) => updateBrowse('source', value),
 })
-const editorialImageSources = ref<Record<string, string>>({})
-const editorialImageResolutionKeys = new Set<string>()
+const editorialImages = shallowReactive(new Map<string, { key: string; candidates: string[] }>())
 const editorialFilters = computed<Array<{ id: ExploreEditorialFilter; label: string }>>(() => [
   { id: 'latest', label: t('spatial.all') },
   { id: 'youtube', label: 'YouTube' },
@@ -415,11 +416,17 @@ const editorialRailPosts = computed(() => filteredVisiblePosts.value.slice(3, 7)
 const masonryVisiblePosts = computed(() => filteredVisiblePosts.value.slice(7))
 
 watch(
-  () => [editorialLeadPost.value, ...editorialSupportPosts.value],
+  () =>
+    feedLayout.value === 'wall'
+      ? filteredVisiblePosts.value
+          .slice(0, 3)
+          .map((post) => ({ post, key: getEditorialImageResolutionKey(post) }))
+      : [],
   (editorialPosts) => {
-    editorialPosts.forEach((post) => {
-      if (post) void resolveEditorialImageSource(post)
-    })
+    for (const id of editorialImages.keys()) {
+      if (!editorialPosts.some(({ post }) => post.id === id)) editorialImages.delete(id)
+    }
+    for (const { post, key } of editorialPosts) void resolveEditorialImageSource(post, key)
   },
   { immediate: true }
 )
@@ -471,58 +478,36 @@ function goToSearch() {
   router.push({ name: 'search' })
 }
 
-function resolveEditorialImage(post: PostListItem): string {
-  const resolved = editorialImageSources.value[post.id]
-  if (resolved) return resolved
-
-  const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
-  if (mediaId && post.media_type?.toLowerCase() === 'image') {
-    return getMediaStreamUrl(mediaId)
-  }
-  if (mediaId && post.media_type?.toLowerCase() === 'video') {
-    return getMediaThumbnailUrl(mediaId, 'large')
-  }
-
-  return EDITORIAL_IMAGE_FALLBACK
+function getEditorialImageResolutionKey(post: PostListItem): string {
+  return JSON.stringify([post.thumbnail_url, normalizeMediaKind(post.media_type)])
 }
 
-async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
+function resolveEditorialImage(post: PostListItem): string {
+  return editorialImages.get(post.id)?.candidates[0] ?? EDITORIAL_IMAGE_FALLBACK
+}
+
+async function resolveEditorialImageSource(post: PostListItem, key: string): Promise<void> {
+  if (editorialImages.get(post.id)?.key === key) return
   const thumbnailUrl = post.thumbnail_url
-  if (!thumbnailUrl) return
-
-  const resolutionKey = `${post.id}:${thumbnailUrl}`
-  if (editorialImageResolutionKeys.has(resolutionKey)) return
-  editorialImageResolutionKeys.add(resolutionKey)
-
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
-  const mediaType = post.media_type?.toLowerCase()
-  const resolvedSource = !mediaId
-    ? thumbnailUrl
-    : mediaType === 'image'
-      ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : ((await resolveOriginalImageStream(thumbnailUrl)) ??
-          getMediaThumbnailUrl(mediaId, 'large'))
+  const kind = normalizeMediaKind(post.media_type)
+  const poster = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : thumbnailUrl
+  const candidates = poster ? [poster] : []
+  if (mediaId && kind === 'image') candidates.unshift(getMediaStreamUrl(mediaId))
+  const entry = shallowReactive({ key, candidates })
+  editorialImages.set(post.id, entry)
+  if (!mediaId || !thumbnailUrl || kind !== 'unknown') return
 
-  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) return
-
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]: resolvedSource,
+  const stream = await resolveOriginalImageStream(thumbnailUrl)
+  if (stream && editorialImages.get(post.id) === entry) {
+    entry.candidates = [stream, ...entry.candidates]
   }
 }
 
 function handleEditorialImageError(post: PostListItem): void {
-  const currentSource = editorialImageSources.value[post.id] || resolveEditorialImage(post)
-  const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]:
-      currentSource?.includes('/stream') && mediaId
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : EDITORIAL_IMAGE_FALLBACK,
-  }
+  const entry = editorialImages.get(post.id)
+  if (!entry?.candidates.length) return
+  entry.candidates = entry.candidates.slice(1)
 }
 
 function formatEditorialMeta(post: PostListItem): string {
@@ -904,6 +889,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  editorialImages.clear()
   isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1

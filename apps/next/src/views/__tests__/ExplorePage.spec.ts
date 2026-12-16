@@ -604,6 +604,89 @@ describe('ExplorePage', () => {
     }
   )
 
+  it('restores a previous editorial cover after the same post changes media twice', async () => {
+    const firstId = '123e4567-e89b-12d3-a456-426614174001'
+    const secondId = '123e4567-e89b-12d3-a456-426614174002'
+    for (const mediaId of [firstId, secondId, firstId]) {
+      const page = createPage(1, 1)
+      exploreMocks.getPublicPostList.mockResolvedValueOnce({
+        ...page,
+        data: page.data.map((post) => ({
+          ...post,
+          media_type: 'image',
+          thumbnail_url: `/api/v1/media/${mediaId}/thumbnail?size=small`,
+        })),
+      })
+    }
+
+    const { router } = createWrapper()
+    await router.push('/explore?layout=wall')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    const cover = () => wrapper.get('.explore-story--lead img').attributes('src')
+
+    try {
+      await flushPromises()
+      expect(cover()).toContain(firstId + '/stream')
+      exploreMocks.preferredPageSize!.value = 25
+      await flushPromises()
+      expect(cover()).toContain(secondId + '/stream')
+      exploreMocks.preferredPageSize!.value = 26
+      await flushPromises()
+      expect(cover()).toContain(firstId + '/stream')
+      await wrapper.get('.explore-story--lead img').trigger('error')
+      expect(cover()).toContain(firstId + '/thumbnail')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('only probes unknown editorial media while the wall is shown', async () => {
+    const mediaId = '123e4567-e89b-12d3-a456-426614174006'
+    const page = createPage(1, 1)
+    exploreMocks.getPublicPostList.mockResolvedValue({
+      ...page,
+      data: page.data.map((post) => ({
+        ...post,
+        thumbnail_url: `/api/v1/media/${mediaId}/thumbnail?size=small`,
+      })),
+    })
+    const response = Promise.withResolvers<Response>()
+    const probe = vi.spyOn(globalThis, 'fetch').mockReturnValue(response.promise)
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      expect(probe).not.toHaveBeenCalled()
+      await router.push('/explore?layout=wall')
+      await flushPromises()
+      expect(probe).toHaveBeenCalledTimes(1)
+      const cover = wrapper.get('.explore-story--lead img')
+      expect(cover.attributes('src')).toContain(mediaId + '/thumbnail')
+      await cover.trigger('error')
+      const fallback = cover.attributes('src')
+      expect(fallback).toContain('/snapshot-media/')
+      response.resolve(new Response(null, { headers: { 'Content-Type': 'image/jpeg' } }))
+      await flushPromises()
+      expect(wrapper.get('.explore-story--lead img').attributes('src')).toContain(
+        mediaId + '/stream'
+      )
+      await cover.trigger('error')
+      expect(cover.attributes('src')).toBe(fallback)
+    } finally {
+      response.resolve(new Response(null, { status: 404 }))
+      probe.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('requests original media for editorial and archive images', async () => {
     const mediaId = '123e4567-e89b-12d3-a456-426614174000'
     exploreMocks.getPublicPostList.mockResolvedValue({
