@@ -294,6 +294,7 @@ async function handleRelationAction(target: UserListItem) {
   if (actionUserId.value || target.id === currentUserId.value || mode === 'followers') return
 
   const viewToken = relationsViewToken
+  const previousTotal = total.value
   const isCurrentView = () => viewToken === relationsViewToken && mode === props.mode
   actionUserId.value = target.id
   try {
@@ -307,9 +308,7 @@ async function handleRelationAction(target: UserListItem) {
     abortRelationsRequest()
     abortRelationsSummary()
     users.value = users.value.filter((item) => item.id !== target.id)
-    if (typeof total.value === 'number') {
-      total.value = Math.max(0, total.value - 1)
-    }
+    total.value = typeof previousTotal === 'number' ? Math.max(0, previousTotal - 1) : null
     if (users.value.length === 0 && hasMore.value) {
       clear()
       void fetchRelations(true)

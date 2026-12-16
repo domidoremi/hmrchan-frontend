@@ -349,6 +349,79 @@ describe('ProfileRelationsTab', () => {
     wrapper.unmount()
   })
 
+  it.each(['following', 'blocked'] as const)(
+    'does not subtract twice when a %s summary reflects a pending removal',
+    async (mode) => {
+      const pendingSummary = Promise.withResolvers<Record<string, unknown>>()
+      const pendingAction = Promise.withResolvers<void>()
+      const firstPage = {
+        items: [...list('target-user').items, ...list('remaining-user').items],
+        has_more: true,
+        next_cursor: 'page-2',
+      }
+      const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+      const remove = mode === 'following' ? state.unfollowUser : state.unblockUser
+      getList
+        .mockResolvedValueOnce(firstPage)
+        .mockResolvedValueOnce({ ...firstPage, items: list('remaining-user').items })
+      state.getSummary
+        .mockResolvedValueOnce({ [mode]: 50 })
+        .mockReturnValueOnce(pendingSummary.promise)
+      remove.mockReturnValueOnce(pendingAction.promise)
+      const wrapper = mountRelations(mode)
+      await flushPromises()
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('50')
+
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      pageSize.value = 30
+      await flushPromises()
+      pendingSummary.resolve({ [mode]: 49 })
+      await flushPromises()
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('49')
+
+      pendingAction.resolve()
+      await flushPromises()
+
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('49')
+      expect(wrapper.findAll('.relation-name').map((name) => name.text())).toEqual([
+        'remaining-user',
+      ])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['following', 'blocked'] as const)(
+    'keeps an unknown %s total unknown when its initial summary overlaps removal',
+    async (mode) => {
+      const pendingSummary = Promise.withResolvers<Record<string, unknown>>()
+      const pendingAction = Promise.withResolvers<void>()
+      const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+      const remove = mode === 'following' ? state.unfollowUser : state.unblockUser
+      getList.mockResolvedValue({
+        items: [...list('target-user').items, ...list('remaining-user').items],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+      remove.mockReturnValueOnce(pendingAction.promise)
+      const wrapper = mountRelations(mode)
+      await flushPromises()
+
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      pendingSummary.resolve({ [mode]: 49 })
+      await flushPromises()
+      pendingAction.resolve()
+      await flushPromises()
+
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('1')
+      expect(wrapper.find('.progress-value').exists()).toBe(false)
+      expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('target-user')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('ignores an in-flight following page after unfollow removes a listed user', async () => {
     const pendingPage = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
     const firstPage = {
