@@ -2,6 +2,8 @@
   <span :class="avatarClass" :style="avatarStyle">
     <img
       v-if="src && !hasError"
+      :key="src"
+      ref="imageElement"
       :src="src"
       :alt="alt"
       :loading="loading"
@@ -62,6 +64,7 @@ defineSlots<{
 }>()
 
 const hasError = ref(false)
+const imageElement = ref<HTMLImageElement | null>(null)
 
 watch(
   () => props.src,
@@ -91,7 +94,8 @@ const avatarStyle = computed(() => {
   }
 })
 
-function handleError() {
+function handleError(event: Event) {
+  if (event.currentTarget !== imageElement.value) return
   hasError.value = true
 }
 </script>

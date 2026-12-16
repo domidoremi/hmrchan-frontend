@@ -90,6 +90,31 @@ describe('UiAvatar', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe('https://example.com/avatar-b.jpg')
   })
 
+  it('keeps the new avatar when the previous image reports a late error', async () => {
+    const props = reactive<Record<string, unknown>>({
+      src: 'https://example.com/avatar-a.jpg',
+      fallback: 'A',
+    })
+    const host = mountAvatar(props)
+    const previousImage = host.querySelector('img')!
+
+    props.src = 'https://example.com/avatar-b.jpg'
+    await nextTick()
+    const currentImage = host.querySelector('img')!
+
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('https://example.com/avatar-b.jpg')
+    expect(host.querySelector('.ui-avatar__fallback')).toBeNull()
+
+    currentImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('.ui-avatar__fallback')?.textContent?.trim()).toBe('A')
+  })
+
   it('skips inline sizing when custom size is requested', () => {
     const host = mountAvatar({
       fallback: 'A',
