@@ -38,7 +38,7 @@ export function useCoverPlayback(
   let timer: ReturnType<typeof setTimeout> | undefined
   let observer: IntersectionObserver | undefined
   let dialogObserver: MutationObserver | undefined
-  let touch: { x: number; y: number; at: number } | undefined
+  let touch: { identifier: number; x: number; y: number; at: number } | undefined
   let wheelElement: HTMLElement | null = null
   let wheelHandler: ((event: WheelEvent) => void) | undefined
 
@@ -108,14 +108,31 @@ export function useCoverPlayback(
     if (item) selectSheet(item.id)
   }
   function touchStart(event: TouchEvent) {
+    if (event.touches.length > 1) {
+      touch = undefined
+      return
+    }
     const point = event.changedTouches[0]
-    if (point) touch = { x: point.clientX, y: point.clientY, at: performance.now() }
+    if (point)
+      touch = {
+        identifier: point.identifier,
+        x: point.clientX,
+        y: point.clientY,
+        at: performance.now(),
+      }
   }
   function touchEnd(event: TouchEvent, move = step) {
     const point = event.changedTouches[0],
       start = touch
     touch = undefined
-    if (!point || !start || performance.now() - start.at > 1200) return
+    if (
+      !point ||
+      !start ||
+      point.identifier !== start.identifier ||
+      event.touches.length > 0 ||
+      performance.now() - start.at > 1200
+    )
+      return
     const dx = point.clientX - start.x,
       dy = point.clientY - start.y
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.3) move(dx < 0 ? 1 : -1)

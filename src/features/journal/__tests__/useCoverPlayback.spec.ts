@@ -62,6 +62,12 @@ function motion(value: 'full' | 'reduced') {
   document.body.dataset['motion'] = value
   document.dispatchEvent(new CustomEvent('journalmotionchange', { detail: value }))
 }
+function touchPoint(identifier: number, clientX: number, clientY: number) {
+  return { identifier, clientX, clientY } as Touch
+}
+function touchEvent(changedTouches: Touch[], touches: Touch[] = []) {
+  return { changedTouches, touches } as unknown as TouchEvent
+}
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -295,17 +301,43 @@ describe('recommendation playback', () => {
 
   it('keeps vertical scrolling separate from deliberate horizontal gestures', async () => {
     await render()
-    const touch = (clientX: number, clientY: number) =>
-      ({ changedTouches: [{ clientX, clientY }] }) as unknown as TouchEvent
-    playback.touchStart(touch(100, 100))
-    playback.touchEnd(touch(120, 300))
+    const vertical = touchPoint(1, 100, 100)
+    playback.touchStart(touchEvent([vertical], [vertical]))
+    playback.touchEnd(touchEvent([touchPoint(1, 120, 300)]))
     expect(playback.selectedId.value).toBe('first')
-    playback.touchStart(touch(250, 100))
-    playback.touchEnd(touch(100, 110))
+    const horizontal = touchPoint(2, 250, 100)
+    playback.touchStart(touchEvent([horizontal], [horizontal]))
+    playback.touchEnd(touchEvent([touchPoint(2, 100, 110)]))
     expect(playback.selectedId.value).toBe('second')
-    playback.touchStart(touch(250, 100))
+    const canceled = touchPoint(3, 250, 100)
+    playback.touchStart(touchEvent([canceled], [canceled]))
     playback.touchCancel()
-    playback.touchEnd(touch(100, 110))
+    playback.touchEnd(touchEvent([touchPoint(3, 100, 110)]))
     expect(playback.selectedId.value).toBe('second')
   })
+
+  it.each(['first', 'second', 'both'] as const)(
+    'ignores a stationary two-finger gesture when %s ends and accepts the next single-finger swipe',
+    async (ending) => {
+      await render()
+      const first = touchPoint(1, 100, 100)
+      const second = touchPoint(2, 250, 100)
+      playback.touchStart(touchEvent([first], [first]))
+      playback.touchStart(touchEvent([second], [first, second]))
+
+      const lifted = ending === 'second' ? second : first
+      const remaining = ending === 'second' ? first : second
+      playback.touchEnd(
+        ending === 'both' ? touchEvent([first, second]) : touchEvent([lifted], [remaining])
+      )
+      expect(playback.selectedId.value).toBe('first')
+      if (ending !== 'both') playback.touchEnd(touchEvent([remaining]))
+      expect(playback.selectedId.value).toBe('first')
+
+      const next = touchPoint(3, 250, 100)
+      playback.touchStart(touchEvent([next], [next]))
+      playback.touchEnd(touchEvent([touchPoint(3, 100, 110)]))
+      expect(playback.selectedId.value).toBe('second')
+    }
+  )
 })
