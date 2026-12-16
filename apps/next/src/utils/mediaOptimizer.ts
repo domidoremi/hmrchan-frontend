@@ -5,6 +5,13 @@ import { normalizeToProxyPath } from '@/utils/url'
 
 export type MediaThumbnailSize = 'small' | 'medium' | 'large' | 'original'
 
+export function normalizeMediaKind(value?: string | null): 'image' | 'video' | 'unknown' {
+  const normalized = value?.trim().toLowerCase() ?? ''
+  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
+  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
+  return 'unknown'
+}
+
 export const THUMBNAIL_SIZES: Record<
   MediaThumbnailSize,
   { width: number; height: number; usage: string }

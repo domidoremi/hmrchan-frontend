@@ -342,6 +342,39 @@ describe('PostCard', () => {
     }
   )
 
+  it.each([
+    { mediaType: 'video', preferOriginalImage: false },
+    { mediaType: ' VIDEO/MP4 ', preferOriginalImage: true },
+  ])(
+    'skips original probes for $mediaType without duration',
+    async ({ mediaType, preferOriginalImage }) => {
+      const fetchMock = vi.fn().mockRejectedValue(new Error('Unexpected video stream request'))
+      vi.stubGlobal('fetch', fetchMock)
+      const { host } = mountPostCard(
+        createPost({
+          media_count: 1,
+          media_type: mediaType,
+          thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174091/thumbnail',
+        }),
+        { preferOriginalImage }
+      )
+      await flushPromises()
+      const image = host.querySelector<HTMLImageElement>('.post-image')
+      Object.defineProperties(image, {
+        naturalWidth: { value: 200 },
+        naturalHeight: { value: 200 },
+        clientWidth: { value: 400 },
+        clientHeight: { value: 400 },
+      })
+      image?.dispatchEvent(new Event('load'))
+      await flushPromises()
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(image?.src).toContain('/thumbnail?size=large')
+      expect(image?.classList.contains('is-loaded')).toBe(true)
+    }
+  )
+
   it('keeps the thumbnail when the media stream is not an image', async () => {
     vi.stubGlobal(
       'fetch',

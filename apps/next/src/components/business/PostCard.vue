@@ -140,6 +140,7 @@ import { prefetchPostDetail } from '@/utils/prefetch'
 import { reportClientEvent } from '@/utils/clientReporter'
 import { warmDecodedImage } from '@/utils/performance'
 import {
+  normalizeMediaKind,
   normalizeToThumbnailUrl,
   extractMediaIdFromUrl,
   getMediaStreamUrl,
@@ -301,24 +302,19 @@ const activeImageSrc = computed(() => highQualitySrc.value || thumbnailSrc.value
 // A card may only use the media placeholder when the post is genuinely typed
 // image/video. Text-only posts can still carry an inflated media_count from
 // list payloads, which must never be treated as "media present".
-const hasMediaTypedCard = computed(() => {
-  const type = (props.post.media_type ?? '').trim().toLowerCase()
-  return (
-    type === 'image' || type === 'video' || type.startsWith('image/') || type.startsWith('video/')
-  )
-})
+const mediaKind = computed(() => normalizeMediaKind(props.post.media_type))
 
 const isTextOnlyPost = computed(() => {
   if (thumbnailSrc.value) return false
   const count = props.post.media_count ?? 0
-  if (count > 0 && hasMediaTypedCard.value) return false
+  if (count > 0 && mediaKind.value !== 'unknown') return false
   const text = normalizeText(props.post.description) || normalizeText(props.post.content)
   return text.length > 0
 })
 
 const hasMediaNoThumbnail = computed(() => {
   if (thumbnailSrc.value) return false
-  return (props.post.media_count ?? 0) > 0 && hasMediaTypedCard.value
+  return (props.post.media_count ?? 0) > 0 && mediaKind.value !== 'unknown'
 })
 
 const mediaTypeIcon = computed(() => {
@@ -440,11 +436,10 @@ async function resolvePreferredOriginalSource(): Promise<void> {
     return
   }
 
-  const mediaType = props.post.media_type?.toLowerCase()
   const resolvedSource =
-    mediaType === 'image'
+    mediaKind.value === 'image'
       ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
+      : mediaKind.value === 'video'
         ? getMediaThumbnailUrl(mediaId, 'large')
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
@@ -472,6 +467,7 @@ function onImageLoad(event: Event) {
 
   if (
     !props.preferOriginalImage &&
+    mediaKind.value !== 'video' &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
       pending: qualityUpgradePending.value,
