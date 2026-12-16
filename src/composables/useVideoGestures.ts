@@ -118,12 +118,13 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function isInteractiveTarget(event: Event): boolean {
-    const target = event.target as HTMLElement | null
-    if (!target) return false
-    const tag = target.tagName
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return true
-    if (target.closest?.('.vp__panel, .vp__bar, .vp__center-play')) return true
-    return false
+    const target = event.target
+    if (!(target instanceof Element)) return false
+    return Boolean(
+      target.closest(
+        'input, select, textarea, button, [role="button"], .vp__panel, .vp__bar, .vp__center-play'
+      )
+    )
   }
 
   function contactId(event: TouchEvent | MouseEvent | PointerEvent) {

@@ -40,7 +40,11 @@ function mountGestureHost(input: InputMode) {
         return () =>
           h('div', { key: surfaceVersion.value, ref: containerRef, 'data-testid': 'surface' }, [
             h('video', { ref: videoRef }),
-            h('button', { type: 'button', 'data-testid': 'control' }, '播放'),
+            h('button', { type: 'button', 'data-testid': 'control' }, [
+              h('span', { 'data-testid': 'button-label' }, '播放'),
+              h('svg', [h('path', { 'data-testid': 'button-icon' })]),
+            ]),
+            h('div', { role: 'button', tabindex: 0, 'data-testid': 'backdrop' }),
             h('div', { class: 'vp__bar' }, [h('div', { 'data-testid': 'progress' })]),
           ])
       },
@@ -111,6 +115,9 @@ function mountGestureHost(input: InputMode) {
     },
     controls: {
       button: wrapper.get('[data-testid="control"]').element,
+      buttonLabel: wrapper.get('[data-testid="button-label"]').element,
+      buttonIcon: wrapper.get('[data-testid="button-icon"]').element,
+      backdrop: wrapper.get('[data-testid="backdrop"]').element,
       progress: wrapper.get('[data-testid="progress"]').element,
     },
     readAdjustments: () => ({
@@ -618,19 +625,22 @@ describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input
     })
   })
 
-  it.each(['button', 'progress'] as const)('%s 控件上的点击不会触发手势回调', async (control) => {
-    await withGestureHost(input, (host) => {
-      const target = host.controls[control]
-      host.send('start', undefined, target)
-      vi.advanceTimersByTime(20)
-      host.send('end', undefined, target)
-      vi.advanceTimersByTime(350)
+  it.each(['button', 'buttonLabel', 'buttonIcon', 'backdrop', 'progress'] as const)(
+    '%s 控件上的点击不会触发手势回调',
+    async (control) => {
+      await withGestureHost(input, (host) => {
+        const target = host.controls[control]
+        host.send('start', undefined, target)
+        vi.advanceTimersByTime(20)
+        host.send('end', undefined, target)
+        vi.advanceTimersByTime(350)
 
-      expect(host.onTogglePlay).not.toHaveBeenCalled()
-      expect(host.onDoubleTap).not.toHaveBeenCalled()
-      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
-    })
-  })
+        expect(host.onTogglePlay).not.toHaveBeenCalled()
+        expect(host.onDoubleTap).not.toHaveBeenCalled()
+        expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+      })
+    }
+  )
 
   it('媒体时长尚未读取时不会提交无效跳转时间', async () => {
     await withGestureHost(input, (host) => {

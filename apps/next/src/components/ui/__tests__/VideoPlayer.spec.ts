@@ -231,6 +231,64 @@ describe('VideoPlayer', () => {
     }
   })
 
+  it.each(['pointer', 'touch'] as const)(
+    'closes the settings backdrop without toggling playback through %s gestures',
+    async (input) => {
+      const pointerEventDescriptor = Object.getOwnPropertyDescriptor(window, 'PointerEvent')
+      vi.useFakeTimers()
+      if (input === 'touch') Reflect.deleteProperty(window, 'PointerEvent')
+      const wrapper = createWrapper({ src: '/video.mp4' })
+      const tap = (target: EventTarget) => {
+        for (const active of [true, false]) {
+          let event: Event
+          if (input === 'pointer') {
+            event = new PointerEvent(active ? 'pointerdown' : 'pointerup', {
+              bubbles: true,
+              buttons: active ? 1 : 0,
+              clientX: 200,
+              clientY: 120,
+              pointerId: 1,
+              pointerType: 'touch',
+              isPrimary: true,
+            })
+          } else {
+            event = new Event(active ? 'touchstart' : 'touchend', { bubbles: true })
+            Object.defineProperty(event, 'touches', {
+              value: active ? [{ clientX: 200, clientY: 120 }] : [],
+            })
+          }
+          target.dispatchEvent(event)
+        }
+      }
+
+      try {
+        await wrapper.get('[aria-label="Settings"]').trigger('click')
+        const backdrop = wrapper.get('.vp__panel-backdrop')
+        tap(backdrop.element)
+        await backdrop.trigger('click')
+        vi.advanceTimersByTime(350)
+
+        expect(wrapper.find('.vp__panel--settings').exists()).toBe(false)
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(mockPause).not.toHaveBeenCalled()
+        expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+
+        tap(wrapper.get('video').element)
+        vi.advanceTimersByTime(350)
+        expect(mockPlay).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        if (pointerEventDescriptor) {
+          Object.defineProperty(window, 'PointerEvent', pointerEventDescriptor)
+        } else {
+          Reflect.deleteProperty(window, 'PointerEvent')
+        }
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   describe('Brightness', () => {
     it('applies saved brightness on mount and follows later updates and a settings reset', async () => {
       const { useVideoSettings } = await import('@/composables/useVideoSettings')
