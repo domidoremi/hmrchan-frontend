@@ -638,7 +638,13 @@ export function linkifyScheduleDescriptionLine(text: string): string {
 }
 
 export function isSameScheduleDate(a: string, b: string): boolean {
-  return a.slice(0, 10) === b.slice(0, 10)
+  const start = new Date(a)
+  const end = new Date(b)
+  return (
+    Number.isFinite(start.getTime()) &&
+    Number.isFinite(end.getTime()) &&
+    formatCalendarDateKey(start) === formatCalendarDateKey(end)
+  )
 }
 
 export function resolveScheduleDetailLinks(

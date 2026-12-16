@@ -486,8 +486,16 @@ describe('schedulePageModel', () => {
         source_platform: '',
       } as never)
     ).toBe('host')
-    expect(isSameScheduleDate('2026-05-03T10:00:00Z', '2026-05-03T12:00:00Z')).toBe(true)
-    expect(isSameScheduleDate('2026-05-03T10:00:00Z', '2026-05-04T10:00:00Z')).toBe(false)
+  })
+
+  it('compares timed event dates in the local time zone used by the detail view', () => {
+    const start = new Date(2026, 4, 3, 23, 30).toISOString()
+    const end = new Date(2026, 4, 4, 0, 30).toISOString()
+    expect(isSameScheduleDate(start, end)).toBe(false)
+    expect(isSameScheduleDate(start, new Date(2026, 4, 3, 22, 30).toISOString())).toBe(true)
+    expect(isSameScheduleDate('2026-05-03T23:30:00-01:00', '2026-05-04T00:30:00Z')).toBe(true)
+    expect(isSameScheduleDate('invalid', 'invalid')).toBe(false)
+    expect(isSameScheduleDate(start, 'invalid')).toBe(false)
   })
 
   it('resolves schedule detail recovery sources from failure state', () => {
