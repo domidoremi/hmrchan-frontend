@@ -24,6 +24,84 @@ describe('journal images', () => {
     expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
     wrapper.unmount()
   })
+  it.each([
+    { scenario: 'a high density preview', width: 480, height: 520, upgrade: true, original: true },
+    { scenario: 'a small thumbnail', width: 40, height: 49, upgrade: true, original: false },
+    { scenario: 'a background cover', width: 480, height: 520, upgrade: false, original: false },
+  ])(
+    'reevaluates $scenario when its original URL arrives after the thumbnail loads',
+    async (testCase) => {
+      vi.stubGlobal('devicePixelRatio', 2)
+      const wrapper = shallowMount(JournalImage, {
+        global: { plugins: [createJournalTestI18n()] },
+        props: {
+          src: '/thumbnail.webp',
+          originalSrc: null,
+          alt: 'Photo',
+          upgrade: testCase.upgrade,
+        },
+      })
+      try {
+        const thumbnail = wrapper.get('img').element
+        loaded(thumbnail, testCase.width, testCase.height)
+        await wrapper.get('img').trigger('load')
+        expect(wrapper.get('img').attributes('src')).toBe('/thumbnail.webp')
+
+        await wrapper.setProps({ originalSrc: '/photo.jpg' })
+
+        expect(wrapper.get('img').element).toBe(thumbnail)
+        expect(wrapper.get('img').attributes('src')).toBe(
+          testCase.original ? '/photo.jpg' : '/thumbnail.webp'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+  it('waits for a replacement thumbnail before deciding whether to upgrade it', async () => {
+    vi.stubGlobal('devicePixelRatio', 2)
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/thumbnail.webp', alt: 'Photo' },
+    })
+    try {
+      const previous = wrapper.get('img').element
+      loaded(previous, 480, 520)
+      await wrapper.get('img').trigger('load')
+
+      await wrapper.setProps({ src: '/another-thumbnail.webp', originalSrc: '/another-photo.jpg' })
+
+      expect(wrapper.get('img').element).not.toBe(previous)
+      expect(wrapper.get('img').attributes('src')).toBe('/another-thumbnail.webp')
+      loaded(wrapper.get('img').element, 40, 49)
+      await wrapper.get('img').trigger('load')
+      expect(wrapper.get('img').attributes('src')).toBe('/another-thumbnail.webp')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it('retries a replacement original after the previous original failed', async () => {
+    vi.stubGlobal('devicePixelRatio', 2)
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/thumbnail.webp', originalSrc: '/photo.jpg', alt: 'Photo' },
+    })
+    try {
+      loaded(wrapper.get('img').element, 480, 520)
+      await wrapper.get('img').trigger('load')
+      expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
+      await wrapper.get('img').trigger('error')
+      expect(wrapper.get('img').attributes('src')).toBe('/thumbnail.webp')
+      await wrapper.get('img').trigger('load')
+      expect(wrapper.get('img').attributes('src')).toBe('/thumbnail.webp')
+
+      await wrapper.setProps({ originalSrc: '/replacement-photo.jpg' })
+
+      expect(wrapper.get('img').attributes('src')).toBe('/replacement-photo.jpg')
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('keeps small rows light and upgrades after the image grows', async () => {
     vi.stubGlobal('devicePixelRatio', 2)
     const wrapper = shallowMount(JournalImage, {

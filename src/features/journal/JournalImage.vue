@@ -91,7 +91,7 @@ watch(
     thumbnailFailed.value = false
   }
 )
-watch(() => props.upgrade, checkResolution, { flush: 'post' })
+watch(() => [props.src, props.originalSrc, props.upgrade], checkResolution, { flush: 'post' })
 watch(imageRef, (image, previous) => {
   if (previous) observer?.unobserve(previous)
   if (image) observer?.observe(image)
