@@ -124,7 +124,8 @@ export async function claimNextOfflineAction(
       status: 'syncing',
       leaseId,
       leaseExpiresAt: now + OFFLINE_ACTION_LEASE_MS,
-    })
+    }),
+    'timestamp'
   )
 }
 
