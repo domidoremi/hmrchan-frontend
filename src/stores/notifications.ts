@@ -700,32 +700,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return initialize()
   }
 
-  function $reset() {
+  function cancelPendingRequests() {
     sessionVersion += 1
     writeSession.abort()
-    writeSession = new AbortController()
-    confirmedMessages.clear()
     abortFetchNotifications()
     abortFetchSummary()
     abortFetchPreferences()
     stopStream()
-    items.value = []
-    seenCursors.clear()
-    nextCursor.value = null
-    hasMore.value = false
+
+    // Pinia retains the state when a disposed store is recreated.
     isLoading.value = false
     isSummaryLoading.value = false
     isPreferencesLoading.value = false
-    error.value = null
-    summaryError.value = null
-    preferencesError.value = null
-    streamState.value = 'idle'
-    status.value = 'all'
-    category.value = 'all'
-    summary.value = createEmptySummary()
-    preferences.value = createDefaultPreferences()
-    preferencesLoaded.value = false
-    hasInitialized.value = false
     savingPreferences.value = {
       interaction: false,
       security: false,
@@ -733,7 +719,26 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  onScopeDispose(stopStream)
+  function $reset() {
+    cancelPendingRequests()
+    writeSession = new AbortController()
+    confirmedMessages.clear()
+    items.value = []
+    seenCursors.clear()
+    nextCursor.value = null
+    hasMore.value = false
+    error.value = null
+    summaryError.value = null
+    preferencesError.value = null
+    status.value = 'all'
+    category.value = 'all'
+    summary.value = createEmptySummary()
+    preferences.value = createDefaultPreferences()
+    preferencesLoaded.value = false
+    hasInitialized.value = false
+  }
+
+  onScopeDispose(cancelPendingRequests)
   onScopeDispose(registerPrivateSessionReset($reset))
 
   return {

@@ -791,6 +791,64 @@ describe('useNotificationsStore', () => {
     expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
   })
 
+  it('cancels pending reads on disposal without leaving the next store busy', async () => {
+    const store = useNotificationsStore()
+    const existing = createMessage('existing')
+    store.items = [existing]
+    const notifications = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+    const preferences = Promise.withResolvers<{ items: [] }>()
+    vi.mocked(inboxService.getInbox).mockReturnValueOnce(notifications.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+    vi.mocked(inboxService.getInboxPreferences).mockReturnValueOnce(preferences.promise)
+
+    const initialization = store.initialize()
+    const preferencesRequest = store.fetchPreferences()
+    store.$dispose()
+
+    expect(vi.mocked(inboxService.getInbox).mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(vi.mocked(inboxService.getInboxSummary).mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+    expect(vi.mocked(inboxService.getInboxPreferences).mock.calls[0]?.[0]?.signal?.aborted).toBe(
+      true
+    )
+    const reopened = useNotificationsStore()
+    expect(reopened.isLoading).toBe(false)
+    expect(reopened.isSummaryLoading).toBe(false)
+    expect(reopened.isPreferencesLoading).toBe(false)
+    expect(reopened.items).toEqual([existing])
+
+    notifications.resolve({ items: [createMessage('late')], has_more: false })
+    summary.resolve(createSummary())
+    preferences.resolve({ items: [] })
+    await expect(initialization).resolves.toBe(false)
+    await expect(preferencesRequest).resolves.toBe(false)
+    expect(store.items).toEqual([existing])
+    expect(store.unreadCount).toBe(0)
+    expect(store.preferencesLoaded).toBe(false)
+    expect(reopened.items).toEqual([existing])
+    expect(reopened.unreadCount).toBe(0)
+    expect(reopened.preferencesLoaded).toBe(false)
+    expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+  })
+
+  it('cancels writes on disposal and allows a new store to edit preferences', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const save = store.savePreferences('interaction', { email_enabled: true })
+    const read = store.markAsRead('read-1')
+    store.$dispose()
+
+    const reopened = useNotificationsStore()
+    expect(reopened.savingPreferences.interaction).toBe(false)
+    await expect(save).resolves.toBe(false)
+    await expect(read).resolves.toBe(false)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledOnce()
+    expect(inboxService.getInboxSummary).not.toHaveBeenCalled()
+    await expect(reopened.savePreferences('interaction', { email_enabled: true })).resolves.toBe(
+      true
+    )
+  })
+
   it('aborts the live connection and prevents reconnects when the store is disposed', async () => {
     vi.useFakeTimers()
     const store = useNotificationsStore()
