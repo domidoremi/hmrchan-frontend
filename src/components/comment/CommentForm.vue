@@ -94,7 +94,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              @click="$emit('cancel')"
+              @click="cancelReply"
             >
               {{ t('common.cancel') }}
             </Button>
@@ -109,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -150,7 +150,7 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
-const pendingSubmission = ref<symbol | null>(null)
+const pendingSubmission = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => pendingSubmission.value !== null)
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
@@ -221,6 +221,21 @@ function clearDraft() {
   autoResize()
 }
 
+function abortSubmission() {
+  pendingSubmission.value?.abort()
+  pendingSubmission.value = null
+}
+
+function resetDraft() {
+  abortSubmission()
+  clearDraft()
+}
+
+function cancelReply() {
+  resetDraft()
+  emit('cancel')
+}
+
 watch(
   [
     () => props.postId,
@@ -228,16 +243,11 @@ watch(
     () => (isAuthenticated.value ? user.value?.id : null),
     () => commentsStore.commentReadVersion,
   ],
-  () => {
-    pendingSubmission.value = null
-    clearDraft()
-  },
+  resetDraft,
   { flush: 'sync' }
 )
 
-onBeforeUnmount(() => {
-  pendingSubmission.value = null
-})
+onBeforeUnmount(abortSubmission)
 
 function autoResize() {
   nextTick(() => {
@@ -320,15 +330,19 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 async function handleSubmit() {
   if (!canSubmit.value) return
 
-  const request = Symbol()
+  const request = new AbortController()
   pendingSubmission.value = request
 
   try {
-    const result = await commentsStore.addComment(props.postId, {
-      content: content.value,
-      image_ids: successfulImageIds.value,
-      ...(props.replyTo ? { parent_id: props.replyTo } : {}),
-    })
+    const result = await commentsStore.addComment(
+      props.postId,
+      {
+        content: content.value,
+        image_ids: successfulImageIds.value,
+        ...(props.replyTo ? { parent_id: props.replyTo } : {}),
+      },
+      { signal: request.signal }
+    )
 
     if (pendingSubmission.value !== request) return
 

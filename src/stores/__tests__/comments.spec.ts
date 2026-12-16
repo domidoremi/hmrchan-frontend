@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type CommentListResponse } from '@/api'
 import type { Comment } from '@/types'
+import { commentRateLimiter } from '@/utils/security'
 import { useCommentsStore } from '../comments'
 
 const apiMocks = vi.hoisted(() => ({
@@ -81,6 +82,7 @@ describe('comments store', () => {
     apiMocks.get.mockReset()
     apiMocks.post.mockReset()
     apiMocks.delete.mockReset()
+    vi.mocked(commentRateLimiter.record).mockClear()
     commentServiceMocks.favoriteComment.mockReset()
     commentServiceMocks.likeComment.mockReset()
     commentServiceMocks.reportComment.mockReset()
@@ -308,10 +310,12 @@ describe('comments store', () => {
     const pendingPage = store.fetchComments('post-1', 'oldest')
     page.resolve({ items: [first, richerRoot, second], has_more: true, next_cursor: 'page-2' })
     await expect(pendingPage).resolves.toMatchObject({ success: true })
+    expect(store.isLoading).toBe(true)
     expect(store.getCommentsByPostId('post-1')).toMatchObject([first, richerRoot, second])
 
     submission.resolve(root)
     await expect(pendingPost).resolves.toMatchObject({ success: true, data: root })
+    expect(store.isLoading).toBe(false)
 
     expect(store.getCommentsByPostId('post-1')).toMatchObject([first, richerRoot, second])
     expect(store.getNextCommentsCursor('post-1', 'oldest')).toBe('page-2')
@@ -1243,6 +1247,99 @@ describe('comments store', () => {
       'duplicate',
       { signal, skipErrorToast: true }
     )
+  })
+
+  it('skips an already cancelled submission without changing the current error', async () => {
+    const store = useCommentsStore()
+    store.error = 'comment.error.fetchFailed'
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      store.addComment('post-1', { content: 'Draft' }, { signal: controller.signal })
+    ).resolves.toEqual({ success: false, error: 'aborted' })
+    expect(apiMocks.post).not.toHaveBeenCalled()
+    expect(store.error).toBe('comment.error.fetchFailed')
+    expect(store.isLoading).toBe(false)
+  })
+
+  it.each(['success', 'failure'])(
+    'ignores a late create %s after cancellation',
+    async (outcome) => {
+      const store = useCommentsStore()
+      const submission = Promise.withResolvers<Comment>()
+      apiMocks.post.mockReturnValueOnce(submission.promise)
+      const controller = new AbortController()
+      const pending = store.addComment(
+        'post-1',
+        { content: 'Draft', image_ids: ['image-1'] },
+        { signal: controller.signal }
+      )
+      expect(apiMocks.post.mock.lastCall?.[2]?.signal).toBe(controller.signal)
+      controller.abort()
+      if (outcome === 'success') submission.resolve(commentFixture('stale', 'Draft'))
+      else submission.reject(new Error('Request interrupted'))
+
+      await expect(pending).resolves.toEqual({ success: false, error: 'aborted' })
+      expect(apiMocks.get).not.toHaveBeenCalled()
+      expect(store.getCommentsByPostId('post-1')).toEqual([])
+      expect(store.error).toBeNull()
+      expect(store.isLoading).toBe(false)
+      expect(commentRateLimiter.record).not.toHaveBeenCalled()
+    }
+  )
+
+  it('cancels image lookups without applying a stale comment or ending a newer submission', async () => {
+    const store = useCommentsStore()
+    const controller = new AbortController()
+    const image = Promise.withResolvers<{ id: string; url: string }>()
+    const next = Promise.withResolvers<Comment>()
+    apiMocks.post
+      .mockResolvedValueOnce(commentFixture('old', 'Old'))
+      .mockReturnValueOnce(next.promise)
+    apiMocks.get.mockReturnValueOnce(image.promise)
+    const pending = store.addComment(
+      'post-1',
+      { content: 'Old', image_ids: ['image-1'] },
+      { signal: controller.signal }
+    )
+    await vi.waitFor(() => expect(apiMocks.get).toHaveBeenCalledOnce())
+    expect(apiMocks.get).toHaveBeenCalledWith('/comment-images/image-1', {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    expect(apiMocks.get.mock.lastCall?.[1]?.signal).toBe(controller.signal)
+    controller.abort()
+    const current = store.addComment('post-1', { content: 'New' })
+    image.resolve({ id: 'image-1', url: '/old.png' })
+    await expect(pending).resolves.toEqual({ success: false, error: 'aborted' })
+    expect(store.isLoading).toBe(true)
+    expect(store.getCommentsByPostId('post-1')).toEqual([])
+    expect(commentRateLimiter.record).not.toHaveBeenCalled()
+
+    next.resolve(commentFixture('new', 'New'))
+    await expect(current).resolves.toMatchObject({ success: true })
+    expect(store.isLoading).toBe(false)
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([{ id: 'new' }])
+    expect(commentRateLimiter.record).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the submitted comment and available images when one image lookup fails', async () => {
+    const store = useCommentsStore()
+    const image = { id: 'image-2', url: '/second.png', width: 100 }
+    apiMocks.post.mockResolvedValueOnce(commentFixture('new', 'With images'))
+    apiMocks.get.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(image)
+    const imageIds = ['image-1', 'image-2']
+    const result = await store.addComment('post-1', {
+      content: 'With images',
+      image_ids: imageIds,
+    })
+
+    expect(result.success).toBe(true)
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([
+      { id: 'new', image_ids: imageIds, images: [image] },
+    ])
+    expect(store.error).toBeNull()
+    expect(commentRateLimiter.record).toHaveBeenCalledOnce()
   })
 
   it('prepends a newly created top-level comment to local state after the api succeeds', async () => {

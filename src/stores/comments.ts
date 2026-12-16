@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import type { Comment, CommentAttachment, CommentFormData } from '@/types'
 import { sanitizeComment, validateComment, commentRateLimiter } from '@/utils/security'
-import { apiClient, commentService, type CommentListResponse, type RequestConfig } from '@/api'
+import { commentService, type CommentListResponse, type RequestConfig } from '@/api'
 
 const MAX_CACHED_POSTS = 20
 type CommentSort = 'newest' | 'oldest' | 'popular'
@@ -202,13 +202,13 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function hydrateCommentImages(
-    imageIds: string[] | undefined
+    imageIds: string[] | undefined,
+    config: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
   ): Promise<CommentAttachment[]> {
     if (!imageIds?.length) return []
 
-    const { commentService } = await import('@/api/commentService')
     const settled = await Promise.allSettled(
-      imageIds.map((imageId) => commentService.getImage(imageId))
+      imageIds.map((imageId) => commentService.getImage(imageId, config))
     )
 
     return settled.flatMap((result) => {
@@ -306,7 +306,7 @@ export const useCommentsStore = defineStore('comments', () => {
     } finally {
       if (firstPageRead === read) {
         firstPageRead = null
-        isLoading.value = false
+        isLoading.value = pendingCommentCreates.size > 0
         currentFetchingPostId.value = null
         if (controller && fetchCommentsController === controller) {
           fetchCommentsController = null
@@ -472,7 +472,12 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function addComment(postId: string, formData: CommentFormData) {
+  async function addComment(
+    postId: string,
+    formData: CommentFormData,
+    config: Pick<RequestConfig, 'signal'> = {}
+  ) {
+    if (config.signal?.aborted) return { success: false, error: 'aborted' }
     if (!commentRateLimiter.canProceed()) {
       const remaining = Math.ceil(commentRateLimiter.getRemainingTime() / 1000)
       return {
@@ -496,21 +501,24 @@ export const useCommentsStore = defineStore('comments', () => {
     error.value = null
 
     try {
-      const newComment = await apiClient.post<Comment>(
-        `/posts/${postId}/comments`,
+      const options = { ...config, skipErrorToast: true }
+      const newComment = await commentService.createComment(
+        postId,
         {
           content: sanitizedContent,
           parent_id: formData.parent_id || null,
-          image_ids: formData.image_ids?.length ? formData.image_ids : undefined,
+          ...(formData.image_ids?.length ? { image_ids: formData.image_ids } : {}),
         },
-        { skipErrorToast: true }
+        options
       )
+      config.signal?.throwIfAborted()
       const hydratedImages =
         newComment.images && newComment.images.length > 0
           ? newComment.images
           : sessionVersion === commentReadVersion.value
-            ? await hydrateCommentImages(formData.image_ids)
+            ? await hydrateCommentImages(formData.image_ids, options)
             : []
+      config.signal?.throwIfAborted()
       const normalizedNewComment = normalizeCommentTree({
         ...newComment,
         ...((newComment.image_ids ?? formData.image_ids)
@@ -567,11 +575,14 @@ export const useCommentsStore = defineStore('comments', () => {
 
       return { success: true, data: normalizedNewComment }
     } catch {
+      if (config.signal?.aborted) return { success: false, error: 'aborted' }
       if (sessionVersion === commentReadVersion.value) error.value = 'comment.error.addFailed'
       return { success: false, error: 'comment.error.addFailed' }
     } finally {
       pendingCommentCreates.delete(pendingCreate)
-      if (sessionVersion === commentReadVersion.value && !firstPageRead) isLoading.value = false
+      if (sessionVersion === commentReadVersion.value && !firstPageRead) {
+        isLoading.value = pendingCommentCreates.size > 0
+      }
     }
   }
 
@@ -718,7 +729,7 @@ export const useCommentsStore = defineStore('comments', () => {
     if (currentFetchingPostId.value === postId) {
       abortFetchCommentsRequest()
       currentFetchingPostId.value = null
-      isLoading.value = false
+      isLoading.value = pendingCommentCreates.size > 0
     }
     abortFetchRepliesRequestsByPost(postId)
     if (comments.value.delete(postId)) {

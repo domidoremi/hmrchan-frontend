@@ -255,11 +255,11 @@ describe('CommentForm', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.commentsStore.addComment).toHaveBeenCalledWith('post-1', {
-      content: 'hello reply',
-      image_ids: [],
-      parent_id: 'comment-1',
-    })
+    expect(state.commentsStore.addComment).toHaveBeenCalledWith(
+      'post-1',
+      { content: 'hello reply', image_ids: [], parent_id: 'comment-1' },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.submitSuccess')
     expect(wrapper.emitted('submitted')).toHaveLength(1)
   })
@@ -319,7 +319,10 @@ describe('CommentForm', () => {
     const editor = wrapper.get<HTMLTextAreaElement>('.textarea-stub')
     await editor.setValue('old draft')
     await wrapper.get('form').trigger('submit')
+    const signal = state.commentsStore.addComment.mock.lastCall?.[2]?.signal
+    expect(signal?.aborted).toBe(false)
     state.authStore.user = { id: 'viewer-2', username: 'bob' }
+    expect(signal.aborted).toBe(true)
     await nextTick()
     expect(editor.element.disabled).toBe(false)
     await editor.setValue('new draft')
@@ -338,13 +341,36 @@ describe('CommentForm', () => {
     expect(wrapper.emitted('submitted')).toHaveLength(1)
   })
 
-  it('ignores a late submission failure after unmount', async () => {
+  it('aborts a pending reply on cancel before the parent unmounts it', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.commentsStore.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountCommentForm({ replyTo: 'comment-1' })
+    const editor = wrapper.get<HTMLTextAreaElement>('.textarea-stub')
+    await editor.setValue('draft')
+    await wrapper.get('form').trigger('submit')
+    const signal = state.commentsStore.addComment.mock.lastCall?.[2]?.signal
+    await wrapper.get('.form-actions button[type="button"]').trigger('click')
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    expect(editor.element.disabled).toBe(false)
+    expect(editor.element.value).toBe('')
+
+    pending.resolve({ success: true })
+    await flushPromises()
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('aborts the submission on unmount and ignores a late failure', async () => {
     const pending = Promise.withResolvers<{ success: boolean }>()
     state.commentsStore.addComment.mockReturnValueOnce(pending.promise)
     const wrapper = mountCommentForm()
     await wrapper.get('.textarea-stub').setValue('draft')
     await wrapper.get('form').trigger('submit')
+    const signal = state.commentsStore.addComment.mock.lastCall?.[2]?.signal
     wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
     pending.resolve({ success: false })
     await flushPromises()
     expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -535,10 +561,11 @@ describe('CommentForm', () => {
     await wrapper.find('.textarea-stub').setValue('root comment')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
-    expect(state.commentsStore.addComment).toHaveBeenCalledWith('post-root', {
-      content: 'root comment',
-      image_ids: [],
-    })
+    expect(state.commentsStore.addComment).toHaveBeenCalledWith(
+      'post-root',
+      { content: 'root comment', image_ids: [] },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.addFailed')
   })
 })

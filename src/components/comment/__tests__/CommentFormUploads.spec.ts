@@ -83,10 +83,11 @@ it('counts queued and newly accepted images toward the 50 MB limit', async () =>
   const accepted = ['existing.png', 'a.png', 'b.png', 'c.png', 'd.png', 'fits.png']
   expect(upload.mock.calls.map(([file]) => file.name)).toEqual(accepted)
   await wrapper.get('form').trigger('submit')
-  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
-    content: 'My comment',
-    image_ids: accepted.map((name) => `remote-${name}`),
-  })
+  expect(addComment).toHaveBeenCalledExactlyOnceWith(
+    'post',
+    { content: 'My comment', image_ids: accepted.map((name) => `remote-${name}`) },
+    { signal: expect.any(AbortSignal) }
+  )
 })
 
 it('fills the last attachment slot with the next valid file after rejecting an oversized one', async () => {
@@ -103,10 +104,11 @@ it('fills the last attachment slot with the next valid file after rejecting an o
   expect(error.mock.calls).toEqual([['comment.image.fileTooLarge'], ['uploader.errors.queueLimit']])
   expect(upload).toHaveBeenCalledTimes(9)
   await wrapper.get('form').trigger('submit')
-  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
-    content: 'My comment',
-    image_ids: accepted.map((file) => `remote-${file.name}`),
-  })
+  expect(addComment).toHaveBeenCalledExactlyOnceWith(
+    'post',
+    { content: 'My comment', image_ids: accepted.map((file) => `remote-${file.name}`) },
+    { signal: expect.any(AbortSignal) }
+  )
 })
 
 it.each(['failure', 'success'])(
@@ -142,9 +144,10 @@ it.each(['failure', 'success'])(
     expect(error.mock.calls).toEqual(outcome === 'failure' ? [['Removal failed']] : [])
     expect(submit.element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
-      content: 'My comment',
-      image_ids: outcome === 'failure' ? ['remote-b.png'] : [],
-    })
+    expect(addComment).toHaveBeenCalledExactlyOnceWith(
+      'post',
+      { content: 'My comment', image_ids: outcome === 'failure' ? ['remote-b.png'] : [] },
+      { signal: expect.any(AbortSignal) }
+    )
   }
 )
