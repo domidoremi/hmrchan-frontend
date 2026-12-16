@@ -34,6 +34,7 @@ export function useVideoPlayback({
   const bufferedPercent = ref(0)
   let playAttempt = 0
   let lastPlaybackTime = 0
+  let playbackSuspended = false
 
   function forCurrentSource(handler: (element: HTMLVideoElement) => void) {
     return () => {
@@ -67,6 +68,7 @@ export function useVideoPlayback({
   })
 
   async function startPlayback(element: HTMLVideoElement, reload = false) {
+    playbackSuspended = false
     const attempt = ++playAttempt
     try {
       if (reload) element.load()
@@ -101,6 +103,7 @@ export function useVideoPlayback({
   }
 
   function onPlay() {
+    if (playbackSuspended) return
     isPlaying.value = true
     playbackEvents.play()
   }
@@ -141,6 +144,7 @@ export function useVideoPlayback({
   }
 
   function onWaiting() {
+    if (playbackSuspended) return
     isBuffering.value = true
   }
 
@@ -158,6 +162,15 @@ export function useVideoPlayback({
     resetProgress()
     resetView()
   })
+
+  function pausePlayback() {
+    playbackSuspended = true
+    playAttempt += 1
+    video.value?.pause()
+    isPlaying.value = false
+    isBuffering.value = false
+    if (recovery.value === 'retrying') recovery.value = null
+  }
 
   watch(recovery, async (state, previous) => {
     const active = document.activeElement
@@ -189,6 +202,7 @@ export function useVideoPlayback({
     bufferedPercent,
     togglePlay,
     retryPlayback,
+    pausePlayback,
     mediaEvents: {
       progress: forCurrentSource(updateBufferedPercent),
       error: onMediaError,

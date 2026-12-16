@@ -1286,6 +1286,9 @@ describe('VideoPlayer', () => {
 
       try {
         const player = wrapper.get('.vp').element
+        const video = wrapper.get('video')
+        const attempt = pendingPlayback()
+        mockPlay.mockReturnValueOnce(attempt.promise)
         player.dispatchEvent(new PointerEvent('pointerdown', { buttons: 1, bubbles: true }))
         player.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
         visible.value = false
@@ -1299,6 +1302,24 @@ describe('VideoPlayer', () => {
         expect(wrapper.get('.vp').element).toBe(player)
         expect(pressPlay()).toBe(true)
         expect(mockPlay).toHaveBeenCalledTimes(1)
+        await video.trigger('play')
+
+        visible.value = false
+        await nextTick()
+        expect(mockPause).toHaveBeenCalled()
+        attempt.reject(new DOMException('Playback did not finish', 'NotSupportedError'))
+        await flushPromises()
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+        visible.value = true
+        await nextTick()
+        expect(wrapper.get('.vp').element).toBe(player)
+        expect(wrapper.get('.vp__row .vp__group--left > .vp__btn').attributes('aria-label')).toBe(
+          'Play'
+        )
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+        expect(pressPlay()).toBe(true)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
       } finally {
         wrapper.unmount()
         vi.useRealTimers()

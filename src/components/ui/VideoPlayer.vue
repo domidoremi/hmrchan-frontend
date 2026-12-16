@@ -722,6 +722,7 @@ const {
   mediaEvents,
   togglePlay,
   retryPlayback,
+  pausePlayback,
 } = useVideoPlayback({
   source: () => props.src,
   video: videoRef,
@@ -1285,6 +1286,8 @@ function bindPlayerEvents() {
 function unbindPlayerEvents() {
   document.removeEventListener('keydown', handleKeydown)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  pausePlayback()
+  stopControlsTimer()
   resetGestures()
   stopSeekDrag()
   clearSeekPending()
