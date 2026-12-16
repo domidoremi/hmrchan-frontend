@@ -360,6 +360,36 @@ describe('Dialog', () => {
     }
   )
 
+  it.each([
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { prevented: true },
+  ])('keeps the dialog open for a modified or already handled Escape (%j)', async (shortcut) => {
+    const wrapper = createWrapper({ isOpen: true }, '<textarea aria-label="Description" />')
+    await flushAnimationFrame()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea').element
+    input.focus()
+    const event = new KeyboardEvent('keydown', {
+      ...shortcut,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    const prevented = 'prevented' in shortcut
+    if (prevented) event.preventDefault()
+    input.dispatchEvent(event)
+
+    expect(event.defaultPrevented).toBe(prevented)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+    expect(document.activeElement).toBe(input)
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
   it.each([{ isComposing: true }, { keyCode: 229 }])(
     'keeps Escape in the input method while composing (%j)',
     async (composition) => {

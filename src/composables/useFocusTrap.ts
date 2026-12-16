@@ -126,9 +126,17 @@ export function useFocusTrap(
   function handleKeyDown(event: KeyboardEvent) {
     const container = getContainer()
     if (!isTopTrap() || !container) return
-    if (event.isComposing || event.keyCode === 229) return
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    )
+      return
 
-    if (event.key === 'Escape' && toValue(trapOptions.escapeDeactivates)) {
+    if (event.key === 'Escape' && !event.shiftKey && toValue(trapOptions.escapeDeactivates)) {
       event.preventDefault()
       event.stopPropagation()
       trapOptions.onEscape?.()

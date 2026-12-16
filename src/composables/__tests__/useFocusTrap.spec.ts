@@ -109,6 +109,33 @@ describe('useFocusTrap keyboard navigation', () => {
     expect(pressTab().defaultPrevented).toBe(false)
   })
 
+  it.each([
+    { ctrlKey: true },
+    { ctrlKey: true, shiftKey: true },
+    { metaKey: true },
+    { altKey: true },
+    { prevented: true },
+  ])('preserves focus for a modified or already handled Tab (%j)', async (shortcut) => {
+    const wrapper = await setup('<button id="first">First</button><button id="last">Last</button>')
+    const reverse = 'shiftKey' in shortcut
+    const boundary = wrapper.get<HTMLButtonElement>(reverse ? '#first' : '#last').element
+    boundary.focus()
+    const event = new KeyboardEvent('keydown', {
+      ...shortcut,
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    const prevented = 'prevented' in shortcut
+    if (prevented) event.preventDefault()
+    boundary.dispatchEvent(event)
+
+    expect(event.defaultPrevented).toBe(prevented)
+    expect(document.activeElement).toBe(boundary)
+    expect(pressTab(reverse).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get(reverse ? '#last' : '#first').element)
+  })
+
   it.each([{ isComposing: true }, { keyCode: 229 }])(
     'leaves Tab in the input method while composing (%j)',
     async (composition) => {
