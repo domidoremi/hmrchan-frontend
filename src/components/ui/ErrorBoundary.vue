@@ -40,9 +40,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onErrorCaptured, computed } from 'vue'
+import { ref, onErrorCaptured, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
@@ -68,6 +68,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
 const errorMessage = ref('')
@@ -95,17 +96,22 @@ onErrorCaptured((error: Error, instance, info: string) => {
   return false
 })
 
-function retry() {
+function resetError() {
   hasError.value = false
   errorMessage.value = ''
   errorDetails.value = ''
   copyLabel.value = t('error.copyReport')
+}
+
+watch(() => route.fullPath, resetError)
+
+function retry() {
+  resetError()
   emit('retry')
 }
 
 function goHome() {
-  hasError.value = false
-  router.push('/')
+  return router.push('/')
 }
 
 async function copyReport() {
