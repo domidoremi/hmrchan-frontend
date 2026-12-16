@@ -686,6 +686,7 @@ import {
   resolveKeyboardSeekTime,
   resolvePlayedPercent,
   resolveSeekFromPoint,
+  shouldIgnoreVideoShortcut,
   SUBTITLE_BG_COLORS,
   SUBTITLE_COLORS,
   SUBTITLE_SHADOWS,
@@ -1233,16 +1234,7 @@ function startHintTimer() {
 // --- Keyboard ---
 
 function shouldIgnoreShortcut(event: KeyboardEvent) {
-  return (
-    isSuspended.value ||
-    recovery.value !== null ||
-    event.defaultPrevented ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.altKey
-  )
+  return isSuspended.value || recovery.value !== null || shouldIgnoreVideoShortcut(event)
 }
 
 function handleKeydown(event: KeyboardEvent) {
