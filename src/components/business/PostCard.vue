@@ -165,6 +165,7 @@ import {
   resolvePlatformLabel,
 } from './post-card/postCardModel'
 import {
+  isVideoPost,
   resolveOriginalImageStream,
   shouldUpgradeThumbnailToOriginal,
 } from './post-card/postCardMediaQuality'
@@ -372,9 +373,10 @@ const mediaType = computed(() => (props.post.media_type ?? '').trim().toLowerCas
 const hasVideoMedia = computed(
   () => mediaType.value === 'video' || mediaType.value.startsWith('video/')
 )
-const hasMediaTypedCard = computed(
-  () => hasVideoMedia.value || mediaType.value === 'image' || mediaType.value.startsWith('image/')
+const hasImageMedia = computed(
+  () => mediaType.value === 'image' || mediaType.value.startsWith('image/')
 )
+const hasMediaTypedCard = computed(() => hasVideoMedia.value || hasImageMedia.value)
 
 const isTextOnlyPost = computed(() => {
   if (thumbnailSrc.value) return false
@@ -389,12 +391,8 @@ const hasMediaNoThumbnail = computed(() => {
   return (props.post.media_count ?? 0) > 0 && hasMediaTypedCard.value
 })
 
-const mediaTypeIcon = computed(() => {
-  const postType = props.post.post_type?.toLowerCase()
-  if (postType === 'video' || postType === 'short' || postType === 'live_replay') return Play
-  if (props.post.duration && props.post.duration > 0) return Play
-  return Film
-})
+const videoPost = computed(() => isVideoPost(props.post.post_type, props.post.duration))
+const mediaTypeIcon = computed(() => (videoPost.value ? Play : Film))
 
 const preloadedAspectRatio = ref<string | null>(null)
 
@@ -469,8 +467,14 @@ function preloadImageDimensions() {
 }
 
 watch(
-  () =>
-    `${props.post.id}:${props.post.thumbnail_url ?? ''}:${props.post.media_type ?? ''}:${effectiveThumbnailSize.value ?? ''}:${props.preferOriginalImage}`,
+  [
+    () => props.post.id,
+    () => props.post.thumbnail_url,
+    mediaType,
+    videoPost,
+    effectiveThumbnailSize,
+    () => props.preferOriginalImage,
+  ],
   (_value, _previous, onCleanup) => {
     onCleanup(() => {
       imageProbe?.abort()
@@ -518,9 +522,9 @@ function resolvePreferredOriginalSource() {
     return
   }
 
-  if (mediaType.value === 'image') {
+  if (hasImageMedia.value) {
     preferredOriginalSrc.value = getMediaStreamUrl(mediaId)
-  } else if (hasVideoMedia.value) {
+  } else if (hasVideoMedia.value || videoPost.value) {
     preferredOriginalSrc.value = getMediaThumbnailUrl(mediaId, 'large')
   } else {
     void probeOriginalImage(thumbnailUrl, (stream) => {

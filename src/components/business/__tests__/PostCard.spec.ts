@@ -472,32 +472,65 @@ describe('PostCard', () => {
     expect(image?.src).toContain(`/api/v1/media/${mediaId}/stream`)
   })
 
-  it('shows a loaded thumbnail during a probe and ignores a late upgrade after a type change', async () => {
-    const pending = Promise.withResolvers<Response>()
-    const fetchMock = vi.fn<typeof fetch>().mockReturnValue(pending.promise)
-    vi.stubGlobal('fetch', fetchMock)
-    const post = reactive(
-      createPost({
-        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174031/thumbnail',
-        media_count: 1,
-      })
-    )
-    const { host } = mountPostCard(post)
-    const image = loadSmallThumbnail(host)
-    await nextTick()
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(image.classList.contains('is-loaded')).toBe(true)
-    expect(host.querySelector('.glass-skeleton')).toBeNull()
+  it.each([{ media_type: 'video' }, { duration: 30 }, { post_type: 'short' }])(
+    'keeps the loaded thumbnail and cancels a pending upgrade when video metadata arrives %j',
+    async (metadata) => {
+      const pending = Promise.withResolvers<Response>()
+      const fetchMock = vi.fn<typeof fetch>().mockReturnValue(pending.promise)
+      vi.stubGlobal('fetch', fetchMock)
+      const post = reactive(
+        createPost({
+          thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174031/thumbnail',
+          media_count: 1,
+        })
+      )
+      const { host } = mountPostCard(post)
+      const image = loadSmallThumbnail(host)
+      await nextTick()
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(image.classList.contains('is-loaded')).toBe(true)
+      expect(host.querySelector('.glass-skeleton')).toBeNull()
 
-    post.media_type = 'video'
-    await nextTick()
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
-    pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
-    await flushPromises()
+      Object.assign(post, metadata)
+      await nextTick()
+      expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+      await flushPromises()
+      expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+        '/thumbnail?size=large'
+      )
+      expect(host.querySelector('.post-image.is-loaded')).not.toBeNull()
+    }
+  )
+
+  it('keeps an explicit image MIME type ahead of the post duration in original mode', () => {
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174038/thumbnail',
+        media_type: ' IMAGE/jpeg ',
+        duration: 30,
+      }),
+      { preferOriginalImage: true }
+    )
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+      '/api/v1/media/123e4567-e89b-12d3-a456-426614174038/stream'
+    )
+  })
+
+  it('uses a thumbnail without probing a replay when the media type is missing', () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchMock)
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174037/thumbnail',
+        post_type: 'live_replay',
+      }),
+      { preferOriginalImage: true }
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
       '/thumbnail?size=large'
     )
-    expect(host.querySelector('.post-image.is-loaded')).not.toBeNull()
   })
 
   it('keeps a newly confirmed original when an earlier probe reports a non-image', async () => {

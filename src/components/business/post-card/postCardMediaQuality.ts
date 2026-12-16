@@ -1,6 +1,11 @@
 import { extractMediaIdFromUrl, getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { probeImageStream } from '@/utils/mediaStreamProbe'
 
+export function isVideoPost(postType?: string | null, duration?: number | null): boolean {
+  const type = postType?.trim().toLowerCase()
+  return (duration ?? 0) > 0 || type === 'video' || type === 'short' || type === 'live_replay'
+}
+
 export function shouldUpgradeThumbnailToOriginal({
   attempted,
   pending,
@@ -29,16 +34,7 @@ export function shouldUpgradeThumbnailToOriginal({
   fit?: 'cover' | 'contain'
 }): boolean {
   if (attempted || pending || highQualitySrc || thumbnailSize !== 'large') return false
-  if (duration && duration > 0) return false
-
-  const normalizedType = postType?.toLowerCase()
-  if (
-    normalizedType === 'video' ||
-    normalizedType === 'short' ||
-    normalizedType === 'live_replay'
-  ) {
-    return false
-  }
+  if (isVideoPost(postType, duration)) return false
 
   if (!naturalWidth || !naturalHeight || !renderedWidth || !renderedHeight) return false
   const widthScale = renderedWidth / naturalWidth
