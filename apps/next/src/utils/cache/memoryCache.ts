@@ -106,9 +106,10 @@ class MemoryCache {
   }
 
   set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
+    this.cache.delete(key)
     if (this.cache.size >= this.maxSize) {
       const oldestKey = this.cache.keys().next().value
-      if (oldestKey) this.cache.delete(oldestKey)
+      if (oldestKey !== undefined) this.cache.delete(oldestKey)
     }
 
     this.cache.set(key, {
