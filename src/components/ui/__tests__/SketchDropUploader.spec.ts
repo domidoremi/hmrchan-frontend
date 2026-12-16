@@ -269,6 +269,34 @@ it('ignores late selections and drops while disabled and after unmount', async (
   expect(upload).toHaveBeenCalledOnce()
 })
 
+it('aborts a pending upload and clears its resources when unmounted', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const pending = Promise.withResolvers<{ id: string }>()
+  const upload = vi.fn<Upload>().mockReturnValue(pending.promise)
+  const app = mountUploader(upload)
+  const file = png('pending')
+
+  await app.select(file)
+
+  const signal = upload.mock.calls[0]![1]
+  expect(signal.aborted).toBe(false)
+  expect(vi.getTimerCount()).toBe(1)
+
+  app.wrapper.unmount()
+
+  expect(signal.aborted).toBe(true)
+  expect(vi.getTimerCount()).toBe(0)
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:owned')
+  const queueChanges = app.wrapper.emitted('queueChange')?.length
+
+  pending.resolve({ id: 'late' })
+  await flushPromises()
+
+  expect(app.wrapper.emitted('uploaded')).toBeUndefined()
+  expect(app.wrapper.emitted('error')).toBeUndefined()
+  expect(app.wrapper.emitted('queueChange')).toHaveLength(queueChanges!)
+})
+
 it('locks queue actions while disabled and restores them afterward', async () => {
   const pending = Promise.withResolvers<{ id: string }>()
   const upload = vi
