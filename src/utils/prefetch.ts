@@ -8,6 +8,7 @@ interface PrefetchOptions {
 
 let hoverPrefetchAttached = false
 let hoverHandler: ((e: MouseEvent) => void) | null = null
+let hoverOutHandler: ((e: MouseEvent) => void) | null = null
 let hoverTimer: number | null = null
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
@@ -17,16 +18,24 @@ let prefetchGeneration = 0
 const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
 
+function clearHoverPrefetchTimer(): void {
+  if (hoverTimer !== null) {
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+  }
+}
+
 export function disposeHoverPrefetch(): void {
   if (!hoverPrefetchAttached) return
   if (hoverHandler) {
     document.removeEventListener('mouseover', hoverHandler)
     hoverHandler = null
   }
-  if (hoverTimer) {
-    clearTimeout(hoverTimer)
-    hoverTimer = null
+  if (hoverOutHandler) {
+    document.removeEventListener('mouseout', hoverOutHandler)
+    hoverOutHandler = null
   }
+  clearHoverPrefetchTimer()
   hoverPrefetchAttached = false
 }
 export function disposePrefetch(): void {
@@ -208,16 +217,16 @@ export function setupHoverPrefetch(): void {
   hoverHandler = (e: MouseEvent) => {
     const target = e.target as HTMLElement
     const link = target.closest('a[href]') as HTMLAnchorElement | null
+    if (link && e.relatedTarget instanceof Node && link.contains(e.relatedTarget)) return
+
+    clearHoverPrefetchTimer()
 
     if (!link || !link.href) return
 
     if (link.origin !== window.location.origin) return
 
-    if (hoverTimer) {
-      clearTimeout(hoverTimer)
-    }
-
     hoverTimer = window.setTimeout(() => {
+      hoverTimer = null
       const path = new URL(link.href).pathname
       const routeName = getRouteNameFromPath(path)
 
@@ -230,7 +239,15 @@ export function setupHoverPrefetch(): void {
     }, HOVER_DELAY)
   }
 
+  hoverOutHandler = (e: MouseEvent) => {
+    const target = e.target as HTMLElement
+    const link = target.closest('a[href]')
+    if (!link || (e.relatedTarget instanceof Node && link.contains(e.relatedTarget))) return
+    clearHoverPrefetchTimer()
+  }
+
   document.addEventListener('mouseover', hoverHandler, { passive: true })
+  document.addEventListener('mouseout', hoverOutHandler, { passive: true })
 }
 
 const ROUTE_CONFIG = {

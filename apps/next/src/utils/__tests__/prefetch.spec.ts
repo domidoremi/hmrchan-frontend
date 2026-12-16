@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   profileViewLoaded: vi.fn(),
   profileSectionViewLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
+  aboutViewLoaded: vi.fn(),
 }))
 
 vi.mock('../clientReporter', () => ({
@@ -151,6 +152,11 @@ describe('prefetch utilities', () => {
     mocks.profileViewLoaded.mockClear()
     mocks.profileSectionViewLoaded.mockClear()
     mocks.settingsViewLoaded.mockClear()
+    mocks.aboutViewLoaded.mockClear()
+    vi.doMock('@/views/AboutPage.vue', () => {
+      mocks.aboutViewLoaded()
+      return { default: {} }
+    })
     vi.doMock('@/features/journal/JournalPage.vue', () => {
       mocks.journalViewLoaded()
       mocks.communityViewLoaded()
@@ -355,6 +361,80 @@ describe('prefetch utilities', () => {
       disposeHoverPrefetch()
     }
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
+    expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseout', expect.any(Function))
+  })
+
+  it.each(['button', 'external link'])(
+    'cancels pending hover prefetch when moving to a %s',
+    async (destinationType) => {
+      const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+      const link = document.createElement('a')
+      link.href = `${window.location.origin}/about`
+      const destination = document.createElement(destinationType === 'button' ? 'button' : 'a')
+      destination.setAttribute('href', 'https://elsewhere.invalid/')
+      document.body.append(link, destination)
+
+      setupHoverPrefetch()
+      try {
+        link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(50)
+        destination.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(100)
+        await vi.dynamicImportSettled()
+
+        expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+        expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+      } finally {
+        disposeHoverPrefetch()
+      }
+    }
+  )
+
+  it('cancels pending hover prefetch when the pointer leaves the document', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = `${window.location.origin}/about`
+    document.body.append(link)
+
+    setupHoverPrefetch()
+    try {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(50)
+      link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: null }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+
+      expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+      expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+    } finally {
+      disposeHoverPrefetch()
+    }
+  })
+
+  it('keeps the original hover delay when moving between a link label and its SVG icon', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = `${window.location.origin}/about`
+    const label = document.createElement('span')
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    svg.append(path)
+    link.append(label, svg)
+    document.body.append(link)
+
+    setupHoverPrefetch()
+    try {
+      label.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(60)
+      label.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: path }))
+      path.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: label }))
+      await vi.advanceTimersByTimeAsync(40)
+      await vi.dynamicImportSettled()
+
+      expect(mocks.aboutViewLoaded).toHaveBeenCalledTimes(1)
+    } finally {
+      disposeHoverPrefetch()
+    }
   })
 
   it('prefetches post detail using cache when available and comments when requested', async () => {
