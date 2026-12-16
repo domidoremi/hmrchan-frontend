@@ -635,6 +635,32 @@ describe('SchedulePage', () => {
     expect(toastStore.error).not.toHaveBeenCalled()
   })
 
+  it('does not load a calendar after leaving a cached detail for another page', async () => {
+    const { wrapper, router } = await mountSchedule()
+    router.addRoute({
+      path: '/post/:id',
+      name: 'post-detail',
+      component: { template: '<div>Post detail</div>' },
+    })
+
+    try {
+      expect(scheduleApi.calendar).not.toHaveBeenCalled()
+      await router.push('/post/post-one')
+      await flushPromises()
+
+      expect(scheduleApi.calendar).not.toHaveBeenCalled()
+      expect(scheduleApi.getById).toHaveBeenCalledTimes(1)
+
+      await router.push('/schedule/event-1')
+      await flushPromises()
+      expect(scheduleApi.getById).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Morning live')
+      expect(scheduleApi.calendar).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('ignores foreign route params outside the schedule detail route', async () => {
     const router = createRouter({
       history: createMemoryHistory(),

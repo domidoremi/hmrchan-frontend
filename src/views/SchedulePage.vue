@@ -1466,7 +1466,7 @@ const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 watch(
   [currentYear, currentMonth, routeScheduleId],
   () => {
-    if (routeScheduleId.value) return
+    if (route.name !== 'schedule') return
     const controller = new AbortController()
     void fetchEvents(controller.signal)
     onWatcherCleanup(() => controller.abort())
