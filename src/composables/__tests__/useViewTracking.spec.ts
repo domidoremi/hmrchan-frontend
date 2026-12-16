@@ -1,6 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { historyService } from '@/api/historyService'
+import { historyService } from '@/api/historyService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { cleanupViewRecords, trackPostView } from '../useViewTracking'
 
@@ -14,8 +14,11 @@ const viewMocks = vi.hoisted(() => ({
   records: new Map<string, StoredViewRecord>(),
   get: vi.fn<(store: string, key: IDBValidKey) => Promise<StoredViewRecord | undefined>>(),
   getAll: vi.fn<(store: string) => Promise<StoredViewRecord[]>>(),
+  getAllKeys: vi.fn<(store: string) => Promise<IDBValidKey[]>>(),
   set: vi.fn<(store: string, record: StoredViewRecord) => Promise<void>>(),
   delete: vi.fn<(store: string, key: IDBValidKey) => Promise<void>>(),
+  deleteMany: vi.fn<(store: string, keys: IDBValidKey[]) => Promise<void>>(),
+  clearHistory: vi.fn<() => Promise<void>>(),
   recordBrowsing: vi.fn<typeof historyService.recordBrowsing>(),
 }))
 
@@ -23,8 +26,14 @@ vi.mock('@/utils/cache/idb', () => ({
   STORES: { META: 'meta' },
   idbGet: viewMocks.get,
   idbGetAll: viewMocks.getAll,
+  idbGetAllKeys: viewMocks.getAllKeys,
   idbSet: viewMocks.set,
   idbDelete: viewMocks.delete,
+  idbDeleteMany: viewMocks.deleteMany,
+}))
+
+vi.mock('@/api/client', () => ({
+  apiClient: { delete: viewMocks.clearHistory },
 }))
 
 vi.mock('@/api', () => ({
@@ -39,12 +48,17 @@ describe('useViewTracking', () => {
     transitionAuthSessionScope('user-a')
     viewMocks.get.mockImplementation(async (_store, key) => viewMocks.records.get(String(key)))
     viewMocks.getAll.mockImplementation(async () => [...viewMocks.records.values()])
+    viewMocks.getAllKeys.mockImplementation(async () => [...viewMocks.records.keys()])
     viewMocks.set.mockImplementation(async (_store, record) => {
       viewMocks.records.set(record.key, record)
     })
     viewMocks.delete.mockImplementation(async (_store, key) => {
       viewMocks.records.delete(String(key))
     })
+    viewMocks.deleteMany.mockImplementation(async (_store, keys) => {
+      for (const key of keys) viewMocks.records.delete(String(key))
+    })
+    viewMocks.clearHistory.mockResolvedValue(undefined)
     viewMocks.recordBrowsing.mockResolvedValue(undefined)
   })
 
@@ -249,6 +263,107 @@ describe('useViewTracking', () => {
     expect(viewMocks.set).toHaveBeenCalledTimes(1)
     expect([...viewMocks.records.keys()]).toEqual(['viewed:user-a:post-1'])
   })
+
+  it.each(['clearBrowsingHistory', 'clearAllHistory'] as const)(
+    'records a previously viewed post again after %s without clearing another user markers',
+    async (method) => {
+      await trackPostView('post-1', true)
+      transitionAuthSessionScope('user-b')
+      await trackPostView('post-1', true)
+      transitionAuthSessionScope('user-a')
+      const legacy = { key: 'viewed:post-legacy', postId: 'post-legacy', viewedAt: Date.now() }
+      viewMocks.records.set(legacy.key, legacy)
+
+      await historyService[method]()
+
+      expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-1', legacy.key])
+      await trackPostView('post-1', true)
+      expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(3)
+      expect(viewMocks.records.has('viewed:user-a:post-1')).toBe(true)
+    }
+  )
+
+  it.each(['clearBrowsingHistory', 'clearAllHistory'] as const)(
+    'preserves existing markers when %s fails',
+    async (method) => {
+      await trackPostView('post-1', true)
+      const failure = new Error('History unavailable')
+      viewMocks.clearHistory.mockRejectedValueOnce(failure)
+
+      await expect(historyService[method]()).rejects.toBe(failure)
+      await trackPostView('post-1', true)
+
+      expect(viewMocks.deleteMany).not.toHaveBeenCalled()
+      expect(viewMocks.records.has('viewed:user-a:post-1')).toBe(true)
+      expect(viewMocks.recordBrowsing).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('invalidates the user that started clearing when the account changes before completion', async () => {
+    await trackPostView('post-1', true)
+    transitionAuthSessionScope('user-b')
+    await trackPostView('post-1', true)
+    transitionAuthSessionScope('user-a')
+    const response = Promise.withResolvers<void>()
+    viewMocks.clearHistory.mockReturnValueOnce(response.promise)
+    const pending = historyService.clearBrowsingHistory()
+    try {
+      transitionAuthSessionScope('user-b')
+      response.resolve()
+      await pending
+      expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-1'])
+      await trackPostView('post-1', true)
+      expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    } finally {
+      response.resolve()
+      await pending
+    }
+  })
+
+  it.each(['read', 'upload'] as const)(
+    'keeps tracking after a clear independent from a pending old %s',
+    async (stage) => {
+      const read = Promise.withResolvers<StoredViewRecord | undefined>()
+      const previousUpload = Promise.withResolvers<void>()
+      const currentUpload = Promise.withResolvers<void>()
+      if (stage === 'read') {
+        viewMocks.get.mockReturnValueOnce(read.promise)
+      } else {
+        viewMocks.recordBrowsing.mockReturnValueOnce(previousUpload.promise)
+      }
+      viewMocks.recordBrowsing.mockReturnValueOnce(currentUpload.promise)
+      const previous = trackPostView('post-1', true)
+      let current: Promise<void> | undefined
+      try {
+        await flushPromises()
+        const clearing = historyService.clearBrowsingHistory()
+        // A pending IDB read is ordered before invalidation, but its result is stale.
+        read.resolve(undefined)
+        await clearing
+
+        current = trackPostView('post-1', true)
+        await flushPromises()
+        const uploads = stage === 'read' ? 1 : 2
+        expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(uploads)
+
+        previousUpload.resolve()
+        await previous
+        expect(viewMocks.set).not.toHaveBeenCalled()
+        await trackPostView('post-1', true)
+        expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(uploads)
+
+        currentUpload.resolve()
+        await current
+        expect(viewMocks.set).toHaveBeenCalledOnce()
+        expect(viewMocks.records.has('viewed:user-a:post-1')).toBe(true)
+      } finally {
+        read.resolve(undefined)
+        previousUpload.resolve()
+        currentUpload.resolve()
+        await Promise.all([previous, current])
+      }
+    }
+  )
 
   it('cleans expired legacy and user markers while retaining current and unrelated records', async () => {
     const expiredAt = Date.now() - 8 * 24 * 60 * 60 * 1000

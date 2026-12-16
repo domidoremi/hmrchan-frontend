@@ -1,5 +1,7 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import type { PublicResourceId } from '@/types/publicId'
+import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
+import { invalidateViewRecords } from '@/utils/cache/viewRecords'
 
 export type SearchHistoryType = 'posts' | 'authors' | 'post' | 'author' | 'tag' | 'keyword'
 
@@ -220,11 +222,15 @@ export const historyService = {
   },
 
   async clearBrowsingHistory(config?: RequestConfig): Promise<void> {
-    return apiClient.delete('/history/browsing', config)
+    const { principalId } = captureAuthSessionSnapshot()
+    await apiClient.delete('/history/browsing', config)
+    if (principalId) await invalidateViewRecords(principalId)
   },
 
   async clearAllHistory(): Promise<void> {
-    return apiClient.delete('/history/all')
+    const { principalId } = captureAuthSessionSnapshot()
+    await apiClient.delete('/history/all')
+    if (principalId) await invalidateViewRecords(principalId)
   },
 
   async getStats(config?: RequestConfig): Promise<HistoryStats> {
