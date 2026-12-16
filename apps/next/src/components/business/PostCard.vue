@@ -46,6 +46,8 @@
 
       <img
         v-if="activeImageSrc && shouldRenderImage"
+        :key="imageRevision"
+        ref="postImage"
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
@@ -121,7 +123,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onWatcherCleanup,
+  onRenderTracked,
+  onRenderTriggered,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
@@ -208,6 +218,8 @@ const props = withDefaults(defineProps<PostCardProps>(), {
 const imageFit = computed(() => props.imageFit)
 const thumbnailFailed = ref(false)
 const preferredOriginalSrc = ref<string | null>(null)
+const postImage = useTemplateRef<HTMLImageElement>('postImage')
+const imageRevision = ref(0)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
 const qualityUpgradePending = ref(false)
@@ -392,6 +404,10 @@ watch(
   () =>
     `${props.post.id}:${props.post.thumbnail_url ?? ''}:${props.post.media_type ?? ''}:${effectiveThumbnailSize.value ?? ''}:${props.preferOriginalImage}`,
   () => {
+    // Different posts can share a URL. Invalidate pending probes and restart image loading.
+    onWatcherCleanup(() => {
+      imageRevision.value++
+    })
     thumbnailFailed.value = false
     preferredOriginalSrc.value = null
     highQualitySrc.value = null
@@ -414,11 +430,10 @@ watch(
 )
 
 async function resolvePreferredOriginalSource(): Promise<void> {
+  const revision = imageRevision.value
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
 
-  const expectedPostId = props.post.id
-  const expectedThumbnailUrl = thumbnailUrl
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   if (!mediaId) {
     preferredOriginalSrc.value = thumbnailUrl
@@ -434,14 +449,7 @@ async function resolvePreferredOriginalSource(): Promise<void> {
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
 
-  if (
-    props.post.id !== expectedPostId ||
-    props.post.thumbnail_url !== expectedThumbnailUrl ||
-    !props.preferOriginalImage
-  ) {
-    return
-  }
-
+  if (revision !== imageRevision.value) return
   preferredOriginalSrc.value = resolvedSource
 }
 
@@ -459,10 +467,10 @@ function preloadLargeImage() {
 }
 
 function onImageLoad(event: Event) {
-  const img = event.target as HTMLImageElement | null
+  const img = postImage.value
+  if (!img || event.target !== img) return
 
   if (
-    img &&
     !props.preferOriginalImage &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
@@ -483,7 +491,7 @@ function onImageLoad(event: Event) {
     return
   }
 
-  if (img?.naturalWidth && img?.naturalHeight) {
+  if (img.naturalWidth && img.naturalHeight) {
     const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
 
     setAspectRatioCache(props.post.id, ratio)
@@ -494,6 +502,7 @@ function onImageLoad(event: Event) {
 }
 
 async function upgradeToOriginalImage(): Promise<void> {
+  const revision = imageRevision.value
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) {
     isImageLoaded.value = true
@@ -505,7 +514,7 @@ async function upgradeToOriginalImage(): Promise<void> {
   qualityUpgradePending.value = true
 
   const streamUrl = await resolveOriginalImageStream(thumbnailUrl)
-  if (thumbnailUrl !== props.post.thumbnail_url) return
+  if (revision !== imageRevision.value) return
   qualityUpgradePending.value = false
   if (streamUrl) {
     isImageLoaded.value = false
@@ -517,7 +526,9 @@ async function upgradeToOriginalImage(): Promise<void> {
   emit('height-change')
 }
 
-function onImageError() {
+function onImageError(event: Event) {
+  if (event.target !== postImage.value) return
+
   if (props.preferOriginalImage && preferredOriginalSrc.value?.includes('/stream')) {
     const mediaId = props.post.thumbnail_url
       ? extractMediaIdFromUrl(props.post.thumbnail_url)

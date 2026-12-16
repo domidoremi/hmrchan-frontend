@@ -40,6 +40,8 @@
 
       <img
         v-if="activeImageSrc && shouldRenderImage"
+        :key="imageRevision"
+        ref="postImage"
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
@@ -115,7 +117,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onWatcherCleanup,
+  onRenderTracked,
+  onRenderTriggered,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
@@ -205,6 +215,8 @@ const resolvedMedia = computed(() => resolveMediaSources(mediaSource.value))
 const imageCandidates = ref<string[]>([])
 const activeImageIndex = ref(0)
 const thumbnailFailed = ref(false)
+const postImage = useTemplateRef<HTMLImageElement>('postImage')
+const imageRevision = ref(0)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
 const qualityUpgradePending = ref(false)
@@ -385,6 +397,10 @@ watch(
         ? [resolved.posterUrl]
         : resolved.imageCandidates
     activeImageIndex.value = 0
+    // Different posts can share a URL. Invalidate pending probes and restart image loading.
+    onWatcherCleanup(() => {
+      imageRevision.value++
+    })
     thumbnailFailed.value = false
     highQualitySrc.value = null
     qualityUpgradeAttempted.value = false
@@ -407,29 +423,9 @@ watch(
 )
 
 async function resolvePreferredOriginalSource(): Promise<void> {
-  const expectedPostId = props.post.id
-  const expectedMediaKey = [
-    props.post.media_id ?? '',
-    props.post.media_type ?? '',
-    props.post.stream_url ?? '',
-    props.post.thumbnail_url ?? '',
-  ].join(':')
+  const revision = imageRevision.value
   const candidates = await resolveMediaImageCandidates(mediaSource.value, { probeUnknown: true })
-
-  const currentMediaKey = [
-    props.post.media_id ?? '',
-    props.post.media_type ?? '',
-    props.post.stream_url ?? '',
-    props.post.thumbnail_url ?? '',
-  ].join(':')
-  if (
-    props.post.id !== expectedPostId ||
-    currentMediaKey !== expectedMediaKey ||
-    !props.preferOriginalImage ||
-    candidates.length === 0
-  ) {
-    return
-  }
+  if (revision !== imageRevision.value || candidates.length === 0) return
 
   if (candidates[0] !== imageCandidates.value[0]) {
     isImageLoaded.value = false
@@ -465,10 +461,10 @@ function preloadLargeImage() {
 }
 
 function onImageLoad(event: Event) {
-  const img = event.target as HTMLImageElement | null
+  const img = postImage.value
+  if (!img || event.target !== img) return
 
   if (
-    img &&
     !props.preferOriginalImage &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
@@ -489,7 +485,7 @@ function onImageLoad(event: Event) {
     return
   }
 
-  if (img?.naturalWidth && img?.naturalHeight) {
+  if (img.naturalWidth && img.naturalHeight) {
     const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
 
     setAspectRatioCache(props.post.id, ratio)
@@ -500,12 +496,13 @@ function onImageLoad(event: Event) {
 }
 
 async function upgradeToOriginalImage(): Promise<void> {
+  const revision = imageRevision.value
   const expectedThumbnail = thumbnailSrc.value
   qualityUpgradeAttempted.value = true
   qualityUpgradePending.value = true
 
   const streamUrl = await resolveOriginalImageStream(mediaSource.value)
-  if (expectedThumbnail !== thumbnailSrc.value) return
+  if (revision !== imageRevision.value || expectedThumbnail !== thumbnailSrc.value) return
   qualityUpgradePending.value = false
   if (streamUrl && streamUrl !== expectedThumbnail) {
     isImageLoaded.value = false
@@ -517,7 +514,9 @@ async function upgradeToOriginalImage(): Promise<void> {
   emit('height-change')
 }
 
-function onImageError() {
+function onImageError(event: Event) {
+  if (event.target !== postImage.value) return
+
   if (highQualitySrc.value) {
     highQualitySrc.value = null
     isImageLoaded.value = false

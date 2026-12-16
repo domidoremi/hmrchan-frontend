@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
@@ -197,6 +198,41 @@ describe('PostCard', () => {
     expect(host.querySelector('.post-author-avatar')?.getAttribute('src')).toBe(
       '/journal/mascot.webp'
     )
+  })
+
+  it('keeps the video poster when a previous post sharing its thumbnail finishes probing', async () => {
+    const probe = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => probe.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const thumbnail = '/api/v1/media/123e4567-e89b-12d3-a456-426614174089/thumbnail?size=large'
+    const post = createPost({ thumbnail_url: thumbnail, media_count: 1 })
+    const { host, updateProps } = mountPostCard(post)
+    const image = host.querySelector<HTMLImageElement>('.post-image')
+    Object.defineProperties(image, {
+      naturalWidth: { value: 200 },
+      naturalHeight: { value: 200 },
+      clientWidth: { value: 400 },
+      clientHeight: { value: 400 },
+    })
+    image?.dispatchEvent(new Event('load'))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    updateProps({ post: { ...post, id: 'post-2', media_type: 'video', duration: 30 } })
+    await nextTick()
+    const poster = host.querySelector('.post-image')
+    expect(poster).not.toBe(image)
+    image?.dispatchEvent(new Event('load'))
+    await nextTick()
+    expect(poster?.classList.contains('is-loaded')).toBe(false)
+    image?.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBe(poster)
+    poster?.dispatchEvent(new Event('load'))
+    probe.resolve(new Response(null, { headers: { 'Content-Type': 'image/jpeg' } }))
+    await flushPromises()
+
+    expect(host.querySelector('.post-image')?.getAttribute('src')).toContain(thumbnail)
+    expect(poster?.classList.contains('is-loaded')).toBe(true)
   })
 
   it('upgrades undersized large thumbnails to an image stream', async () => {
