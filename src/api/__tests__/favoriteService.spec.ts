@@ -18,7 +18,7 @@ import { favoriteService } from '../favoriteService'
 
 describe('favoriteService', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('builds cursor-based favorite list queries', async () => {
@@ -70,5 +70,76 @@ describe('favoriteService', () => {
       '/favorites/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
       { signal }
     )
+  })
+
+  describe('removeByPostId', () => {
+    const postId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+    const favoriteId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11'
+    const anotherPostId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12'
+    const anotherFavorite = { id: favoriteId, post_id: anotherPostId }
+
+    it('continues through an empty page when the server provides another cursor', async () => {
+      const signal = new AbortController().signal
+      const config = { signal, skipErrorToast: true }
+      clientMocks.get
+        .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2+/=' })
+        .mockResolvedValueOnce({
+          items: [{ id: favoriteId, post_id: postId }],
+          has_more: false,
+        })
+
+      await favoriteService.removeByPostId(postId, config)
+
+      expect(clientMocks.get.mock.calls).toEqual([
+        ['/favorites?limit=100', config],
+        ['/favorites?limit=100&cursor=page-2%2B%2F%3D', config],
+      ])
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, config)
+    })
+
+    it.each([null, '', ' '])(
+      'rejects an unusable continuation cursor (%j)',
+      async (next_cursor) => {
+        clientMocks.get
+          .mockResolvedValueOnce({ items: [anotherFavorite], has_more: true, next_cursor })
+          .mockRejectedValueOnce(new Error('Unexpected extra page'))
+
+        await expect(favoriteService.removeByPostId(postId)).rejects.toThrow('Invalid feed cursor')
+        expect(clientMocks.get).toHaveBeenCalledTimes(1)
+        expect(clientMocks.delete).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each([
+      ['page-2', 'page-2'],
+      ['page-2', 'page-3', 'page-2'],
+    ])('rejects a cursor cycle (%j)', async (...cursors) => {
+      for (const next_cursor of cursors) {
+        clientMocks.get.mockResolvedValueOnce({
+          items: [anotherFavorite],
+          has_more: true,
+          next_cursor,
+        })
+      }
+      clientMocks.get.mockRejectedValueOnce(new Error('Unexpected extra page'))
+
+      await expect(favoriteService.removeByPostId(postId)).rejects.toThrow('Invalid feed cursor')
+      expect(clientMocks.get).toHaveBeenCalledTimes(cursors.length)
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
+
+    it('finishes without deleting when the server reaches the end of the collection', async () => {
+      clientMocks.get
+        .mockResolvedValueOnce({
+          items: [anotherFavorite],
+          has_more: true,
+          next_cursor: 'page-2',
+        })
+        .mockResolvedValueOnce({ items: [], has_more: false, next_cursor: 'page-2' })
+
+      await expect(favoriteService.removeByPostId(postId)).resolves.toBeUndefined()
+      expect(clientMocks.get).toHaveBeenCalledTimes(2)
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
   })
 })

@@ -1,5 +1,6 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
+import { readFeedCursor } from '@/utils/feedPagination'
 
 export interface FavoriteCheckResponse {
   is_favorited: boolean
@@ -140,6 +141,7 @@ export const favoriteService = {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
     let cursor: string | null = null
     const limit = 100
+    const seenCursors = new Set<string>()
 
     while (true) {
       const list = await this.list({ limit, cursor }, config)
@@ -150,8 +152,9 @@ export const favoriteService = {
         return
       }
 
-      if (!list.has_more || !list.next_cursor || list.items.length === 0) return
-      cursor = list.next_cursor
+      cursor = readFeedCursor(list, seenCursors)
+      if (!cursor) return
+      seenCursors.add(cursor)
     }
   },
 
