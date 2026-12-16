@@ -426,6 +426,33 @@ describe('PostCard', () => {
     expect(image?.src).toContain(`/media/${mediaId}/thumbnail`)
   })
 
+  it('shows a late original without retrying a poster that already failed', async () => {
+    const probe = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => probe.promise)
+    )
+    const media = '/api/v1/media/123e4567-e89b-12d3-a456-426614174092'
+    const { host } = mountPostCard(
+      createPost({ thumbnail_url: media + '/thumbnail', media_count: 1 }),
+      { preferOriginalImage: true }
+    )
+    const poster = host.querySelector('.post-image')
+    expect(poster?.getAttribute('src')).toContain(media + '/thumbnail')
+    poster?.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
+
+    probe.resolve(new Response(null, { headers: { 'Content-Type': 'image/jpeg' } }))
+    await flushPromises()
+    const original = host.querySelector('.post-image')
+    expect(original?.getAttribute('src')).toContain(media + '/stream')
+    expect(original?.classList.contains('is-loaded')).toBe(false)
+    original?.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
+  })
+
   it('uses the original image stream before any thumbnail when requested', async () => {
     const mediaId = '223e4567-e89b-12d3-a456-426614174000'
     const { host } = mountPostCard(
@@ -440,6 +467,14 @@ describe('PostCard', () => {
     const image = host.querySelector<HTMLImageElement>('.post-image')
 
     expect(image?.src).toContain(`/api/v1/media/${mediaId}/stream`)
+
+    image?.dispatchEvent(new Event('error'))
+    await nextTick()
+    const fallback = host.querySelector<HTMLImageElement>('.post-image')
+    expect(fallback?.src).toContain(`/api/v1/media/${mediaId}/thumbnail?size=small`)
+    fallback?.dispatchEvent(new Event('load'))
+    await nextTick()
+    expect(fallback?.classList.contains('is-loaded')).toBe(true)
   })
 })
 

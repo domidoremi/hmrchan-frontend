@@ -39,7 +39,7 @@
       </div>
 
       <img
-        v-if="activeImageSrc && shouldRenderImage"
+        v-if="activeImageSrc"
         :key="imageRevision"
         ref="postImage"
         class="post-image"
@@ -137,7 +137,6 @@ import {
   isMediaThumbnailUrl,
   isMobileDevice,
   normalizeToThumbnailUrl,
-  resolveMediaImageCandidates,
   resolveMediaSources,
   type MediaSourceLike,
 } from '@/utils/mediaOptimizer'
@@ -202,8 +201,6 @@ const mediaSource = computed<MediaSourceLike>(() => ({
 }))
 const resolvedMedia = computed(() => resolveMediaSources(mediaSource.value))
 const imageCandidates = ref<string[]>([])
-const activeImageIndex = ref(0)
-const thumbnailFailed = ref(false)
 const postImage = useTemplateRef<HTMLImageElement>('postImage')
 const imageRevision = ref(0)
 const highQualitySrc = ref<string | null>(null)
@@ -243,7 +240,6 @@ const {
 } = usePostCardPresentation(props, t)
 
 const isImageLoaded = ref(false)
-const shouldRenderImage = ref(true)
 const naturalDimensions = ref<{ width: number; height: number } | null>(null)
 const imageDimensions = computed(() => {
   const { thumbnail_width: width, thumbnail_height: height } = props.post
@@ -262,9 +258,7 @@ const effectiveThumbnailSize = computed(() => {
 })
 
 const thumbnailSrc = computed(() => {
-  if (thumbnailFailed.value) return null
-
-  const candidate = imageCandidates.value[activeImageIndex.value]
+  const candidate = imageCandidates.value[0]
   if (props.preferOriginalImage || !candidate || !isMediaThumbnailUrl(candidate)) {
     return candidate ?? null
   }
@@ -352,17 +346,14 @@ watch(
       : resolved.posterUrl
         ? [resolved.posterUrl]
         : resolved.imageCandidates
-    activeImageIndex.value = 0
     // Different posts can share a URL. Invalidate pending probes and restart image loading.
     onWatcherCleanup(() => {
       imageRevision.value++
     })
-    thumbnailFailed.value = false
     highQualitySrc.value = null
     qualityUpgradeAttempted.value = false
     qualityUpgradePending.value = false
     isImageLoaded.value = false
-    shouldRenderImage.value = true
     naturalDimensions.value = null
     hasPreloadedLargeImage = false
 
@@ -379,14 +370,13 @@ watch(
 
 async function resolvePreferredOriginalSource(): Promise<void> {
   const revision = imageRevision.value
-  const candidates = await resolveMediaImageCandidates(mediaSource.value, { probeUnknown: true })
-  if (revision !== imageRevision.value || candidates.length === 0) return
+  const initial = imageCandidates.value
+  const streamUrl = await resolveOriginalImageStream(mediaSource.value)
+  if (revision !== imageRevision.value || !streamUrl || initial.includes(streamUrl)) return
 
-  if (candidates[0] !== imageCandidates.value[0]) {
-    isImageLoaded.value = false
-  }
-  imageCandidates.value = candidates
-  activeImageIndex.value = 0
+  // Keep only posters that haven't failed while the original was being probed.
+  imageCandidates.value = [streamUrl, ...imageCandidates.value]
+  isImageLoaded.value = false
 }
 
 function formatPublishedTime(dateStr: string): string {
@@ -473,21 +463,10 @@ function onImageError(event: Event) {
 
   if (highQualitySrc.value) {
     highQualitySrc.value = null
-    isImageLoaded.value = false
-    shouldRenderImage.value = true
-    return
+  } else {
+    imageCandidates.value = imageCandidates.value.slice(1)
   }
-
-  if (activeImageIndex.value + 1 < imageCandidates.value.length) {
-    activeImageIndex.value += 1
-    isImageLoaded.value = false
-    shouldRenderImage.value = true
-    return
-  }
-
-  thumbnailFailed.value = true
-  isImageLoaded.value = true
-  shouldRenderImage.value = false
+  isImageLoaded.value = false
 }
 
 function prefetchPostDetailPage() {
