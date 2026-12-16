@@ -607,7 +607,7 @@ const router = createRouter({
       const commentId = getLinkedCommentId(to.hash)
       if (commentId) return getCommentScrollPosition(commentId, smoothBehavior)
     }
-    if (to.hash) {
+    if (to.hash && to.name !== 'not-found') {
       return { el: to.hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }

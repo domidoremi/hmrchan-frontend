@@ -42,6 +42,14 @@ describe('shared comment links', () => {
     expect(await scroll(post, post, null)).toBe(false)
   })
 
+  it('returns to the top when a missing page retains a discussion anchor', async () => {
+    const missing = router.resolve('/missing-discussion?from=inbox#reply-1')
+    expect(missing.name).toBe('not-found')
+    const position = await scroll(missing, discussion, null)
+    expect(position).toMatchObject({ top: 0 })
+    expect(position).toEqual(await scroll(router.resolve('/missing-discussion'), discussion, null))
+  })
+
   it.each(['wheel', 'touchmove'])('stops waiting on user input via %s', async (event) => {
     vi.useFakeTimers()
     const pending = scroll(post, START_LOCATION, null)
