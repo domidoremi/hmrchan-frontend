@@ -335,6 +335,7 @@ function activateWaitingWorker(
     return true
   }
 
+  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
   lastKnownWaitingScriptUrl = scriptUrl
   pendingActivationMode = mode
   pendingActivationScriptUrl = scriptUrl
@@ -362,7 +363,6 @@ function activateWaitingWorker(
     }
   )
 
-  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
   return true
 }
 

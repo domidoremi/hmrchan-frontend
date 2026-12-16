@@ -480,6 +480,25 @@ describe('sw-update-checker', () => {
     expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the update prompt retryable when the activation message fails', async () => {
+    const { waitingWorker, action } = await prepareManualUpdate()
+    waitingWorker.postMessage.mockImplementationOnce(() => {
+      throw new DOMException('Worker unavailable', 'InvalidStateError')
+    })
+
+    await expect(action.onClick()).rejects.toThrow('Worker unavailable')
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    expect(mocks.reportClientEvent).not.toHaveBeenCalledWith(
+      'sw.update.waiting_manual_activated',
+      expect.anything()
+    )
+
+    await action.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledTimes(2)
+    expect(waitingWorker.postMessage).toHaveBeenLastCalledWith({ type: 'SKIP_WAITING' })
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledWith('toast-id')
+  })
+
   it('lets the toast handle a failed registration lookup and retry the update', async () => {
     const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
     serviceWorker.getRegistration.mockRejectedValueOnce(new Error('Registration unavailable'))
