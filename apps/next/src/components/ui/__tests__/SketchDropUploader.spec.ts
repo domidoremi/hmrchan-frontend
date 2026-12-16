@@ -92,6 +92,31 @@ it('validates each batch file against previously accepted files', async () => {
   expect(app.wrapper.emitted('error')).toEqual([['Total size exceeded']])
 })
 
+it('fills the remaining slot with the first valid file without reporting overflow', async () => {
+  const upload = vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' })
+  const app = mountUploader(upload)
+  const invalid = png('invalid')
+  const validateFn = (file: File) => (file === invalid ? 'Invalid image' : null)
+  await app.wrapper.setProps({ maxFiles: 2, validateFn })
+  await app.select(png('existing'))
+  await app.select(invalid, png('valid'))
+
+  expect(app.queue().map((item) => item.name)).toEqual(['existing.png', 'valid.png'])
+  expect(upload.mock.calls.map(([file]) => file.name)).toEqual(['existing.png', 'valid.png'])
+  expect(app.wrapper.emitted('error')).toEqual([['Invalid image']])
+})
+
+it('stops validating when the queue fills and reports overflow once', async () => {
+  const app = mountUploader()
+  const validateFn = vi.fn().mockReturnValueOnce('Invalid image').mockReturnValue(null)
+  await app.wrapper.setProps({ maxFiles: 1, validateFn })
+  await app.select(png('invalid'), png('valid'), png('extra'), png('another'))
+
+  expect(validateFn).toHaveBeenCalledTimes(2)
+  expect(app.queue().map((item) => item.name)).toEqual(['valid.png'])
+  expect(app.wrapper.emitted('error')).toEqual([['Invalid image'], ['uploader.errors.queueLimit']])
+})
+
 it('retries a failed file and ignores a late completion for a canceled file', async () => {
   const late = Promise.withResolvers<{ id: string }>()
   const upload = vi
