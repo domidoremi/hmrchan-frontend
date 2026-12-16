@@ -56,7 +56,9 @@ export async function clearViewRecords(principalId: string): Promise<void> {
 
 async function hasViewed(key: string): Promise<boolean> {
   const record = await idbGet<ViewRecord>(STORES.META, key)
-  return !!record && Date.now() - record.viewedAt <= VIEW_RECORD_TTL
+  if (!record || !Number.isFinite(record.viewedAt)) return false
+  const elapsed = Date.now() - record.viewedAt
+  return elapsed >= 0 && elapsed <= VIEW_RECORD_TTL
 }
 
 async function markAsViewed(key: string, postId: string): Promise<void> {

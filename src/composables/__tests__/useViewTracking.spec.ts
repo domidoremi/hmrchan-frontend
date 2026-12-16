@@ -106,6 +106,36 @@ describe('post browsing history tracking', () => {
     expect(mocks.records.size).toBe(2)
   })
 
+  it('records a revisit after the clock moves behind a successful visit marker', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    clock.mockReturnValue(0)
+    await trackPostView('post-1', true)
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.get('viewed:account-a:post-1')?.viewedAt).toBe(0)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([Infinity, NaN, '10000', null])(
+    'records a visit when the cached marker has invalid timestamp %s',
+    async (viewedAt) => {
+      vi.spyOn(Date, 'now').mockReturnValue(10_000)
+      transitionAuthSessionScope('account-a')
+      mocks.get.mockResolvedValueOnce({
+        key: 'viewed:account-a:post-1',
+        postId: 'post-1',
+        viewedAt,
+      })
+      await trackPostView('post-1', true)
+
+      expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+      expect(mocks.records.get('viewed:account-a:post-1')?.viewedAt).toBe(10_000)
+    }
+  )
+
   it('coalesces repeat visits while the first request is still pending', async () => {
     transitionAuthSessionScope('account-a')
     const response = Promise.withResolvers<void>()
