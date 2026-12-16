@@ -138,6 +138,7 @@ import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { createResizeObserver } from '@/utils/modernAPIs'
 
 interface Props {
   imageSrc: string
@@ -162,6 +163,8 @@ const imageReady = ref(false)
 const imageLoadFailed = ref(false)
 const isCropping = ref(false)
 let cropGeneration = 0
+let loadedImage: HTMLImageElement | null = null
+let resizeObserver: ResizeObserver | null = null
 
 const imageSize = ref({ width: 0, height: 0 })
 const imageOffset = ref({ x: 0, y: 0 })
@@ -199,17 +202,25 @@ function getCurrentImage(event: Event) {
 
 function onImageLoad(event: Event) {
   const img = getCurrentImage(event)
+  if (!img) return
+  if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    onImageError(event)
+    return
+  }
+  loadedImage = img
+  imageLoadFailed.value = false
+  updateLayout()
+}
+
+function updateLayout() {
+  const img = loadedImage
   const container = containerRef.value
   if (!img || !container) return
 
   const containerRect = container.getBoundingClientRect()
-  if (
-    img.naturalWidth <= 0 ||
-    img.naturalHeight <= 0 ||
-    containerRect.width <= 0 ||
-    containerRect.height <= 0
-  ) {
-    onImageError(event)
+  if (containerRect.width <= 0 || containerRect.height <= 0) {
+    imageReady.value = false
+    onMouseUp()
     return
   }
   const scale = Math.min(
@@ -221,25 +232,30 @@ function onImageLoad(event: Event) {
   const displayWidth = img.naturalWidth * scale
   const displayHeight = img.naturalHeight * scale
 
-  imageSize.value = {
-    width: displayWidth,
-    height: displayHeight,
-  }
-
-  imageOffset.value = {
+  const offset = {
     x: (containerRect.width - displayWidth) / 2,
     y: (containerRect.height - displayHeight) / 2,
   }
+  const previousWidth = imageSize.value.width
+  if (
+    imageReady.value &&
+    previousWidth === displayWidth &&
+    imageOffset.value.x === offset.x &&
+    imageOffset.value.y === offset.y
+  )
+    return
 
-  const minDim = Math.min(displayWidth, displayHeight)
-  const initialSize = Math.min(minDim * 0.8, 200)
-
-  cropBox.value = {
-    x: (displayWidth - initialSize) / 2,
-    y: (displayHeight - initialSize) / 2,
-    size: initialSize,
+  onMouseUp()
+  if (previousWidth > 0) {
+    const ratio = displayWidth / previousWidth
+    const { x, y, size } = cropBox.value
+    cropBox.value = { x: x * ratio, y: y * ratio, size: size * ratio }
+  } else {
+    const size = Math.min(Math.min(displayWidth, displayHeight) * 0.8, 200)
+    cropBox.value = { x: (displayWidth - size) / 2, y: (displayHeight - size) / 2, size }
   }
-  imageLoadFailed.value = false
+  imageSize.value = { width: displayWidth, height: displayHeight }
+  imageOffset.value = offset
   imageReady.value = true
 }
 
@@ -248,12 +264,18 @@ function invalidateCrop() {
   isCropping.value = false
 }
 
-function onImageError(event: Event) {
-  if (!getCurrentImage(event)) return
+function clearImage() {
+  loadedImage = null
+  imageSize.value = { width: 0, height: 0 }
   imageReady.value = false
-  imageLoadFailed.value = true
   invalidateCrop()
   onMouseUp()
+}
+
+function onImageError(event: Event) {
+  if (!getCurrentImage(event)) return
+  clearImage()
+  imageLoadFailed.value = true
 }
 
 function startGesture(e: MouseEvent | TouchEvent, handle = '') {
@@ -420,10 +442,8 @@ function resetAdjustments() {
 watch(
   () => props.imageSrc,
   () => {
-    invalidateCrop()
-    imageReady.value = false
+    clearImage()
     imageLoadFailed.value = false
-    onMouseUp()
     resetAdjustments()
   },
   { flush: 'sync' }
@@ -431,6 +451,8 @@ watch(
 
 onMounted(() => {
   lockBodyScroll()
+  resizeObserver = createResizeObserver(updateLayout)
+  if (containerRef.value) resizeObserver?.observe(containerRef.value)
   document.addEventListener('mousemove', onMouseMove)
   document.addEventListener('mouseup', onMouseUp)
   document.addEventListener('touchmove', onMouseMove)
@@ -440,6 +462,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  resizeObserver?.disconnect()
   invalidateCrop()
   unlockBodyScroll()
   document.removeEventListener('mousemove', onMouseMove)

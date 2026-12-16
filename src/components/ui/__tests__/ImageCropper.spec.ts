@@ -35,6 +35,16 @@ const i18n = createI18n({
 const imageA = 'data:image/png;base64,AA=='
 const imageB = 'data:image/png;base64,AQ=='
 
+const observe = vi.fn()
+const disconnect = vi.fn()
+let notifyResize: (() => void) | undefined
+vi.mock('@/utils/modernAPIs', () => ({
+  createResizeObserver(callback: () => void) {
+    notifyResize = callback
+    return { observe, disconnect }
+  },
+}))
+
 const canvasContext = {
   beginPath: vi.fn(),
   arc: vi.fn(),
@@ -91,6 +101,7 @@ async function loadImage(
 describe('ImageCropper', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    notifyResize = undefined
     vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       return window.setTimeout(() => callback(performance.now()), 16)
@@ -197,6 +208,53 @@ describe('ImageCropper', () => {
 
     expect(canvasContext.drawImage).not.toHaveBeenCalled()
     expect(toBlob).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected image region through container resizing and stops the old drag', async () => {
+    const wrapper = createWrapper()
+    const image = await loadImage(wrapper)
+    const container = wrapper.get('.crop-container').element
+    const overlay = wrapper.get<HTMLElement>('.crop-overlay')
+    await overlay.trigger('mousedown', { clientX: 100, clientY: 50 })
+    notifyResize?.()
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 70 }))
+    vi.mocked(container.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 200, 300))
+    notifyResize?.()
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 100 }))
+    await nextTick()
+
+    expect(overlay.element.style.left).toBe('70px')
+    expect(overlay.element.style.top).toBe('110px')
+    expect(overlay.element.style.width).toBe('100px')
+    await confirmButton(wrapper).trigger('click')
+    expect(canvasContext.scale).toHaveBeenNthCalledWith(1, 2.56, 2.56)
+    expect(canvasContext.translate).toHaveBeenNthCalledWith(1, -70, -110)
+    expect(canvasContext.translate).toHaveBeenNthCalledWith(2, 100, 150)
+    expect(canvasContext.drawImage).toHaveBeenCalledExactlyOnceWith(image, -100, -75, 200, 150)
+    expect(observe).toHaveBeenCalledWith(container)
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a visible container and never restores an unloaded or failed image on resize', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper, { containerWidth: 0 })
+    const container = wrapper.get('.crop-container').element
+    vi.mocked(container.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 400, 300))
+    notifyResize?.()
+    await nextTick()
+    expect(confirmButton(wrapper).element.disabled).toBe(false)
+
+    await wrapper.setProps({ imageSrc: imageB })
+    notifyResize?.()
+    await nextTick()
+    expect(confirmButton(wrapper).element.disabled).toBe(true)
+    await loadImage(wrapper)
+    await wrapper.get('img').trigger('error')
+    notifyResize?.()
+    await nextTick()
+    expect(confirmButton(wrapper).element.disabled).toBe(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
   })
 
   it('exports a loaded image at the requested output size and emits the encoded PNG', async () => {
