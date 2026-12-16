@@ -155,6 +155,33 @@ describe('spatial gallery', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
+  it('allows keyboard activation after a canceled horizontal drag', async () => {
+    const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
+    const stage = wrapper.get('.spatial-gallery__stage').element as HTMLElement
+    stage.setPointerCapture = vi.fn()
+    stage.hasPointerCapture = vi.fn(() => true)
+    stage.releasePointerCapture = vi.fn()
+    const dispatch = (target: Element, type: string, properties: Record<string, unknown>) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      for (const [key, value] of Object.entries(properties)) {
+        Object.defineProperty(event, key, { value })
+      }
+      target.dispatchEvent(event)
+    }
+    const card = wrapper.get('.is-current').element
+    dispatch(card, 'pointerdown', {
+      isPrimary: true,
+      button: 0,
+      pointerId: 12,
+      clientX: 200,
+      clientY: 100,
+    })
+    dispatch(stage, 'pointermove', { pointerId: 12, clientX: 160, clientY: 100 })
+    dispatch(stage, 'pointercancel', { pointerId: 12 })
+    card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }))
+    expect(wrapper.emitted('select')).toEqual([[0]])
+    wrapper.unmount()
+  })
   it('provides a static arrangement and recovers when data changes', async () => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: false } })
     expect(wrapper.classes()).toContain('spatial-gallery--still')

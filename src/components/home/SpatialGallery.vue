@@ -21,7 +21,7 @@
       @pointerdown="startDrag"
       @pointermove="moveDrag"
       @pointerup="finishDrag"
-      @pointercancel="cancelDrag"
+      @pointercancel="handlePointerCancel"
       @lostpointercapture="handleLostCapture"
       @click.capture="guardClick"
     >
@@ -203,6 +203,10 @@ function cancelDrag() {
   gesture = null
   drag.value = 0
   if (id !== undefined && stage.value?.hasPointerCapture(id)) stage.value.releasePointerCapture(id)
+}
+function handlePointerCancel() {
+  suppressClick = false
+  cancelDrag()
 }
 function handleLostCapture(event: PointerEvent) {
   // Touch first captures the card, then transfers capture to the gallery stage.
