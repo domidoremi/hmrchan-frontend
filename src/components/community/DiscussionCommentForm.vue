@@ -88,7 +88,7 @@ import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
-import { validateComment, sanitizeComment, commentRateLimiter } from '@/utils/security'
+import { validateComment, normalizeCommentText, commentRateLimiter } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
@@ -249,7 +249,7 @@ async function handleSubmit() {
     const newComment = await discussionService.addComment(
       props.discussionId,
       {
-        content: sanitizeComment(submittedContent),
+        content: normalizeCommentText(submittedContent),
         ...(props.parentId ? { parent_id: props.parentId } : {}),
       },
       { signal: controller.signal, skipErrorToast: true }

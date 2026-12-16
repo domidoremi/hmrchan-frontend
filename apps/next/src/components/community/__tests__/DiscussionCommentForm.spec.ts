@@ -22,7 +22,6 @@ const state = vi.hoisted(() => {
     validateComment: vi.fn((value: string) => ({
       valid: value.trim().length > 0,
     })),
-    sanitizeComment: vi.fn((value: string) => value.trim()),
     rateLimiter: {
       canProceed: vi.fn(() => true),
       getRemainingTime: vi.fn(() => 0),
@@ -101,11 +100,14 @@ vi.mock('@/utils/plainTextTools', () => ({
   applyPlainTextSnippet: state.applyPlainTextSnippet,
 }))
 
-vi.mock('@/utils/security', () => ({
-  validateComment: state.validateComment,
-  sanitizeComment: state.sanitizeComment,
-  commentRateLimiter: state.rateLimiter,
-}))
+vi.mock('@/utils/security', async (importOriginal) => {
+  const security = await importOriginal<typeof import('@/utils/security')>()
+  return {
+    ...security,
+    validateComment: state.validateComment,
+    commentRateLimiter: state.rateLimiter,
+  }
+})
 
 vi.mock('@/components/comment/shared', () => ({
   CommentComposerShell: {
@@ -193,7 +195,6 @@ describe('DiscussionCommentForm', () => {
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
     state.validateComment.mockClear()
-    state.sanitizeComment.mockClear()
     state.rateLimiter.canProceed.mockReset().mockReturnValue(true)
     state.rateLimiter.getRemainingTime.mockReset().mockReturnValue(0)
     state.rateLimiter.record.mockReset()
@@ -221,7 +222,6 @@ describe('DiscussionCommentForm', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.sanitizeComment).toHaveBeenCalledWith('hello')
     expect(state.addComment).toHaveBeenCalledWith(
       'discussion-1',
       { content: 'hello', parent_id: 'comment-root' },
@@ -232,6 +232,27 @@ describe('DiscussionCommentForm', () => {
     expect(wrapper.emitted('submitted')?.[0]?.[0]).toMatchObject({
       id: 'reply-1',
       content: 'hello',
+    })
+  })
+
+  it('preserves punctuation and URL text when submitting a discussion comment', async () => {
+    const content = "Tom & Jerry's page: https://example.com/a?x=1&y=2"
+    state.addComment.mockResolvedValue({ id: 'comment-plain-text', content })
+
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.find('.textarea-stub').setValue(content)
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(state.validateComment).toHaveBeenCalledWith(content)
+    expect(state.addComment).toHaveBeenCalledWith(
+      'discussion-1',
+      { content },
+      expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    )
+    expect(wrapper.emitted('submitted')?.[0]?.[0]).toMatchObject({
+      id: 'comment-plain-text',
+      content,
     })
   })
 
