@@ -179,6 +179,61 @@ describe('Author directory pagination', () => {
     wrapper.unmount()
   })
 
+  it('resumes an interrupted live first page after showing cached authors', async () => {
+    const interrupted = Promise.withResolvers<Page>()
+    const resumed = Promise.withResolvers<Page>()
+    getAuthorsCache.mockResolvedValueOnce({
+      data: [author('cached')],
+      meta: { next_cursor: null, has_more: false },
+    })
+    listAuthors.mockReturnValueOnce(interrupted.promise).mockReturnValueOnce(resumed.promise)
+    const isActive = ref(true)
+    const host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, {
+          default: () => (isActive.value ? h(AuthorsPage) : null),
+        }),
+    })
+    const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
+    const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+
+    try {
+      await flushPromises()
+      expect(authorNames()).toEqual(['cached'])
+      expect(listAuthors).toHaveBeenCalledOnce()
+      const firstSignal = listAuthors.mock.calls[0]?.[1].signal as AbortSignal
+      expect(firstSignal.aborted).toBe(false)
+
+      isActive.value = false
+      await flushPromises()
+      expect(firstSignal.aborted).toBe(true)
+      isActive.value = true
+      await flushPromises()
+      expect(listAuthors).toHaveBeenCalledTimes(2)
+      expect(listAuthors.mock.lastCall?.[0]).toEqual({ cursor: null, limit: 24 })
+      expect(getAuthorsCache).toHaveBeenCalledOnce()
+      expect(authorNames()).toEqual(['cached'])
+
+      interrupted.resolve(page([author('stale')]))
+      await flushPromises()
+      expect(authorNames()).toEqual(['cached'])
+      resumed.resolve(page([author('fresh')]))
+      await flushPromises()
+      expect(authorNames()).toEqual(['fresh'])
+
+      isActive.value = false
+      await flushPromises()
+      isActive.value = true
+      await flushPromises()
+      expect(listAuthors).toHaveBeenCalledTimes(2)
+      expect(authorNames()).toEqual(['fresh'])
+    } finally {
+      interrupted.resolve(page([author('stale')]))
+      resumed.resolve(page([author('fresh')]))
+      wrapper.unmount()
+    }
+  })
+
   it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
     const staleSnapshot = Promise.withResolvers<Page>()
     const freshAuthors = page([author('fresh')])

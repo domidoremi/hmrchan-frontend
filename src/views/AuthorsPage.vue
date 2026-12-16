@@ -123,6 +123,7 @@ const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
 let hasPrefetchedAuthorDetailPage = false
 let fetchAuthorsController: AbortController | null = null
 let fetchAuthorsToken = 0
+let needsFirstPageRefresh = false
 const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 
 function abortFetchAuthors() {
@@ -155,6 +156,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
   if (reset) {
     abortFetchAuthors()
+    needsFirstPageRefresh = true
     isLoading.value = true
     if (!hadData) {
       authors.value = []
@@ -211,6 +213,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
     const meta = { next_cursor: cursorState.nextCursor, has_more: cursorState.hasMore }
     if (reset) {
+      needsFirstPageRefresh = false
       await authorCache.setList(params, items, items.length, undefined, meta)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
     }
@@ -229,6 +232,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
 
+    needsFirstPageRefresh = false
     if (isServiceUnavailableError(err) && authors.value.length === 0) {
       const cachedSnapshot = await getPublicSnapshot<{
         items: AuthorListItem[]
@@ -300,7 +304,7 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
-  if (authors.value.length === 0 && !isLoading.value) {
+  if ((needsFirstPageRefresh || authors.value.length === 0) && !isLoading.value) {
     void fetchAuthors()
   }
 })
