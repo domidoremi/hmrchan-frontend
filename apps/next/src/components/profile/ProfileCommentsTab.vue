@@ -22,7 +22,7 @@
           :key="comment.id"
           v-memo="getUserCommentMemo(comment)"
           class="timeline-item"
-          :class="{ 'timeline-item--deleting': deletingId === comment.id }"
+          :class="{ 'timeline-item--deleting': deletingIds.has(comment.id) }"
           :style="{ '--i': idx }"
         >
           <div class="timeline-rail">
@@ -42,7 +42,7 @@
                 <button
                   type="button"
                   class="delete-btn"
-                  :disabled="deletingId === comment.id"
+                  :disabled="deletingIds.has(comment.id)"
                   :aria-label="$t('common.delete')"
                   @click.stop="handleDelete(comment.id)"
                 >
@@ -135,7 +135,7 @@ const toastStore = useToastStore()
 const comments = ref<UserComment[]>([])
 const showConfirmDialog = ref(false)
 const pendingDeleteId = ref<string | null>(null)
-const deletingId = ref<string | null>(null)
+const deletingIds = ref(new Set<string>())
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const paginationFailed = ref(false)
@@ -157,8 +157,7 @@ let commentsRequestToken = 0
 let pendingCommentRemovals: Set<string> | null = null
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
-let deleteController: AbortController | null = null
-let deleteRequestToken = 0
+const deleteControllers = new Map<string, AbortController>()
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
@@ -196,10 +195,10 @@ function abortCommentsRequest() {
   pendingCommentRemovals = null
 }
 
-function abortDeleteRequest() {
-  deleteRequestToken += 1
-  deleteController?.abort()
-  deleteController = null
+function abortDeleteRequests() {
+  for (const controller of deleteControllers.values()) controller.abort()
+  deleteControllers.clear()
+  deletingIds.value.clear()
 }
 
 async function fetchComments(reset = true): Promise<boolean> {
@@ -316,7 +315,7 @@ function getUserCommentMemo(comment: UserComment) {
   return [
     comment.id,
     locale.value,
-    deletingId.value === comment.id,
+    deletingIds.value.has(comment.id),
     comment.content,
     comment.created_at,
     comment.likes_count ?? 0,
@@ -341,7 +340,7 @@ function goToPost(postId: string) {
 
 function handleDelete(commentId: string) {
   const isCurrent = activeCommentsScope
-  if (!isCurrent?.()) return
+  if (!isCurrent?.() || deletingIds.value.has(commentId)) return
   pendingDeleteScope = isCurrent
   pendingDeleteId.value = commentId
   showConfirmDialog.value = true
@@ -351,18 +350,17 @@ async function confirmDelete() {
   const isCurrent = pendingDeleteScope
   if (!pendingDeleteId.value || !isCurrent?.()) return
   const commentId = pendingDeleteId.value
-  abortDeleteRequest()
+  if (deleteControllers.has(commentId)) return
   const controller = new AbortController()
-  deleteController = controller
-  const requestToken = deleteRequestToken
-  deletingId.value = commentId
+  deleteControllers.set(commentId, controller)
+  deletingIds.value.add(commentId)
 
   try {
     await commentService.deleteComment(commentId, {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (!isCurrent() || controller.signal.aborted || requestToken !== deleteRequestToken) return
+    if (!isCurrent() || controller.signal.aborted) return
     pendingCommentRemovals?.add(commentId)
     comments.value = comments.value.filter((c) => c.id !== commentId)
     if (typeof total.value === 'number') {
@@ -371,18 +369,16 @@ async function confirmDelete() {
     void refreshCommentsSummary()
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== deleteRequestToken) return
+    if (!isCurrent() || controller.signal.aborted) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    if (isCurrent() && requestToken === deleteRequestToken) {
+    if (isCurrent() && deleteControllers.get(commentId) === controller) {
       if (pendingDeleteId.value === commentId) {
         pendingDeleteId.value = null
         pendingDeleteScope = null
       }
-      deletingId.value = null
-      if (deleteController === controller) {
-        deleteController = null
-      }
+      deletingIds.value.delete(commentId)
+      deleteControllers.delete(commentId)
     }
   }
 }
@@ -394,7 +390,7 @@ watch(
     scopeVersion += 1
     abortCommentsRequest()
     cancelCommentsSummary()
-    abortDeleteRequest()
+    abortDeleteRequests()
     comments.value = []
     nextCursor.value = null
     total.value = null
@@ -406,7 +402,6 @@ watch(
     showConfirmDialog.value = false
     pendingDeleteId.value = null
     pendingDeleteScope = null
-    deletingId.value = null
     if (currentUserId.value) {
       activeCommentsScope = captureCommentsScope()
       void fetchComments()
@@ -421,7 +416,7 @@ onUnmounted(() => {
   unsubscribeSession()
   cancelCommentsSummary()
   abortCommentsRequest()
-  abortDeleteRequest()
+  abortDeleteRequests()
 })
 </script>
 
