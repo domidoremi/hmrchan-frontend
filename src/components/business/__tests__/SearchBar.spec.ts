@@ -459,6 +459,38 @@ describe('SearchBar', () => {
   })
 
   it.each([
+    { key: 'ArrowDown', shiftKey: true },
+    { key: 'ArrowUp', ctrlKey: true },
+    { key: 'ArrowDown', altKey: true },
+    { key: 'ArrowUp', metaKey: true },
+    { key: 'Enter', ctrlKey: true },
+    { key: 'Escape', shiftKey: true },
+    { key: 'ArrowDown', prevented: true },
+    { key: 'Enter', prevented: true },
+    { key: 'Escape', prevented: true },
+  ])('preserves the selected suggestion for an owned or modified key (%j)', async (shortcut) => {
+    const wrapper = renderSearchBar(['one', 'two'])
+    try {
+      const input = wrapper.get<HTMLInputElement>('input')
+      await input.trigger('focus')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('one')
+      const keydown = new KeyboardEvent('keydown', { ...shortcut, bubbles: true, cancelable: true })
+      const prevented = 'prevented' in shortcut
+      if (prevented) keydown.preventDefault()
+      input.element.dispatchEvent(keydown)
+      await nextTick()
+
+      expect(keydown.defaultPrevented).toBe(prevented)
+      expect(wrapper.get('.dropdown-item.selected .item-text').text()).toBe('one')
+      expect(input.element.value).toBe('')
+      expect(push).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     { key: 'Enter', isComposing: true },
     { key: 'Enter', keyCode: 229 },
     { key: 'Escape', isComposing: true },
