@@ -40,6 +40,7 @@ interface TouchState {
 
 const SWIPE_THRESHOLD = 10
 const DOUBLE_TAP_DELAY = 300
+const COMPAT_MOUSE_DELAY = 500
 const BRIGHTNESS_STEP = 0.006
 const VOLUME_STEP = 0.006
 const SEEK_STEP = 0.12
@@ -59,6 +60,7 @@ export function useVideoGestures(options: GestureOptions) {
 
   let singleTapTimer: ReturnType<typeof setTimeout> | null = null
   let activePointerId: number | null = null
+  let lastTouch: { x: number; y: number; time: number } | null = null
 
   const touchState = ref<TouchState>({
     startX: 0,
@@ -134,6 +136,18 @@ export function useVideoGestures(options: GestureOptions) {
     const point = 'changedTouches' in event ? event.changedTouches[0] : event
     if (!point) return
 
+    // A fallback touch can generate a second, delayed mouse click at the same position.
+    if (event.type === 'mousedown' && lastTouch) {
+      const { x, y, time } = lastTouch
+      lastTouch = null
+      if (
+        Date.now() - time < COMPAT_MOUSE_DELAY &&
+        Math.hypot(point.clientX - x, point.clientY - y) <= SWIPE_THRESHOLD
+      ) {
+        return
+      }
+    }
+
     const rect = container.getBoundingClientRect()
     const x = point.clientX - rect.left
     const y = point.clientY - rect.top
@@ -161,7 +175,12 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function handleEnd(event: TouchEvent | MouseEvent | PointerEvent) {
-    if (!touchState.value.isPointerDown || !activePoint(event)) return
+    if (!touchState.value.isPointerDown) return
+    const point = activePoint(event)
+    if (!point) return
+    if (event.type === 'touchend') {
+      lastTouch = { x: point.clientX, y: point.clientY, time: Date.now() }
+    }
     const container = getContainerElement()
     const endedOutsideContainer =
       (event.type === 'pointerup' || event.type === 'mouseup') &&
@@ -290,6 +309,7 @@ export function useVideoGestures(options: GestureOptions) {
 
   function clearTransientState() {
     activePointerId = null
+    lastTouch = null
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null

@@ -100,6 +100,52 @@ it('accepts a new touch after a fallback mouse press ends outside the video', ()
   expect(onTogglePlay).toHaveBeenCalledOnce()
 })
 
+function sendMouseTap(surface: Element, clientX = 20, clientY = 20) {
+  const init = { bubbles: true, clientX, clientY }
+  surface.dispatchEvent(new MouseEvent('mousedown', { ...init, buttons: 1 }))
+  surface.dispatchEvent(new MouseEvent('mouseup', init))
+}
+
+it.each([0, 320])('ignores compatibility mouse events %i ms after a touch tap', (delay) => {
+  const { send, onTogglePlay, onDoubleTap } = setup('touch')
+  const surface = document.body.appendChild(wrapper!.element)
+  send('start')
+  send('end')
+  vi.advanceTimersByTime(delay)
+  sendMouseTap(surface)
+  vi.advanceTimersByTime(350)
+
+  expect(onDoubleTap).not.toHaveBeenCalled()
+  expect(onTogglePlay).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { x: 120, delay: 320 },
+  { x: 20, delay: 700 },
+])('accepts a separate mouse click at $x after $delay ms', ({ x, delay }) => {
+  const { send, onTogglePlay } = setup('touch')
+  const surface = document.body.appendChild(wrapper!.element)
+  send('start')
+  send('end')
+  vi.advanceTimersByTime(delay)
+  sendMouseTap(surface, x)
+  vi.advanceTimersByTime(350)
+
+  expect(onTogglePlay).toHaveBeenCalledTimes(2)
+})
+
+it('preserves fallback mouse double clicks', () => {
+  const { onTogglePlay, onDoubleTap } = setup('touch')
+  const surface = document.body.appendChild(wrapper!.element)
+  sendMouseTap(surface)
+  vi.advanceTimersByTime(100)
+  sendMouseTap(surface)
+  vi.advanceTimersByTime(350)
+
+  expect(onDoubleTap).toHaveBeenCalledOnce()
+  expect(onTogglePlay).not.toHaveBeenCalled()
+})
+
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
   it.each([Number.NaN, 0, Number.POSITIVE_INFINITY])(
     'ignores horizontal swipes for duration %s without treating them as taps',
