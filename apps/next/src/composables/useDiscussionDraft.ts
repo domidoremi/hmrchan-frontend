@@ -22,12 +22,48 @@ const emptyDraft = (): DiscussionDraft => ({
 })
 const draftKey = (owner: string) => `momichan:discussion-draft:v1:${owner}`
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000
+// JSON escaping can expand the bounded fields to over 74,000 characters.
+const MAX_SERIALIZED_LENGTH = 80000
+
+function normalizeDiscussionDraft(value: DiscussionDraft): DiscussionDraft {
+  return {
+    title: value.title.slice(0, 200),
+    content: value.content.slice(0, 10000),
+    tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
+    category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
+      ? value.category
+      : 'general',
+    tags: Array.isArray(value.tags)
+      ? value.tags
+          .filter((tag: unknown) => typeof tag === 'string')
+          .slice(0, 5)
+          .map((tag: string) => tag.slice(0, 100))
+      : [],
+    selectedPosts: Array.isArray(value.selectedPosts)
+      ? value.selectedPosts
+          .filter(
+            (post: unknown): post is PostReference =>
+              !!post &&
+              typeof post === 'object' &&
+              'id' in post &&
+              typeof post.id === 'string' &&
+              'title' in post &&
+              typeof post.title === 'string'
+          )
+          .slice(0, 5)
+          .map((post: PostReference) => ({
+            id: post.id.slice(0, 100),
+            title: post.title.slice(0, 200),
+          }))
+      : [],
+  }
+}
 
 export function decodeDiscussionDraft(
   raw: string | null,
   now = Date.now()
 ): DiscussionDraft | null {
-  if (!raw || raw.length > 60000) return null
+  if (!raw || raw.length > MAX_SERIALIZED_LENGTH) return null
   try {
     const value = JSON.parse(raw)
     if (
@@ -38,37 +74,7 @@ export function decodeDiscussionDraft(
     )
       return null
     if (typeof value.title !== 'string' || typeof value.content !== 'string') return null
-    return {
-      title: value.title.slice(0, 200),
-      content: value.content.slice(0, 10000),
-      tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
-      category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
-        ? value.category
-        : 'general',
-      tags: Array.isArray(value.tags)
-        ? value.tags
-            .filter((tag: unknown) => typeof tag === 'string')
-            .slice(0, 5)
-            .map((tag: string) => tag.slice(0, 100))
-        : [],
-      selectedPosts: Array.isArray(value.selectedPosts)
-        ? value.selectedPosts
-            .filter(
-              (post: unknown): post is PostReference =>
-                !!post &&
-                typeof post === 'object' &&
-                'id' in post &&
-                typeof post.id === 'string' &&
-                'title' in post &&
-                typeof post.title === 'string'
-            )
-            .slice(0, 5)
-            .map((post: PostReference) => ({
-              id: post.id.slice(0, 100),
-              title: post.title.slice(0, 200),
-            }))
-        : [],
-    }
+    return normalizeDiscussionDraft(value)
   } catch {
     return null
   }
@@ -119,7 +125,11 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       if (hasDraft.value)
         localStorage.setItem(
           draftKey(owner),
-          JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
+          JSON.stringify({
+            ...normalizeDiscussionDraft(value.value),
+            version: 1,
+            savedAt: Date.now(),
+          })
         )
       else localStorage.removeItem(draftKey(owner))
       dirty = false

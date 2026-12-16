@@ -157,6 +157,47 @@ describe('discussion drafts', () => {
     expect(second.fields.category.value).toBe('sharing')
     expect(second.fields.selectedPosts.value[0]?.id).toBe('post-1')
   })
+  it.each(['pending', 'confirmed'] as const)(
+    'restores the rest of a saved draft after an oversized %s tag',
+    (tagState) => {
+      const first = setup()
+      first.fields.title.value = 'A title worth keeping'
+      first.fields.content.value = 'The discussion body must survive reopening.'
+      const tag = 'x'.repeat(100000)
+      if (tagState === 'pending') first.fields.tagInput.value = tag
+      else first.fields.tags.value = [tag]
+
+      vi.advanceTimersByTime(350)
+
+      expect(first.draft.status.value).toBe('saved')
+      const second = setup()
+      expect(second.fields.title.value).toBe('A title worth keeping')
+      expect(second.fields.content.value).toBe('The discussion body must survive reopening.')
+      expect(second.fields.tagInput.value).toBe(tagState === 'pending' ? tag.slice(0, 200) : '')
+      expect(second.fields.tags.value).toEqual(tagState === 'confirmed' ? [tag.slice(0, 100)] : [])
+    }
+  )
+  it('restores supported field lengths when JSON escaping expands the saved record', () => {
+    const first = setup()
+    const escaped = '\u0001'
+    first.fields.title.value = escaped.repeat(200)
+    first.fields.content.value = escaped.repeat(10000)
+    first.fields.tagInput.value = escaped.repeat(200)
+    first.fields.tags.value = Array.from({ length: 5 }, () => escaped.repeat(100))
+    first.fields.selectedPosts.value = Array.from({ length: 5 }, () => ({
+      id: escaped.repeat(100),
+      title: escaped.repeat(200),
+    }))
+    first.fields.category.value = 'sharing'
+
+    vi.advanceTimersByTime(350)
+
+    expect(first.draft.status.value).toBe('saved')
+    const second = setup()
+    for (const field of Object.keys(first.fields) as Array<keyof DiscussionDraft>) {
+      expect(second.fields[field].value).toEqual(first.fields[field].value)
+    }
+  })
   it('keeps drafts isolated when the account changes', () => {
     const state = setup()
     state.fields.title.value = 'Alice draft'
@@ -255,7 +296,16 @@ describe('discussion drafts', () => {
   })
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()
-    expect(decodeDiscussionDraft('x'.repeat(60001))).toBeNull()
+    expect(
+      decodeDiscussionDraft(
+        JSON.stringify({
+          version: 1,
+          savedAt: Date.now(),
+          title: 'Draft',
+          content: 'x'.repeat(80001),
+        })
+      )
+    ).toBeNull()
     expect(
       decodeDiscussionDraft(
         JSON.stringify({ version: 1, savedAt: 1, title: 'old', content: 'old' })

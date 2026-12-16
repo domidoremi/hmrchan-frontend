@@ -195,6 +195,7 @@
           v-model="tagInput"
           type="text"
           class="tag-input"
+          maxlength="100"
           :placeholder="$t('community.addTags')"
           @keydown.enter.prevent="addTag"
           @keydown.space.prevent="addTag"
