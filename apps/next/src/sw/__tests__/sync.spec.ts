@@ -55,6 +55,26 @@ describe('triggerClientSync', () => {
     await expect(triggerClientSync()).resolves.toBeUndefined()
   })
 
+  it('rejects when one client fails an action even if another reports an empty queue', async () => {
+    matchAll.mockResolvedValue([
+      {
+        postMessage: (_message: unknown, ports: Array<MockMessageChannel['port2']>) => {
+          ports[0]?.reply({ ok: true, result: { success: 0, failed: 0, errors: [] } })
+        },
+      },
+      {
+        postMessage: (_message: unknown, ports: Array<MockMessageChannel['port2']>) => {
+          ports[0]?.reply({
+            ok: false,
+            result: { success: 0, failed: 1, errors: [{ id: 'action-1', error: 'offline' }] },
+          })
+        },
+      },
+    ])
+
+    await expect(triggerClientSync()).rejects.toThrow('not acknowledged')
+  })
+
   it.each([undefined, null, {}, { ok: 'true' }, { error: 'incomplete' }])(
     'rejects a malformed synchronization acknowledgement: %j',
     async (reply) => {
