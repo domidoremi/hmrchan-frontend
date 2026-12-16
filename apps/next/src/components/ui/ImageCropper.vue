@@ -118,6 +118,7 @@
         </div>
       </div>
 
+      <p v-if="cropFailed" class="field-error" role="alert">{{ $t('profile.cropFailed') }}</p>
       <footer class="cropper-footer">
         <Button variant="secondary" @click="cancel">
           {{ $t('common.cancel') }}
@@ -161,6 +162,7 @@ const titleId = `${useId()}-title`
 const shape = ref<'circle' | 'square'>('circle')
 const imageReady = ref(false)
 const imageLoadFailed = ref(false)
+const cropFailed = ref(false)
 const isCropping = ref(false)
 let cropGeneration = 0
 let loadedImage: HTMLImageElement | null = null
@@ -268,6 +270,7 @@ function clearImage() {
   loadedImage = null
   imageSize.value = { width: 0, height: 0 }
   imageReady.value = false
+  cropFailed.value = false
   invalidateCrop()
   onMouseUp()
 }
@@ -354,16 +357,13 @@ function onMouseUp(event?: MouseEvent | TouchEvent | FocusEvent) {
   gesture = null
 }
 
-function crop() {
-  if (!imageReady.value || isCropping.value || !imageRef.value) return
-
+function encodeCrop(img: HTMLImageElement, done: BlobCallback) {
   const canvas = document.createElement('canvas')
   canvas.width = props.outputSize
   canvas.height = props.outputSize
   const ctx = canvas.getContext('2d')
-  if (!ctx) return
+  if (!ctx) return done(null)
 
-  const img = imageRef.value
   const cropLeft = imageOffset.value.x + cropBox.value.x
   const cropTop = imageOffset.value.y + cropBox.value.y
   const scaleToOutput = props.outputSize / cropBox.value.size
@@ -391,20 +391,26 @@ function crop() {
     imageSize.value.height
   )
   ctx.restore()
+  canvas.toBlob(done, 'image/png', 0.95)
+}
+
+function crop() {
+  if (!imageReady.value || isCropping.value || !imageRef.value) return
 
   const generation = ++cropGeneration
+  cropFailed.value = false
   isCropping.value = true
-  canvas.toBlob(
-    (blob) => {
-      if (generation !== cropGeneration) return
-      isCropping.value = false
-      if (blob) {
-        emit('crop', blob)
-      }
-    },
-    'image/png',
-    0.95
-  )
+  const finish = (blob: Blob | null) => {
+    if (generation !== cropGeneration) return
+    isCropping.value = false
+    cropFailed.value = !blob
+    if (blob) emit('crop', blob)
+  }
+  try {
+    encodeCrop(imageRef.value, finish)
+  } catch {
+    finish(null)
+  }
 }
 
 function cancel() {

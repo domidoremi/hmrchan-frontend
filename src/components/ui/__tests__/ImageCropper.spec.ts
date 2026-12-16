@@ -24,6 +24,7 @@ const i18n = createI18n({
       profile: {
         circleShape: 'Circle',
         cropAvatar: 'Crop avatar',
+        cropFailed: 'Could not crop. Try again.',
         rotate: 'Rotate',
         squareShape: 'Square',
         zoom: 'Zoom',
@@ -483,21 +484,46 @@ describe('ImageCropper', () => {
     expect(toBlob).toHaveBeenCalledOnce()
   })
 
-  it('allows retrying after an encoder returns null', async () => {
+  it.each(['context', 'draw', 'encode', 'empty result'])(
+    'shows a recoverable error after a failed crop (%s)',
+    async (stage) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const fail = () => {
+        throw new DOMException('Canvas unavailable')
+      }
+      if (stage === 'context')
+        vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValueOnce(null)
+      if (stage === 'draw') canvasContext.drawImage.mockImplementationOnce(fail)
+      if (stage === 'encode') toBlob.mockImplementationOnce(fail)
+      await confirmButton(wrapper).trigger('click')
+      if (stage === 'empty result') pendingBlobs.shift()?.(null)
+      await nextTick()
+
+      expect(wrapper.emitted('crop')).toBeUndefined()
+      expect(wrapper.get('[role="alert"]').text()).toBe('Could not crop. Try again.')
+      expect(wrapper.get('.crop-overlay').isVisible()).toBe(true)
+      expect(confirmButton(wrapper).element.disabled).toBe(false)
+      await confirmButton(wrapper).trigger('click')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(pendingBlobs).toHaveLength(1)
+
+      const blob = new Blob(['retry image'], { type: 'image/png' })
+      pendingBlobs[0]?.(blob)
+      await nextTick()
+      expect(wrapper.emitted('crop')).toEqual([[blob]])
+    }
+  )
+
+  it('clears an export error when the source changes', async () => {
     const wrapper = createWrapper()
     await loadImage(wrapper)
     await confirmButton(wrapper).trigger('click')
     pendingBlobs[0]?.(null)
     await nextTick()
-
-    expect(wrapper.emitted('crop')).toBeUndefined()
-    expect(confirmButton(wrapper).element.disabled).toBe(false)
-    await confirmButton(wrapper).trigger('click')
-    expect(toBlob).toHaveBeenCalledTimes(2)
-
-    const blob = new Blob(['retry image'], { type: 'image/png' })
-    pendingBlobs[1]?.(blob)
-    await nextTick()
-    expect(wrapper.emitted('crop')).toEqual([[blob]])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    await wrapper.setProps({ imageSrc: imageB })
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(confirmButton(wrapper).element.disabled).toBe(true)
   })
 })

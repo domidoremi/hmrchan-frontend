@@ -1056,6 +1056,7 @@
     "passwordMismatch": "Passwords do not match",
     "passwordTooShort": "Use 8 or more characters for your password",
     "cropAvatar": "Crop Avatar",
+    "cropFailed": "Couldn’t crop the image. Try again or choose another image.",
     "summary": "Account overview",
     "activity": "Recent activity",
     "activityHint": "Manage your saved content and interactions",
