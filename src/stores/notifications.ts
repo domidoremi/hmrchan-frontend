@@ -537,6 +537,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
     const { signal } = writeSession
     const summaryAtStart = summaryRevision
+    const streamActiveAtStart = shouldKeepStreamAlive
     try {
       const response = await action({ signal, skipErrorToast: true })
       if (signal.aborted) return false
@@ -545,7 +546,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       // The acknowledgement has no summary revision; keep any intervening snapshot until revalidation.
       if (summaryRevision === summaryAtStart) setSummary(response.summary)
 
-      if (refreshList) {
+      if (refreshList && (!streamActiveAtStart || shouldKeepStreamAlive)) {
         // Bulk acknowledgements do not identify which rows the server changed.
         await Promise.all([fetchNotificationPage(true, true), fetchSummary(true)])
       } else {
@@ -691,6 +692,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     waitingForStreamData = false
     streamLifecycleToken += 1
     clearReconnectTimer()
+    abortFetchNotifications()
+    isLoading.value = false
     abortStream()
     streamState.value = 'idle'
     streamError.value = null
@@ -703,13 +706,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function cancelPendingRequests() {
     sessionVersion += 1
     writeSession.abort()
-    abortFetchNotifications()
     abortFetchSummary()
     abortFetchPreferences()
     stopStream()
 
     // Pinia retains the state when a disposed store is recreated.
-    isLoading.value = false
     isSummaryLoading.value = false
     isPreferencesLoading.value = false
     savingPreferences.value = {

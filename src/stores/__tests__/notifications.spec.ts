@@ -33,6 +33,7 @@ vi.mock('@/api/inboxService', () => ({
 
 import {
   inboxService,
+  type InboxBulkActionResponse,
   type InboxListResponse,
   type InboxMessage,
   type InboxMessageActionResponse,
@@ -790,6 +791,61 @@ describe('useNotificationsStore', () => {
     expect(store.streamState).toBe('idle')
     expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
   })
+
+  it('aborts inbox row reads when the page stops while preserving shared summary reads', async () => {
+    const notifications = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.getInbox).mockReturnValueOnce(notifications.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+    const store = useNotificationsStore()
+
+    const initialization = store.initialize()
+    const notificationSignal = vi.mocked(inboxService.getInbox).mock.calls[0]?.[1]?.signal
+    const summarySignal = vi.mocked(inboxService.getInboxSummary).mock.calls[0]?.[0]?.signal
+    expect(notificationSignal?.aborted).toBe(false)
+    expect(summarySignal?.aborted).toBe(false)
+
+    store.stopStream()
+
+    expect(notificationSignal?.aborted).toBe(true)
+    expect(summarySignal?.aborted).toBe(false)
+    expect(store.isLoading).toBe(false)
+    notifications.resolve({ items: [createMessage('late')], has_more: false })
+    summary.resolve(createSummary({ total: 2 }))
+
+    await expect(initialization).resolves.toBe(false)
+    expect(store.items).toEqual([])
+    expect(store.unreadCount).toBe(2)
+    expect(store.isLoading).toBe(false)
+  })
+
+  it.each([false, true])(
+    'refreshes rows after a delayed bulk write only if the inbox reopened (reopened: %s)',
+    async (reopened) => {
+      const store = useNotificationsStore()
+      const acknowledgement = Promise.withResolvers<InboxBulkActionResponse>()
+      vi.mocked(inboxService.markAllInboxRead).mockReturnValueOnce(acknowledgement.promise)
+      mockLiveInbox()
+      await store.initialize()
+      const action = store.markAllAsRead()
+      store.stopStream()
+
+      try {
+        if (reopened) {
+          mockLiveInbox()
+          await store.initialize()
+        }
+        vi.mocked(inboxService.getInbox).mockClear()
+        vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce(createSummary({ total: 1 }))
+        acknowledgement.resolve({ count: 3, summary: createSummary({ total: 0 }) })
+        await expect(action).resolves.toBe(true)
+        expect(inboxService.getInbox).toHaveBeenCalledTimes(reopened ? 1 : 0)
+        expect(store.unreadCount).toBe(1)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
 
   it('cancels pending reads on disposal without leaving the next store busy', async () => {
     const store = useNotificationsStore()
