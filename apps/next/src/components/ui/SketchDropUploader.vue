@@ -235,13 +235,15 @@ function clearProgressTimer(itemId: string) {
 
 function setProgressPulse(itemId: string) {
   clearProgressTimer(itemId)
+  const progressLimit = 86
   const timer = setInterval(() => {
     const item = items.value.find((entry) => entry.id === itemId)
     if (!item || item.status !== 'uploading') {
       clearProgressTimer(itemId)
       return
     }
-    const nextProgress = Math.min(item.progress + 9, 86)
+    const nextProgress = Math.min(item.progress + 9, progressLimit)
+    if (nextProgress === progressLimit) clearProgressTimer(itemId)
     patchItem(itemId, { progress: nextProgress })
   }, 180)
   progressTimers.set(itemId, timer)

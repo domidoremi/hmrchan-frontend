@@ -72,6 +72,35 @@ it('keeps the IDs of two concurrent uploads when the second finishes first', asy
   ).toEqual(['second', 'first'])
 })
 
+it('stops simulated progress updates after reaching 86 percent', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    const pending = Promise.withResolvers<{ id: string }>()
+    const upload = vi.fn<Upload>().mockReturnValue(pending.promise)
+    const app = mountUploader(upload)
+    await app.select(png('slow'))
+
+    vi.advanceTimersByTime(2000)
+    const updatesAtLimit = app.queueChange.mock.calls.length
+    expect(app.queue()[0]).toMatchObject({ progress: 86, status: 'uploading' })
+
+    vi.advanceTimersByTime(10000)
+    expect(app.queueChange).toHaveBeenCalledTimes(updatesAtLimit)
+    expect(upload.mock.calls[0]?.[1].aborted).toBe(false)
+
+    pending.resolve({ id: 'slow-upload' })
+    await flushPromises()
+    expect(app.queue()[0]).toMatchObject({
+      progress: 100,
+      status: 'success',
+      remoteId: 'slow-upload',
+    })
+    expect(app.wrapper.emitted('uploaded')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('validates each batch file against previously accepted files', async () => {
   const first = png('first')
   const second = png('second')
