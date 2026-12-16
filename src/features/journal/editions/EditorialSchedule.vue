@@ -67,11 +67,15 @@
             v-for="day in days"
             :key="day"
             :data-day="day"
+            :tabindex="tabDay === day ? 0 : -1"
+            aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"
             :class="{ active: activeDay === day, today: isToday(day) }"
             :aria-pressed="activeDay === day"
             :aria-current="isToday(day) ? 'date' : undefined"
             :aria-label="dayLabel(day)"
             @click="$emit('change', 'day', String(day))"
+            @focus="focusDay(day)"
+            @keydown="navigateDay($event, day)"
           >
             <small>{{ weekday(day) }}</small><b>{{ String(day).padStart(2, '0') }}</b
             ><i :class="{ marked: dayEvents(day).length > 0 }" />
@@ -144,6 +148,9 @@ const {
   number,
   days,
   activeDay,
+  tabDay,
+  focusDay,
+  navigateDay,
   countsKnown,
   currentEvents,
   visible,

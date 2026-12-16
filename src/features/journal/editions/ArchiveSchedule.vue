@@ -57,10 +57,14 @@
               class="archive-month-day"
               :class="{ selected: activeDay === day, today: isToday(day) }"
               :data-day="day"
+              :tabindex="tabDay === day ? 0 : -1"
+              aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"
               :aria-pressed="activeDay === day"
               :aria-current="isToday(day) ? 'date' : undefined"
               :aria-labelledby="`calendar-${month}-${day}-number calendar-${month}-${day}-events calendar-${month}-${day}-context`"
               @click="$emit('change', 'day', String(day))"
+              @focus="focusDay(day)"
+              @keydown="navigateDay($event, day)"
             >
               <span :id="`calendar-${month}-${day}-number`"
                 >{{ String(day).padStart(2, '0')
@@ -140,6 +144,9 @@ const {
   number,
   days,
   activeDay,
+  tabDay,
+  focusDay,
+  navigateDay,
   offset,
   countsKnown,
   visible,

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
@@ -6,6 +6,12 @@ import type { JournalEvent } from '../models'
 const taipeiDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' })
 const taipeiOffsetMs = 8 * 60 * 60 * 1000
 const dayMs = 24 * 60 * 60 * 1000
+const dayKeyOffsets: Readonly<Record<string, number>> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -7,
+  ArrowDown: 7,
+}
 
 function useTaipeiToday() {
   const today = ref(taipeiDay.format(Date.now()))
@@ -88,6 +94,44 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     () => new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'Asia/Taipei' })
   )
   const today = useTaipeiToday()
+  const focusedDay = ref<number | null>(null)
+  const tabDay = computed(
+    () =>
+      focusedDay.value ??
+      activeDay.value ??
+      (today.value.startsWith(`${props.month}-`) ? Number(today.value.slice(-2)) : 1)
+  )
+  watch([() => props.month, activeDay], () => {
+    focusedDay.value = null
+  })
+  function focusDay(day: number) {
+    focusedDay.value = day
+  }
+  function navigateDay(event: KeyboardEvent, day: number) {
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.keyCode === 229
+    )
+      return
+    const offset = dayKeyOffsets[event.key]
+    const next =
+      event.key === 'Home'
+        ? 1
+        : event.key === 'End'
+          ? days.value
+          : offset === undefined
+            ? undefined
+            : Math.max(1, Math.min(days.value, day + offset))
+    if (next === undefined || !(event.currentTarget instanceof HTMLElement)) return
+    event.preventDefault()
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(`[data-day="${next}"]`)
+      ?.focus()
+  }
   const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today.value
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>
@@ -108,6 +152,9 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     number,
     days,
     activeDay,
+    tabDay,
+    focusDay,
+    navigateDay,
     offset,
     countsKnown,
     currentEvents,

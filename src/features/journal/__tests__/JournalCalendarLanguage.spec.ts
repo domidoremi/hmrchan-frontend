@@ -45,6 +45,99 @@ describe.each([
   ['Journal', EditorialSchedule],
   ['Archive', ArchiveSchedule],
 ] as const)('%s calendar language', (edition, component) => {
+  it('moves the calendar focus by day, week and month edges without selecting a date', async () => {
+    const wrapper = mount(component, {
+      attachTo: document.body,
+      props,
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const selected = wrapper.get<HTMLButtonElement>('[data-day="14"]')
+    selected.element.focus()
+    const assertTabStop = (day: number) => {
+      expect(document.activeElement).toBe(wrapper.get(`[data-day="${day}"]`).element)
+      expect(wrapper.findAll('[data-day][tabindex="0"]')).toHaveLength(1)
+      expect(wrapper.get(`[data-day="${day}"]`).attributes('tabindex')).toBe('0')
+    }
+    for (const [key, day] of [
+      ['ArrowRight', 15],
+      ['ArrowDown', 22],
+      ['ArrowLeft', 21],
+      ['ArrowUp', 14],
+      ['Home', 1],
+      ['ArrowLeft', 1],
+      ['ArrowUp', 1],
+      ['End', 30],
+      ['ArrowRight', 30],
+      ['ArrowDown', 30],
+    ] as const) {
+      const keyEvent = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement?.dispatchEvent(keyEvent)
+      await nextTick()
+      expect(keyEvent.defaultPrevented).toBe(true)
+      assertTabStop(day)
+    }
+    expect(selected.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    await wrapper.get('[data-day="30"]').trigger('click')
+    expect(wrapper.emitted('change')).toEqual([['day', '30']])
+  })
+
+  it('keeps modified keys, composition and ordinary activation keys available', async () => {
+    const wrapper = mount(component, {
+      attachTo: document.body,
+      props,
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const selected = wrapper.get<HTMLButtonElement>('[data-day="14"]')
+    selected.element.focus()
+    for (const options of [
+      { key: 'ArrowRight', altKey: true },
+      { key: 'ArrowLeft', ctrlKey: true },
+      { key: 'Home', metaKey: true },
+      { key: 'End', shiftKey: true },
+      { key: 'ArrowDown', isComposing: true },
+      { key: 'ArrowUp', keyCode: 229 },
+      { key: 'Enter' },
+      { key: ' ' },
+      { key: 'Tab' },
+    ]) {
+      const keyEvent = new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true })
+      selected.element.dispatchEvent(keyEvent)
+      await nextTick()
+      expect(keyEvent.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(selected.element)
+    }
+    expect(wrapper.emitted('change')).toBeUndefined()
+  })
+
+  it('uses the selected date, today or the first date as the calendar tab stop', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-14T04:00:00Z'))
+    const wrapper = mount(component, {
+      attachTo: document.body,
+      props: { ...props, selectedDay: 'all' },
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const tabDay = () => wrapper.get('[data-day][tabindex="0"]').attributes('data-day')
+    expect(tabDay()).toBe('14')
+    wrapper.get<HTMLButtonElement>('[data-day="28"]').element.focus()
+    await nextTick()
+    expect(tabDay()).toBe('28')
+    await wrapper.setProps({ selectedDay: '30' })
+    expect(tabDay()).toBe('30')
+    expect(document.activeElement).toBe(wrapper.get('[data-day="28"]').element)
+    await wrapper.setProps({ month: '2024-02', selectedDay: 'all' })
+    expect(wrapper.findAll('[data-day]')).toHaveLength(29)
+    expect(tabDay()).toBe('1')
+    await wrapper.setProps({ selectedDay: '29' })
+    expect(tabDay()).toBe('29')
+    expect(wrapper.findAll('[data-day][tabindex="0"]')).toHaveLength(1)
+    expect(wrapper.emitted('change')).toBeUndefined()
+  })
+
   it('keeps same-day order and other date counts when switching days and reminders', async () => {
     const i18n = createJournalTestI18n('en')
     const later = { ...event, id: 'later', day: 15, date: '2026-11-15' }
