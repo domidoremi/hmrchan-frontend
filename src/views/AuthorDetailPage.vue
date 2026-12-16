@@ -212,10 +212,10 @@ async function fetchAuthor() {
   isLoading.value = true
   error.value = null
   postsError.value = ''
+  dataSource.value = 'live'
   if (author.value?.id !== targetAuthorId) {
     author.value = null
     posts.value = []
-    dataSource.value = 'live'
   }
   seenPostCursors.clear()
   postsCursor.value = null

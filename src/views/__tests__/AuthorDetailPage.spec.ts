@@ -109,6 +109,80 @@ it('clears a fallback author when a reused route switches to an unavailable auth
   }
 })
 
+it('shows a new error and allows retry after returning to a fallback author', async () => {
+  mocks.author
+    .mockRejectedValueOnce(new Error('Service Unavailable'))
+    .mockRejectedValueOnce(new Error('Author not found'))
+  mocks.fallbackAuthor.mockReturnValue({
+    id: 'author-one',
+    username: 'offline-reader',
+    display_name: 'Offline author',
+  })
+  mocks.posts.mockReset().mockResolvedValue({
+    items: [{ id: 'post-one', title: 'First item' }],
+    has_more: false,
+  })
+  const wrapper = setup()
+
+  try {
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Offline author')
+
+    route.name = 'post-detail'
+    await flushPromises()
+    route.name = 'author-detail'
+    await flushPromises()
+
+    const indicator = wrapper.getComponent(StateIndicator)
+    expect(indicator.props('variant')).toBe('error')
+    expect(indicator.props('description')).toBe('common.error')
+    expect(wrapper.find('h1').exists()).toBe(false)
+
+    indicator.vm.$emit('action')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(wrapper.get('.test-post').text()).toBe('First item')
+    expect(wrapper.findComponent(StateIndicator).exists()).toBe(false)
+    expect(mocks.author).toHaveBeenCalledTimes(3)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('continues to show fallback content when the same author remains unavailable', async () => {
+  mocks.author
+    .mockRejectedValueOnce(new Error('Service Unavailable'))
+    .mockRejectedValueOnce(new Error('Service Unavailable'))
+  mocks.fallbackAuthor.mockReturnValue({
+    id: 'author-one',
+    username: 'offline-reader',
+    display_name: 'Offline author',
+  })
+  mocks.fallbackPosts.mockReturnValue({
+    items: [{ id: 'offline-post', title: 'Offline post' }],
+    has_more: false,
+  })
+  mocks.posts.mockReset().mockResolvedValue({ items: [], has_more: false })
+  const wrapper = setup()
+
+  try {
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Offline author')
+
+    route.name = 'post-detail'
+    await flushPromises()
+    route.name = 'author-detail'
+    await flushPromises()
+
+    expect(wrapper.get('h1').text()).toBe('Offline author')
+    expect(wrapper.get('.test-post').text()).toBe('Offline post')
+    expect(wrapper.findComponent(StateIndicator).exists()).toBe(false)
+    expect(mocks.fallbackAuthor).toHaveBeenCalledTimes(2)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
   const older = {
     author: { id: 'author-one', username: 'first', display_name: 'First author', bio: 'Old bio' },
