@@ -170,9 +170,7 @@ function showAvailableToast(): void {
     title: updateTitle(),
     action: {
       label: updateNowLabel(),
-      onClick: () => {
-        void handleManualUpdateAction()
-      },
+      onClick: handleManualUpdateAction,
     },
   })
 }
@@ -533,10 +531,15 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
 
 async function handleManualUpdateAction(): Promise<void> {
   if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
+  const token = initToken
 
   const registration =
     (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-  if (!registration?.waiting) return
+  if (token !== initToken) return
+  if (!registration?.waiting) {
+    dismissUpdateToast()
+    return
+  }
 
   const snapshot = createPolicySnapshot()
   activateWaitingWorker(registration, 'manual', snapshot)

@@ -425,4 +425,68 @@ describe('sw-update-checker', () => {
     expect(reloadSpy).not.toHaveBeenCalled()
     expect(mocks.toastStore.success).toHaveBeenCalledTimes(1)
   })
+
+  async function prepareManualUpdate() {
+    setRoute('/contact', 'prompt')
+    const waitingWorker: MockWaitingWorker = {
+      scriptURL: 'https://momichan.com/sw-v5.js',
+      postMessage: vi.fn(),
+    }
+    const registration: MockRegistration = {
+      waiting: waitingWorker,
+      update: vi.fn().mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(
+      registration,
+      'https://momichan.com/sw-v4.js'
+    )
+    vi.stubGlobal('navigator', { serviceWorker })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    const action = mocks.toastStore.info.mock.calls[0]?.[2]?.action
+    if (!action) throw new Error('Expected a manual update action')
+    return { serviceWorker, registration, waitingWorker, action }
+  }
+
+  it('ignores an in-flight manual update after restarting the checker', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    const pending = Promise.withResolvers<ServiceWorkerRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(pending.promise)
+    const request = action.onClick()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    swUpdateChecker.disposeSwUpdateChecker()
+    swUpdateChecker.initSwUpdateChecker()
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    pending.resolve(await serviceWorker.ready)
+    await request
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+  })
+
+  it('allows a new prompt when the waiting worker disappeared before the click', async () => {
+    const { registration, waitingWorker, action } = await prepareManualUpdate()
+    registration.waiting = null
+    await action.onClick()
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledWith('toast-id')
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+
+    registration.waiting = waitingWorker
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+  })
+
+  it('lets the toast handle a failed registration lookup and retry the update', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    serviceWorker.getRegistration.mockRejectedValueOnce(new Error('Registration unavailable'))
+    await expect(action.onClick()).rejects.toThrow('Registration unavailable')
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    await action.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+  })
 })
