@@ -788,6 +788,7 @@ import {
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './schedule/scheduleDetailDates'
+import { useScheduleCalendarRequest } from './schedule/useScheduleCalendarRequest'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
 import { categories, plannerViews } from './schedule/schedulePageOptions'
 
@@ -1463,16 +1464,7 @@ async function fetchEvents(signal?: AbortSignal) {
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
-watch(
-  [currentYear, currentMonth, routeScheduleId],
-  () => {
-    if (route.name !== 'schedule') return
-    const controller = new AbortController()
-    void fetchEvents(controller.signal)
-    onWatcherCleanup(() => controller.abort())
-  },
-  { immediate: true }
-)
+useScheduleCalendarRequest(currentYear, currentMonth, fetchEvents)
 
 watch(
   routeScheduleId,

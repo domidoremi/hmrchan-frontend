@@ -1,0 +1,33 @@
+import { computed, nextTick, onActivated, onDeactivated, ref, watch, type Ref } from 'vue'
+import { useRoute } from 'vue-router'
+
+export function useScheduleCalendarRequest(
+  year: Readonly<Ref<number>>,
+  month: Readonly<Ref<number>>,
+  load: (signal: AbortSignal) => Promise<void>
+) {
+  const route = useRoute()
+  const active = ref(true)
+  const enabled = computed(() => active.value && route.name === 'schedule')
+
+  onActivated(() => {
+    active.value = true
+  })
+  onDeactivated(() => {
+    active.value = false
+  })
+
+  watch(
+    [year, month, enabled],
+    async ([, , isEnabled], _, onCleanup) => {
+      if (!isEnabled) return
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      // Route watchers run before KeepAlive marks the outgoing page inactive.
+      await nextTick()
+      if (controller.signal.aborted || !enabled.value) return
+      await load(controller.signal)
+    },
+    { immediate: true, flush: 'sync' }
+  )
+}
