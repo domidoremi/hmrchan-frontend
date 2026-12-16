@@ -13,6 +13,7 @@ let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
 let prefetchStartTimer: number | null = null
+let prefetchGeneration = 0
 const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
 
@@ -29,6 +30,7 @@ export function disposeHoverPrefetch(): void {
   hoverPrefetchAttached = false
 }
 export function disposePrefetch(): void {
+  prefetchGeneration += 1
   disposeHoverPrefetch()
 
   if (prefetchLoadHandler) {
@@ -149,6 +151,7 @@ export async function prefetchRoute(
 export async function prefetchRoutes(
   routes: Array<{ name: string; importFn: () => Promise<unknown>; priority?: 'high' | 'low' }>
 ): Promise<void> {
+  const generation = prefetchGeneration
   const sortedRoutes = routes.sort((a, b) => {
     if (a.priority === 'high' && b.priority !== 'high') return -1
     if (a.priority !== 'high' && b.priority === 'high') return 1
@@ -156,6 +159,7 @@ export async function prefetchRoutes(
   })
 
   for (const route of sortedRoutes) {
+    if (generation !== prefetchGeneration) return
     const options: PrefetchOptions = route.priority ? { priority: route.priority } : {}
     await prefetchRoute(route.name, route.importFn, options)
   }

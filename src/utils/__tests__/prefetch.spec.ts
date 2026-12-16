@@ -262,7 +262,7 @@ describe('prefetch utilities', () => {
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
     const idleCleanup = vi.fn()
-    mocks.runWhenIdle.mockImplementation(() => idleCleanup)
+    mocks.runWhenIdle.mockImplementationOnce(() => idleCleanup)
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')
 
     Object.defineProperty(document, 'readyState', {
@@ -277,9 +277,61 @@ describe('prefetch utilities', () => {
     vi.advanceTimersByTime(1000)
 
     disposePrefetch()
+    await vi.dynamicImportSettled()
+    await flushMicrotasks()
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('load', expect.any(Function))
     expect(idleCleanup).toHaveBeenCalled()
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(1)
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.searchViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.postDetailViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.authorsViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.profileViewLoaded).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'stops an in-flight batch after disposal while allowing a new batch (rejected: %s)',
+    async (reject) => {
+      const { prefetchRoutes, disposePrefetch } = await loadPrefetchModule()
+      const inFlight = Promise.withResolvers<void>()
+      const firstImport = vi.fn(() => inFlight.promise)
+      const abandonedImport = vi.fn().mockResolvedValue({})
+      const replacementImport = vi.fn().mockResolvedValue({})
+      const batch = prefetchRoutes([
+        { name: 'in-flight', importFn: firstImport },
+        { name: 'abandoned', importFn: abandonedImport },
+      ])
+      expect(firstImport).toHaveBeenCalledTimes(1)
+
+      disposePrefetch()
+      await prefetchRoutes([{ name: 'replacement', importFn: replacementImport }])
+      if (reject) inFlight.reject(new Error('Import failed'))
+      else inFlight.resolve()
+      await batch
+
+      expect(abandonedImport).not.toHaveBeenCalled()
+      expect(replacementImport).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('allows a fresh batch after cancelling an idle batch', async () => {
+    const { prefetchRoutes, disposePrefetch } = await loadPrefetchModule()
+    mocks.runWhenIdle.mockImplementationOnce(() => vi.fn())
+    const firstImport = vi.fn().mockResolvedValue({})
+    const nextImport = vi.fn().mockResolvedValue({})
+    const batch = prefetchRoutes([
+      { name: 'cancelled', importFn: firstImport },
+      { name: 'next', importFn: nextImport },
+    ])
+
+    disposePrefetch()
+    await batch
+    expect(firstImport).not.toHaveBeenCalled()
+    expect(nextImport).not.toHaveBeenCalled()
+
+    await prefetchRoutes([{ name: 'next', importFn: nextImport }])
+    expect(nextImport).toHaveBeenCalledTimes(1)
   })
 
   it.each([
