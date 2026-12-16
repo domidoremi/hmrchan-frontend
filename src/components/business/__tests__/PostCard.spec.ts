@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import type { PostListItem } from '@/api'
 import { warmDecodedImage } from '@/utils/performance'
+import { thumbnailCache } from '@/utils/thumbnailCache'
 
 const prefetch = vi.hoisted(() => ({
   prefetchPostDetail:
@@ -75,6 +76,7 @@ function mountPostCard(
   post: PostListItem,
   props: {
     showContent?: boolean
+    thumbnailSize?: 'small' | 'medium' | 'large' | 'responsive'
     preferOriginalImage?: boolean
     prefetchOnHover?: boolean
     preloadLargeImageOnHover?: boolean
@@ -114,6 +116,8 @@ afterEach(() => {
     entry?.host.remove()
   }
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  thumbnailCache.clear()
   vi.mocked(warmDecodedImage).mockClear()
   prefetch.prefetchPostDetail.mockReset()
   prefetch.prefetchRoute.mockReset()
@@ -250,6 +254,70 @@ describe('PostCard', () => {
     expect(host.querySelector('.post-author-avatar')?.getAttribute('src')).toBe(
       '/journal/mascot.webp'
     )
+  })
+
+  it.each(['small', 'medium', 'large', 'responsive'] as const)(
+    'waits for the failed %s thumbnail cooldown before retrying a remounted card',
+    async (thumbnailSize) => {
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+      const post = createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174040/thumbnail',
+        media_type: 'image',
+        media_count: 1,
+      })
+      const size = thumbnailSize === 'responsive' ? 'large' : thumbnailSize
+      const first = mountPostCard(post, { thumbnailSize })
+      const image = first.host.querySelector<HTMLImageElement>('.post-image')
+      expect(image?.src).toContain('/thumbnail?size=' + size)
+      image?.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(first.host.querySelector('.post-image')).toBeNull()
+      mountedApps.pop()?.app.unmount()
+      first.host.remove()
+
+      for (const elapsed of [5 * 60 * 1000 - 1, 5 * 60 * 1000]) {
+        clock.mockReturnValue(now + elapsed)
+        const blocked = mountPostCard(post, { thumbnailSize })
+        expect(blocked.host.querySelector('.post-image')).toBeNull()
+        expect(blocked.host.querySelector('.post-image-placeholder--media')).not.toBeNull()
+        mountedApps.pop()?.app.unmount()
+        blocked.host.remove()
+      }
+
+      clock.mockReturnValue(now + 5 * 60 * 1000 + 1)
+      const retried = mountPostCard(post, { thumbnailSize })
+      const retriedImage = retried.host.querySelector<HTMLImageElement>('.post-image')
+      expect(retriedImage?.src).toContain('/thumbnail?size=' + size)
+      retriedImage?.dispatchEvent(new Event('load'))
+      await nextTick()
+      expect(retried.host.querySelector('.post-image.is-loaded')).not.toBeNull()
+    }
+  )
+
+  it('keeps failure cooldowns separate when a card switches thumbnail quality', async () => {
+    const props = reactive<{ thumbnailSize: 'small' | 'large' }>({ thumbnailSize: 'small' })
+    const { host } = mountPostCard(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174041/thumbnail',
+        media_type: 'image',
+        media_count: 1,
+      }),
+      props
+    )
+    host.querySelector('.post-image')?.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
+
+    props.thumbnailSize = 'large'
+    await nextTick()
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+      '/thumbnail?size=large'
+    )
+
+    props.thumbnailSize = 'small'
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
   })
 
   it('upgrades undersized large thumbnails to an image stream', async () => {

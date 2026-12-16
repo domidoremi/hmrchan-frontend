@@ -350,6 +350,7 @@ const thumbnailSrc = computed(() => {
   const size = rawSize
 
   if (mediaId) {
+    if (thumbnailCache.isFailed(mediaId, size)) return null
     const cached = thumbnailCache.get(mediaId, size)
     if (cached) return cached
   }
