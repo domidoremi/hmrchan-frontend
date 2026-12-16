@@ -180,6 +180,40 @@ describe('ProfileSecurityMfaSection', () => {
     return forms
   }
 
+  it('clears MFA secrets and recovery codes when the account changes', async () => {
+    const nextAccountStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+    const wrapper = mountSection()
+    await flushPromises()
+
+    await actionButton(wrapper, 'profile.twoFactorSetupAction').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('totp-secret')
+    await wrapper.get('.two-factor-setup input').setValue('123456')
+    await wrapper.get('.two-factor-setup form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('backup-code')
+
+    testState.twoFactorService.getStatus.mockReturnValueOnce(nextAccountStatus.promise)
+    authSessionState.user.id = 'user-b'
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('totp-secret')
+    expect(wrapper.text()).not.toContain('otpauth://test')
+    expect(wrapper.text()).not.toContain('backup-code')
+    expect(wrapper.find('.two-factor-setup').exists()).toBe(false)
+    expect(wrapper.find('.two-factor-backup-box').exists()).toBe(false)
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(4)
+    expect(wrapper.find('.passkey-item__name').exists()).toBe(false)
+
+    nextAccountStatus.resolve(
+      statusResponse({
+        webauthn_credentials: [{ ...passkeyCredential, device_name: 'New user key' }],
+      })
+    )
+    await flushPromises()
+    expect(wrapper.get('.passkey-item__name').text()).toBe('New user key')
+  })
+
   it.each(['regenerate', 'disable'] as const)(
     'blocks recovery changes during %s and its status refresh',
     async (action) => {
@@ -239,6 +273,44 @@ describe('ProfileSecurityMfaSection', () => {
   )
 
   it.each(['regenerate', 'disable'] as const)(
+    'ignores a late %s completion after an account switch',
+    async (action) => {
+      const pendingMutation = Promise.withResolvers<unknown>()
+      const mutations = {
+        regenerate: testState.twoFactorService.regenerateBackupCodes,
+        disable: testState.twoFactorService.disable,
+      }
+      mutations[action].mockReturnValueOnce(pendingMutation.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      const forms = await prepareRecoveryForms(wrapper)
+
+      await forms[action].trigger('submit')
+      authSessionState.user.id = 'user-b'
+      await flushPromises()
+      expect(
+        wrapper
+          .get(`.two-factor-management-grid form:nth-child(${action === 'regenerate' ? 1 : 2})`)
+          .get('button')
+          .attributes('disabled')
+      ).toBeDefined()
+
+      pendingMutation.resolve(
+        action === 'regenerate'
+          ? { backup_codes: ['late-backup-code'] }
+          : { enabled: false, methods: [] }
+      )
+      await flushPromises()
+
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).not.toContain('late-backup-code')
+      expect(wrapper.find('.two-factor-backup-box').exists()).toBe(false)
+    }
+  )
+
+  it.each(['regenerate', 'disable'] as const)(
     'allows the other recovery change after %s fails',
     async (action) => {
       const pendingMutation = Promise.withResolvers<unknown>()
@@ -275,6 +347,26 @@ describe('ProfileSecurityMfaSection', () => {
       )
     }
   )
+
+  it('ignores a late passkey rename completion after an account switch', async () => {
+    const pendingRename = Promise.withResolvers<typeof passkeyCredential>()
+    testState.twoFactorService.updateWebAuthnCredential.mockReturnValueOnce(pendingRename.promise)
+    const wrapper = mountSection()
+    await flushPromises()
+
+    await wrapper.get('.passkey-rename-input').setValue('Work laptop')
+    await actionButton(wrapper, 'common.save').trigger('click')
+    authSessionState.user.id = 'user-b'
+    await flushPromises()
+    expect(actionButton(wrapper, 'common.save').attributes('disabled')).toBeDefined()
+
+    pendingRename.resolve(passkeyCredential)
+    await flushPromises()
+
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+  })
 
   it('does not restore a deleted passkey when an older status refresh completes', async () => {
     const oldRefresh = Promise.withResolvers<ReturnType<typeof statusResponse>>()
@@ -362,9 +454,15 @@ describe('ProfileSecurityMfaSection', () => {
     else pendingStatus.resolve(statusResponse({ webauthn_credentials: [] }))
     await flushPromises()
 
-    expect(wrapper.get('.passkey-item__name').text()).toBe('Laptop')
+    const passkeyName = wrapper.find('.passkey-item__name')
+    expect(passkeyName.exists()).toBe(change !== 'logout')
+    expect(passkeyName.exists() ? passkeyName.text() : '').toBe(change === 'logout' ? '' : 'Laptop')
     expect(wrapper.find('.field-error').exists()).toBe(false)
-    expect(refreshButton.attributes('disabled')).toBeUndefined()
+    const currentRefreshButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('common.refresh'))
+    expect(Boolean(currentRefreshButton)).toBe(change !== 'logout')
+    expect(currentRefreshButton?.attributes('disabled')).toBeUndefined()
   })
 
   it.each([false, true])(
@@ -426,7 +524,9 @@ describe('ProfileSecurityMfaSection', () => {
 
     expect(testState.toastStore.success).not.toHaveBeenCalled()
     expect(testState.toastStore.error).not.toHaveBeenCalled()
-    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(
+      change === 'account switch' ? 2 : 1
+    )
   })
 
   it.each([
@@ -472,7 +572,9 @@ describe('ProfileSecurityMfaSection', () => {
 
       expect(testState.toastStore.success).not.toHaveBeenCalled()
       expect(testState.toastStore.error).not.toHaveBeenCalled()
-      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(
+        change === 'account switch' ? 3 : 2
+      )
     }
   )
 
@@ -594,7 +696,9 @@ describe('ProfileSecurityMfaSection', () => {
       await flushPromises()
 
       expect(testState.twoFactorService.finishWebAuthnRegistration).not.toHaveBeenCalled()
-      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(
+        change === 'account switch' ? 2 : 1
+      )
       expect(testState.toastStore.success).not.toHaveBeenCalled()
       expect(testState.toastStore.error).not.toHaveBeenCalled()
     }

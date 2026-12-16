@@ -414,7 +414,28 @@ function cancelMfaRequests() {
   isDisablingMfa.value = false
 }
 
-watch([() => authStore.user?.id, () => authStore.isLoggingOut], cancelMfaRequests, {
+function resetMfaAccountState() {
+  status.value = null
+  statusError.value = ''
+  totpSetup.value = null
+  showTotpSetup.value = false
+  totpVerificationCode.value = ''
+  backupCodes.value = []
+  disableCode.value = ''
+  disablePassword.value = ''
+  recoveryCode.value = ''
+  recoveryPassword.value = ''
+  passkeyDeviceName.value = ''
+  passkeyDraftNames.value = {}
+}
+
+function handleMfaAccountChange() {
+  cancelMfaRequests()
+  resetMfaAccountState()
+  if (authStore.user?.id && !authStore.isLoggingOut) void fetchStatus()
+}
+
+watch([() => authStore.user?.id, () => authStore.isLoggingOut], handleMfaAccountChange, {
   flush: 'sync',
 })
 const stopSessionObservation = subscribeAuthSessionScope(cancelMfaRequests)

@@ -389,6 +389,7 @@ let statusController: AbortController | null = null
 let totpSetupController: AbortController | null = null
 let totpVerifyController: AbortController | null = null
 let disposed = false
+let mfaScopeVersion = 0
 
 function cancelPasskeyRegistration() {
   registrationController?.abort()
@@ -397,6 +398,7 @@ function cancelPasskeyRegistration() {
 }
 
 function cancelMfaRequests() {
+  mfaScopeVersion += 1
   cancelPasskeyRegistration()
   totpSetupController?.abort()
   totpSetupController = null
@@ -407,9 +409,33 @@ function cancelMfaRequests() {
   statusController?.abort()
   statusController = null
   isRefreshingStatus.value = false
+  passkeyBusyId.value = null
+  isRegeneratingBackupCodes.value = false
+  isDisablingMfa.value = false
 }
 
-watch([() => authStore.user?.id, () => authStore.isLoggingOut], cancelMfaRequests, {
+function resetMfaAccountState() {
+  status.value = null
+  statusError.value = ''
+  totpSetup.value = null
+  showTotpSetup.value = false
+  totpVerificationCode.value = ''
+  backupCodes.value = []
+  disableCode.value = ''
+  disablePassword.value = ''
+  recoveryCode.value = ''
+  recoveryPassword.value = ''
+  passkeyDeviceName.value = ''
+  passkeyDraftNames.value = {}
+}
+
+function handleMfaAccountChange() {
+  cancelMfaRequests()
+  resetMfaAccountState()
+  if (authStore.user?.id && !authStore.isLoggingOut) void fetchStatus()
+}
+
+watch([() => authStore.user?.id, () => authStore.isLoggingOut], handleMfaAccountChange, {
   flush: 'sync',
 })
 const stopSessionObservation = subscribeAuthSessionScope(cancelMfaRequests)
@@ -575,17 +601,29 @@ async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
   const nextName = buildPasskeyRenamePayload(credential, passkeyDraftNames.value)
   if (!nextName) return
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   passkeyBusyId.value = credential.id
   statusError.value = ''
 
   try {
     await twoFactorService.updateWebAuthnCredential(credential.id, nextName)
+    if (!isCurrent()) return
     toastStore.success(t('profile.passkeyRenameSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    passkeyBusyId.value = null
+    if (isCurrent() && passkeyBusyId.value === credential.id) {
+      passkeyBusyId.value = null
+    }
   }
 }
 
@@ -594,18 +632,30 @@ async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
     return
   }
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   passkeyBusyId.value = credential.id
   statusError.value = ''
 
   try {
     await twoFactorService.deleteWebAuthnCredential(credential.id)
+    if (!isCurrent()) return
     passkeyDraftNames.value = removePasskeyDraftName(passkeyDraftNames.value, credential.id)
     toastStore.success(t('profile.passkeyDeleteSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    passkeyBusyId.value = null
+    if (isCurrent() && passkeyBusyId.value === credential.id) {
+      passkeyBusyId.value = null
+    }
   }
 }
 
@@ -797,6 +847,13 @@ async function handleRegenerateBackupCodes() {
     return
   }
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRegeneratingBackupCodes.value = true
   statusError.value = ''
 
@@ -806,6 +863,7 @@ async function handleRegenerateBackupCodes() {
       password: recoveryPassword.value,
     })
     const response = await twoFactorService.regenerateBackupCodes(payload.code, payload.password)
+    if (!isCurrent()) return
     const nextState = buildMfaBackupCodeRegenerationSuccessState(response.backup_codes)
     backupCodes.value = nextState.backupCodes
     recoveryCode.value = nextState.code
@@ -813,9 +871,13 @@ async function handleRegenerateBackupCodes() {
     toastStore.success(t('profile.twoFactorBackupCodesRegenerated'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isRegeneratingBackupCodes.value = false
+    if (isCurrent()) {
+      isRegeneratingBackupCodes.value = false
+    }
   }
 }
 
@@ -826,6 +888,13 @@ async function handleDisableMfa() {
     return
   }
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isDisablingMfa.value = true
   statusError.value = ''
 
@@ -835,6 +904,7 @@ async function handleDisableMfa() {
       password: disablePassword.value,
     })
     await twoFactorService.disable(payload.code, payload.password)
+    if (!isCurrent()) return
     const nextState = buildMfaDisableSuccessState()
     disableCode.value = nextState.code
     disablePassword.value = nextState.password
@@ -844,9 +914,13 @@ async function handleDisableMfa() {
     toastStore.success(t('profile.twoFactorDisabledSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isDisablingMfa.value = false
+    if (isCurrent()) {
+      isDisablingMfa.value = false
+    }
   }
 }
 
