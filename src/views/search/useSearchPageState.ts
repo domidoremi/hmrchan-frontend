@@ -696,6 +696,10 @@ export function useSearchPageState() {
   })
   onDeactivated(() => {
     isActive.value = false
+    lastRequestContext = undefined
+    resetHistoryState()
+    cancelSearchRequests()
+    cancelDiscoverRequest()
   })
 
   onBeforeUnmount(() => {

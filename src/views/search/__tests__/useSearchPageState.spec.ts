@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, reactive, ref, type Ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, reactive, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
@@ -133,6 +133,28 @@ function mountSearchState() {
   return { state, wrapper }
 }
 
+function mountKeepAliveSearchState() {
+  let state!: ReturnType<typeof useSearchPageState>
+  const isVisible = ref(true)
+  const SearchState = defineComponent({
+    setup() {
+      state = useSearchPageState()
+      return () => h('div')
+    },
+  })
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        return () =>
+          h(KeepAlive, null, {
+            default: () => (isVisible.value ? h(SearchState) : null),
+          })
+      },
+    })
+  )
+  return { state, wrapper, isVisible }
+}
+
 async function flushAsync() {
   await nextTick()
   await Promise.resolve()
@@ -205,6 +227,40 @@ describe('useSearchPageState', () => {
 
     wrapper.unmount()
     void state
+  })
+
+  it('cancels pending page requests while deactivated and reloads on activation', async () => {
+    const pending = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchPosts
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'current-post' }] })
+    const { state, wrapper, isVisible } = mountKeepAliveSearchState()
+
+    try {
+      await flushAsync()
+      const oldSignal = mocks.searchPosts.mock.calls[0]?.[1].signal as AbortSignal
+      expect(state.isLoading.value).toBe(true)
+
+      routeState.name = 'other'
+      isVisible.value = false
+      await flushAsync()
+
+      expect(oldSignal.aborted).toBe(true)
+      expect(state.isLoading.value).toBe(false)
+
+      pending.resolve({ items: [{ id: 'stale-post' }] })
+      await flushAsync()
+      expect(state.results.value).toEqual([])
+
+      routeState.name = 'search'
+      isVisible.value = true
+      await flushAsync()
+
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+      expect(state.results.value.map((post) => post.id)).toEqual(['current-post'])
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('records results that arrive off the search route only after returning to the same query', async () => {
