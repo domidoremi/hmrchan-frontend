@@ -410,6 +410,59 @@ describe('ProfileCommentsTab', () => {
     expect(wrapper.get('.progress-value').text()).toBe('25%')
   })
 
+  it('does not subtract twice when a refreshed summary already includes the pending deletion', async () => {
+    const pendingSummary = Promise.withResolvers<{ comments: number }>()
+    const pendingDelete = Promise.withResolvers<void>()
+    state.getMyComments
+      .mockResolvedValueOnce(page(['removed', 'kept'], 'next-page'))
+      .mockResolvedValueOnce(page(['kept'], 'next-page'))
+    state.getSummary
+      .mockResolvedValueOnce({ comments: 6 })
+      .mockReturnValueOnce(pendingSummary.promise)
+    state.apiDelete.mockReturnValueOnce(pendingDelete.promise)
+    const wrapper = mountComments()
+    await flushPromises()
+
+    await wrapper.get('.delete-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    pageSize.value = 30
+    await flushPromises()
+    pendingSummary.resolve({ comments: 5 })
+    await flushPromises()
+    expect(wrapper.get('.progress-value').text()).toBe('20%')
+
+    pendingDelete.resolve()
+    await flushPromises()
+
+    expect(wrapper.get('.progress-value').text()).toBe('20%')
+    expect(wrapper.get('.card-body').text()).toBe('kept')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps the total unknown when the initial summary overlaps deletion', async () => {
+    const pendingSummary = Promise.withResolvers<{ comments: number }>()
+    const pendingDelete = Promise.withResolvers<void>()
+    state.getMyComments.mockResolvedValue(page(['removed', 'kept'], 'next-page'))
+    state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+    state.apiDelete.mockReturnValueOnce(pendingDelete.promise)
+    const wrapper = mountComments()
+    await flushPromises()
+
+    await wrapper.get('.delete-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    pendingSummary.resolve({ comments: 5 })
+    await flushPromises()
+    pendingDelete.resolve()
+    await flushPromises()
+
+    expect(wrapper.find('.progress-value').exists()).toBe(false)
+    expect(wrapper.get('.progress-label').text()).toBe('common.loadedCount')
+    expect(wrapper.get('.card-body').text()).toBe('kept')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
   it('resumes pagination without waiting for the cancelled page after deletion', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof page>>()
     state.getMyComments

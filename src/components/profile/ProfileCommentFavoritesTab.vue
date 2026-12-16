@@ -296,6 +296,7 @@ function handleUnfavorite(item: CommentFavorite) {
 async function confirmUnfavorite() {
   if (isUnfavoriting.value || !pendingUnfavoriteItem.value) return
   const item = pendingUnfavoriteItem.value
+  const previousTotal = total.value
   isUnfavoriting.value = true
 
   try {
@@ -304,9 +305,7 @@ async function confirmUnfavorite() {
     abortCommentFavoritesRequest()
     abortCommentFavoritesSummary()
     items.value = items.value.filter((c) => c.id !== item.id)
-    if (typeof total.value === 'number') {
-      total.value = Math.max(0, total.value - 1)
-    }
+    total.value = previousTotal === null ? null : Math.max(0, previousTotal - 1)
     if (items.value.length === 0 && hasMore.value) {
       clear()
       void fetchFavorites(true)

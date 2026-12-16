@@ -80,6 +80,7 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 }))
 
 import ProfileLikesTab from '../ProfileLikesTab.vue'
+import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 
 describe('ProfileLikesTab', () => {
   beforeEach(() => {
@@ -414,6 +415,47 @@ describe('ProfileLikesTab', () => {
     expect(summarySignal?.aborted).toBe(true)
     wrapper.unmount()
   })
+
+  it.each([50, null])(
+    'keeps the pre-unlike total when a summary finishes during removal (previous total %s)',
+    async (previousTotal) => {
+      const removal = Promise.withResolvers<void>()
+      const summary = Promise.withResolvers<{ likes: number }>()
+      state.getMyLikes.mockResolvedValue({
+        ...page('removed', 'next-page'),
+        items: [...page('removed').items, ...page('kept').items],
+      })
+      if (previousTotal !== null) state.getSummary.mockResolvedValueOnce({ likes: previousTotal })
+      state.getSummary.mockReturnValueOnce(summary.promise)
+      state.apiDelete.mockReturnValueOnce(removal.promise)
+      const wrapper = mountLikes(false)
+      await flushPromises()
+      const progress = wrapper.getComponent(LoadMoreSection)
+      expect(progress.props('total')).toBe(previousTotal ?? 2)
+
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('removed', { skipErrorToast: true })
+      if (previousTotal !== null) {
+        pageSize.value = 30
+        await flushPromises()
+      }
+      expect(state.getMyLikes.mock.lastCall?.[0]).toEqual({
+        limit: previousTotal === null ? 20 : 30,
+        cursor: null,
+      })
+      expect(state.getSummary).toHaveBeenCalledTimes(previousTotal === null ? 1 : 2)
+      summary.resolve({ likes: 49 })
+      await flushPromises()
+      expect(progress.props('total')).toBe(49)
+
+      removal.resolve()
+      await flushPromises()
+      expect(wrapper.get('.comment-text').text()).toBe('kept')
+      expect(progress.props('total')).toBe(previousTotal === null ? 1 : 49)
+      expect(wrapper.find('.progress-value').exists()).toBe(previousTotal !== null)
+    }
+  )
 
   it('resumes pagination after unlike while the cancelled page is still pending', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof page>>()

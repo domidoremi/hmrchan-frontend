@@ -286,6 +286,7 @@ function handleDelete(commentId: string) {
 async function confirmDelete() {
   if (deletingId.value !== null || !pendingDeleteId.value) return
   const commentId = pendingDeleteId.value
+  const previousTotal = total.value
   deletingId.value = commentId
 
   try {
@@ -294,9 +295,7 @@ async function confirmDelete() {
     abortCommentsRequest()
     abortCommentsSummary()
     comments.value = comments.value.filter((c) => c.id !== commentId)
-    if (typeof total.value === 'number') {
-      total.value = Math.max(0, total.value - 1)
-    }
+    total.value = typeof previousTotal === 'number' ? Math.max(0, previousTotal - 1) : null
     if (comments.value.length === 0 && hasMore.value) {
       clear()
       void fetchComments(true)

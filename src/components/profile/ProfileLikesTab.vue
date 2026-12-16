@@ -300,6 +300,7 @@ function handleUnlike(comment: LikedComment) {
 async function confirmUnlike() {
   if (isUnliking.value || !pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
+  const previousTotal = total.value
   isUnliking.value = true
 
   try {
@@ -308,9 +309,7 @@ async function confirmUnlike() {
     abortLikesRequest()
     abortLikesSummary()
     comments.value = comments.value.filter((c) => c.id !== comment.id)
-    if (typeof total.value === 'number') {
-      total.value = Math.max(0, total.value - 1)
-    }
+    total.value = previousTotal === null ? null : Math.max(0, previousTotal - 1)
     if (comments.value.length === 0 && hasMore.value) {
       clear()
       void fetchLikes(true)
