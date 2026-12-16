@@ -54,12 +54,12 @@ function buildCursorQuery(options: { limit?: number; cursor?: string | null } = 
 }
 
 export const userRelationsService = {
-  async followUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/follow/${userId}`)
+  async followUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/follow/${userId}`, undefined, config)
   },
 
-  async unfollowUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/follow/${userId}`)
+  async unfollowUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/follow/${userId}`, config)
   },
 
   async getFollowers(
@@ -82,12 +82,12 @@ export const userRelationsService = {
     )
   },
 
-  async blockUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/block/${userId}`)
+  async blockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/block/${userId}`, undefined, config)
   },
 
-  async unblockUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/block/${userId}`)
+  async unblockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/block/${userId}`, config)
   },
 
   async getBlockedUsers(
@@ -104,11 +104,11 @@ export const userRelationsService = {
     return apiClient.get<Record<string, unknown>>('/relations/summary', config)
   },
 
-  async getRelation(userId: string): Promise<UserRelation> {
-    return apiClient.get<UserRelation>(`/relations/status/${userId}`)
+  async getRelation(userId: string, config?: RequestConfig): Promise<UserRelation> {
+    return apiClient.get<UserRelation>(`/relations/status/${userId}`, config)
   },
 
-  async getUserProfile(userId: string): Promise<UserPublicProfile> {
-    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`)
+  async getUserProfile(userId: string, config?: RequestConfig): Promise<UserPublicProfile> {
+    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`, config)
   },
 }

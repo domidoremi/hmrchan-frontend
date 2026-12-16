@@ -1,9 +1,18 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+import { handleErrorResponse } from '@/api/client/error-mapping'
+import { userRelationsService as realRelationsService } from '@/api/userRelationsService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
+
+const transport = vi.hoisted(() => ({
+  get: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<unknown>>(),
+  post: vi.fn<(endpoint: string, data?: unknown, config?: RequestConfig) => Promise<unknown>>(),
+  delete: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<unknown>>(),
+}))
 
 const state = vi.hoisted(() => ({
   route: {
@@ -54,14 +63,16 @@ vi.mock('@/stores', () => ({
   useToastStore: () => state.toastStore,
 }))
 
-vi.mock('@/api', () => {
-  class MockApiError extends Error {}
+vi.mock('@/api/client', () => ({ apiClient: transport }))
 
-  return {
-    ApiError: MockApiError,
-    userRelationsService: state.userRelationsService,
-  }
-})
+vi.mock('@/api', async () => ({
+  ApiError: (await import('@/api/client/error-mapping')).ApiError,
+  userRelationsService: state.userRelationsService,
+}))
+
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
+
+vi.mock('@/stores/toast', () => ({ useToastStore: () => state.toastStore }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
   getAvatarFallbackLabel: vi.fn(() => 'A'),
@@ -92,8 +103,9 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
+    props: ['description'],
     emits: ['action'],
-    template: '<div class="state-indicator-stub" />',
+    template: '<div class="state-indicator-stub">{{ description }}</div>',
   },
 }))
 
@@ -160,8 +172,12 @@ describe('UserPublicProfilePage', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledWith('user-2')
-    expect(state.userRelationsService.getRelation).toHaveBeenCalledWith('user-2')
+    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledWith('user-2', {
+      skipErrorToast: true,
+    })
+    expect(state.userRelationsService.getRelation).toHaveBeenCalledWith('user-2', {
+      skipErrorToast: true,
+    })
     expect(wrapper.text()).toContain('alice')
   })
 
@@ -221,7 +237,9 @@ describe('UserPublicProfilePage', () => {
     await authFollowButton!.trigger('click')
     await flushPromises()
 
-    expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2')
+    expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2', {
+      skipErrorToast: true,
+    })
   })
 
   it.each(['success', 'failure'] as const)(
@@ -280,7 +298,9 @@ describe('UserPublicProfilePage', () => {
       await flushPromises()
       await relationButton(wrapper, action).trigger('click')
       await flushPromises()
-      expect(state.userRelationsService[method]).toHaveBeenCalledExactlyOnceWith('user-2')
+      expect(state.userRelationsService[method]).toHaveBeenCalledExactlyOnceWith('user-2', {
+        skipErrorToast: true,
+      })
       expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith(message)
       expect(state.userRelationsService.getUserProfile).toHaveBeenCalledTimes(2)
       expect(relationButton(wrapper, action).attributes('data-loading')).toBe('false')
@@ -400,5 +420,128 @@ describe('UserPublicProfilePage', () => {
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(state.toastStore.error).not.toHaveBeenCalled()
     expect(state.userRelationsService.getUserProfile).toHaveBeenCalledTimes(1)
+  })
+
+  describe('feedback through the real relation service and error mapper', () => {
+    function responseFor(endpoint: string) {
+      const relation = {
+        is_following: false,
+        is_followed_by: false,
+        is_blocking: false,
+        is_blocked_by: false,
+      }
+      if (!endpoint.startsWith('/users/')) return relation
+      const id = endpoint.split('/')[2]
+      return {
+        ...relation,
+        id,
+        username: id === 'user-3' ? 'Next profile' : 'alice',
+        follower_count: 3,
+        following_count: 4,
+        created_at: '2026-04-01T00:00:00Z',
+      }
+    }
+
+    function serverFailure() {
+      return new Response(JSON.stringify({ message: 'Temporary profile failure' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
+    beforeEach(() => {
+      for (const method of [
+        'getUserProfile',
+        'getRelation',
+        'followUser',
+        'unfollowUser',
+        'blockUser',
+        'unblockUser',
+      ] as const) {
+        state.userRelationsService[method].mockImplementation(realRelationsService[method])
+      }
+      transport.get.mockReset().mockImplementation(async (endpoint) => responseFor(endpoint))
+      transport.post.mockReset().mockResolvedValue(undefined)
+      transport.delete.mockReset().mockResolvedValue(undefined)
+    })
+
+    it.each([
+      { resource: 'profile', endpoint: '/users/user-2/public-profile' },
+      { resource: 'relation', endpoint: '/relations/status/user-2' },
+    ])('suppresses an old $resource failure after switching target', async ({ endpoint }) => {
+      const pending = Promise.withResolvers<Response>()
+      transport.get.mockImplementation((url, config) =>
+        url === endpoint
+          ? pending.promise.then((response) =>
+              handleErrorResponse(response, config?.skipErrorToast)
+            )
+          : Promise.resolve(responseFor(url))
+      )
+      const wrapper = mountPage()
+      await flushPromises()
+      state.route.params.id = 'user-3'
+      await flushPromises()
+      expect(wrapper.text()).toContain('Next profile')
+
+      pending.resolve(serverFailure())
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Next profile')
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { resource: 'profile', endpoint: '/users/user-2/public-profile' },
+      { resource: 'relation', endpoint: '/relations/status/user-2' },
+    ])('keeps a current $resource failure visible in the page', async ({ endpoint }) => {
+      transport.get.mockImplementation(async (url, config) =>
+        url === endpoint
+          ? handleErrorResponse(serverFailure(), config?.skipErrorToast)
+          : responseFor(url)
+      )
+      const wrapper = mountPage()
+      await flushPromises()
+
+      expect(wrapper.get('.state-indicator-stub').text()).toBe('error.serverError')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { action: 'follow', transition: 'current' },
+      { action: 'follow', transition: 'target' },
+      { action: 'follow', transition: 'unmount' },
+      { action: 'block', transition: 'current' },
+      { action: 'block', transition: 'target' },
+      { action: 'block', transition: 'unmount' },
+    ] as const)(
+      'reports a $action failure only for the current view after $transition',
+      async ({ action, transition }) => {
+        const pending = Promise.withResolvers<Response>()
+        transport.post.mockImplementation((_endpoint, _data, config) =>
+          pending.promise.then((response) => handleErrorResponse(response, config?.skipErrorToast))
+        )
+        const wrapper = mountPage()
+        await flushPromises()
+        await relationButton(wrapper, action).trigger('click')
+        if (transition === 'target') {
+          state.route.params.id = 'user-3'
+          await flushPromises()
+        } else if (transition === 'unmount') {
+          wrapper.unmount()
+        }
+
+        pending.resolve(serverFailure())
+        await flushPromises()
+
+        expect(state.toastStore.error.mock.calls.map(([message]) => message)).toEqual(
+          transition === 'current' ? ['error.serverError'] : []
+        )
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.userRelationsService.getUserProfile).toHaveBeenCalledTimes(
+          transition === 'target' ? 2 : 1
+        )
+      }
+    )
   })
 })

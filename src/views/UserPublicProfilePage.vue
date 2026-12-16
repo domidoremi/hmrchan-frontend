@@ -212,8 +212,8 @@ async function loadProfile() {
 
   try {
     const [profileResponse, relationResponse] = await Promise.all([
-      userRelationsService.getUserProfile(targetId),
-      userRelationsService.getRelation(targetId),
+      userRelationsService.getUserProfile(targetId, { skipErrorToast: true }),
+      userRelationsService.getRelation(targetId, { skipErrorToast: true }),
     ])
 
     if (!isCurrent() || currentRequestToken !== requestToken) return
@@ -239,11 +239,11 @@ async function toggleFollow() {
   actionType.value = 'follow'
   try {
     if (relationState.value.is_following) {
-      await userRelationsService.unfollowUser(targetId)
+      await userRelationsService.unfollowUser(targetId, { skipErrorToast: true })
       if (!isCurrent()) return
       toastStore.success(t('profile.unfollowSuccess'))
     } else {
-      await userRelationsService.followUser(targetId)
+      await userRelationsService.followUser(targetId, { skipErrorToast: true })
       if (!isCurrent()) return
       toastStore.success(t('profile.followSuccess'))
     }
@@ -265,11 +265,11 @@ async function toggleBlock() {
   actionType.value = 'block'
   try {
     if (relationState.value.is_blocking) {
-      await userRelationsService.unblockUser(targetId)
+      await userRelationsService.unblockUser(targetId, { skipErrorToast: true })
       if (!isCurrent()) return
       toastStore.success(t('profile.unblockSuccess'))
     } else {
-      await userRelationsService.blockUser(targetId)
+      await userRelationsService.blockUser(targetId, { skipErrorToast: true })
       if (!isCurrent()) return
       toastStore.success(t('profile.blockSuccess'))
     }
