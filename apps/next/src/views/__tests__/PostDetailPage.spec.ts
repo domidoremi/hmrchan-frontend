@@ -1,9 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, KeepAlive, reactive, ref, type Ref } from 'vue'
+import { computed, defineComponent, h, KeepAlive, reactive, ref, type Ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { runWhenIdle } from '@/utils/performance'
+import { trackPostView } from '@/composables/useViewTracking'
 import PostDetailPage from '../PostDetailPage.vue'
 
 const mocks = vi.hoisted(() => {
@@ -41,6 +43,7 @@ const mocks = vi.hoisted(() => {
     resolveThumbnailSrcMock: vi.fn((url: string | null) => (url ? `${url}?resolved=1` : '')),
     resolveThumbnailSrcsetMock: vi.fn((url: string | null) => (url ? `${url}?resolved=1 1x` : '')),
     settingsRef: null as unknown as { value: { enableSwipeNavigation: boolean } },
+    authUserRef: null as unknown as Ref<{ id: string } | null>,
     mockedRoute: {
       name: 'post-detail',
       params: { id: DEFAULT_POST_ID },
@@ -64,6 +67,7 @@ const mocks = vi.hoisted(() => {
 mocks.settingsRef = ref({
   enableSwipeNavigation: false,
 })
+mocks.authUserRef = ref({ id: 'viewer-a' })
 
 vi.mock('pinia', () => ({
   storeToRefs: (store: Record<string, unknown>) => store,
@@ -95,7 +99,8 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    isAuthenticated: ref(true),
+    user: mocks.authUserRef,
+    isAuthenticated: computed(() => Boolean(mocks.authUserRef.value)),
   }),
   useSettingsStore: () => ({
     settings: mocks.settingsRef,
@@ -354,6 +359,32 @@ async function flushAnimationFrame() {
   await flushPromises()
 }
 
+function capturePostViewTracking() {
+  const tasks: { run: () => void; cancelled: boolean; done: boolean }[] = []
+  const views: { postId: string; userId: string | null }[] = []
+  vi.mocked(runWhenIdle).mockImplementation((run, timeout) => {
+    if (timeout !== 1500) return () => {}
+    const task = { run, cancelled: false, done: false }
+    tasks.push(task)
+    return () => {
+      task.cancelled = true
+    }
+  })
+  vi.mocked(trackPostView).mockImplementation(async (postId, authenticated) => {
+    if (authenticated) views.push({ postId, userId: mocks.authUserRef.value?.id ?? null })
+  })
+  return {
+    views,
+    flush() {
+      for (const task of [...tasks]) {
+        if (task.cancelled || task.done) continue
+        task.done = true
+        task.run()
+      }
+    },
+  }
+}
+
 const PostCommentListHarness = defineComponent({
   name: 'PostCommentListHarness',
   template: `
@@ -428,6 +459,9 @@ const PostCommentListHarness = defineComponent({
 
 describe('PostDetailPage', () => {
   beforeEach(() => {
+    mocks.authUserRef.value = { id: 'viewer-a' }
+    vi.mocked(runWhenIdle).mockImplementation(() => () => {})
+    vi.mocked(trackPostView).mockReset()
     mocks.mockedRoute = {
       ...mocks.mockedRoute,
       name: 'post-detail',
@@ -483,6 +517,133 @@ describe('PostDetailPage', () => {
     vi.unstubAllGlobals()
     vi.clearAllMocks()
   })
+
+  it('records the loaded post when login is restored and when the authenticated user changes', async () => {
+    mocks.authUserRef.value = null
+    const tracking = capturePostViewTracking()
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      tracking.flush()
+      expect(tracking.views).toEqual([])
+
+      mocks.authUserRef.value = { id: 'viewer-a' }
+      await flushPromises()
+      tracking.flush()
+      expect(tracking.views).toEqual([{ postId: basePost.id, userId: 'viewer-a' }])
+
+      mocks.authUserRef.value = { id: 'viewer-b' }
+      await flushPromises()
+      tracking.flush()
+      expect(tracking.views).toEqual([
+        { postId: basePost.id, userId: 'viewer-a' },
+        { postId: basePost.id, userId: 'viewer-b' },
+      ])
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([false, true])(
+    'resumes cancelled view tracking on reactivation without reloading (user changed: %s)',
+    async (changeUser) => {
+      const tracking = capturePostViewTracking()
+      const active = ref(true)
+      const wrapper = mountDetailPage({ active })
+      try {
+        await flushPromises()
+        active.value = false
+        await flushPromises()
+        tracking.flush()
+        expect(tracking.views).toEqual([])
+
+        if (changeUser) mocks.authUserRef.value = { id: 'viewer-b' }
+        await flushPromises()
+        tracking.flush()
+        expect(tracking.views).toEqual([])
+
+        active.value = true
+        await flushPromises()
+        tracking.flush()
+        expect(tracking.views).toEqual([
+          { postId: basePost.id, userId: changeUser ? 'viewer-b' : 'viewer-a' },
+        ])
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('records a recovered cached post after returning to the same fallback route', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.getPostEntityMock.mockResolvedValue(basePost)
+    mocks.getPostNavigationSummaryMock.mockReturnValue({
+      ...basePost,
+      platform: 'twitter',
+      comment_count: 0,
+    })
+    const refresh = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+    mocks.loadCachedPostMock
+      .mockRejectedValueOnce(new mocks.MockApiError('Post not found', 404))
+      .mockReturnValueOnce(refresh.promise)
+    const tracking = capturePostViewTracking()
+    const active = ref(true)
+    const wrapper = mountDetailPage({ active })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+      tracking.flush()
+      expect(tracking.views).toEqual([])
+
+      mocks.mockedRoute.name = 'explore'
+      active.value = false
+      await flushPromises()
+      mocks.mockedRoute.name = 'post-detail'
+      active.value = true
+      await flushPromises()
+      tracking.flush()
+      expect(tracking.views).toEqual([])
+
+      refresh.resolve({ data: basePost, fromCache: false })
+      await flushPromises()
+      tracking.flush()
+      expect(tracking.views).toEqual([{ postId: basePost.id, userId: 'viewer-a' }])
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+    } finally {
+      refresh.resolve({ data: basePost, fromCache: false })
+      wrapper.unmount()
+      await flushPromises()
+    }
+  })
+
+  it.each(['fallback', 'failed-cache'] as const)(
+    'does not record a %s post when login is restored',
+    async (state) => {
+      mocks.authUserRef.value = null
+      if (state === 'fallback') {
+        mocks.isServiceUnavailableErrorMock.mockReturnValue(true)
+        mocks.getFallbackPostDetailMock.mockReturnValue(basePost)
+      } else {
+        mocks.getPostEntityMock.mockResolvedValue(basePost)
+      }
+      mocks.loadCachedPostMock.mockRejectedValue(new Error('Unavailable'))
+      const tracking = capturePostViewTracking()
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        expect(wrapper.find('.post-title').exists()).toBe(state === 'fallback')
+        tracking.flush()
+        mocks.authUserRef.value = { id: 'viewer-a' }
+        await flushPromises()
+        tracking.flush()
+        expect(tracking.views).toEqual([])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it.each(['getter', 'operations'] as const)(
     'loads, changes posts, and unmounts when session storage %s fail',

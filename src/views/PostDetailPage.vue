@@ -454,7 +454,7 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 
-const { isAuthenticated } = storeToRefs(authStore)
+const { user, isAuthenticated } = storeToRefs(authStore)
 const { settings } = storeToRefs(settingsStore)
 
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
@@ -1000,14 +1000,36 @@ function cancelPostDetailIdleWork() {
 }
 
 function schedulePostViewTracking(currentPostId: string, requestToken: number) {
-  if (typeof window === 'undefined') return
   cancelIdlePostViewTracking?.()
+  cancelIdlePostViewTracking = null
+  if (
+    typeof window === 'undefined' ||
+    !pageActive ||
+    !isAuthenticated.value ||
+    post.value?.id !== currentPostId ||
+    isUsingFallback.value ||
+    error.value
+  )
+    return
   cancelIdlePostViewTracking = runWhenIdle(() => {
     cancelIdlePostViewTracking = null
-    if (requestToken !== fetchPostToken || postId.value !== currentPostId) return
+    if (
+      !pageActive ||
+      requestToken !== fetchPostToken ||
+      postId.value !== currentPostId ||
+      post.value?.id !== currentPostId ||
+      isUsingFallback.value ||
+      error.value
+    )
+      return
     void trackPostView(currentPostId, isAuthenticated.value)
   }, 1500)
 }
+
+watch(
+  () => user.value?.id ?? null,
+  () => schedulePostViewTracking(postId.value, fetchPostToken)
+)
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
@@ -1115,6 +1137,7 @@ async function fetchPost() {
       syncPostMeta(result.data)
       detailFetched.value = true
       dataSource.value = result.fromCache ? 'cached' : 'live'
+      schedulePostViewTracking(currentPostId, requestToken)
       return
     }
 
@@ -1333,6 +1356,8 @@ onActivated(() => {
   if (loadPostOnActivation) {
     loadPostOnActivation = false
     void fetchPost()
+  } else {
+    schedulePostViewTracking(postId.value, fetchPostToken)
   }
   scheduleStageListeners()
   resumeTextModalBindings()
