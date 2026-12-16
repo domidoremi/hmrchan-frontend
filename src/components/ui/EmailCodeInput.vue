@@ -89,6 +89,16 @@ function handleInput(index: number) {
 }
 
 function handleKeydown(event: KeyboardEvent, index: number) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return
   if (event.key === 'Backspace') {
     if (!digits.value[index] && index > 0) {
       // Move to previous input on backspace if current is empty

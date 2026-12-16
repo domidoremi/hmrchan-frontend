@@ -48,6 +48,49 @@ describe('EmailCodeInput', () => {
     expect(input.emitted('complete')).toBeUndefined()
   })
 
+  it.each([
+    { name: 'Alt+Left', key: 'ArrowLeft', altKey: true },
+    { name: 'Alt+Right', key: 'ArrowRight', altKey: true },
+    { name: 'Ctrl+Left', key: 'ArrowLeft', ctrlKey: true },
+    { name: 'Meta+Right', key: 'ArrowRight', metaKey: true },
+    { name: 'Shift+Left', key: 'ArrowLeft', shiftKey: true },
+    { name: 'Ctrl+Backspace', key: 'Backspace', ctrlKey: true },
+    { name: 'Shift+Backspace', key: 'Backspace', shiftKey: true },
+    { name: 'composition', key: 'Backspace', isComposing: true },
+    { name: 'legacy composition', key: 'ArrowLeft', keyCode: 229 },
+    { name: 'handled event', key: 'ArrowRight', prevented: true },
+  ])('leaves $name to the browser or input method', async (options) => {
+    const input = render('1234')
+    const digits = input.findAll('input')
+    const current = digits[4]!.element
+    current.focus()
+    const event = new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true })
+    const prevented = 'prevented' in options
+    if (prevented) event.preventDefault()
+    current.dispatchEvent(event)
+    await input.vm.$nextTick()
+
+    expect(document.activeElement).toBe(current)
+    expect(event.defaultPrevented).toBe(prevented)
+    expect(digits.map((digit) => digit.element.value)).toEqual(['1', '2', '3', '4', '', ''])
+    expect(input.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('moves between digits with plain arrows and clears the previous digit with Backspace', async () => {
+    const input = render('1234')
+    const digits = input.findAll('input')
+    digits[4]!.element.focus()
+
+    await digits[4]!.trigger('keydown', { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(digits[3]!.element)
+    await digits[3]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(digits[4]!.element)
+    await digits[4]!.trigger('keydown', { key: 'Backspace' })
+    expect(document.activeElement).toBe(digits[3]!.element)
+    expect(digits[3]!.element.value).toBe('')
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['123'])
+  })
+
   it('updates incomplete values and completes only after the final digit', async () => {
     const input = render()
     const digits = input.findAll('input')
