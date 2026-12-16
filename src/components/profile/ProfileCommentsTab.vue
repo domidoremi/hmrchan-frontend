@@ -25,7 +25,7 @@
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
-          v-memo="[comment, idx, deletingId]"
+          v-memo="[comment, idx, deletingId, locale]"
           class="timeline-item"
           :class="{ 'timeline-item--deleting': deletingId === comment.id }"
           :style="{ '--i': idx }"
@@ -125,7 +125,7 @@ interface UserComment {
   created_at: string
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const toastStore = useToastStore()
 
 const {

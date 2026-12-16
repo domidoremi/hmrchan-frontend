@@ -27,7 +27,7 @@
         <article
           v-for="(comment, idx) in comments"
           :key="comment.id"
-          v-memo="[comment, idx, isUnliking]"
+          v-memo="[comment, idx, isUnliking, locale]"
           class="timeline-item"
           :style="{ '--stagger': idx }"
         >
@@ -151,7 +151,7 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   }
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const toastStore = useToastStore()
 
 const {

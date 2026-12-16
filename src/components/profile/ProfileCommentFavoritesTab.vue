@@ -35,7 +35,7 @@
         <article
           v-for="(item, idx) in items"
           :key="item.id"
-          v-memo="[item, idx, isUnfavoriting]"
+          v-memo="[item, idx, isUnfavoriting, locale]"
           class="timeline-item"
           :style="{ '--stagger': idx }"
         >
@@ -135,7 +135,7 @@ withDefaults(
   }
 )
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const toastStore = useToastStore()
 
 type CommentFavorite = Omit<MyCommentFavoriteItem, 'id'> & {
