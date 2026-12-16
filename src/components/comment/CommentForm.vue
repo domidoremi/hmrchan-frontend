@@ -301,7 +301,7 @@ async function uploadCommentImage(
 
 async function deleteCommentImage(item: UploadQueueItem) {
   if (!item.remoteId) return
-  await commentService.deleteImage(item.remoteId)
+  await commentService.deleteImage(item.remoteId, { skipErrorToast: true })
 }
 
 function handleUploadError(message: string) {

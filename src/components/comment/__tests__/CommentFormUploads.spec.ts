@@ -127,7 +127,10 @@ it.each(['failure', 'success'])(
     for (const button of wrapper.findAll('[aria-label="common.remove"]')) {
       await button.trigger('click')
     }
-    expect(deleteImage.mock.calls).toEqual([['remote-a.png'], ['remote-b.png']])
+    expect(deleteImage.mock.calls).toEqual([
+      ['remote-a.png', { skipErrorToast: true }],
+      ['remote-b.png', { skipErrorToast: true }],
+    ])
     expect(submit.element.disabled).toBe(true)
     await wrapper.get('form').trigger('submit')
     expect(addComment).not.toHaveBeenCalled()

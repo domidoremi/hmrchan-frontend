@@ -129,6 +129,19 @@ describe('commentService', () => {
     })
   })
 
+  it('preserves image deletion verification and lets callers suppress duplicate error toasts', async () => {
+    await commentService.deleteImage('image-1')
+    await commentService.deleteImage('image-2', { skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/comment-images/image-1', {
+      verificationAction: 'delete_content',
+    })
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(2, '/comment-images/image-2', {
+      skipErrorToast: true,
+      verificationAction: 'delete_content',
+    })
+  })
+
   it('passes request config through comment mutation helpers', async () => {
     vi.mocked(clientMocks.post).mockResolvedValue({})
     vi.mocked(clientMocks.delete).mockResolvedValue({})
