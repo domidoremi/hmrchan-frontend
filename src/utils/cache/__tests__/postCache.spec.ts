@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryCache } from '../memoryCache'
 import { postCache } from '../postCache'
+import { CACHE_TTL, generateCacheKey } from '../config'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -153,5 +154,74 @@ describe('postCache', () => {
     await postCache.setList({ limit: 20 }, [summary], 1)
 
     expect(await postCache.getList({ limit: 20 })).toMatchObject({ data: [summary], total: 1 })
+  })
+
+  it.each(['fresh', 'expired', 'missing'] as const)(
+    'returns the newer list when a pending IDB read resolves with a %s snapshot',
+    async (snapshotState) => {
+      const params = { limit: 20 }
+      const oldPost = { id: 'old-post', title: 'Old list' }
+      const newPost = { id: 'new-post', title: 'New list' }
+      const oldMeta = { next_cursor: 'old-cursor', has_more: true }
+      const newMeta = { next_cursor: 'new-cursor', has_more: false }
+      const cacheKey = generateCacheKey('post_list', params)
+      await postCache.setList(params, [oldPost], 10, undefined, oldMeta)
+      memoryCache.clear()
+      const stored = storage.records.get(`post-lists/${cacheKey}`)
+      const snapshot =
+        snapshotState === 'missing'
+          ? undefined
+          : {
+              ...(stored as Record<string, unknown>),
+              ...(snapshotState === 'expired'
+                ? { cached_at: Date.now() - CACHE_TTL.POST_LIST }
+                : {}),
+            }
+      const pendingRead = deferred<unknown>()
+      storage.get.mockReturnValueOnce(pendingRead.promise)
+
+      const reading = postCache.getList(params)
+      await postCache.setList(params, [newPost], 20, undefined, newMeta)
+      pendingRead.resolve(snapshot)
+
+      expect(await reading).toEqual({
+        data: [newPost],
+        total: 20,
+        meta: newMeta,
+        fromCache: true,
+      })
+      memoryCache.clear()
+      expect(await postCache.getList(params)).toMatchObject({
+        data: [newPost],
+        total: 20,
+        meta: newMeta,
+      })
+    }
+  )
+
+  it('returns a newer list written while its cached entities are loading', async () => {
+    const params = { limit: 20 }
+    const oldPost = { id: 'old-post', title: 'Old list' }
+    const newPost = { id: 'new-post', title: 'New list' }
+    const newMeta = { next_cursor: 'new-cursor', has_more: false }
+    await postCache.setList(params, [oldPost], 10, undefined, {
+      next_cursor: 'old-cursor',
+      has_more: true,
+    })
+    const oldEntity = storage.records.get(`posts/entity:${oldPost.id}`)
+    memoryCache.delete(`post_entity:${oldPost.id}`)
+    const pendingEntity = deferred<unknown>()
+    storage.get.mockReturnValueOnce(pendingEntity.promise)
+
+    const reading = postCache.getList(params)
+    await postCache.setList(params, [newPost], 20, undefined, newMeta)
+    pendingEntity.resolve(oldEntity)
+
+    expect(await reading).toEqual({
+      data: [newPost],
+      total: 20,
+      meta: newMeta,
+      fromCache: true,
+    })
   })
 })

@@ -165,7 +165,8 @@ export const postCache = {
     const cacheKey = generateCacheKey('post_list', params)
 
     const memCached = memoryCache.get<CachedPostList>(cacheKey)
-    const listCache = memCached || (await idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey))
+    const stored = memCached ?? (await idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey))
+    const listCache = memoryCache.get<CachedPostList>(cacheKey) ?? stored
 
     if (!listCache) {
       cacheStats.recordMiss('POST_LIST')
@@ -182,6 +183,10 @@ export const postCache = {
     }
 
     const entityMap = await this.getPostEntities(listCache.uuids)
+    const latest = memoryCache.get<CachedPostList>(cacheKey)
+    if (latest && latest !== listCache) {
+      return this.getList(params)
+    }
 
     const data: unknown[] = []
     for (const uuid of listCache.uuids) {
