@@ -1,4 +1,4 @@
-import { idbGet, idbSet, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
+import { idbMutate, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
@@ -22,16 +22,15 @@ export async function recordAccess(
 ): Promise<void> {
   const id = `${type}-${resourceId}`
 
-  const existing = await idbGet<AccessRecord>(ACCESS_STORE, id)
-
-  if (existing) {
-    existing.accessCount++
-    existing.lastAccess = Date.now()
-    existing.avgTimeSpent =
-      (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
-    await idbSet(ACCESS_STORE, existing)
-  } else {
-    const record: AccessRecord = {
+  await idbMutate<AccessRecord>(ACCESS_STORE, id, (existing) => {
+    if (existing) {
+      existing.accessCount++
+      existing.lastAccess = Date.now()
+      existing.avgTimeSpent =
+        (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
+      return existing
+    }
+    return {
       id,
       type,
       resourceId,
@@ -39,8 +38,7 @@ export async function recordAccess(
       lastAccess: Date.now(),
       avgTimeSpent: timeSpent,
     }
-    await idbSet(ACCESS_STORE, record)
-  }
+  })
 
   await cleanupOldRecords()
 }
