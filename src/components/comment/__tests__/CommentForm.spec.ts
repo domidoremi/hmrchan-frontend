@@ -440,6 +440,30 @@ describe('CommentForm', () => {
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   })
 
+  it('releases the submitting state when addComment rejects', async () => {
+    state.commentsStore.addComment
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ success: true })
+    const wrapper = mountCommentForm()
+    const editor = wrapper.get<HTMLTextAreaElement>('.textarea-stub')
+    await editor.setValue('retry after network error')
+
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(editor.element.disabled).toBe(false)
+    expect(editor.element.value).toBe('retry after network error')
+    expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.addFailed')
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(state.commentsStore.addComment).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('submitted')).toHaveLength(1)
+    expect(editor.element.value).toBe('')
+  })
+
   it('exposes focus and setContent helpers for reply orchestration', async () => {
     const wrapper = mountCommentForm()
     const textarea = wrapper.find('.textarea-stub').element as HTMLTextAreaElement

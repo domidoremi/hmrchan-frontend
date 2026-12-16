@@ -323,27 +323,33 @@ async function handleSubmit() {
   const request = Symbol()
   pendingSubmission.value = request
 
-  const result = await commentsStore.addComment(props.postId, {
-    content: content.value,
-    image_ids: successfulImageIds.value,
-    ...(props.replyTo ? { parent_id: props.replyTo } : {}),
-  })
+  try {
+    const result = await commentsStore.addComment(props.postId, {
+      content: content.value,
+      image_ids: successfulImageIds.value,
+      ...(props.replyTo ? { parent_id: props.replyTo } : {}),
+    })
 
-  if (pendingSubmission.value !== request) return
-  pendingSubmission.value = null
+    if (pendingSubmission.value !== request) return
 
-  if (result.success) {
-    clearDraft()
-    toastStore.success(t('comment.submitSuccess'))
-    emit('submitted')
-    return
-  }
+    if (result.success) {
+      clearDraft()
+      toastStore.success(t('comment.submitSuccess'))
+      emit('submitted')
+      return
+    }
 
-  const errorKey = result.error || 'comment.error.addFailed'
-  if (result.remainingSeconds) {
-    toastStore.error(t('comment.error.rateLimitedWithTime', { seconds: result.remainingSeconds }))
-  } else {
-    toastStore.error(t(errorKey))
+    const errorKey = result.error || 'comment.error.addFailed'
+    if (result.remainingSeconds) {
+      toastStore.error(t('comment.error.rateLimitedWithTime', { seconds: result.remainingSeconds }))
+    } else {
+      toastStore.error(t(errorKey))
+    }
+  } catch {
+    if (pendingSubmission.value !== request) return
+    toastStore.error(t('comment.error.addFailed'))
+  } finally {
+    if (pendingSubmission.value === request) pendingSubmission.value = null
   }
 }
 
