@@ -174,6 +174,24 @@ describe('journal images', () => {
     expect(wrapper.get('img').attributes('src')).toBe('/another-photo.jpg')
     wrapper.unmount()
   })
+  it('keeps an empty-alt failure as readable fallback text without an unnamed image role', async () => {
+    const i18n = createJournalTestI18n()
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [i18n] },
+      props: { src: '/missing.jpg', alt: '' },
+    })
+    try {
+      await wrapper.get('img').trigger('error')
+
+      const fallback = wrapper.get('.image-fallback')
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(fallback.attributes('role')).toBeUndefined()
+      expect(fallback.attributes('aria-label')).toBeUndefined()
+      expect(fallback.text()).toBe(i18n.global.t('journal.gallery.imageUnavailable'))
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('shows an accessible fallback on failure and retries when backend image changes', async () => {
     const wrapper = shallowMount(JournalImage, {
       global: { plugins: [createJournalTestI18n()] },
