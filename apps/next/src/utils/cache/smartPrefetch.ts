@@ -1,4 +1,4 @@
-import { idbMutate, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
+import { idbMutate, idbGetAll, idbClear, idbPruneByIndex, STORES } from './idb'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
@@ -114,17 +114,7 @@ export async function prefetchRelatedContent(
 }
 
 async function cleanupOldRecords(): Promise<void> {
-  const count = await idbCount(ACCESS_STORE)
-  if (count <= MAX_RECORDS) {
-    return
-  }
-
-  const records = await idbGetAll<AccessRecord>(ACCESS_STORE)
-
-  records.sort((a, b) => a.lastAccess - b.lastAccess)
-  const toDelete = records.slice(0, count - MAX_RECORDS)
-
-  await Promise.all(toDelete.map((record) => idbDelete(ACCESS_STORE, record.id)))
+  await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
 }
 
 export async function getAccessStats(): Promise<{

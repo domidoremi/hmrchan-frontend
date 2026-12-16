@@ -1,0 +1,148 @@
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { STORES, upgradeCacheDatabase } from '../idbSchema'
+
+const mocks = vi.hoisted(() => ({ openDatabase: vi.fn() }))
+vi.mock('../idbConnection', () => ({ openCacheDatabase: mocks.openDatabase }))
+vi.mock('../../prefetch', () => ({ prefetchPostDetail: vi.fn() }))
+
+describe('atomic IndexedDB cache pruning', () => {
+  let database: IDBDatabase
+  let idb: typeof import('../idb')
+
+  beforeEach(async () => {
+    vi.resetModules()
+    const factory = new IDBFactory()
+    database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('prune-test', 5)
+      request.onupgradeneeded = () => {
+        upgradeCacheDatabase(request.result, request.transaction, 0)
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    mocks.openDatabase.mockResolvedValue(database)
+    idb = await import('../idb')
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    database.close()
+  })
+
+  async function seed(count: number) {
+    await idb.idbPutMany(
+      STORES.ACCESS_HISTORY,
+      Array.from({ length: count }, (_, index) => ({
+        id: `post-${index}`,
+        type: 'post',
+        resourceId: String(index),
+        accessCount: 1,
+        lastAccess: index + 1,
+        avgTimeSpent: 0,
+      }))
+    )
+  }
+
+  function prune(limit = 500, index = 'lastAccess') {
+    return idb.idbPruneByIndex(STORES.ACCESS_HISTORY, index, limit)
+  }
+
+  it('removes only the excess record when cleanup transactions overlap', async () => {
+    await seed(501)
+    const committed = vi.fn()
+    const transaction = database.transaction.bind(database)
+    vi.spyOn(database, 'transaction').mockImplementation((...args) => {
+      const tx = transaction(...args)
+      tx.addEventListener('complete', committed)
+      return tx
+    })
+
+    const deleted = await Promise.all([prune(), prune()])
+
+    expect(deleted.reduce((sum, count) => sum + count, 0)).toBe(1)
+    expect(committed).toHaveBeenCalledTimes(2)
+    const keys = await idb.idbGetAllKeys(STORES.ACCESS_HISTORY)
+    expect(keys).toHaveLength(500)
+    expect(keys).not.toContain('post-0')
+    expect(keys).toContain('post-1')
+    expect(keys).toContain('post-500')
+  })
+
+  it('uses the current index order after a queued refresh commits', async () => {
+    await seed(501)
+    const refresh = idb.idbMutate<{ id: string; lastAccess: number }>(
+      STORES.ACCESS_HISTORY,
+      'post-0',
+      (record) => record && { ...record, lastAccess: 1000 }
+    )
+
+    await expect(Promise.all([refresh, prune()])).resolves.toEqual([true, 1])
+    expect(await idb.idbGet(STORES.ACCESS_HISTORY, 'post-0')).toMatchObject({ lastAccess: 1000 })
+    expect(await idb.idbGet(STORES.ACCESS_HISTORY, 'post-1')).toBeUndefined()
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(500)
+  })
+
+  it('keeps newly accessed resources when access history exceeds its limit', async () => {
+    await seed(501)
+    const { recordAccess } = await import('../smartPrefetch')
+
+    await recordAccess('post', '0', 20)
+
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(500)
+    expect(await idb.idbGet(STORES.ACCESS_HISTORY, 'post-0')).toMatchObject({
+      accessCount: 2,
+      avgTimeSpent: 10,
+    })
+    expect(await idb.idbGet(STORES.ACCESS_HISTORY, 'post-1')).toBeUndefined()
+  })
+
+  it.each([2, 3])('leaves %i records unchanged at or below the limit', async (count) => {
+    await seed(count)
+
+    await expect(prune(3)).resolves.toBe(0)
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(count)
+  })
+
+  it('preserves records when the requested index is missing', async () => {
+    await seed(3)
+
+    await expect(prune(1, 'missing')).resolves.toBe(0)
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(3)
+  })
+
+  it('removes all indexed records for a zero limit', async () => {
+    await seed(3)
+
+    await expect(prune(0)).resolves.toBe(3)
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(0)
+  })
+
+  it('settles aborted pruning with the existing best-effort fallback', async () => {
+    await seed(3)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const transaction = database.transaction.bind(database)
+    const intercept = vi.spyOn(database, 'transaction').mockImplementation((...args) => {
+      const tx = transaction(...args)
+      if (args[1] === 'readwrite') queueMicrotask(() => tx.abort())
+      return tx
+    })
+
+    await expect(prune(1)).resolves.toBe(0)
+    expect(warn).toHaveBeenCalledOnce()
+    intercept.mockRestore()
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(3)
+  })
+
+  it('preserves records and returns zero if counting fails', async () => {
+    await seed(3)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(IDBObjectStore.prototype, 'count').mockImplementationOnce(() => {
+      throw new DOMException('Storage unavailable', 'UnknownError')
+    })
+
+    await expect(prune(1)).resolves.toBe(0)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(await idb.idbCount(STORES.ACCESS_HISTORY)).toBe(3)
+  })
+})

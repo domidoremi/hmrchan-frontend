@@ -112,6 +112,7 @@
     "chrome-launcher": "^1.2.3",
     "eslint": "^10.15.0",
     "eslint-plugin-vue": "10.12.1",
+    "fake-indexeddb": "6.2.9",
     "husky": "^9.1.7",
     "jiti": "^2.7.0",
     "jsdom": "^31.0.1",

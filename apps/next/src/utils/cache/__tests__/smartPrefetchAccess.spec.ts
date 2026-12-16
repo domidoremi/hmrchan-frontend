@@ -15,12 +15,8 @@ const prefetchDetail = vi.fn()
 
 vi.mock('../idb', () => ({
   STORES: { ACCESS_HISTORY: 'access-history' },
-  idbGet: vi.fn(async (_store: string, key: string) => structuredClone(records.get(key))),
-  idbSet: vi.fn(async (_store: string, value: HistoryRecord) => {
-    records.set(value.id, structuredClone(value))
-  }),
   idbGetAll: vi.fn(async () => Array.from(records.values(), (value) => structuredClone(value))),
-  idbCount: vi.fn(async () => records.size),
+  idbPruneByIndex: vi.fn(async () => 0),
   idbMutate: vi.fn(
     async (
       _store: string,
