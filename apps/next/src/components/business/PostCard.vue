@@ -263,7 +263,7 @@ const imageWidth = ref(640)
 const imageHeight = ref(360)
 
 let hasPrefetchedPostDetailPage = false
-let hasPreloadedLargeImage = false
+let preloadedMediaId: string | undefined
 
 const effectiveThumbnailSize = computed(() => {
   if (props.thumbnailSize === 'responsive') {
@@ -449,16 +449,13 @@ async function resolvePreferredOriginalSource(): Promise<void> {
 }
 
 function preloadLargeImage() {
-  if (!shouldPreloadLargeImageOnHover.value) return
-  if (hasPreloadedLargeImage || !props.post.thumbnail_url) return
-  hasPreloadedLargeImage = true
+  if (!shouldPreloadLargeImageOnHover.value || !props.post.thumbnail_url) return
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
-  if (!mediaId) return
+  if (!mediaId || mediaId === preloadedMediaId) return
 
-  const largeUrl = getMediaThumbnailUrl(mediaId, 'large')
-
-  void warmDecodedImage(largeUrl)
+  preloadedMediaId = mediaId
+  void warmDecodedImage(getMediaThumbnailUrl(mediaId, 'large'))
 }
 
 function onImageLoad(event: Event) {

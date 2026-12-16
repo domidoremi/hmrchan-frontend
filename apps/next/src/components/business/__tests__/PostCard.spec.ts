@@ -3,6 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createApp, defineComponent, h, nextTick, shallowReactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
+import * as performanceUtils from '@/utils/performance'
 import { thumbnailCache } from '@/utils/thumbnailCache'
 import PostCard from '../PostCard.vue'
 
@@ -29,7 +30,12 @@ const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
 function mountPostCard(
   post: PostListItem,
-  props: { preferOriginalImage?: boolean; showContent?: boolean; showExcerpt?: boolean } = {}
+  props: {
+    preferOriginalImage?: boolean
+    showContent?: boolean
+    showExcerpt?: boolean
+    preloadLargeImageOnHover?: boolean
+  } = {}
 ) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
@@ -79,11 +85,30 @@ afterEach(() => {
     entry?.host.remove()
   }
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.useRealTimers()
   thumbnailCache.clear()
 })
 
 describe('PostCard', () => {
+  it('warms each replacement cover once across hover and focus', async () => {
+    const warm = vi.spyOn(performanceUtils, 'warmDecodedImage').mockResolvedValue(undefined)
+    const first = '/api/v1/media/123e4567-e89b-12d3-a456-426614174011/thumbnail'
+    const second = '/api/v1/media/123e4567-e89b-12d3-a456-426614174012/thumbnail'
+    const post = createPost({ thumbnail_url: first, media_count: 1 })
+    const { host, setProps } = mountPostCard(post, { preloadLargeImageOnHover: true })
+    const button = host.querySelector('button')
+    button?.dispatchEvent(new Event('mouseenter'))
+    button?.dispatchEvent(new Event('focus'))
+    await setProps({ post: { ...post, thumbnail_url: second } })
+    button?.dispatchEvent(new Event('focus'))
+    button?.dispatchEvent(new Event('mouseenter'))
+
+    expect(warm).toHaveBeenCalledTimes(2)
+    expect(warm).toHaveBeenNthCalledWith(1, expect.stringContaining(first + '?size=large'))
+    expect(warm).toHaveBeenNthCalledWith(2, expect.stringContaining(second + '?size=large'))
+  })
+
   it('does not retry a failed thumbnail during its cooldown, then retries after expiry', async () => {
     const mediaId = '123e4567-e89b-12d3-a456-426614174099'
     const post = createPost({
