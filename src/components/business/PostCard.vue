@@ -46,8 +46,8 @@
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
         :alt="displayTitle"
-        :width="imageWidth"
-        :height="imageHeight"
+        :width="imageDimensions?.width ?? 640"
+        :height="imageDimensions?.height ?? 360"
         :loading="imageLoadingStrategy"
         decoding="async"
         :fetchpriority="imageFetchPriority"
@@ -150,17 +150,6 @@ import {
   shouldUpgradeThumbnailToOriginal,
 } from './post-card/postCardMediaQuality'
 
-const postAspectRatioCache = new Map<string, string>()
-const MAX_ASPECT_RATIO_CACHE_SIZE = 500
-
-function setAspectRatioCache(id: string, ratio: string): void {
-  if (postAspectRatioCache.size >= MAX_ASPECT_RATIO_CACHE_SIZE) {
-    const keysToDelete = Array.from(postAspectRatioCache.keys()).slice(0, 100)
-    keysToDelete.forEach((k) => postAspectRatioCache.delete(k))
-  }
-  postAspectRatioCache.set(id, ratio)
-}
-
 const PLATFORM_ASPECT_RATIOS: Record<string, string> = {
   tiktok: '9 / 16',
   youtube: '16 / 9',
@@ -255,8 +244,12 @@ const {
 
 const isImageLoaded = ref(false)
 const shouldRenderImage = ref(true)
-const imageWidth = ref(640)
-const imageHeight = ref(360)
+const naturalDimensions = ref<{ width: number; height: number } | null>(null)
+const imageDimensions = computed(() => {
+  const { thumbnail_width: width, thumbnail_height: height } = props.post
+  if (width && width > 0 && height && height > 0) return { width, height }
+  return naturalDimensions.value
+})
 
 let hasPrefetchedPostDetailPage = false
 let hasPreloadedLargeImage = false
@@ -306,8 +299,6 @@ const mediaTypeIcon = computed(() => {
   return Film
 })
 
-const preloadedAspectRatio = ref<string | null>(null)
-
 const wrapperAspectRatio = computed(() => {
   if (props.aspectRatio !== undefined && props.aspectRatio !== null && props.aspectRatio !== '') {
     return String(props.aspectRatio)
@@ -317,16 +308,10 @@ const wrapperAspectRatio = computed(() => {
     return '16 / 10'
   }
 
-  if (props.post.thumbnail_width && props.post.thumbnail_height) {
-    const ratio = (props.post.thumbnail_width / props.post.thumbnail_height).toFixed(4)
-    setAspectRatioCache(props.post.id, ratio)
-    return ratio
+  if (imageDimensions.value) {
+    const { width, height } = imageDimensions.value
+    return (width / height).toFixed(4)
   }
-
-  if (preloadedAspectRatio.value) return preloadedAspectRatio.value
-
-  const cached = postAspectRatioCache.get(props.post.id)
-  if (cached) return cached
 
   const platform = props.post.platform?.toLowerCase()
   if (platform && PLATFORM_ASPECT_RATIOS[platform]) {
@@ -348,35 +333,6 @@ const shouldPreloadLargeImageOnHover = computed(() => props.preloadLargeImageOnH
 const imageLoadingStrategy = computed(() => (props.priority ? 'eager' : 'lazy'))
 
 const imageFetchPriority = computed(() => (props.priority ? 'high' : 'low'))
-
-function preloadImageDimensions() {
-  if (props.post.thumbnail_width && props.post.thumbnail_height) {
-    imageWidth.value = props.post.thumbnail_width
-    imageHeight.value = props.post.thumbnail_height
-    const ratio = (props.post.thumbnail_width / props.post.thumbnail_height).toFixed(4)
-    preloadedAspectRatio.value = ratio
-    setAspectRatioCache(props.post.id, ratio)
-    return
-  }
-
-  const cachedRatio = postAspectRatioCache.get(props.post.id)
-  if (cachedRatio) {
-    const ratio = parseFloat(cachedRatio)
-    if (!isNaN(ratio)) {
-      imageWidth.value = 640
-      imageHeight.value = Math.round(640 / ratio)
-      preloadedAspectRatio.value = cachedRatio
-    }
-    return
-  }
-
-  const platform = props.post.platform?.toLowerCase()
-  if (platform && PLATFORM_ASPECT_RATIOS[platform]) {
-    preloadedAspectRatio.value = PLATFORM_ASPECT_RATIOS[platform]
-  } else {
-    preloadedAspectRatio.value = DEFAULT_ASPECT_RATIO
-  }
-}
 
 watch(
   () =>
@@ -407,9 +363,8 @@ watch(
     qualityUpgradePending.value = false
     isImageLoaded.value = false
     shouldRenderImage.value = true
-    preloadedAspectRatio.value = null
+    naturalDimensions.value = null
     hasPreloadedLargeImage = false
-    preloadImageDimensions()
 
     if (props.preferOriginalImage && resolved.kind === 'unknown') {
       void resolvePreferredOriginalSource()
@@ -464,6 +419,10 @@ function onImageLoad(event: Event) {
   const img = postImage.value
   if (!img || event.target !== img) return
 
+  if (img.naturalWidth && img.naturalHeight) {
+    naturalDimensions.value = { width: img.naturalWidth, height: img.naturalHeight }
+  }
+
   if (
     !props.preferOriginalImage &&
     shouldUpgradeThumbnailToOriginal({
@@ -485,11 +444,6 @@ function onImageLoad(event: Event) {
     return
   }
 
-  if (img.naturalWidth && img.naturalHeight) {
-    const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
-
-    setAspectRatioCache(props.post.id, ratio)
-  }
   isImageLoaded.value = true
 
   emit('height-change')

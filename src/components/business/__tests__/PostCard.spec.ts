@@ -90,6 +90,45 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('updates cover dimensions on replacement, load and late metadata', async () => {
+    const portrait = createPost({
+      thumbnail_url: '/portrait.jpg',
+      thumbnail_width: 600,
+      thumbnail_height: 1200,
+      media_count: 1,
+    })
+    const { host, updateProps } = mountPostCard(portrait)
+    const wrapper = host.querySelector<HTMLElement>('.post-image-wrapper')
+    expect(wrapper?.style.aspectRatio).toBe('0.5 / 1')
+
+    const landscape = createPost({ thumbnail_url: '/landscape.jpg', media_count: 1 })
+    updateProps({ post: landscape })
+    await nextTick()
+    const image = host.querySelector<HTMLImageElement>('.post-image')
+    expect(wrapper?.style.aspectRatio).toBe('16 / 9')
+    expect(image?.width).toBe(640)
+    expect(image?.height).toBe(360)
+
+    Object.defineProperties(image, {
+      naturalWidth: { value: 1600 },
+      naturalHeight: { value: 800 },
+    })
+    image?.dispatchEvent(new Event('load'))
+    await nextTick()
+    expect(wrapper?.style.aspectRatio).toBe('2 / 1')
+
+    updateProps({ post: { ...landscape, thumbnail_width: 1200, thumbnail_height: 900 } })
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBe(image)
+    expect(image?.width).toBe(1200)
+    expect(image?.height).toBe(900)
+    expect(wrapper?.style.aspectRatio).toBe('1.3333 / 1')
+
+    updateProps({ post: { ...landscape, thumbnail_url: '/next.jpg' } })
+    await nextTick()
+    expect(wrapper?.style.aspectRatio).toBe('16 / 9')
+  })
+
   it('updates the visible title, author, tags and platform when the post changes', async () => {
     const { host, updateProps } = mountPostCard(
       createPost({ tags: ['#first', ' ', '#second', 'third'] })

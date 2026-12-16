@@ -91,6 +91,42 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('updates cover dimensions on replacement, load and late metadata', async () => {
+    const portrait = createPost({
+      thumbnail_url: '/portrait.jpg',
+      thumbnail_width: 600,
+      thumbnail_height: 1200,
+      media_count: 1,
+    })
+    const { host, setProps } = mountPostCard(portrait)
+    const wrapper = host.querySelector<HTMLElement>('.post-image-wrapper')
+    expect(wrapper?.style.aspectRatio).toBe('0.5 / 1')
+
+    const landscape = createPost({ thumbnail_url: '/landscape.jpg', media_count: 1 })
+    await setProps({ post: landscape })
+    const image = host.querySelector<HTMLImageElement>('.post-image')
+    expect(wrapper?.style.aspectRatio).toBe('16 / 9')
+    expect(image?.width).toBe(640)
+    expect(image?.height).toBe(360)
+
+    Object.defineProperties(image, {
+      naturalWidth: { value: 1600 },
+      naturalHeight: { value: 800 },
+    })
+    image?.dispatchEvent(new Event('load'))
+    await nextTick()
+    expect(wrapper?.style.aspectRatio).toBe('2 / 1')
+
+    await setProps({ post: { ...landscape, thumbnail_width: 1200, thumbnail_height: 900 } })
+    expect(host.querySelector('.post-image')).toBe(image)
+    expect(image?.width).toBe(1200)
+    expect(image?.height).toBe(900)
+    expect(wrapper?.style.aspectRatio).toBe('1.3333 / 1')
+
+    await setProps({ post: { ...landscape, thumbnail_url: '/next.jpg' } })
+    expect(wrapper?.style.aspectRatio).toBe('16 / 9')
+  })
+
   it('warms each replacement cover once across hover and focus', async () => {
     const warm = vi.spyOn(performanceUtils, 'warmDecodedImage').mockResolvedValue(undefined)
     const first = '/api/v1/media/123e4567-e89b-12d3-a456-426614174011/thumbnail'
