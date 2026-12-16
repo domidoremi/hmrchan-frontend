@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { PostListItem } from '@/api/postService'
+import type { PostDetailResponse, PostListItem } from '@/api/postService'
 import {
   getPublicAuthorList,
   getPublicPostDetail,
@@ -156,6 +156,40 @@ describe('publicContentCache', () => {
 
     await expectCancelled(pending)
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('does not let a delayed older cache read replace a newer detail refresh', async () => {
+    const read = Promise.withResolvers<typeof firstPost>()
+    const olderPost: PostDetailResponse = {
+      id: firstPost.id,
+      platform: 'youtube',
+      title: 'Older request',
+      view_count: 1,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      external_links: [],
+    }
+    const freshPost = { ...olderPost, title: 'Newer request' }
+    const response = Promise.withResolvers<typeof freshPost>()
+    vi.mocked(postCache.getPostEntity)
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce(firstPost)
+    vi.mocked(postCache.setPostEntity).mockResolvedValue(undefined)
+    const older = getPublicPostDetail(firstPost.id, async () => olderPost)
+    await getPublicPostDetail(firstPost.id, () => response.promise)
+    await flushPromises()
+
+    read.resolve(firstPost)
+    await older
+    await flushPromises()
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+
+    response.resolve(freshPost)
+    await flushPromises()
+
+    expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
   })
 
   it('keeps the cancellation reason when a detail request resolves after abort', async () => {

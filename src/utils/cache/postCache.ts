@@ -2,6 +2,7 @@ import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } 
 import { memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
 import { cacheStats } from './cacheStats'
+import { invalidatePostEntityRefresh, trackPostEntityRefresh } from './postEntityRefresh'
 
 export interface CachedPostList {
   cache_key: string
@@ -62,6 +63,7 @@ export const postCache = {
   async getPostEntity(uuid: string): Promise<unknown | undefined> {
     const startTime = performance.now()
     const memKey = `post_entity:${uuid}`
+    const read = trackPostEntityRefresh(uuid)
 
     try {
       const memCached = memoryCache.get<CachedPostEntity>(memKey)
@@ -72,7 +74,8 @@ export const postCache = {
       }
 
       const stored = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
-      const idbCached = memoryCache.get<CachedPostEntity>(memKey) ?? stored
+      const idbCached =
+        memoryCache.get<CachedPostEntity>(memKey) ?? (read.isActive() ? stored : undefined)
       if (idbCached) {
         if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
           memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
@@ -91,6 +94,8 @@ export const postCache = {
       cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
       console.error('[postCache] getPostEntity error:', error)
       return undefined
+    } finally {
+      read.dispose()
     }
   },
 
@@ -150,6 +155,7 @@ export const postCache = {
   },
 
   async deletePostEntity(uuid: string): Promise<void> {
+    invalidatePostEntityRefresh(uuid)
     memoryCache.delete(`post_entity:${uuid}`)
     await enqueueCacheWrite(`post_entity:${uuid}`, () => idbDelete(STORES.POSTS, `entity:${uuid}`))
     cacheStats.recordDelete('POST_ENTITY')

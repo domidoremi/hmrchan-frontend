@@ -1,7 +1,15 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { useCachedPost } from '@/composables/useCachedPosts'
+import type { PostDetailResponse } from '@/api/postService'
 import { memoryCache } from '../memoryCache'
 import { postCache } from '../postCache'
+import { getPublicPostDetail } from '../publicContentCache'
 import { CACHE_TTL, generateCacheKey } from '../config'
+
+vi.mock('@/utils/cache', async () => ({
+  postCache: (await import('../postCache')).postCache,
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -15,13 +23,14 @@ const storage = vi.hoisted(() => ({
   records: new Map<string, unknown>(),
   get: vi.fn<(store: string, key: string) => Promise<unknown>>(),
   set: vi.fn<(store: string, record: { uuid?: string; cache_key?: string }) => Promise<void>>(),
+  delete: vi.fn<(store: string, key: string) => Promise<void>>(),
 }))
 
 vi.mock('../idb', () => ({
   STORES: { POSTS: 'posts', POST_LISTS: 'post-lists' },
   idbGet: storage.get,
   idbSet: storage.set,
-  idbDelete: vi.fn(),
+  idbDelete: storage.delete,
   idbDeleteExpired: vi.fn(),
   idbPruneByIndex: vi.fn(),
 }))
@@ -39,6 +48,9 @@ describe('postCache', () => {
     })
     storage.set.mockReset().mockImplementation(async (store, record) => {
       storage.records.set(`${store}/${record.uuid ?? record.cache_key}`, structuredClone(record))
+    })
+    storage.delete.mockReset().mockImplementation(async (store, key) => {
+      storage.records.delete(`${store}/${key}`)
     })
   })
 
@@ -222,6 +234,160 @@ describe('postCache', () => {
       total: 20,
       meta: newMeta,
       fromCache: true,
+    })
+  })
+
+  describe('detail refreshes across prefetch and foreground loads', () => {
+    const cached: PostDetailResponse = {
+      id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
+      platform: 'youtube',
+      title: 'Cached',
+      view_count: 1,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      external_links: [],
+    }
+
+    it.each(['success', 'failure'] as const)(
+      'keeps the cache after a newer foreground request ends in %s',
+      async (outcome) => {
+        await postCache.setPostEntity(cached.id, cached)
+        const older = deferred<PostDetailResponse>()
+        const olderPost = { ...cached, title: 'Older prefetch' }
+        const freshPost = { ...cached, title: 'Newer foreground' }
+        const prefetch = vi.fn().mockReturnValueOnce(older.promise)
+        await getPublicPostDetail(cached.id, prefetch)
+        expect(prefetch).toHaveBeenCalledTimes(1)
+
+        const fetch = vi.fn<() => Promise<PostDetailResponse>>()
+        if (outcome === 'success') fetch.mockResolvedValue(freshPost)
+        else fetch.mockRejectedValue(new Error('Offline'))
+        const model = useCachedPost(fetch)
+        const expected = outcome === 'success' ? freshPost : cached
+        try {
+          await expect(model.load(cached.id)).resolves.toMatchObject({
+            data: expected,
+            fromCache: outcome === 'failure',
+          })
+          expect(model.state.value.error).toBeNull()
+        } finally {
+          older.resolve(olderPost)
+          await flushPromises()
+        }
+
+        expect(model.data.value).toEqual(expected)
+        expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
+        memoryCache.clear()
+        expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
+      }
+    )
+
+    it('keeps a newer prefetch cached when an older foreground request finishes', async () => {
+      await postCache.setPostEntity(cached.id, cached)
+      const older = deferred<PostDetailResponse>()
+      const olderPost = { ...cached, title: 'Older foreground' }
+      const freshPost = { ...cached, title: 'Newer prefetch' }
+      const fetch = vi.fn().mockReturnValueOnce(older.promise)
+      const model = useCachedPost<PostDetailResponse>(fetch)
+      const loading = model.load(cached.id)
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      try {
+        await getPublicPostDetail(cached.id, async () => freshPost)
+        await flushPromises()
+        expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
+      } finally {
+        older.resolve(olderPost)
+        await expect(loading).resolves.toMatchObject({ data: olderPost, fromCache: false })
+      }
+
+      expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
+    })
+
+    it.each(['prefetch', 'foreground'] as const)(
+      'does not restore a deleted entity when an older %s completes',
+      async (source) => {
+        await postCache.setPostEntity(cached.id, cached)
+        const older = deferred<PostDetailResponse>()
+        const loading =
+          source === 'prefetch'
+            ? getPublicPostDetail(cached.id, () => older.promise)
+            : useCachedPost(() => older.promise).load(cached.id)
+        await flushPromises()
+        try {
+          await postCache.deletePostEntity(cached.id)
+        } finally {
+          older.resolve({ ...cached, title: 'Deleted response' })
+          await loading
+          await flushPromises()
+        }
+
+        expect(await postCache.getPostEntity(cached.id)).toBeUndefined()
+        memoryCache.clear()
+        expect(await postCache.getPostEntity(cached.id)).toBeUndefined()
+      }
+    )
+
+    it.each(['prefetch', 'foreground'] as const)(
+      'does not restore a deleted entity after a pending %s cache read completes',
+      async (source) => {
+        await postCache.setPostEntity(cached.id, cached)
+        memoryCache.clear()
+        const snapshot = structuredClone(storage.records.get(`posts/entity:${cached.id}`))
+        const pendingRead = deferred<unknown>()
+        const pendingResponse = deferred<PostDetailResponse>()
+        storage.get.mockReturnValueOnce(pendingRead.promise)
+        const fetch = vi.fn().mockReturnValueOnce(pendingResponse.promise)
+        const loading =
+          source === 'prefetch'
+            ? getPublicPostDetail(cached.id, fetch)
+            : useCachedPost<PostDetailResponse>(fetch).load(cached.id)
+        await flushPromises()
+        expect(fetch).not.toHaveBeenCalled()
+
+        try {
+          await postCache.deletePostEntity(cached.id)
+          expect(await postCache.getPostEntity(cached.id)).toBeUndefined()
+        } finally {
+          pendingRead.resolve(snapshot)
+          await flushPromises()
+          pendingResponse.resolve({ ...cached, title: 'Deleted response' })
+          await loading
+          await flushPromises()
+        }
+
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(await postCache.getPostEntity(cached.id)).toBeUndefined()
+        memoryCache.clear()
+        expect(await postCache.getPostEntity(cached.id)).toBeUndefined()
+      }
+    )
+
+    it('does not supersede a prefetch when reading without revalidation', async () => {
+      await postCache.setPostEntity(cached.id, cached)
+      const response = deferred<PostDetailResponse>()
+      const freshPost = { ...cached, title: 'Prefetched detail' }
+      await getPublicPostDetail(cached.id, () => response.promise)
+      const fetch = vi.fn<() => Promise<PostDetailResponse>>()
+      const model = useCachedPost(fetch, { revalidate: false })
+      try {
+        await expect(model.load(cached.id)).resolves.toMatchObject({
+          data: cached,
+          fromCache: true,
+        })
+        expect(fetch).not.toHaveBeenCalled()
+      } finally {
+        response.resolve(freshPost)
+        await flushPromises()
+      }
+
+      expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
     })
   })
 })

@@ -1,6 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
+import { trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -297,6 +298,7 @@ export function useCachedPost<T>(
         state.value.revalidating = false
       }
     })
+    const refresh = trackPostEntityRefresh(uuid)
 
     try {
       return await loadWithCache(
@@ -305,10 +307,13 @@ export function useCachedPost<T>(
           const cached = await postCache.getPostEntity(id)
           return cached ? { data: cached as T } : null
         },
-        async (id, config) => ({
-          data: config ? await fetchFn(id, config) : await fetchFn(id),
-        }),
-        (id, d) => postCache.setPostEntity(id, d),
+        async (id, config) => {
+          refresh.start()
+          return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
+        },
+        async (id, d) => {
+          if (refresh.isCurrent()) await postCache.setPostEntity(id, d)
+        },
         state,
         data as { value: T },
         null,
@@ -317,6 +322,7 @@ export function useCachedPost<T>(
         requestConfig
       )
     } finally {
+      refresh.dispose()
       postLoad.dispose()
     }
   }

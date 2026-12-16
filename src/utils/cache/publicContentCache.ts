@@ -6,6 +6,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
+import { trackPostEntityRefresh } from './postEntityRefresh'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -225,16 +226,23 @@ export async function getPublicPostDetail(
   const key = keyFor('post-detail', { postId })
   const refreshToken = Symbol(postId)
   postDetailRefreshes.set(postId, refreshToken)
+  const refresh = trackPostEntityRefresh(postId)
 
   const refreshAndCache = async () => {
+    if (postDetailRefreshes.get(postId) === refreshToken) refresh.start()
     try {
       const fresh = await fetcher(postId, requestConfig)
       assertCurrent()
-      if (postDetailRefreshes.get(postId) === refreshToken && isCacheablePublicData(fresh)) {
+      if (
+        postDetailRefreshes.get(postId) === refreshToken &&
+        refresh.isCurrent() &&
+        isCacheablePublicData(fresh)
+      ) {
         await postCache.setPostEntity(postId, fresh)
       }
       return fresh
     } finally {
+      refresh.dispose()
       if (postDetailRefreshes.get(postId) === refreshToken) {
         postDetailRefreshes.delete(postId)
       }
@@ -246,6 +254,7 @@ export async function getPublicPostDetail(
     cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
     assertCurrent()
   } catch (error) {
+    refresh.dispose()
     if (postDetailRefreshes.get(postId) === refreshToken) {
       postDetailRefreshes.delete(postId)
     }
