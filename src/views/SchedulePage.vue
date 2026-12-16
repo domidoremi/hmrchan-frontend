@@ -1362,6 +1362,7 @@ async function loadCalendar() {
         selectedDay.value = buildCalendarDay(new Date())
       }
     } else {
+      events.value = []
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
   } finally {

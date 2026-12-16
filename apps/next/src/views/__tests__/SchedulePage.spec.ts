@@ -226,6 +226,37 @@ describe('SchedulePage', () => {
     }
   })
 
+  it('clears the previous month on failure and shows only the retried month', async () => {
+    scheduleApi.calendar
+      .mockResolvedValueOnce([
+        { id: 'july', title: 'July live', start: '2026-07-02', allDay: true, category: 'live' },
+      ])
+      .mockRejectedValueOnce(new ApiError('November calendar failed', 400))
+      .mockResolvedValueOnce([
+        { id: 'nov', title: 'November show', start: '2026-11-05', allDay: true, category: 'media' },
+      ])
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?view=week&month=2026-07&date=2026-07-02'
+    )
+    const categories = () => wrapper.get('.planner-insight__chips').text()
+
+    try {
+      expect(categories()).toBe('schedule.categories.live · 1')
+      await router.replace('/schedule?view=week&month=2026-11&date=2026-11-05')
+      await flushPromises()
+      const error = wrapper.get('[variant="error"]')
+      expect(categories()).toBe('')
+
+      await error.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+      expect(categories()).toBe('schedule.categories.media · 1')
+      expect(wrapper.get('.planner-week-day__event').text()).toBe('November show')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('lets the user retry a failed month after the previous month used fallback events', async () => {
     scheduleApi.calendar
       .mockRejectedValueOnce(new ApiError('unavailable', 503))
