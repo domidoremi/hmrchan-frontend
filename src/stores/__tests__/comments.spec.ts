@@ -18,15 +18,18 @@ const commentServiceMocks = vi.hoisted(() => ({
   unlikeComment: vi.fn(),
 }))
 
-vi.mock('@/utils/security', () => ({
-  sanitizeComment: (value: string) => value.trim(),
-  validateComment: () => ({ valid: true }),
-  commentRateLimiter: {
-    canProceed: () => true,
-    getRemainingTime: () => 0,
-    record: vi.fn(),
-  },
-}))
+vi.mock('@/utils/security', async (importOriginal) => {
+  const security = await importOriginal<typeof import('@/utils/security')>()
+  return {
+    ...security,
+    validateComment: () => ({ valid: true }),
+    commentRateLimiter: {
+      canProceed: () => true,
+      getRemainingTime: () => 0,
+      record: vi.fn(),
+    },
+  }
+})
 
 vi.mock('@/api/client', () => {
   class MockApiError extends Error {
@@ -86,6 +89,22 @@ describe('comments store', () => {
     commentServiceMocks.reportComment.mockReset()
     commentServiceMocks.unfavoriteComment.mockReset()
     commentServiceMocks.unlikeComment.mockReset()
+  })
+
+  it('preserves punctuation and URL text when creating a post comment', async () => {
+    const store = useCommentsStore()
+    const content = "Tom & Jerry's page: https://example.com/a?x=1&y=2"
+    apiMocks.post.mockResolvedValueOnce(commentFixture('plain-text-comment', content))
+
+    const result = await store.addComment('post-1', { content })
+
+    expect(result.success).toBe(true)
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      '/posts/post-1/comments',
+      { content, parent_id: null, image_ids: undefined },
+      { skipErrorToast: true }
+    )
+    expect(store.getCommentsByPostId('post-1')[0]?.content).toBe(content)
   })
 
   it('preserves the first page order and normalizes nested comments', async () => {
