@@ -384,6 +384,156 @@ describe('ExplorePage', () => {
     wrapper.unmount()
   })
 
+  it.each(['initial load', 'page-size refresh'] as const)(
+    'retries an interrupted %s when the cached page returns',
+    async (interruptedRequest) => {
+      const interruptedPage = Promise.withResolvers<ReturnType<typeof createPage>>()
+      const refreshedPage = Promise.withResolvers<ReturnType<typeof createPage>>()
+      const isPageSizeRefresh = interruptedRequest === 'page-size refresh'
+      if (isPageSizeRefresh) {
+        exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage(1, 1))
+      }
+      exploreMocks.getPublicPostList
+        .mockReturnValueOnce(interruptedPage.promise)
+        .mockReturnValueOnce(refreshedPage.promise)
+        .mockResolvedValueOnce({
+          ...createPage(101, 1),
+          meta: { next_cursor: null, has_more: false },
+        })
+
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+      const visible = ref(true)
+      const CachedHost = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+      })
+      const wrapper = mount(CachedHost, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        if (isPageSizeRefresh) {
+          exploreMocks.preferredPageSize!.value = 25
+          await flushPromises()
+        }
+        const interruptedSignal = exploreMocks.getPublicPostList.mock.calls.at(-1)?.[2]
+          ?.signal as AbortSignal
+        expect(interruptedSignal.aborted).toBe(false)
+
+        visible.value = false
+        await flushPromises()
+        expect(interruptedSignal.aborted).toBe(true)
+        visible.value = true
+        await flushPromises()
+
+        const pageSize = isPageSizeRefresh ? 25 : 24
+        expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params)).toEqual([
+          ...(isPageSizeRefresh ? [{ cursor: null, pageSize: 24 }] : []),
+          { cursor: null, pageSize },
+          { cursor: null, pageSize },
+        ])
+
+        interruptedPage.resolve(createPage(500, 1))
+        await flushPromises()
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(
+          isPageSizeRefresh ? ['Post 1'] : []
+        )
+        refreshedPage.resolve(createPage(100, 1))
+        await flushPromises()
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['Post 100'])
+        expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-has-more')).toBe(
+          'true'
+        )
+
+        await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+        await flushPromises()
+        expect(exploreMocks.getPublicPostList.mock.calls.at(-1)?.[0]).toEqual({
+          cursor: 'next-100',
+          pageSize,
+        })
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'Post 100',
+          'Post 101',
+        ])
+
+        const settledRequestCount = exploreMocks.getPublicPostList.mock.calls.length
+        visible.value = false
+        await flushPromises()
+        visible.value = true
+        await flushPromises()
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(settledRequestCount)
+      } finally {
+        interruptedPage.resolve(createPage(500, 1))
+        refreshedPage.resolve(createPage(100, 1))
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('preserves the cursor after cached-page deactivation interrupts pagination', async () => {
+    const interruptedPage = Promise.withResolvers<ReturnType<typeof createPage>>()
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createPage(1, 1))
+      .mockReturnValueOnce(interruptedPage.promise)
+      .mockResolvedValueOnce({
+        ...createPage(2, 1),
+        meta: { next_cursor: null, has_more: false },
+      })
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const visible = ref(true)
+    const CachedHost = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (visible.value ? h(ExplorePage) : null) }),
+    })
+    const wrapper = mount(CachedHost, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+      const interruptedSignal = exploreMocks.getPublicPostList.mock.calls.at(-1)?.[2]
+        ?.signal as AbortSignal
+      visible.value = false
+      await flushPromises()
+      expect(interruptedSignal.aborted).toBe(true)
+      visible.value = true
+      await flushPromises()
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+
+      interruptedPage.resolve(createPage(500, 1))
+      await flushPromises()
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['Post 1'])
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-has-more')).toBe(
+        'true'
+      )
+      expect(wrapper.get('[data-testid="load-more-section"]').attributes('data-loading')).toBe(
+        'false'
+      )
+      await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+      await flushPromises()
+      expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params)).toEqual([
+        { cursor: null, pageSize: 24 },
+        { cursor: 'next-1', pageSize: 24 },
+        { cursor: 'next-1', pageSize: 24 },
+      ])
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+        'Post 1',
+        'Post 2',
+      ])
+    } finally {
+      interruptedPage.resolve(createPage(500, 1))
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {
     exploreMocks.getPublicPostList.mockResolvedValue({
       data: [

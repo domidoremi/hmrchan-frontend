@@ -328,6 +328,7 @@ const seenCursors = new Set<string>()
 const total = ref(0)
 let fetchPostsToken = 0
 let fetchPostsController: AbortController | null = null
+let retryResetOnActivation = false
 let exploreFallbackModulePromise: Promise<typeof import('@/fallbacks/exploreFallback')> | null =
   null
 let publicFallbackModulePromise: Promise<typeof import('@/fallbacks/publicPageFallback')> | null =
@@ -561,18 +562,17 @@ function loadPublicFallbackModule() {
   return publicFallbackModulePromise
 }
 
-async function fetchPosts(reset = true, signal?: AbortSignal) {
+async function fetchPosts(reset = true, controller = new AbortController()) {
+  if (!reset && (isLoadingMore.value || isLoading.value)) return false
+
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
-  const controller = signal ? null : new AbortController()
-  const requestSignal = signal ?? controller?.signal
+  const requestSignal = controller.signal
 
-  if (controller) {
-    if (reset) {
-      abortFetchPostsRequest()
-    }
-    fetchPostsController = controller
+  if (reset) {
+    abortFetchPostsRequest()
   }
+  fetchPostsController = controller
 
   if (reset) {
     isLoading.value = true
@@ -586,7 +586,6 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
       posts.value = []
     }
   } else {
-    if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
     paginationFailed.value = false
   }
@@ -601,7 +600,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     const result = await getPublicPostList(
       requestParams,
       (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
-      requestSignal ? { signal: requestSignal } : undefined
+      { signal: requestSignal }
     )
     const items = result.data as PostListItem[]
     const meta = result.meta ?? {}
@@ -824,7 +823,7 @@ watch(pageSize, () => {
   const controller = new AbortController()
   onWatcherCleanup(() => controller.abort())
   if (posts.value.length === 0 && !isLoading.value) return
-  void fetchPosts(true, controller.signal)
+  void fetchPosts(true, controller)
 })
 
 watch([activeEditorialFilter, feedSearch, feedSort, feedLayout], async () => {
@@ -871,6 +870,10 @@ onActivated(() => {
       returnPostId = null
     })
   isActive.value = true
+  if (retryResetOnActivation) {
+    retryResetOnActivation = false
+    void fetchPosts()
+  }
   attachGlobalListeners()
   if (masonryContainerRef.value) {
     attachResizeObserver(masonryContainerRef.value)
@@ -878,6 +881,7 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
+  retryResetOnActivation = isLoading.value
   isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
