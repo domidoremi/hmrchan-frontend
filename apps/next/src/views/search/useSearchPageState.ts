@@ -116,6 +116,9 @@ export function useSearchPageState() {
   let authorRequestToken = 0
   let historyRequestToken = 0
   let historyRefreshPending = false
+  let discoverRequestInterrupted = false
+  let postsSearchInterrupted = false
+  let authorsSearchInterrupted = false
   let historyController: AbortController | null = null
   let historyMutationController: AbortController | null = null
   let discoverController: AbortController | null = null
@@ -657,14 +660,31 @@ export function useSearchPageState() {
     }
 
     if (nextQuery) {
-      if (reloadResults || pageSizeChanged) void search()
-      else if (pendingSearchRecordCount !== null)
+      if (reloadResults || pageSizeChanged || postsSearchInterrupted) {
+        postsSearchInterrupted = false
+        void search()
+      } else if (pendingSearchRecordCount !== null)
         recordSearchHistory(pendingSearchRecordCount, 'posts')
-      if (reloadResults || current.authorPageSize !== previous?.authorPageSize) void searchAuthors()
+      if (
+        reloadResults ||
+        current.authorPageSize !== previous?.authorPageSize ||
+        authorsSearchInterrupted
+      ) {
+        authorsSearchInterrupted = false
+        void searchAuthors()
+      }
+      discoverRequestInterrupted = false
       return
     }
 
-    if (reloadResults || current.discoverPageSize !== previous?.discoverPageSize) {
+    postsSearchInterrupted = false
+    authorsSearchInterrupted = false
+    if (
+      reloadResults ||
+      current.discoverPageSize !== previous?.discoverPageSize ||
+      discoverRequestInterrupted
+    ) {
+      discoverRequestInterrupted = false
       void fetchDiscoverPosts()
     }
     if (
@@ -696,8 +716,11 @@ export function useSearchPageState() {
   })
   onDeactivated(() => {
     isActive.value = false
-    lastRequestContext = undefined
+    discoverRequestInterrupted ||= isDiscoverLoading.value
+    postsSearchInterrupted ||= isLoading.value
+    authorsSearchInterrupted ||= isLoadingAuthors.value
     resetHistoryState()
+    historyRefreshPending = true
     cancelSearchRequests()
     cancelDiscoverRequest()
   })
