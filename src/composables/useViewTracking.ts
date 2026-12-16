@@ -1,5 +1,10 @@
 import { historyService } from '@/api'
-import { captureAuthSessionSnapshot, createAuthSessionOperation } from '@/services/authSessionScope'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
+import { withHistoryViewTracking } from '@/services/historyViewTracking'
 import {
   captureViewRecordScope,
   hasViewedPost,
@@ -15,27 +20,32 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
   if (!isAuthenticated) return
 
   const session = captureAuthSessionSnapshot()
-  if (!session.principalId) return
+  const { principalId } = session
+  if (!principalId) return
 
-  const scope = captureViewRecordScope(session.principalId)
-  const inFlightKey = `${session.epoch}:${scope.generation}:${session.principalId}:${postId}`
-  if (inFlightViews.has(inFlightKey)) return
+  await withHistoryViewTracking(principalId, async () => {
+    if (!isAuthSessionSnapshotCurrent(session)) return
 
-  const operation = createAuthSessionOperation(session.principalId)
-  inFlightViews.add(inFlightKey)
+    const scope = captureViewRecordScope(principalId)
+    const inFlightKey = `${session.epoch}:${scope.generation}:${principalId}:${postId}`
+    if (inFlightViews.has(inFlightKey)) return
 
-  try {
-    const viewed = await hasViewedPost(scope, postId)
-    if (viewed || !operation.isCurrent() || !isViewRecordScopeCurrent(scope)) return
+    const operation = createAuthSessionOperation(principalId)
+    inFlightViews.add(inFlightKey)
 
-    await historyService.recordBrowsing('post', postId, undefined, { signal: operation.signal })
-    if (!operation.isCurrent() || !isViewRecordScopeCurrent(scope)) return
+    try {
+      const viewed = await hasViewedPost(scope, postId)
+      if (viewed || !operation.isCurrent() || !isViewRecordScopeCurrent(scope)) return
 
-    await markPostAsViewed(scope, postId, operation.isCurrent)
-  } catch {
-    // A later visit can retry an upload that did not complete.
-  } finally {
-    operation.dispose()
-    inFlightViews.delete(inFlightKey)
-  }
+      await historyService.recordBrowsing('post', postId, undefined, { signal: operation.signal })
+      if (!operation.isCurrent() || !isViewRecordScopeCurrent(scope)) return
+
+      await markPostAsViewed(scope, postId, operation.isCurrent)
+    } catch {
+      // A later visit can retry an upload that did not complete.
+    } finally {
+      operation.dispose()
+      inFlightViews.delete(inFlightKey)
+    }
+  })
 }

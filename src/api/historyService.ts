@@ -1,6 +1,11 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import type { PublicResourceId } from '@/types/publicId'
-import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
+import { withHistoryViewClear } from '@/services/historyViewTracking'
 import { invalidateViewRecords } from '@/utils/cache/viewRecords'
 
 export type SearchHistoryType = 'posts' | 'authors' | 'post' | 'author' | 'tag' | 'keyword'
@@ -125,6 +130,36 @@ function buildCursorQuery(
   return params
 }
 
+async function clearViewHistory(endpoint: string, config?: RequestConfig): Promise<void> {
+  const session = captureAuthSessionSnapshot()
+  const { principalId } = session
+  const clear = async () => {
+    if (!isAuthSessionSnapshotCurrent(session)) {
+      throw new DOMException('The account changed before history could be cleared.', 'AbortError')
+    }
+    const operation = principalId ? createAuthSessionOperation(principalId) : null
+    try {
+      const requestConfig = operation
+        ? {
+            ...config,
+            signal: config?.signal
+              ? AbortSignal.any([operation.signal, config.signal])
+              : operation.signal,
+          }
+        : config
+      await apiClient.delete(endpoint, requestConfig)
+      if (principalId) await invalidateViewRecords(principalId)
+    } finally {
+      operation?.dispose()
+    }
+  }
+  if (principalId) {
+    await withHistoryViewClear(principalId, clear)
+  } else {
+    await clear()
+  }
+}
+
 export const historyService = {
   async recordSearch(
     query: string,
@@ -222,15 +257,11 @@ export const historyService = {
   },
 
   async clearBrowsingHistory(config?: RequestConfig): Promise<void> {
-    const { principalId } = captureAuthSessionSnapshot()
-    await apiClient.delete('/history/browsing', config)
-    if (principalId) await invalidateViewRecords(principalId)
+    await clearViewHistory('/history/browsing', config)
   },
 
   async clearAllHistory(): Promise<void> {
-    const { principalId } = captureAuthSessionSnapshot()
-    await apiClient.delete('/history/all')
-    if (principalId) await invalidateViewRecords(principalId)
+    await clearViewHistory('/history/all')
   },
 
   async getStats(config?: RequestConfig): Promise<HistoryStats> {
