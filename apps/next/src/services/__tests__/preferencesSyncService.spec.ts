@@ -154,7 +154,7 @@ describe('preferencesSyncService', () => {
     expect(settingsStore.exportPreferences().show_hero_section).toBe(true)
   })
 
-  it.each(['same-user sign-in', 'reconnect'] as const)(
+  it.each(['same-user sign-in', 'reconnect', 'early reconnect'] as const)(
     'resumes the initial load after %s without losing pending edits',
     async (reason) => {
       const { settingsStore, sync, response: initial } = await startLoadWithConsent()
@@ -165,9 +165,10 @@ describe('preferencesSyncService', () => {
       if (reason === 'same-user sign-in') {
         runtime.transitionAuthSessionScope('user-a')
       } else {
+        if (reason === 'early reconnect') window.dispatchEvent(new Event('online'))
         initial.reject(new ApiError('Unavailable', 503))
         await flushPromises()
-        window.dispatchEvent(new Event('online'))
+        if (reason === 'reconnect') window.dispatchEvent(new Event('online'))
       }
       await nextTick()
       expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
@@ -480,6 +481,112 @@ describe('preferencesSyncService', () => {
       expect.objectContaining({ posts_per_page: 30 }),
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+  })
+
+  describe('initial load recovery after an early reconnect', () => {
+    it('does not repeat a failed catch-up request without another reconnect', async () => {
+      const { settingsStore, sync, response } = await startLoadWithConsent()
+      preferencesMocks.get
+        .mockRejectedValueOnce(new ApiError('Still unavailable', 503))
+        .mockResolvedValueOnce({ posts_per_page: 40 })
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('online'))
+      response.reject(new ApiError('Connection interrupted', 503))
+      await flushPromises()
+
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(sync.hasLoadedPreferences.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(3)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(settingsStore.settings.postsPerPage).toBe(40)
+    })
+
+    it.each([401, 403])(
+      'does not repeat an initial load rejected with status %s',
+      async (status) => {
+        const { sync, response } = await startLoadWithConsent()
+        window.dispatchEvent(new Event('online'))
+        response.reject(new ApiError('Not authorized', status))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+        expect(sync.hasLoadedPreferences.value).toBe(false)
+      }
+    )
+
+    it('keeps a successful initial load when reconnecting before it settles', async () => {
+      const { settingsStore, sync, response } = await startLoadWithConsent()
+      window.dispatchEvent(new Event('online'))
+      response.resolve({ posts_per_page: 40 })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(settingsStore.settings.postsPerPage).toBe(40)
+    })
+
+    it('does not repeat a forced refresh after preferences have already loaded', async () => {
+      const { sync } = await loadPreferences()
+      const response = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(response.promise)
+      const refreshing = sync.loadPreferences({ force: true, silent: true })
+      window.dispatchEvent(new Event('online'))
+      response.reject(new ApiError('Connection interrupted', 503))
+      await refreshing
+      await flushPromises()
+
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+    })
+
+    it.each(['scope disposal', 'replacePreferences', 'resetPreferences'] as const)(
+      'discards an early reconnect after %s supersedes the initial load',
+      async (change) => {
+        const { sync, response } = await startLoadWithConsent()
+        window.dispatchEvent(new Event('online'))
+        if (change === 'scope disposal') scope.stop()
+        else {
+          preferencesMocks.replace.mockResolvedValueOnce({ posts_per_page: 40 })
+          preferencesMocks.reset.mockResolvedValueOnce(undefined)
+          await sync[change]()
+        }
+
+        response.reject(new ApiError('Old request unavailable', 503))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+      }
+    )
+
+    it('does not repeat a previous account load after the account changes', async () => {
+      const { settingsStore, sync, response } = await startLoadWithConsent()
+      const nextAccount = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(nextAccount.promise)
+      window.dispatchEvent(new Event('online'))
+      runtime.transitionAuthSessionScope('user-b')
+      runtime.useAuthStore().$patch({ user: { id: 'user-b' } })
+      await nextTick()
+      response.reject(new ApiError('Old request unavailable', 503))
+      await flushPromises()
+
+      expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+      expect(sync.isLoadingPreferences.value).toBe(true)
+      nextAccount.resolve({ posts_per_page: 40 })
+      await flushPromises()
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(settingsStore.settings.postsPerPage).toBe(40)
+    })
   })
 
   it('retries a new account’s failed initial load even if the previous account finished loading', async () => {

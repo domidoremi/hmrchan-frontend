@@ -203,6 +203,7 @@ export function usePreferencesSyncService() {
     }
     retryPreferencesOnReconnect = false
     isLoadingPreferences.value = true
+    const reconnectAtStart = reconnectGeneration
     const loadBaseline =
       initialLoad?.userId === userId ? initialLoad.baseline : settingsStore.exportPreferences()
     if (!hasLoadedPreferences.value) initialLoad = { userId, baseline: loadBaseline }
@@ -241,6 +242,14 @@ export function usePreferencesSyncService() {
         isLoadingPreferences.value = false
       }
       operation.dispose()
+      if (
+        retryPreferencesOnReconnect &&
+        !hasLoadedPreferences.value &&
+        reconnectGeneration !== reconnectAtStart &&
+        isOperationCurrent(userId, generation, operation)
+      ) {
+        void loadPreferences({ force: true, silent: true })
+      }
     }
   }
 
