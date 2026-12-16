@@ -812,6 +812,30 @@ describe('VideoPlayer', () => {
       expect(loader.exists()).toBe(true)
     })
 
+    it('clears buffering and restores the center play button when paused', async () => {
+      const wrapper = createWrapper({ src: 'https://example.com/video.mp4' })
+      const video = wrapper.get('video')
+      await video.trigger('play')
+      await video.trigger('waiting')
+      expect(wrapper.find('.vp__loader').exists()).toBe(true)
+      expect(wrapper.find('.vp__center-play').exists()).toBe(false)
+
+      await wrapper.get('button[aria-label="Pause"]').trigger('click')
+      expect(mockPause).toHaveBeenCalledTimes(1)
+      await video.trigger('pause')
+
+      expect(wrapper.emitted('pause')).toHaveLength(1)
+      expect(wrapper.find('.vp__loader').exists()).toBe(false)
+      expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+      expect(wrapper.find('.vp__center-play').exists()).toBe(true)
+
+      await wrapper.get('.vp__center-play').trigger('click')
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+      await video.trigger('play')
+      await video.trigger('waiting')
+      expect(wrapper.find('.vp__loader').exists()).toBe(true)
+    })
+
     it('hides loading indicator when ready to play', async () => {
       const wrapper = createWrapper({
         src: 'https://example.com/video.mp4',

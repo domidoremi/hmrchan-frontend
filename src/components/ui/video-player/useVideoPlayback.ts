@@ -110,6 +110,7 @@ export function useVideoPlayback({
 
   function onPause() {
     isPlaying.value = false
+    isBuffering.value = false
     playbackEvents.pause()
   }
 
