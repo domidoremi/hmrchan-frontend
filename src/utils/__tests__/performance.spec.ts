@@ -237,7 +237,12 @@ describe('performance helpers', () => {
 describe('warmDecodedImage', () => {
   const originalImage = globalThis.Image
 
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
   afterEach(() => {
+    vi.useRealTimers()
     globalThis.Image = originalImage
   })
 
@@ -262,6 +267,46 @@ describe('warmDecodedImage', () => {
     await warmDecodedImage('/img/post-detail.webp')
 
     expect(decode).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['load', 'decode'])('allows a retry after a stalled %s', async (stage) => {
+    const url = '/img/stalled-' + stage + '.webp'
+    const pendingDecode: { resolve?: () => void } = {}
+    const images: MockImage[] = []
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      removeAttribute = vi.fn()
+      decode = () =>
+        new Promise<void>((resolve) => {
+          pendingDecode.resolve = resolve
+        })
+
+      set src(_value: string) {
+        images.push(this)
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    const first = warmDecodedImage(url)
+    if (stage === 'decode') images[0]?.onload?.()
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    const retry = warmDecodedImage(url)
+    expect(retry).not.toBe(first)
+    await first
+    expect(images).toHaveLength(2)
+    expect(images[0]?.onload).toBeNull()
+    expect(images[0]?.onerror).toBeNull()
+    expect(images[0]?.removeAttribute.mock.calls).toEqual(stage === 'load' ? [['src']] : [])
+
+    pendingDecode.resolve?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warmDecodedImage(url)).toBe(retry)
+    images[1]?.onerror?.()
+    await retry
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('deduplicates in-flight warm requests for the same image url', async () => {
