@@ -25,7 +25,7 @@ import type { Device } from '@/api'
 const props = withDefaults(
   defineProps<{
     sessions?: Device[]
-    isLoading?: boolean
+    isLoading?: boolean | undefined
     sessionManagement?: ReturnType<typeof useSessionManagement>
   }>(),
   { isLoading: undefined }
