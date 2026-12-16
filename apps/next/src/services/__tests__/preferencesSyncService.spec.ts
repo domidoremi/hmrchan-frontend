@@ -240,6 +240,213 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.update).not.toHaveBeenCalled()
   })
 
+  describe('automatic save recovery after reconnecting', () => {
+    async function failAutomaticSave(status = 0) {
+      const { settingsStore, sync } = await loadPreferences()
+      preferencesMocks.update
+        .mockRejectedValueOnce(new ApiError('Temporary save failure', status))
+        .mockImplementation(async (payload: UserPreferences) => payload)
+      settingsStore.updateSetting('postsPerPage', 40)
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(sync.isSavingPreferences.value).toBe(false)
+      expect(settingsStore.settings.postsPerPage).toBe(40)
+      return { settingsStore, sync }
+    }
+
+    it.each([0, 408, 429, 503])(
+      'retries a save with status %s once after reconnecting',
+      async (status) => {
+        const { sync } = await failAutomaticSave(status)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+
+        window.dispatchEvent(new Event('online'))
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+        expect(preferencesMocks.update).toHaveBeenLastCalledWith(
+          expect.objectContaining({ posts_per_page: 40 }),
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        )
+        expect(sync.hasLoadedPreferences.value).toBe(true)
+        expect(sync.isSavingPreferences.value).toBe(false)
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+      }
+    )
+
+    it('retries once when reconnecting before the current save failure settles', async () => {
+      const { settingsStore, sync } = await loadPreferences()
+      const response = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.update
+        .mockReturnValueOnce(response.promise)
+        .mockRejectedValueOnce(new ApiError('Still unavailable', 503))
+        .mockImplementation(async (payload: UserPreferences) => payload)
+      settingsStore.updateSetting('postsPerPage', 40)
+      await nextTick()
+      const saving = sync.pushPreferences()
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('online'))
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+
+      response.reject(new ApiError('Connection interrupted', 503))
+      await saving
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+      expect(sync.isSavingPreferences.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(3)
+      expect(settingsStore.settings.postsPerPage).toBe(40)
+    })
+
+    it('cancels a queued reconnect save when a forced load takes over', async () => {
+      const { settingsStore, sync } = await loadPreferences()
+      const saveResponse = Promise.withResolvers<UserPreferences>()
+      const loadResponse = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.update
+        .mockReturnValueOnce(saveResponse.promise)
+        .mockImplementation(async (payload: UserPreferences) => payload)
+      settingsStore.updateSetting('postsPerPage', 40)
+      await nextTick()
+      const saving = sync.pushPreferences()
+      window.dispatchEvent(new Event('online'))
+      saveResponse.reject(new ApiError('Connection interrupted', 503))
+      await saving
+
+      preferencesMocks.get.mockReturnValueOnce(loadResponse.promise)
+      const loading = sync.loadPreferences({ force: true })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(sync.isLoadingPreferences.value).toBe(true)
+
+      loadResponse.resolve({ posts_per_page: 60 })
+      await loading
+      expect(settingsStore.settings.postsPerPage).toBe(60)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not save after local edits return to the synchronized values', async () => {
+      const { settingsStore } = await failAutomaticSave()
+      settingsStore.updateSetting('postsPerPage', 20)
+      await nextTick()
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(settingsStore.settings.postsPerPage).toBe(20)
+    })
+
+    it('clears the reconnect retry when a newer automatic save is rejected permanently', async () => {
+      const { settingsStore } = await failAutomaticSave()
+      preferencesMocks.update.mockRejectedValueOnce(new ApiError('Invalid preferences', 422))
+      settingsStore.updateSetting('postsPerPage', 60)
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(['replacePreferences', 'resetPreferences'] as const)(
+      'does not replay an explicit failed %s after an earlier automatic save failure',
+      async (method) => {
+        const { sync } = await failAutomaticSave()
+        const request =
+          method === 'replacePreferences' ? preferencesMocks.replace : preferencesMocks.reset
+        request.mockRejectedValueOnce(new ApiError('Invalid preferences', 422))
+        await expect(sync[method]()).rejects.toBeInstanceOf(ApiError)
+
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+        expect(request).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it('ignores a previous account save failure that settles after the account changes', async () => {
+      const { settingsStore, sync } = await loadPreferences()
+      const response = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.update.mockReturnValueOnce(response.promise)
+      settingsStore.updateSetting('postsPerPage', 40)
+      await nextTick()
+      const saving = sync.pushPreferences()
+      runtime.transitionAuthSessionScope('user-b')
+      runtime.useAuthStore().$patch({ user: { id: 'user-b' } })
+      await flushPromises()
+      expect(settingsStore.settings.postsPerPage).toBe(20)
+
+      response.reject(new ApiError('Old request unavailable', 503))
+      await saving
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(settingsStore.settings.postsPerPage).toBe(20)
+    })
+
+    it('sends the latest local edits and consumes their pending debounce after reconnecting', async () => {
+      const { settingsStore } = await failAutomaticSave()
+      settingsStore.updateSetting('postsPerPage', 60)
+      await nextTick()
+
+      window.dispatchEvent(new Event('online'))
+      await flushPromises()
+
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+      expect(preferencesMocks.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({ posts_per_page: 60 }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(2)
+      expect(settingsStore.settings.postsPerPage).toBe(60)
+    })
+
+    it.each([400, 401, 403, 422])(
+      'does not retry a rejected save with status %s on reconnect',
+      async (status) => {
+        await failAutomaticSave(status)
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it.each(['scope disposal', 'account change'] as const)(
+      'discards a pending save retry after %s',
+      async (change) => {
+        const { settingsStore } = await failAutomaticSave()
+        if (change === 'scope disposal') scope.stop()
+        else {
+          runtime.transitionAuthSessionScope('user-b')
+          runtime.useAuthStore().$patch({ user: { id: 'user-b' } })
+          await flushPromises()
+        }
+
+        expect(settingsStore.settings.postsPerPage).toBe(change === 'account change' ? 20 : 40)
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      }
+    )
+  })
+
   it('retries a failed initial load when the browser reconnects and resumes automatic saves', async () => {
     preferencesMocks.get
       .mockRejectedValueOnce(new ApiError('Unavailable', 503))

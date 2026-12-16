@@ -46,6 +46,8 @@ let suspendRemoteSync = false
 let installed = false
 let operationGeneration = 0
 let retryPreferencesOnReconnect = false
+let retrySaveOnReconnect = false
+let reconnectGeneration = 0
 
 function clearSyncTimer() {
   if (syncTimer === null) return
@@ -97,6 +99,7 @@ export function usePreferencesSyncService() {
     generation: number
     operation: AuthSessionOperation
   } {
+    retrySaveOnReconnect = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
     return {
@@ -128,6 +131,7 @@ export function usePreferencesSyncService() {
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
     retryPreferencesOnReconnect = false
+    retrySaveOnReconnect = false
   }
 
   function markPreferencesLoaded(userId: string) {
@@ -190,6 +194,7 @@ export function usePreferencesSyncService() {
     }
 
     if (loadedUserId !== null && loadedUserId !== userId) resetSyncState()
+    clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
@@ -254,6 +259,7 @@ export function usePreferencesSyncService() {
     const payload = settingsStore.exportPreferences()
     const snapshot = serializePreferences(payload)
     if (snapshot === lastSyncedSnapshot) {
+      retrySaveOnReconnect = false
       return
     }
 
@@ -264,6 +270,7 @@ export function usePreferencesSyncService() {
       return
     }
     isSavingPreferences.value = true
+    const reconnectAtStart = reconnectGeneration
 
     try {
       const remotePreferences = await preferencesService.update(payload, {
@@ -272,11 +279,18 @@ export function usePreferencesSyncService() {
       if (!isOperationCurrent(userId, generation, operation)) return
       acceptSavedPreferences(remotePreferences, snapshot)
     } catch (error) {
-      if (
-        isOperationCurrent(userId, generation, operation) &&
-        !(error instanceof ApiError && [401, 403].includes(error.status))
-      ) {
+      if (!isOperationCurrent(userId, generation, operation)) return
+      retrySaveOnReconnect =
+        error instanceof ApiError &&
+        (error.status === 0 ||
+          error.status === 408 ||
+          error.status === 429 ||
+          (error.status >= 500 && error.status < 600))
+      if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
+      }
+      if (retrySaveOnReconnect && reconnectGeneration !== reconnectAtStart) {
+        schedulePreferencesPush()
       }
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
@@ -403,18 +417,21 @@ export function usePreferencesSyncService() {
 
     if (typeof window !== 'undefined') {
       const retryPreferencesAfterReconnect = () => {
+        reconnectGeneration++
         if (
-          !retryPreferencesOnReconnect ||
           !isAuthenticated.value ||
           !currentUserId.value ||
-          hasLoadedPreferences.value ||
           isLoadingPreferences.value ||
           isSavingPreferences.value
         ) {
           return
         }
 
-        void loadPreferences({ force: true, silent: true })
+        if (retryPreferencesOnReconnect && !hasLoadedPreferences.value) {
+          void loadPreferences({ force: true, silent: true })
+        } else if (retrySaveOnReconnect) {
+          void pushPreferences()
+        }
       }
 
       window.addEventListener('online', retryPreferencesAfterReconnect)
