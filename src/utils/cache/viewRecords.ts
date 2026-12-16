@@ -80,15 +80,19 @@ export function invalidateViewRecords(principalId: string): Promise<void> {
 
 export async function cleanupViewRecords(): Promise<number> {
   try {
-    const { idbGetAll: getAllRecords, idbDelete: deleteRecord } = await import('./idb')
+    const { idbGetAll: getAllRecords, idbMutate: mutateRecord } = await import('./idb')
     const allRecords = await getAllRecords<ViewRecord>(STORES.META)
     const expireTime = Date.now() - VIEW_RECORD_TTL
     let cleaned = 0
 
     for (const record of allRecords) {
       if (record.key?.startsWith('viewed:') && record.viewedAt < expireTime) {
-        await deleteRecord(STORES.META, record.key)
-        cleaned++
+        const deleted = await mutateRecord<ViewRecord>(STORES.META, record.key, (currentRecord) =>
+          currentRecord?.key?.startsWith('viewed:') && currentRecord.viewedAt < expireTime
+            ? null
+            : undefined
+        )
+        if (deleted) cleaned++
       }
     }
 

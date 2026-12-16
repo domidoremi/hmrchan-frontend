@@ -22,7 +22,14 @@ const storage = vi.hoisted(() => ({
   getAllKeys: vi.fn<(store: string) => Promise<IDBValidKey[]>>(),
   deleteMany: vi.fn<(store: string, keys: IDBValidKey[]) => Promise<void>>(),
   getAll: vi.fn<(store: string) => Promise<StoredViewRecord[]>>(),
-  delete: vi.fn<(store: string, key: IDBValidKey) => Promise<void>>(),
+  mutate:
+    vi.fn<
+      (
+        store: string,
+        key: IDBValidKey,
+        update: (value: StoredViewRecord | undefined) => StoredViewRecord | null | undefined
+      ) => Promise<boolean>
+    >(),
 }))
 
 vi.mock('../idb', () => ({
@@ -32,7 +39,7 @@ vi.mock('../idb', () => ({
   idbGetAllKeys: storage.getAllKeys,
   idbDeleteMany: storage.deleteMany,
   idbGetAll: storage.getAll,
-  idbDelete: storage.delete,
+  idbMutate: storage.mutate,
 }))
 
 function record(key: string, age = 0): StoredViewRecord {
@@ -53,8 +60,12 @@ describe('viewRecords', () => {
       for (const key of keys) storage.records.delete(String(key))
     })
     storage.getAll.mockImplementation(async () => [...storage.records.values()])
-    storage.delete.mockImplementation(async (_store, key) => {
-      storage.records.delete(String(key))
+    storage.mutate.mockImplementation(async (_store, key, update) => {
+      const next = update(storage.records.get(String(key)))
+      if (next === undefined) return false
+      if (next === null) storage.records.delete(String(key))
+      else storage.records.set(String(key), next)
+      return true
     })
   })
 
@@ -232,6 +243,37 @@ describe('viewRecords', () => {
     secondRead.resolve(undefined)
     await Promise.all([second, third])
     expect(storage.get).toHaveBeenCalledTimes(3)
+  })
+
+  it('preserves a marker refreshed after the cleanup snapshot was read', async () => {
+    const scope = captureViewRecordScope('user-a')
+    const expiredAge = 8 * 86400000
+    const firstKey = 'viewed:user-a:first'
+    const refreshedKey = 'viewed:user-a:post-1'
+    storage.records.set(firstKey, record(firstKey, expiredAge))
+    storage.records.set(refreshedKey, record(refreshedKey, expiredAge))
+    storage.getAll.mockImplementationOnce(async () => {
+      const snapshot = [...storage.records.values()]
+      await markPostAsViewed(scope, 'post-1', () => true)
+      return snapshot
+    })
+
+    expect(await cleanupViewRecords()).toBe(1)
+    expect(storage.records.has(firstKey)).toBe(false)
+    expect(await hasViewedPost(scope, 'post-1')).toBe(true)
+  })
+
+  it('does not count a marker removed after the cleanup snapshot was read', async () => {
+    const key = 'viewed:user-a:post-1'
+    storage.records.set(key, record(key, 8 * 86400000))
+    storage.getAll.mockImplementationOnce(async () => {
+      const snapshot = [...storage.records.values()]
+      await invalidateViewRecords('user-a')
+      return snapshot
+    })
+
+    expect(await cleanupViewRecords()).toBe(0)
+    expect(storage.records.size).toBe(0)
   })
 
   it('retains legacy cleanup behavior for expired markers and storage failure', async () => {

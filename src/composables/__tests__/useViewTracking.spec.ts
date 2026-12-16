@@ -17,7 +17,14 @@ const viewMocks = vi.hoisted(() => ({
   getAll: vi.fn<(store: string) => Promise<StoredViewRecord[]>>(),
   getAllKeys: vi.fn<(store: string) => Promise<IDBValidKey[]>>(),
   set: vi.fn<(store: string, record: StoredViewRecord) => Promise<void>>(),
-  delete: vi.fn<(store: string, key: IDBValidKey) => Promise<void>>(),
+  mutate:
+    vi.fn<
+      (
+        store: string,
+        key: IDBValidKey,
+        update: (value: StoredViewRecord | undefined) => StoredViewRecord | null | undefined
+      ) => Promise<boolean>
+    >(),
   deleteMany: vi.fn<(store: string, keys: IDBValidKey[]) => Promise<void>>(),
   clearHistory: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<void>>(),
   recordBrowsing: vi.fn<typeof historyService.recordBrowsing>(),
@@ -29,7 +36,7 @@ vi.mock('@/utils/cache/idb', () => ({
   idbGetAll: viewMocks.getAll,
   idbGetAllKeys: viewMocks.getAllKeys,
   idbSet: viewMocks.set,
-  idbDelete: viewMocks.delete,
+  idbMutate: viewMocks.mutate,
   idbDeleteMany: viewMocks.deleteMany,
 }))
 
@@ -53,8 +60,12 @@ describe('useViewTracking', () => {
     viewMocks.set.mockImplementation(async (_store, record) => {
       viewMocks.records.set(record.key, record)
     })
-    viewMocks.delete.mockImplementation(async (_store, key) => {
-      viewMocks.records.delete(String(key))
+    viewMocks.mutate.mockImplementation(async (_store, key, update) => {
+      const next = update(viewMocks.records.get(String(key)))
+      if (next === undefined) return false
+      if (next === null) viewMocks.records.delete(String(key))
+      else viewMocks.records.set(String(key), next)
+      return true
     })
     viewMocks.deleteMany.mockImplementation(async (_store, keys) => {
       for (const key of keys) viewMocks.records.delete(String(key))
