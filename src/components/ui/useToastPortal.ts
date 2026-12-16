@@ -15,11 +15,23 @@ export function useToastPortal() {
       const dialog = openedDialogs[index]
       if (!dialog?.open || !dialog.isConnected) openedDialogs.splice(index, 1)
     }
-    portalTarget.value =
+    const target =
       openedDialogs.at(-1) ??
       document.activeElement?.closest<HTMLDialogElement>('dialog[open]') ??
       [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1) ??
       document.body
+    if (portalTarget.value === target) return
+    if (portalTarget.value instanceof HTMLDialogElement) {
+      portalTarget.value.removeEventListener('close', onDetachedDialogClose)
+    }
+    if (target instanceof HTMLDialogElement) {
+      target.addEventListener('close', onDetachedDialogClose)
+    }
+    portalTarget.value = target
+  }
+  function onDetachedDialogClose(event: Event) {
+    // Closing dialogs may unmount before their queued close event reaches document.
+    if (event.target instanceof HTMLDialogElement && !event.target.isConnected) syncPortal()
   }
   function onDialogChange(event: Event) {
     if (event.target instanceof HTMLDialogElement) syncPortal(event)
@@ -30,6 +42,9 @@ export function useToastPortal() {
     document.addEventListener('close', onDialogChange, true)
   })
   onBeforeUnmount(() => {
+    if (portalTarget.value instanceof HTMLDialogElement) {
+      portalTarget.value.removeEventListener('close', onDetachedDialogClose)
+    }
     document.removeEventListener('toggle', onDialogChange, true)
     document.removeEventListener('close', onDialogChange, true)
   })

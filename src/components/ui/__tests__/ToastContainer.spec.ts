@@ -300,6 +300,58 @@ describe('toast presenter', () => {
     await settle()
     expect(first.querySelector('.toast-viewport')).not.toBeNull()
   })
+  it.each(['body', 'another dialog'] as const)(
+    'moves active feedback to %s when the closing dialog is removed before its close event',
+    async (destination) => {
+      const previous = document.createElement('dialog')
+      const closing = document.createElement('dialog')
+      previous.dataset.toastTest = closing.dataset.toastTest = ''
+      document.body.append(previous, closing)
+      if (destination === 'another dialog') {
+        previous.open = true
+        previous.dispatchEvent(new Event('toggle'))
+      }
+      closing.open = true
+      closing.dispatchEvent(new Event('toggle'))
+      store.error('Keep available')
+      store.info('Queued message', 0)
+      await settle()
+      expect(closing.querySelector('.toast-viewport')).not.toBeNull()
+
+      closing.open = false
+      closing.remove()
+      closing.dispatchEvent(new Event('close'))
+      await settle()
+
+      expect(closing.querySelector('.toast-viewport')).toBeNull()
+      expect(find('.toast-viewport').parentElement).toBe(
+        destination === 'body' ? document.body : previous
+      )
+      expect(find('.toast-card__message').textContent).toBe('Keep available')
+      expect(store.toasts).toHaveLength(2)
+      find<HTMLButtonElement>('.toast-card__close').click()
+      await settle()
+      expect(find('.toast-card__message').textContent).toBe('Queued message')
+    }
+  )
+  it('stops syncing a detached dialog after the toast presenter is unmounted', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset.toastTest = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.error('Keep available')
+    await settle()
+    expect(dialog.querySelector('.toast-viewport')).not.toBeNull()
+
+    app.unmount()
+    dialog.open = false
+    dialog.remove()
+    const queries = vi.spyOn(document, 'querySelectorAll')
+    dialog.dispatchEvent(new Event('close'))
+
+    expect(queries).not.toHaveBeenCalled()
+  })
   it('mounts an existing message in the already open dialog', async () => {
     const dialog = document.createElement('dialog')
     dialog.dataset.toastTest = ''
