@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const language = ref('')
+const locale = ref('en')
 
 enableAutoUnmount(afterEach)
 
@@ -24,6 +25,7 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => (language.value ? `${language.value}:${key}` : key),
+    locale,
   }),
 }))
 
@@ -103,6 +105,7 @@ describe('ProfileHistoryTab', () => {
 
   beforeEach(() => {
     language.value = ''
+    locale.value = 'en'
     transitionAuthSessionScope('account-a')
     pageSize.value = 20
     state.routerPush.mockReset()
@@ -180,6 +183,42 @@ describe('ProfileHistoryTab', () => {
       'changed:nav.authorDetail',
     ])
     expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['en', 'ja', 'zh-CN', 'zh-TW'])(
+    'formats visit times with the application locale %s',
+    async (selectedLocale) => {
+      locale.value = selectedLocale
+      const wrapper = mountHistory()
+      await flushPromises()
+      const formatter = new Intl.DateTimeFormat(selectedLocale, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      expect(wrapper.findAll('.card-time').map((time) => time.text())).toEqual(
+        ['2026-04-14T10:00:00Z', '2026-04-14T11:00:00Z'].map((time) =>
+          formatter.format(new Date(time))
+        )
+      )
+    }
+  )
+
+  it('updates visit times when the application locale changes without refetching history', async () => {
+    const wrapper = mountHistory()
+    await flushPromises()
+    const initialTimes = wrapper.findAll('.card-time').map((time) => time.text())
+
+    locale.value = 'ja'
+    await flushPromises()
+    const formatter = new Intl.DateTimeFormat('ja', { hour: '2-digit', minute: '2-digit' })
+    const updatedTimes = wrapper.findAll('.card-time').map((time) => time.text())
+    expect(updatedTimes).toEqual(
+      ['2026-04-14T10:00:00Z', '2026-04-14T11:00:00Z'].map((time) =>
+        formatter.format(new Date(time))
+      )
+    )
+    expect(updatedTimes).not.toEqual(initialTimes)
+    expect(state.getBrowsingHistory).toHaveBeenCalledOnce()
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {
@@ -289,7 +328,7 @@ describe('ProfileHistoryTab', () => {
       expect(wrapper.findAll('.group-label').map((label) => label.text())).toEqual([
         'common.yesterday',
       ])
-      const time = new Date('2026-04-13T22:15:00-04:00').toLocaleTimeString(undefined, {
+      const time = new Date('2026-04-13T22:15:00-04:00').toLocaleTimeString(locale.value, {
         hour: '2-digit',
         minute: '2-digit',
       })

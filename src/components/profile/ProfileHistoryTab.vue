@@ -135,9 +135,11 @@ interface HistoryGroup {
   items: (HistoryPreviewRecord & { timeLabel: string })[]
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const toastStore = useToastStore()
-const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+const timeFormatter = computed(
+  () => new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' })
+)
 
 const {
   items: historyRecords,
@@ -212,7 +214,7 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
     }
     group.items.push({
       ...item,
-      timeLabel: Number.isFinite(d.getTime()) ? timeFormatter.format(d) : '',
+      timeLabel: Number.isFinite(d.getTime()) ? timeFormatter.value.format(d) : '',
     })
   }
 
