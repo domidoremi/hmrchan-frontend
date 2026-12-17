@@ -12,6 +12,15 @@ export function useScheduleBrowseState() {
   const activeCategory = ref(initial.category)
   const selectedDay = ref<CalendarDay | null>(null)
   const plannerView = ref(initial.view)
+  const isCurrentMonth = computed(() => {
+    const now = new Date()
+    return currentYear.value === now.getFullYear() && currentMonth.value === now.getMonth()
+  })
+  const plannerAnchorDate = computed(
+    () =>
+      selectedDay.value?.fullDate ??
+      (isCurrentMonth.value ? new Date() : new Date(currentYear.value, currentMonth.value, 1))
+  )
 
   function connectCalendar(
     buildDay: (date: Date) => CalendarDay,
@@ -59,5 +68,14 @@ export function useScheduleBrowseState() {
     )
   }
 
-  return { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar }
+  return {
+    currentYear,
+    currentMonth,
+    activeCategory,
+    selectedDay,
+    plannerView,
+    isCurrentMonth,
+    plannerAnchorDate,
+    connectCalendar,
+  }
 }

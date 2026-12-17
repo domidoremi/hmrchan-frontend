@@ -946,7 +946,71 @@ describe('SchedulePage', () => {
     }
   })
 
+  it.each([
+    ['week', '2027-02', '2027-02-01'],
+    ['day', '2027-02', '2027-02-01'],
+    ['week', '2026-12', '2026-12-17'],
+    ['day', '2026-12', '2026-12-17'],
+  ] as const)(
+    'defaults the %s view of %s to %s when no date is given',
+    async (view, month, date) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const selectedDate = new Date(`${date}T12:00:00`)
+      const title = 'Default month event'
+      scheduleApi.calendar.mockResolvedValue([
+        { id: 'default-day', title, start: date, allDay: true, category: 'live' },
+      ])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(`/schedule?view=${view}&month=${month}`)
+        const { wrapper, router } = mounted
+        expect(scheduleApi.calendar).toHaveBeenCalledExactlyOnceWith(
+          {
+            start: new Date(
+              selectedDate.getFullYear(),
+              selectedDate.getMonth() - 1,
+              1
+            ).toISOString(),
+            end: new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 2, 0).toISOString(),
+          },
+          { signal: expect.any(AbortSignal) }
+        )
+        expect.soft(router.currentRoute.value.query).toMatchObject({ month, date, view })
+        const label = selectedDate.toLocaleDateString('en', {
+          month: 'long',
+          day: 'numeric',
+          weekday: 'long',
+        })
+        expect.soft(wrapper.get('.day-events-header .page-section-title').text()).toBe(label)
+        expect.soft(wrapper.findAll('.day-events .event-card')).toHaveLength(1)
+        expect.soft(wrapper.get('.day-events').text()).toContain(title)
+
+        const viewDateLabels =
+          view === 'week'
+            ? wrapper
+                .findAll('.planner-week-day.is-selected .planner-week-day__date')
+                .map((day) => day.text())
+            : [wrapper.get('.planner-day-focus__title').text()]
+        const viewEventLabels =
+          view === 'week'
+            ? wrapper
+                .findAll('.planner-week-day.is-selected .planner-week-day__event')
+                .map((event) => event.text())
+            : [wrapper.get('.planner-day-focus__summary').text()]
+        expect
+          .soft(viewDateLabels)
+          .toEqual([view === 'week' ? String(selectedDate.getDate()) : label])
+        expect.soft(viewEventLabels).toEqual([view === 'week' ? title : '1 schedule.eventsCount'])
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('does not select today for a new month when an older snapshot write finishes', async () => {
+    vi.setSystemTime(new Date(2026, 11, 17, 12))
     const pendingWrite = Promise.withResolvers<void>()
     const current = Promise.withResolvers<ScheduleCalendarItem[]>()
     scheduleApi.calendar.mockResolvedValueOnce([]).mockReturnValueOnce(current.promise)
@@ -967,11 +1031,12 @@ describe('SchedulePage', () => {
 
       current.resolve([])
       await flushPromises()
-      expect(router.currentRoute.value.query['date']).toBeDefined()
+      expect(router.currentRoute.value.query['date']).toBe('2026-08-01')
     } finally {
       pendingWrite.resolve()
       current.resolve([])
       wrapper.unmount()
+      vi.useRealTimers()
     }
   })
 
