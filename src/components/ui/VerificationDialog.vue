@@ -77,7 +77,14 @@ const { t, te } = useI18n()
 const password = ref('')
 const showPassword = ref(false)
 const isSubmitting = ref(false)
-const errorMessage = ref('')
+type VerificationErrorKey =
+  'auth.stepUp.invalidPassword' | 'auth.stepUp.sessionExpired' | 'common.error'
+
+const verificationError = ref<{ key: VerificationErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = verificationError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 let verificationController: AbortController | null = null
 
 function cancelVerificationSubmission() {
@@ -132,7 +139,7 @@ watch(
     cancelVerificationSubmission()
     password.value = ''
     showPassword.value = false
-    errorMessage.value = ''
+    verificationError.value = null
   },
   { immediate: true, flush: 'sync' }
 )
@@ -146,7 +153,7 @@ async function submitVerification() {
   const controller = new AbortController()
   verificationController = controller
   isSubmitting.value = true
-  errorMessage.value = ''
+  verificationError.value = null
 
   try {
     const response = await authService.verifyIdentity(
@@ -159,7 +166,7 @@ async function submitVerification() {
 
     const verificationToken = response.verification_token?.trim()
     if (!verificationToken || response.verified === false) {
-      errorMessage.value = t('auth.stepUp.invalidPassword')
+      verificationError.value = { key: 'auth.stepUp.invalidPassword' }
       return
     }
 
@@ -180,12 +187,13 @@ async function submitVerification() {
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
         dispatchSessionRejected()
-        errorMessage.value = t('auth.stepUp.sessionExpired')
+        verificationError.value = { key: 'auth.stepUp.sessionExpired' }
       } else {
-        errorMessage.value = t('auth.stepUp.invalidPassword')
+        verificationError.value = { key: 'auth.stepUp.invalidPassword' }
       }
     } else {
-      errorMessage.value = error instanceof ApiError ? error.message : t('common.error')
+      verificationError.value =
+        error instanceof ApiError ? { message: error.message } : { key: 'common.error' }
     }
   } finally {
     if (verificationController === controller) {
