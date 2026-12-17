@@ -61,7 +61,7 @@
           class="month-nav-btn"
           size="square"
           icon-only
-          :aria-label="$t('schedule.prevMonth')"
+          :aria-label="$t(plannerNavLabels[plannerView].previous)"
           @click="prevMonth"
         >
           <template #start>
@@ -80,7 +80,7 @@
           class="month-nav-btn"
           size="square"
           icon-only
-          :aria-label="$t('schedule.nextMonth')"
+          :aria-label="$t(plannerNavLabels[plannerView].next)"
           @click="nextMonth"
         >
           <template #start>
@@ -788,7 +788,7 @@ import {
 } from './schedule/schedulePageModel'
 import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
-import { categories, plannerViews } from './schedule/schedulePageOptions'
+import { categories, plannerNavLabels, plannerViews } from './schedule/schedulePageOptions'
 
 const { t, locale, getLocaleMessage } = useI18n()
 const route = useRoute()

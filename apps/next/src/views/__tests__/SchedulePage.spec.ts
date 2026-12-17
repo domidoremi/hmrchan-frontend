@@ -953,6 +953,98 @@ describe('SchedulePage', () => {
   })
 
   it.each([
+    ['month', 'schedule.prevMonth', 'schedule.nextMonth', '2027-03-01'],
+    ['week', 'schedule.prevWeek', 'schedule.nextWeek', '2027-02-22'],
+    ['day', 'schedule.prevDay', 'schedule.nextDay', '2027-02-28'],
+  ] as const)(
+    'uses matching period navigation labels and steps in the initial %s view',
+    async (view, previousLabel, nextLabel, previousDate) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper, router } = await mountSchedule(
+        `/schedule?month=2027-03&date=2027-03-01&view=${view}&category=live`,
+        true
+      )
+
+      try {
+        const buttons = wrapper.findAll('.month-nav-btn')
+        expect(buttons).toHaveLength(2)
+        const [previous, next] = buttons
+        if (!previous || !next) throw new Error('Expected both period navigation buttons')
+        expect
+          .soft(buttons.map((button) => button.attributes('aria-label')))
+          .toEqual([previousLabel, nextLabel])
+
+        await previous.trigger('click')
+        await flushPromises()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          date: previousDate,
+          view,
+          category: 'live',
+        })
+        expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+          view === 'month' ? '2027-02-01' : previousDate
+        )
+
+        await next.trigger('click')
+        await flushPromises()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({
+          month: '2027-03',
+          date: '2027-03-01',
+          view,
+          category: 'live',
+        })
+        expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+          '2027-03-01'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('updates period navigation labels when switching views on the same instance', async () => {
+    scheduleApi.calendar.mockResolvedValue([])
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?month=2027-03&date=2027-03-01&view=month&category=live',
+      true
+    )
+
+    try {
+      expect(
+        wrapper.findAll('.month-nav-btn').map((button) => button.attributes('aria-label'))
+      ).toEqual(['schedule.prevMonth', 'schedule.nextMonth'])
+
+      for (const [view, buttonIndex, previousLabel, nextLabel] of [
+        ['week', 1, 'schedule.prevWeek', 'schedule.nextWeek'],
+        ['day', 2, 'schedule.prevDay', 'schedule.nextDay'],
+        ['month', 3, 'schedule.prevMonth', 'schedule.nextMonth'],
+      ] as const) {
+        const button = wrapper.get(`.planner-view-switch button:nth-child(${buttonIndex})`)
+        expect(button.text()).toBe(`schedule.view.${view}`)
+        await button.trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(wrapper.attributes('data-view')).toBe(view)
+        expect(router.currentRoute.value.query).toEqual({
+          month: '2027-03',
+          date: '2027-03-01',
+          view,
+          category: 'live',
+        })
+        expect
+          .soft(wrapper.findAll('.month-nav-btn').map((arrow) => arrow.attributes('aria-label')))
+          .toEqual([previousLabel, nextLabel])
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     ['week', '2027-02', '2027-02-01'],
     ['day', '2027-02', '2027-02-01'],
     ['week', '2026-12', '2026-12-17'],
@@ -1153,7 +1245,7 @@ describe('SchedulePage', () => {
           category: 'live',
         })
 
-        await wrapper.get('[aria-label="schedule.nextMonth"]').trigger('click')
+        await wrapper.get('[aria-label="schedule.nextDay"]').trigger('click')
         await flushPromises()
         await flushPromises()
 
