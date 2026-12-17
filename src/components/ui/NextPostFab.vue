@@ -47,11 +47,11 @@ function updateVisibility() {
 const handleScroll = throttleRAF(updateVisibility)
 
 function scrollToNextPost() {
-  const cards = document.querySelectorAll(props.cardSelector)
-  if (!cards.length) return
-
   const container = document.querySelector(props.containerSelector) as HTMLElement | null
   if (!container) return
+
+  const cards = container.querySelectorAll(props.cardSelector)
+  if (!cards.length) return
 
   const scrollTop = window.scrollY || document.documentElement.scrollTop
   const viewHeight = window.innerHeight

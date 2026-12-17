@@ -211,6 +211,27 @@ describe('NextPostFab', () => {
     )
   })
 
+  it('ignores cards outside its post container when selecting the next target', async () => {
+    mockReducedMotion(false)
+    vi.stubGlobal('innerHeight', 800)
+    const scrollBy = vi.fn()
+    vi.stubGlobal('scrollBy', scrollBy)
+    createPostLayout(true)
+    const unrelatedColumn = document.createElement('div')
+    unrelatedColumn.className = 'masonry-column'
+    const unrelatedCard = document.createElement('article')
+    vi.spyOn(unrelatedCard, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 420, 320, 80))
+    unrelatedColumn.append(unrelatedCard)
+    document.body.prepend(unrelatedColumn)
+    setScrollPosition(200)
+    createWrapper()
+    await flushFrames()
+
+    getButton()!.click()
+
+    expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 200, behavior: 'smooth' })
+  })
+
   it('tracks scroll visibility when mounted outside KeepAlive', async () => {
     createWrapper()
     await flushFrames()

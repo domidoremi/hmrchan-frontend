@@ -129,6 +129,7 @@ vi.mock('@/composables/useMasonryColumns', async () => {
 })
 
 vi.mock('@/utils/performance', () => ({
+  prefersReducedMotion: () => false,
   throttleRAF: (fn: (...args: unknown[]) => unknown) => {
     const wrapped = (...args: unknown[]) => fn(...args)
     ;(wrapped as typeof wrapped & { cancel?: () => void }).cancel = vi.fn()
@@ -240,16 +241,6 @@ vi.mock('@/components/animation/AnimatedIcon.vue', async () => {
   }
 })
 
-vi.mock('@/components/ui/NextPostFab.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'NextPostFab',
-      template: '<div data-testid="next-post-fab" />',
-    }),
-  }
-})
-
 vi.mock('@/components/appearance', async () => {
   const { defineComponent } = await import('vue')
   return {
@@ -339,6 +330,61 @@ describe('ExplorePage', () => {
     mockFallbackModules()
     exploreMocks.useInfiniteScroll.mockReset()
   })
+
+  it.each([
+    { layout: 'grid', count: 8 },
+    { layout: 'list', count: 8 },
+    { layout: 'wall', count: 2 },
+    { layout: 'wall', count: 8 },
+  ] as const)(
+    'scrolls to the next loaded post after selecting $layout with $count posts',
+    async ({ layout, count }) => {
+      vi.useFakeTimers()
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+        window.setTimeout(() => callback(performance.now()), 16)
+      )
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+      vi.stubGlobal('pageYOffset', 200)
+      vi.stubGlobal('scrollY', 200)
+      vi.stubGlobal('innerHeight', 800)
+      const scrollBy = vi.fn()
+      vi.stubGlobal('scrollBy', scrollBy)
+      exploreMocks.getPublicPostList.mockResolvedValueOnce(createPage(1, count))
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        attachTo: document.body,
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        await router.push({ path: '/explore', query: { layout } })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(32)
+        await flushPromises()
+        const nextPost =
+          layout === 'wall' && count === 8
+            ? wrapper.get('.post-card-stub')
+            : wrapper.get('[data-post-id="post-2"]')
+        vi.spyOn(nextPost.element, 'getBoundingClientRect').mockReturnValue(
+          new DOMRect(0, 700, 320, 200)
+        )
+        const button = document.body.querySelector<HTMLButtonElement>('.next-post-fab')
+        expect(button).not.toBeNull()
+        button!.click()
+
+        expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 400, behavior: 'smooth' })
+      } finally {
+        wrapper.unmount()
+        await vi.runAllTimersAsync()
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('reactivates the infinite-scroll enabled state when the cached page returns', async () => {
     const enabledChanges: boolean[] = []
