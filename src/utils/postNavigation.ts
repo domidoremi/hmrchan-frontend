@@ -159,15 +159,17 @@ function storePostNavigationSummaries(items: PostIdSource[], timestamp: number):
   }
 
   const existing = readStoredPostNavigationSummaries()
+  const recentSummaries = new Map(Object.entries(existing?.items ?? {}))
+  for (const summary of Object.values(summaries)) {
+    recentSummaries.delete(summary.id)
+    recentSummaries.set(summary.id, summary)
+  }
 
   optionalSessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
     JSON.stringify({
       timestamp,
-      items: {
-        ...(existing?.items ?? {}),
-        ...summaries,
-      },
+      items: Object.fromEntries([...recentSummaries].slice(-MAX_IDS)),
     })
   )
 }
