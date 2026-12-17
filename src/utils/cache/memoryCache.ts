@@ -122,8 +122,11 @@ class MemoryCache {
     memoryTtl: number,
     load: () => Promise<T | undefined>
   ): Promise<T | undefined> {
-    const isFresh = (record: T | undefined): record is T =>
-      record !== undefined && Date.now() - record.cached_at < ttl
+    const isFresh = (record: T | undefined): record is T => {
+      if (record === undefined || !Number.isFinite(record.cached_at)) return false
+      const elapsed = Date.now() - record.cached_at
+      return elapsed >= 0 && elapsed < ttl
+    }
     const cached = this.get<T>(key)
     if (isFresh(cached)) return cached
 

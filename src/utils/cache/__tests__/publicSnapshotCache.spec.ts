@@ -55,6 +55,35 @@ describe('public snapshots', () => {
     expect(await getPublicSnapshot(scope, params)).toEqual({ events: ['first'] })
   })
 
+  it('stops serving a cached snapshot after the system clock moves backwards', async () => {
+    const writtenAt = Date.now()
+    await setPublicSnapshot(scope, params, original)
+    vi.mocked(idbGet).mockResolvedValue({ data: original, cached_at: writtenAt })
+    vi.setSystemTime(writtenAt - 1000)
+
+    expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+    expect(idbDelete).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['future', () => Date.now() + 1000],
+    ['infinite', () => Infinity],
+    ['numeric text', () => String(Date.now())],
+    ['missing', () => null],
+  ] as const)(
+    'ignores a persisted snapshot with a %s timestamp and can reload it',
+    async (_, time) => {
+      vi.mocked(idbGet)
+        .mockResolvedValueOnce({ data: original, cached_at: time() })
+        .mockResolvedValueOnce({ data: original, cached_at: Date.now() })
+
+      expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+      expect(await getPublicSnapshot(scope, params)).toEqual(original)
+      expect(idbGet).toHaveBeenCalledTimes(2)
+      expect(idbDelete).not.toHaveBeenCalled()
+    }
+  )
+
   it('keeps a newer write when a prior disk read finishes late', async () => {
     const diskRead = Promise.withResolvers<unknown>()
     vi.mocked(idbGet).mockReturnValueOnce(diskRead.promise)
