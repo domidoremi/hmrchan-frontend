@@ -73,8 +73,10 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 }))
 vi.mock('@/components/ui/ThumbnailImage.vue', () => ({
   default: {
+    inheritAttrs: false,
     props: ['src', 'alt'],
-    template: '<img :src="src" :alt="alt" />',
+    template:
+      '<img v-if="src" v-bind="$attrs" :src="src" :alt="alt" /><slot v-else name="fallback" />',
   },
 }))
 
