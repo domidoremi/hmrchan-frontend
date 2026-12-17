@@ -50,7 +50,11 @@ export function installDisplayPreferences(signal: AbortSignal) {
   window.addEventListener(
     'storage',
     (event) => {
-      if (event.key === keys.textSize)
+      if (event.storageArea && event.storageArea !== localStorage) return
+      if (event.key === null) {
+        applyPreference('textSize', readDisplayPreference('textSize'))
+        applyPreference('density', readDisplayPreference('density'))
+      } else if (event.key === keys.textSize)
         applyPreference('textSize', readDisplayPreference('textSize'))
       else if (event.key === keys.density)
         applyPreference('density', readDisplayPreference('density'))
