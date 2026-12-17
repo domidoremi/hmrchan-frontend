@@ -185,6 +185,47 @@ async function renderFilm(chapter?: ChapterContext) {
   return wrapper
 }
 
+it.each([0, 2, 4])(
+  'ends dragging when the primary button is released with buttons=%s',
+  async (remainingButtons) => {
+    const film = await renderFilm()
+    const track = film.get<HTMLElement>('.film-track')
+    const capture = vi.fn()
+    const release = vi.fn()
+    Object.assign(track.element, {
+      setPointerCapture: capture,
+      hasPointerCapture: () => true,
+      releasePointerCapture: release,
+    })
+    async function pointer(type: string, buttons: number, clientX: number) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons,
+        clientX,
+        clientY: 100,
+      })
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } })
+      track.element.dispatchEvent(event)
+      await nextTick()
+    }
+    await pointer('pointerdown', 1, 300)
+    await pointer('pointermove', 1, 200)
+    expect(track.classes()).toContain('is-dragging')
+    expect(capture).toHaveBeenCalledWith(1)
+
+    await pointer('pointermove', 3, 180)
+    expect(track.classes()).toContain('is-dragging')
+    await pointer('pointermove', remainingButtons, 150)
+    expect(track.classes()).not.toContain('is-dragging')
+    expect(release).toHaveBeenCalledWith(1)
+    const stoppedAt = track.element.scrollLeft
+    await pointer('pointermove', remainingButtons, 50)
+    expect(track.element.scrollLeft).toBe(stoppedAt)
+  }
+)
+
 it('updates frame styles when the filmstrip re-enters in one visibility batch', async () => {
   const film = await renderFilm()
   const frame = film.get<HTMLElement>('.film-frame').element
