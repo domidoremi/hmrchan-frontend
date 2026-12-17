@@ -646,9 +646,11 @@ export const authService = {
   },
 
   async startPasskeyRecovery(
-    data: PasskeyRecoveryStartRequest
+    data: PasskeyRecoveryStartRequest,
+    options: { signal?: AbortSignal } = {}
   ): Promise<{ success?: boolean; message?: string }> {
     return apiClient.post('/auth/passkeys/recovery/start', data, {
+      ...options,
       skipAuth: true,
       skipErrorToast: true,
       skipChallengeRetry: true,
@@ -656,9 +658,11 @@ export const authService = {
   },
 
   async verifyPasskeyRecovery(
-    data: PasskeyRecoveryVerifyRequest
+    data: PasskeyRecoveryVerifyRequest,
+    options: { signal?: AbortSignal } = {}
   ): Promise<PasskeyRecoveryVerifyResponse> {
     return apiClient.post<PasskeyRecoveryVerifyResponse>('/auth/passkeys/recovery/verify', data, {
+      ...options,
       skipAuth: true,
       skipErrorToast: true,
       skipChallengeRetry: true,
