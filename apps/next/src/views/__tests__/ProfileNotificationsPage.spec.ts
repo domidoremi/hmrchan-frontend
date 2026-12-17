@@ -109,23 +109,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/Switch.vue', () => ({
-  default: {
-    props: ['modelValue', 'disabled'],
-    emits: ['update:modelValue'],
-    template: `
-      <button
-        type="button"
-        class="switch-stub"
-        :disabled="disabled"
-        @click="$emit('update:modelValue', !modelValue)"
-      >
-        {{ modelValue }}
-      </button>
-    `,
-  },
-}))
-
 import ProfileNotificationsPage from '../ProfileNotificationsPage.vue'
 
 const notifications = reactive(testState.store)
@@ -135,6 +118,20 @@ const globalConfig = {
     $t: (key: string) => key,
   },
   stubs: {
+    Switch: {
+      props: ['modelValue', 'disabled'],
+      emits: ['update:modelValue'],
+      template: `
+        <button
+          type="button"
+          class="switch-stub"
+          :disabled="disabled"
+          @click="$emit('update:modelValue', !modelValue)"
+        >
+          {{ modelValue }}
+        </button>
+      `,
+    },
     Transition: {
       template: '<div><slot /></div>',
     },
@@ -172,8 +169,11 @@ const headerActions = [
   { method: 'retryStream', label: 'profile.retryRealtime' },
 ] as const
 
-async function mountPreferencesPage() {
-  const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+async function mountPreferencesPage(useRealSwitch = false) {
+  const global = useRealSwitch
+    ? { ...globalConfig, stubs: { ...globalConfig.stubs, Switch: false } }
+    : globalConfig
+  const wrapper = mount(ProfileNotificationsPage, { global })
   const preferencesButton = wrapper
     .findAll('button')
     .find((button) => button.text().includes('profile.notificationPreferences'))
@@ -312,6 +312,36 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
+  })
+
+  it('names each real switch by category and channel and saves the selected setting', async () => {
+    const wrapper = await mountPreferencesPage(true)
+    const controls = wrapper.findAll('button[role="switch"]')
+    const expectedControls = [
+      { category: 'interaction', channel: 'InApp', update: { inbox_enabled: false } },
+      { category: 'interaction', channel: 'Email', update: { email_enabled: true } },
+      { category: 'security', channel: 'InApp', update: { inbox_enabled: false } },
+      { category: 'security', channel: 'Email', update: { email_enabled: false } },
+      { category: 'system', channel: 'InApp', update: { inbox_enabled: false } },
+      { category: 'system', channel: 'Email', update: { email_enabled: false } },
+    ]
+
+    expect(controls.map((control) => control.attributes('aria-label'))).toEqual(
+      expectedControls.map(
+        ({ category, channel }) =>
+          `profile.notificationCategories.${category} profile.notification${channel}`
+      )
+    )
+    expect(wrapper.find('.switch-stub').exists()).toBe(false)
+
+    for (const [index, { category, channel, update }] of expectedControls.entries()) {
+      const label = `profile.notificationCategories.${category} profile.notification${channel}`
+      await wrapper.get(`button[role="switch"][aria-label="${label}"]`).trigger('click')
+      await flushPromises()
+      expect(testState.store.savePreferences).toHaveBeenNthCalledWith(index + 1, category, update)
+    }
+    expect(testState.store.savePreferences).toHaveBeenCalledTimes(6)
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('keeps default preferences hidden through the first load and a failed read until retry succeeds', async () => {

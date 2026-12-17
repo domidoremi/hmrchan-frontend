@@ -190,6 +190,7 @@
                 <label class="notification-preference-toggle">
                   <span>{{ $t('profile.notificationInApp') }}</span>
                   <Switch
+                    :label="`${row.label} ${$t('profile.notificationInApp')}`"
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
                     :disabled="notifStore.savingPreferences[row.category]"
@@ -200,6 +201,7 @@
                 <label class="notification-preference-toggle">
                   <span>{{ $t('profile.notificationEmail') }}</span>
                   <Switch
+                    :label="`${row.label} ${$t('profile.notificationEmail')}`"
                     :model-value="row.preference.email_enabled"
                     size="sm"
                     :disabled="notifStore.savingPreferences[row.category]"
