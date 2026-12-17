@@ -1,7 +1,7 @@
 import { createJournalTestI18n } from './journalTestI18n'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import ArchivePreview from '../editions/ArchivePreview.vue'
@@ -36,6 +36,64 @@ const global = {
     ArchiveSelectionDock: true,
   },
 }
+
+describe('editorial home current date', () => {
+  let wrapper: VueWrapper | undefined
+  let visibility: DocumentVisibilityState
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:59Z'))
+    visibility = 'visible'
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => visibility === 'hidden')
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  function mountHome() {
+    wrapper = mount(EditorialHome, {
+      props: props({ posts: 'ready', events: 'ready', discussions: 'ready' }),
+      global: {
+        plugins: [createJournalTestI18n('en')],
+        stubs: { ...global.stubs, MotionTitle: true, EditorialContents: true },
+      },
+    })
+    return wrapper.get('.journal-masthead > time')
+  }
+
+  it('updates the same date heading at Taipei midnight across New Year', async () => {
+    const heading = mountHome()
+    expect(heading.text()).toBe('DEC 31, 2026')
+
+    await vi.advanceTimersByTimeAsync(999)
+    expect(heading.text()).toBe('DEC 31, 2026')
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(heading.text()).toBe('JAN 01, 2027')
+    expect(wrapper?.get('.journal-masthead > time').element).toBe(heading.element)
+  })
+
+  it('refreshes the date heading when the page becomes visible after a hidden rollover', async () => {
+    const heading = mountHome()
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(heading.text()).toBe('DEC 31, 2026')
+
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(heading.text()).toBe('JAN 01, 2027')
+    expect(wrapper?.get('.journal-masthead > time').element).toBe(heading.element)
+  })
+})
 
 describe.each([
   ['archive', ArchiveHome],

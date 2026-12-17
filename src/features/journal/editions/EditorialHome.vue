@@ -182,6 +182,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel, journalSourceLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
+import { useTaipeiToday } from '../useTaipeiToday'
 import { RouterLink } from 'vue-router'
 import SpatialCover from './SpatialCover.vue'
 import HomeAtmosphere from './HomeAtmosphere.vue'
@@ -273,7 +274,7 @@ const contents = computed(() => [
     count: props.states.discussions === 'ready' ? props.discussions.length : null,
   },
 ])
-const today = new Date()
+const today = useTaipeiToday()
 const date = computed(() =>
   new Intl.DateTimeFormat(locale.value, {
     timeZone: 'Asia/Taipei',
@@ -281,7 +282,7 @@ const date = computed(() =>
     month: 'short',
     year: 'numeric',
   })
-    .format(today)
+    .format(new Date(today.value + 'T04:00:00Z'))
     .toUpperCase()
 )
 const monthName = computed(() =>
