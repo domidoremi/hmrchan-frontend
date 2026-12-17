@@ -87,6 +87,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const input = form.elements.namedItem('comment') as HTMLInputElement
         const content = input.value.trim()
         if (!content || pending || controller.signal.aborted || state !== 'ready') return
+        const hadReplyFocus = form.contains(document.activeElement)
         setPending('reply')
         void (async () => {
           let currentSession: (() => boolean) | undefined
@@ -104,7 +105,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             const target = document.querySelector('#journal-comments')
             if (target) target.innerHTML = rows()
             if (input.value.trim() === content) input.value = ''
-            input.focus({ preventScroll: true })
+            if (
+              form.contains(document.activeElement) ||
+              (hadReplyFocus && document.activeElement === document.body)
+            ) {
+              input.focus({ preventScroll: true })
+            }
             ui.toast(t('comment.submitSuccess'))
           } catch {
             if (active()) ui.toast(t('comment.error.addFailed'))

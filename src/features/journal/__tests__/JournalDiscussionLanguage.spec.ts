@@ -257,6 +257,34 @@ describe('discussion dialog language', () => {
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.submitSuccess'))
   })
 
+  it.each(['reply input', 'dialog close', 'blurred control'] as const)(
+    'keeps focus on the %s when a reply finishes',
+    async (destination) => {
+      discussion.open(item())
+      await flushPromises()
+      const pending = Promise.withResolvers<unknown>()
+      mocks.addComment.mockReturnValueOnce(pending.promise)
+      const form = document.querySelector<HTMLFormElement>('#comment-form')!
+      const input = form.querySelector('input')!
+      input.value = 'Sent reply'
+      input.focus()
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+      const target =
+        destination === 'dialog close'
+          ? host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
+          : input
+      target.focus()
+      if (destination === 'blurred control') target.blur()
+
+      pending.resolve(reply('Sent reply'))
+      await flushPromises()
+      expect(document.activeElement).toBe(target)
+      expect(input.value).toBe('')
+      expect(replyTexts()).toEqual(['Sent reply'])
+    }
+  )
+
   it('restores the reply action after a failed submission and keeps the draft', async () => {
     discussion.open(item())
     await flushPromises()
