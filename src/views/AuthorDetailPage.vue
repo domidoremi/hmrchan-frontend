@@ -84,7 +84,7 @@
 defineOptions({ name: 'AuthorDetailPage' })
 
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
@@ -102,15 +102,17 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import Button from '@/components/ui/Button.vue'
 import PostCard from '@/components/business/PostCard.vue'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 
 const route = useRoute()
-const router = useRouter()
 
 const { t } = useI18n()
 
 const authorId = computed(() =>
   route.name === 'author-detail' ? (route.params['id'] as string) : ''
 )
+
+const navigate = useNavigationFeedback(() => t('author.posts'), [authorId])
 
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
@@ -308,7 +310,7 @@ async function fetchAuthor() {
 function goToPost(postId: string, thumbnailSrc: string | null) {
   storePostNavigationContext(posts.value, postId, 'author')
   cachePostThumbnailPreview(postId, thumbnailSrc)
-  router.push(`/post/${postId}`)
+  return navigate(`/post/${postId}`)
 }
 
 watch(authorId, fetchAuthor, { immediate: true })

@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   posts: vi.fn(),
   fallbackAuthor: vi.fn(),
   fallbackPosts: vi.fn(),
+  push: vi.fn(),
+  toastError: vi.fn(),
+  storeNavigation: vi.fn(),
+  cachePreview: vi.fn(),
 }))
 const route = reactive({
   name: 'author-detail',
@@ -19,7 +23,7 @@ const route = reactive({
 })
 vi.mock('vue-router', () => ({
   useRoute: () => route,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
   RouterLink: { template: '<a><slot /></a>' },
 }))
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -40,6 +44,9 @@ vi.mock('@/fallbacks/authorsFallback', () => ({
   getFallbackAuthorPosts: mocks.fallbackPosts,
 }))
 vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
+vi.mock('@/stores', () => ({ useToastStore: () => ({ error: mocks.toastError }) }))
+vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: mocks.storeNavigation }))
+vi.mock('@/utils/thumbnailPresentation', () => ({ cachePostThumbnailPreview: mocks.cachePreview }))
 const setup = () =>
   mount(AuthorDetailPage, {
     global: {
@@ -49,6 +56,7 @@ const setup = () =>
         Skeleton: true,
         StateIndicator: true,
         PostCard: {
+          name: 'PostCard',
           props: ['post'],
           template: '<article class="test-post">{{ post.title }}</article>',
         },
@@ -58,6 +66,7 @@ const setup = () =>
   })
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.push.mockReset().mockResolvedValue(undefined)
   route.name = 'author-detail'
   route.params.id = 'author-one'
   route.path = '/author/author-one'
@@ -459,4 +468,59 @@ describe('author detail pagination', () => {
     expect(wrapper.get('.author-load-more button').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
+})
+
+describe('author post navigation', () => {
+  it('preserves the post preview and reports a failed navigation', async () => {
+    const pending = Promise.withResolvers<void>()
+    void pending.promise.catch(() => {})
+    mocks.push.mockReturnValueOnce(pending.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      wrapper.getComponent({ name: 'PostCard' }).vm.$emit('click', 'post-one', '/preview.jpg')
+      expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/post/post-one')
+      expect(mocks.storeNavigation).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ id: 'post-one' })]),
+        'post-one',
+        'author'
+      )
+      expect(mocks.cachePreview).toHaveBeenCalledWith('post-one', '/preview.jpg')
+      pending.reject(new Error('Route chunk unavailable'))
+      await flushPromises()
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('toast.actionFailed', undefined, {
+        title: 'author.posts',
+      })
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+    } finally {
+      pending.resolve()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['author', 'route', 'unmount', 'newer navigation'])(
+    'ignores old navigation failures after %s changes',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      void pending.promise.catch(() => {})
+      mocks.push.mockReturnValueOnce(pending.promise)
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        const card = wrapper.getComponent({ name: 'PostCard' })
+        card.vm.$emit('click', 'post-one', null)
+        if (change === 'author') route.params.id = 'author-two'
+        if (change === 'route') route.name = 'post-detail'
+        if (change === 'unmount') wrapper.unmount()
+        if (change === 'newer navigation') card.vm.$emit('click', 'post-two', null)
+        await flushPromises()
+        pending.reject(new Error('Old route chunk unavailable'))
+        await flushPromises()
+        expect(mocks.toastError).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve()
+        if (change !== 'unmount') wrapper.unmount()
+      }
+    }
+  )
 })
