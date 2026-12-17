@@ -353,13 +353,37 @@ describe('schedulePageModel', () => {
     })
   })
 
-  it('parses schedule date jump input values', () => {
-    expect(formatCalendarDateKey(parseScheduleDateJumpValue('2026-05-20') as Date)).toBe(
-      '2026-05-20'
-    )
-    expect(parseScheduleDateJumpValue('')).toBeNull()
-    expect(parseScheduleDateJumpValue(undefined)).toBeNull()
-    expect(parseScheduleDateJumpValue('not-a-date')).toBeNull()
+  it.each([
+    ['1970-01-01', 1970, 1, 1],
+    ['2026-05-20', 2026, 5, 20],
+    ['2028-02-29', 2028, 2, 29],
+    ['2100-12-31', 2100, 12, 31],
+  ] as const)('parses %s as a local schedule date', (value, year, month, day) => {
+    const parsed = parseScheduleDateJumpValue(value)
+    expect(parsed && [parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate()]).toEqual([
+      year,
+      month,
+      day,
+    ])
+  })
+
+  it.each([
+    '',
+    null,
+    undefined,
+    'not-a-date',
+    '1969-12-31',
+    '2101-01-01',
+    '2026-02-29',
+    '2026-04-31',
+    '2026-13-01',
+    '2026-2-01',
+    '2026-02-1',
+    '2026/02/01',
+    '2026-02-01T12:00:00',
+    ' 2026-02-01',
+  ])('rejects invalid or unsupported schedule date jump value %s', (value) => {
+    expect(parseScheduleDateJumpValue(value)).toBeNull()
   })
 
   it('resolves agenda jump target dates with invalid-event protection', () => {

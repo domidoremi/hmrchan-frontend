@@ -1,4 +1,5 @@
 import { normalizeHttpUrl } from '@/utils/security'
+import { parseLocalDate } from '@/utils/browseState'
 import type {
   ScheduleCalendarItem,
   ScheduleCategory,
@@ -399,10 +400,7 @@ export function resolveScheduleDateJumpValue({
 }
 
 export function parseScheduleDateJumpValue(value: string | null | undefined): Date | null {
-  if (!value) return null
-
-  const parsed = new Date(`${value}T00:00:00`)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  return parseLocalDate(value)
 }
 
 export function resolveScheduleAgendaJumpTargetDate({

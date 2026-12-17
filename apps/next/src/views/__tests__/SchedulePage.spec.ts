@@ -417,6 +417,59 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each([1969, 2101])(
+    'renders a detail in unsupported year %s without changing the calendar address',
+    async (year) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      scheduleApi.getById.mockResolvedValue({
+        ...raceDetail('outside-range', 'Outside calendar range', 1),
+        start_date: new Date(year, 0, 1, 12).toISOString(),
+      })
+      const { wrapper, router } = await mountSchedule(
+        '/schedule/outside-range?month=2026-12&date=2026-12-17&view=month&category=live'
+      )
+
+      try {
+        expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Outside calendar range')
+        expect(router.currentRoute.value.query).toEqual({
+          month: '2026-12',
+          date: '2026-12-17',
+          view: 'month',
+          category: 'live',
+        })
+        expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+        expect(scheduleApi.calendar.mock.calls[0]?.[0]).toEqual({
+          start: new Date(2026, 10, 1).toISOString(),
+          end: new Date(2027, 1, 0).toISOString(),
+        })
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps the current view when the next agenda event is outside the calendar range', async () => {
+    scheduleApi.calendar.mockResolvedValue([
+      { id: 'future', title: 'Future event', start: '2101-01-01', allDay: true, category: 'live' },
+    ])
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?month=2026-12&date=2026-12-17&view=month&category=live'
+    )
+
+    try {
+      const initialPath = router.currentRoute.value.fullPath
+      const next = wrapper.findAll('.agenda-shell__actions .agenda-shell__action')[1]!
+      await next.trigger('click')
+      await flushPromises()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(initialPath)
+      expect(wrapper.get('.schedule-page').attributes('data-view')).toBe('month')
+      expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('returns to /schedule when the detail rail is closed', async () => {
     const { wrapper, router } = await mountSchedule()
 
@@ -1001,6 +1054,274 @@ describe('SchedulePage', () => {
         )
       } finally {
         wrapper.unmount()
+      }
+    }
+  )
+
+  it('commits date changes after editing without resetting a partial year', async () => {
+    scheduleApi.calendar.mockResolvedValue([])
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?month=2026-12&date=2026-12-17&view=day&category=live',
+      true
+    )
+
+    try {
+      const input = wrapper.get<HTMLInputElement>('.schedule-hero__date-input')
+      const initialPath = router.currentRoute.value.fullPath
+      input.element.value = '0002-12-17'
+      await input.trigger('input')
+      await flushPromises()
+      expect(input.element.value).toBe('0002-12-17')
+      expect(router.currentRoute.value.fullPath).toBe(initialPath)
+      expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+
+      input.element.value = '2027-03-08'
+      await input.trigger('input')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(initialPath)
+      await input.trigger('change')
+      await flushPromises()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({
+        month: '2027-03',
+        date: '2027-03-08',
+        view: 'day',
+        category: 'live',
+      })
+      expect(input.element.value).toBe('2027-03-08')
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['', '1969-12-31', '2101-01-01'])(
+    'keeps the current date and address when the date input receives %s',
+    async (value) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?month=2026-12&date=2026-12-17&view=day&category=live',
+        true
+      )
+
+      try {
+        const initialPath = router.currentRoute.value.fullPath
+        const input = wrapper.get<HTMLInputElement>('.schedule-hero__date-input')
+        const requests = scheduleApi.calendar.mock.calls.length
+        await input.setValue(value)
+        await flushPromises()
+        await flushPromises()
+
+        expect(router.currentRoute.value.fullPath).toBe(initialPath)
+        expect(input.element.value).toBe('2026-12-17')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests)
+        expect(wrapper.find('.day-events').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['1970-01-01', '2100-12-31'])(
+    'keeps and restores the accepted boundary date %s',
+    async (value) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?month=2026-12&date=2026-12-17&view=day&category=live',
+        true
+      )
+
+      try {
+        const input = wrapper.get<HTMLInputElement>('.schedule-hero__date-input')
+        expect(input.attributes('min')).toBe('1970-01-01')
+        expect(input.attributes('max')).toBe('2100-12-31')
+        await input.setValue(value)
+        await flushPromises()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({
+          month: value.slice(0, 7),
+          date: value,
+          view: 'day',
+          category: 'live',
+        })
+        expect(input.element.value).toBe(value)
+        const boundaryPath = router.currentRoute.value.fullPath
+        await router.replace('/schedule?month=2026-12&date=2026-12-17&view=day')
+        await flushPromises()
+        await router.replace(boundaryPath)
+        await flushPromises()
+        expect(input.element.value).toBe(value)
+        expect(wrapper.find('.day-events').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  describe.each([
+    { date: '1970-01-01', buttonIndex: 0, swipeEnd: 200, cellIndex: 0 },
+    { date: '2100-12-31', buttonIndex: 1, swipeEnd: 0, cellIndex: -1 },
+  ])('date range edge $date', ({ date, buttonIndex, swipeEnd, cellIndex }) => {
+    it.each(['month', 'week', 'day'])(
+      'stops %s period navigation before leaving the supported range',
+      async (view) => {
+        scheduleApi.calendar.mockResolvedValue([])
+        const { wrapper, router } = await mountSchedule(
+          `/schedule?month=${date.slice(0, 7)}&date=${date}&view=${view}&category=live`,
+          true
+        )
+
+        try {
+          const initialPath = router.currentRoute.value.fullPath
+          const requests = scheduleApi.calendar.mock.calls.length
+          const button = wrapper.findAll<HTMLButtonElement>('.month-nav-btn')[buttonIndex]!
+          expect(button.element.disabled).toBe(true)
+          await button.trigger('click')
+          if (view === 'month') {
+            const calendar = wrapper.get('.calendar-wrapper')
+            await calendar.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+            await calendar.trigger('touchend', {
+              changedTouches: [{ clientX: swipeEnd, clientY: 100 }],
+            })
+          }
+          await flushPromises()
+          await flushPromises()
+
+          expect(router.currentRoute.value.fullPath).toBe(initialPath)
+          expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests)
+          expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+            view === 'month' ? `${date.slice(0, 7)}-01` : date
+          )
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['month', 'week'])('disables out-of-range date cells in the %s view', async (view) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper, router } = await mountSchedule(
+        `/schedule?month=${date.slice(0, 7)}&date=${date}&view=${view}`,
+        true
+      )
+
+      try {
+        const initialPath = router.currentRoute.value.fullPath
+        const selector = view === 'month' ? '.calendar-cell' : '.planner-week-day'
+        const outside = wrapper.findAll<HTMLButtonElement>(selector).at(cellIndex)!
+        expect(outside.element.disabled).toBe(true)
+        await outside.trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(router.currentRoute.value.fullPath).toBe(initialPath)
+        expect(wrapper.find('.day-events').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
+  it.each([
+    ['1970-01-05', '1970-01-01', 0],
+    ['2100-12-25', '2100-12-31', 1],
+  ] as const)(
+    'reaches the last supported week from %s without skipping valid days',
+    async (date, boundary, buttonIndex) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?month=' + date.slice(0, 7) + '&date=' + date + '&view=week&category=live',
+        true
+      )
+
+      try {
+        const button = wrapper.findAll<HTMLButtonElement>('.month-nav-btn')[buttonIndex]!
+        expect(button.element.disabled).toBe(false)
+        await button.trigger('click')
+        await flushPromises()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({
+          month: boundary.slice(0, 7),
+          date: boundary,
+          view: 'week',
+          category: 'live',
+        })
+        expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+          boundary
+        )
+        expect(wrapper.get('.planner-week-day.is-selected .planner-week-day__date').text()).toBe(
+          String(Number(boundary.slice(8)))
+        )
+        expect(wrapper.findAll('.planner-week-day:not(:disabled)')).toHaveLength(
+          buttonIndex === 0 ? 3 : 6
+        )
+        expect(button.element.disabled).toBe(true)
+        const finalPath = router.currentRoute.value.fullPath
+        const requests = scheduleApi.calendar.mock.calls.length
+        await button.trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe(finalPath)
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests)
+        const reverse = wrapper.findAll<HTMLButtonElement>('.month-nav-btn')[1 - buttonIndex]!
+        expect(reverse.element.disabled).toBe(false)
+        await reverse.trigger('click')
+        await flushPromises()
+        await flushPromises()
+        expect(router.currentRoute.value.query['date']).toBe(
+          buttonIndex === 0 ? '1970-01-08' : '2100-12-24'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['1970-01', '2100-12'])(
+    'keeps an enabled calendar Tab entry in boundary month %s without a selected date',
+    async (month) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper } = await mountSchedule('/schedule?month=' + month + '&view=month')
+
+      try {
+        expect(wrapper.find('.calendar-cell--selected').exists()).toBe(false)
+        expect(wrapper.findAll('.calendar-cell[tabindex="0"]:not(:disabled)')).toHaveLength(1)
+        expect(wrapper.find('.calendar-cell[tabindex="0"]:disabled').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    ['1970-01-01', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 0, 7],
+    ['2100-12-31', 'ArrowRight', 'ArrowUp', 'ArrowDown', -1, -8],
+  ] as const)(
+    'keeps calendar keyboard focus on supported dates at %s',
+    async (date, edgeKey, inwardKey, returnKey, edgeIndex, inwardIndex) => {
+      scheduleApi.calendar.mockResolvedValue([])
+      const { wrapper } = await mountSchedule(
+        '/schedule?month=' + date.slice(0, 7) + '&date=' + date + '&view=month',
+        true
+      )
+      document.body.appendChild(wrapper.element)
+
+      try {
+        const enabled = wrapper.findAll<HTMLButtonElement>('.calendar-cell:not(:disabled)')
+        const edge = enabled.at(edgeIndex)!
+        const inward = enabled.at(inwardIndex)!
+        expect(wrapper.findAll('.calendar-cell[tabindex="0"]:not(:disabled)')).toHaveLength(1)
+        expect(wrapper.find('.calendar-cell[tabindex="0"]:disabled').exists()).toBe(false)
+        edge.element.focus()
+        expect(document.activeElement).toBe(edge.element)
+        await edge.trigger('keydown', { key: edgeKey })
+        expect(document.activeElement).toBe(edge.element)
+        await edge.trigger('keydown', { key: inwardKey })
+        expect(document.activeElement).toBe(inward.element)
+        await inward.trigger('keydown', { key: returnKey })
+        expect(document.activeElement).toBe(edge.element)
+      } finally {
+        wrapper.unmount()
+        wrapper.element.remove()
       }
     }
   )

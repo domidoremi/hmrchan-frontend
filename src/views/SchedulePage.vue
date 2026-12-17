@@ -30,9 +30,11 @@
               <input
                 :value="dateJumpValue"
                 type="date"
+                :min="`${MIN_SCHEDULE_YEAR}-01-01`"
+                :max="`${MAX_SCHEDULE_YEAR}-12-31`"
                 class="schedule-hero__date-input"
                 :aria-label="$t('schedule.dateJumpLabel')"
-                @input="handleDateJumpInput"
+                @change="handleDateJumpChange"
               />
             </label>
           </div>
@@ -62,6 +64,7 @@
           size="square"
           icon-only
           :aria-label="$t(plannerNavLabels[plannerView].previous)"
+          :disabled="!resolvePeriodStepTarget(-1)"
           @click="prevMonth"
         >
           <template #start>
@@ -81,6 +84,7 @@
           size="square"
           icon-only
           :aria-label="$t(plannerNavLabels[plannerView].next)"
+          :disabled="!resolvePeriodStepTarget(1)"
           @click="nextMonth"
         >
           <template #start>
@@ -256,6 +260,7 @@
                 :key="day.key"
                 type="button"
                 class="planner-week-day"
+                :disabled="!isScheduleDateInRange(day.fullDate)"
                 :class="{
                   'is-selected': selectedDay?.key === day.key,
                   'is-today': day.isToday,
@@ -361,6 +366,7 @@
                     :key="day.key"
                     type="button"
                     class="calendar-cell"
+                    :disabled="!isScheduleDateInRange(day.fullDate)"
                     :class="{
                       'calendar-cell--other': !day.currentMonth,
                       'calendar-cell--today': day.isToday,
@@ -788,6 +794,7 @@ import {
 } from './schedule/schedulePageModel'
 import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
+import { isScheduleDateInRange, MIN_SCHEDULE_YEAR, MAX_SCHEDULE_YEAR } from '@/utils/browseState'
 import { categories, plannerNavLabels, plannerViews } from './schedule/schedulePageOptions'
 
 const { t, locale, getLocaleMessage } = useI18n()
@@ -1025,7 +1032,9 @@ function handleCalendarKeydown(e: KeyboardEvent) {
   if (!grid) return
 
   const cells = Array.from(
-    grid.querySelectorAll<HTMLButtonElement>('.calendar-cell:not(.calendar-cell--skeleton)')
+    grid.querySelectorAll<HTMLButtonElement>(
+      '.calendar-cell:not(.calendar-cell--skeleton):not(:disabled)'
+    )
   )
   const focused = document.activeElement as HTMLElement
   const idx = cells.indexOf(focused as HTMLButtonElement)
@@ -1057,18 +1066,37 @@ function onTouchEnd(e: TouchEvent) {
 }
 
 function jumpToDate(date: Date) {
+  if (!isScheduleDateInRange(date)) return false
+
   currentYear.value = date.getFullYear()
   currentMonth.value = date.getMonth()
   selectedDay.value = buildCalendarDay(date)
+  return true
+}
+
+function resolvePeriodStepTarget(direction: -1 | 1): Date | null {
+  const target =
+    resolveSchedulePlannerStepTarget(plannerView.value, direction, plannerAnchorDate.value) ??
+    new Date(currentYear.value, currentMonth.value + direction, 1)
+  if (isScheduleDateInRange(target)) return target
+  if (plannerView.value !== 'week') return null
+
+  const weekStart = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate() - target.getDay()
+  )
+  const weekEnd = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6)
+  if (direction < 0 && isScheduleDateInRange(weekEnd)) return new Date(MIN_SCHEDULE_YEAR, 0, 1)
+  if (direction > 0 && isScheduleDateInRange(weekStart)) return new Date(MAX_SCHEDULE_YEAR, 11, 31)
+  return null
 }
 
 function applyScheduleStep(direction: -1 | 1) {
-  const target = resolveSchedulePlannerStepTarget(
-    plannerView.value,
-    direction,
-    plannerAnchorDate.value
-  )
-  if (target) {
+  const target = resolvePeriodStepTarget(direction)
+  if (!target) return
+
+  if (plannerView.value !== 'month') {
     jumpToDate(target)
     return
   }
@@ -1117,10 +1145,13 @@ function selectPlannerDay(day: CalendarDay) {
   selectedDay.value = buildCalendarDay(day.fullDate)
 }
 
-function handleDateJumpInput(event: Event) {
-  const value = (event.target as HTMLInputElement | null)?.value
-  const parsed = parseScheduleDateJumpValue(value)
-  if (!parsed) return
+function handleDateJumpChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const parsed = parseScheduleDateJumpValue(input.value)
+  if (!parsed) {
+    input.value = dateJumpValue.value
+    return
+  }
 
   jumpToDate(parsed)
 }
@@ -1159,19 +1190,14 @@ function jumpToAgendaDate(target: ScheduleAgendaJumpTarget) {
   })
   if (!targetDate) return
 
-  jumpToDate(targetDate)
-  plannerView.value = 'week'
+  if (jumpToDate(targetDate)) plannerView.value = 'week'
 }
 
 function syncSelectedDayWithDetail() {
   const dates = detailDates.value
   if (!dates) return
   const eventDate = dates.civil ? parseScheduleDateJumpValue(dates.start) : new Date(dates.start)
-  if (!eventDate || Number.isNaN(eventDate.getTime())) return
-
-  currentYear.value = eventDate.getFullYear()
-  currentMonth.value = eventDate.getMonth()
-  selectedDay.value = buildCalendarDay(eventDate)
+  if (eventDate) jumpToDate(eventDate)
 }
 
 const safeDetailLinks = computed(() => resolveScheduleDetailLinks(detailEvent.value))
