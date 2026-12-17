@@ -1108,8 +1108,8 @@ function selectDay(day: CalendarDay) {
 
 function setPlannerView(view: PlannerView) {
   plannerView.value = view
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
+  if (view !== 'month' || !selectedDay.value) {
+    jumpToDate(plannerAnchorDate.value)
   }
 }
 

@@ -101,7 +101,9 @@ async function mountSchedule(path = '/schedule/event-1', renderDateControls = fa
       stubs: {
         ControlButton: false,
         StateIndicator: false,
-        ...(renderDateControls ? { PageHeroShell: false, PageToolbar: false } : {}),
+        ...(renderDateControls
+          ? { PageHeroShell: false, PageToolbar: false, ControlGroup: false }
+          : {}),
       },
       mocks: {
         $t: (key: string) => key,
@@ -1174,6 +1176,109 @@ describe('SchedulePage', () => {
           category: 'live',
         })
         expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each(['day', 'week'] as const)(
+    'reloads the selected date when switching from a distant month to %s view',
+    async (view) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const title = 'Selected February live'
+      const event: ScheduleCalendarItem = {
+        id: 'selected-february',
+        title,
+        start: '2027-02-14',
+        allDay: true,
+        category: 'live',
+      }
+      const eventTime = new Date(2027, 1, 14, 12).getTime()
+      scheduleApi.calendar.mockImplementation(({ start, end }: { start: string; end: string }) =>
+        Promise.resolve(
+          new Date(start).getTime() <= eventTime && eventTime <= new Date(end).getTime()
+            ? [event]
+            : []
+        )
+      )
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          '/schedule?month=2027-02&date=2027-02-14&view=month&category=live',
+          true
+        )
+        const { wrapper, router } = mounted
+        expect(wrapper.get('.day-events .event-title').text()).toBe(title)
+
+        for (const month of ['2027-03', '2027-04']) {
+          await wrapper.get('[aria-label="schedule.nextMonth"]').trigger('click')
+          await flushPromises()
+          await flushPromises()
+          expect(router.currentRoute.value.query).toEqual({
+            month,
+            date: '2027-02-14',
+            view: 'month',
+            category: 'live',
+          })
+          expect(wrapper.attributes('data-view')).toBe('month')
+        }
+        expect(wrapper.get('.month-nav-title').text()).toBe('April 2027')
+        expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
+          'Sunday, February 14'
+        )
+        expect(wrapper.findAll('.day-events .event-title')).toHaveLength(0)
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(3)
+        expect(scheduleApi.calendar).toHaveBeenLastCalledWith(
+          {
+            start: new Date(2027, 2, 1).toISOString(),
+            end: new Date(2027, 5, 0).toISOString(),
+          },
+          { signal: expect.any(AbortSignal) }
+        )
+
+        const viewButton = wrapper.get(
+          `.planner-view-switch button:nth-child(${view === 'day' ? 2 : 1})`
+        )
+        expect(viewButton.text()).toBe(`schedule.view.${view}`)
+        await viewButton.trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          date: '2027-02-14',
+          view,
+          category: 'live',
+        })
+        expect.soft(wrapper.attributes('data-view')).toBe(view)
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledTimes(4)
+        expect.soft(scheduleApi.calendar).toHaveBeenLastCalledWith(
+          {
+            start: new Date(2027, 0, 1).toISOString(),
+            end: new Date(2027, 3, 0).toISOString(),
+          },
+          { signal: expect.any(AbortSignal) }
+        )
+        expect
+          .soft(wrapper.findAll('.day-events .event-title').map((event) => event.text()))
+          .toEqual([title])
+
+        await router.replace(`/schedule?month=2027-04&date=2027-02-14&view=${view}&category=live`)
+        await flushPromises()
+        await flushPromises()
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-04',
+          date: '2027-02-14',
+          view,
+          category: 'live',
+        })
+        expect.soft(wrapper.get('.agenda-shell .page-section-kicker').text()).toBe('April 2027')
+        expect
+          .soft(wrapper.get('.day-events-header .page-section-title').text())
+          .toBe('Sunday, February 14')
       } finally {
         mounted?.wrapper.unmount()
         vi.useRealTimers()
