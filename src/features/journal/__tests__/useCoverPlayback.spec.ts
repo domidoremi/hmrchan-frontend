@@ -56,6 +56,12 @@ function motion(value: 'full' | 'reduced') {
   document.body.dataset['motion'] = value
   document.dispatchEvent(new CustomEvent('journalmotionchange', { detail: value }))
 }
+function touchEvent(
+  touches: Array<{ clientX: number; clientY: number }>,
+  changedTouches = touches
+) {
+  return { touches, changedTouches } as unknown as TouchEvent
+}
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -372,17 +378,39 @@ describe('recommendation playback', () => {
 
   it('keeps vertical scrolling separate from deliberate horizontal gestures', async () => {
     await render()
-    const touch = (clientX: number, clientY: number) =>
-      ({ changedTouches: [{ clientX, clientY }] }) as unknown as TouchEvent
-    playback.touchStart(touch(100, 100))
-    playback.touchEnd(touch(120, 300))
+    playback.touchStart(touchEvent([{ clientX: 100, clientY: 100 }]))
+    playback.touchEnd(touchEvent([], [{ clientX: 120, clientY: 300 }]))
     expect(playback.selectedId.value).toBe('first')
-    playback.touchStart(touch(250, 100))
-    playback.touchEnd(touch(100, 110))
+    playback.touchStart(touchEvent([{ clientX: 250, clientY: 100 }]))
+    playback.touchEnd(touchEvent([], [{ clientX: 100, clientY: 110 }]))
     expect(playback.selectedId.value).toBe('second')
-    playback.touchStart(touch(250, 100))
+    playback.touchStart(touchEvent([{ clientX: 250, clientY: 100 }]))
     playback.touchCancel()
-    playback.touchEnd(touch(100, 110))
+    playback.touchEnd(touchEvent([], [{ clientX: 100, clientY: 110 }]))
     expect(playback.selectedId.value).toBe('second')
   })
+
+  it.each(['start', 'join', 'end'] as const)(
+    'discards a swipe when multiple touches are detected at %s and accepts the next single swipe',
+    async (phase) => {
+      await render()
+      const start = { clientX: 250, clientY: 100 }
+      const end = { clientX: 100, clientY: 110 }
+      const second = { clientX: 280, clientY: 100 }
+      if (phase === 'start') {
+        playback.touchStart(touchEvent([start, second]))
+        playback.touchEnd(touchEvent([], [end, second]))
+      } else {
+        playback.touchStart(touchEvent([start]))
+        if (phase === 'join') playback.touchStart(touchEvent([start, second], [second]))
+        playback.touchEnd(touchEvent([second], [end]))
+        playback.touchEnd(touchEvent([], [second]))
+      }
+      expect(playback.selectedId.value).toBe('first')
+
+      playback.touchStart(touchEvent([start]))
+      playback.touchEnd(touchEvent([], [end]))
+      expect(playback.selectedId.value).toBe('second')
+    }
+  )
 })
