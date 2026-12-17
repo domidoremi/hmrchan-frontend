@@ -242,6 +242,17 @@ describe('offlineQueue', () => {
     expect([first, second].filter(Boolean)).toHaveLength(1)
   })
 
+  it('counts active claims only in their owner queue', async () => {
+    await addOfflineAction('favorite', 'post-claim', 'user-a')
+    await claimNextOfflineAction('user-a')
+    await addOfflineAction('favorite', 'post-other', 'user-b')
+
+    await expect(getQueueStats('user-a')).resolves.toEqual({ total: 1, pending: 0, failed: 0 })
+    await expect(getQueueStats('user-b')).resolves.toEqual({ total: 1, pending: 1, failed: 0 })
+    await expect(getQueueStats('user-c')).resolves.toEqual({ total: 0, pending: 0, failed: 0 })
+    await expect(getQueueStats()).resolves.toEqual({ total: 2, pending: 1, failed: 0 })
+  })
+
   it('claims actions in timestamp order even when their primary keys sort differently', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
     const olderId = await addOfflineAction('unfavorite', 'post-ordered', 'user-a')

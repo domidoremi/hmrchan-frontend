@@ -207,12 +207,14 @@ export async function cleanupFailedActions(ownerId?: string): Promise<number> {
   return cleaned
 }
 
-export async function getQueueStats(): Promise<{
+export async function getQueueStats(ownerId?: string): Promise<{
   total: number
   pending: number
   failed: number
 }> {
-  const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
+  const allActions = await idbGetAll<OfflineAction>(QUEUE_STORE)
+  const actions =
+    ownerId === undefined ? allActions : allActions.filter((action) => action.ownerId === ownerId)
 
   return {
     total: actions.length,

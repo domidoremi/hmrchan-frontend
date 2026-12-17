@@ -5,6 +5,7 @@ import {
   failClaimedAction,
   releaseClaimedAction,
   cleanupFailedActions,
+  getQueueStats,
 } from './offlineQueue'
 import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
@@ -239,7 +240,11 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
     try {
       const ownerId = getOwnerId()
       const result = await syncOfflineActions(ownerId)
-      replyPort?.postMessage({ ok: Boolean(ownerId) && result.failed === 0, result })
+      const remaining = ownerId ? (await getQueueStats(ownerId)).total : 0
+      replyPort?.postMessage({
+        ok: Boolean(ownerId) && result.failed === 0 && remaining === 0,
+        result,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       replyPort?.postMessage({ ok: false, error: message })

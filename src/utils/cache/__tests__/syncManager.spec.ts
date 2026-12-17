@@ -12,6 +12,7 @@ const {
   likePost,
   unlikePost,
   syncRegister,
+  queueStats,
 } = vi.hoisted(() => ({
   claimNext: vi.fn(),
   completeClaim: vi.fn(),
@@ -24,6 +25,7 @@ const {
   likePost: vi.fn(),
   unlikePost: vi.fn(),
   syncRegister: vi.fn(),
+  queueStats: vi.fn(),
 }))
 
 vi.mock('../offlineQueue', () => ({
@@ -32,6 +34,7 @@ vi.mock('../offlineQueue', () => ({
   failClaimedAction: failClaim,
   releaseClaimedAction: releaseClaim,
   cleanupFailedActions: cleanupFailed,
+  getQueueStats: queueStats,
 }))
 
 vi.mock('@/api/favoriteService', () => ({
@@ -71,6 +74,7 @@ describe('syncManager', () => {
     completeClaim.mockResolvedValue(true)
     failClaim.mockResolvedValue(true)
     releaseClaim.mockResolvedValue(true)
+    queueStats.mockResolvedValue({ total: 0, pending: 0, failed: 0 })
     transitionAuthSessionScope('user-a')
 
     class MockServiceWorkerRegistration {}
@@ -312,5 +316,68 @@ describe('syncManager', () => {
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('online', expect.any(Function))
     expect(swRemoveListenerSpy).toHaveBeenCalledWith('message', expect.any(Function))
+  })
+
+  it('does not acknowledge completion while another client holds an action claim', async () => {
+    const request = Promise.withResolvers<void>()
+    favoriteCreate.mockReturnValueOnce(request.promise)
+    claimNext
+      .mockResolvedValueOnce({
+        id: 'favorite-shared',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: '01900000-0000-7000-8000-000000000002',
+        idempotencyKey: 'favorite-shared',
+        leaseId: 'lease-shared',
+      })
+      .mockResolvedValue(undefined)
+    queueStats.mockResolvedValue({ total: 1, pending: 0, failed: 0 })
+    const activeReply = { postMessage: vi.fn() }
+    const idleReply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    expect(handler).toBeTypeOf('function')
+    const send = (reply: typeof activeReply) =>
+      (handler as (event: MessageEvent) => Promise<void>)({
+        data: { type: 'SYNC_OFFLINE_ACTIONS' },
+        ports: [reply],
+      } as unknown as MessageEvent)
+    const activeSync = send(activeReply)
+    await vi.waitFor(() => expect(favoriteCreate).toHaveBeenCalledOnce())
+
+    await send(idleReply)
+
+    expect(idleReply.postMessage).toHaveBeenCalledWith({
+      ok: false,
+      result: { success: 0, failed: 0, errors: [] },
+    })
+    request.reject(new Error('Temporary network failure'))
+    await activeSync
+    expect(activeReply.postMessage).toHaveBeenCalledWith({
+      ok: false,
+      result: {
+        success: 0,
+        failed: 1,
+        errors: [{ id: 'favorite-shared', error: 'Temporary network failure' }],
+      },
+    })
+    expect(queueStats).toHaveBeenCalledWith('user-a')
+  })
+
+  it('acknowledges an empty owner queue after synchronization', async () => {
+    claimNext.mockResolvedValue(undefined)
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+
+    await (handler as (event: MessageEvent) => Promise<void>)({
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(reply.postMessage).toHaveBeenCalledWith({
+      ok: true,
+      result: { success: 0, failed: 0, errors: [] },
+    })
   })
 })
