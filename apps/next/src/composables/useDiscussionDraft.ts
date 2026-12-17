@@ -87,6 +87,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
   let dirty = false
+  let persistedRaw: string | null | undefined
+  let publishedCleanup: { owner: string; raw: string | null } | undefined
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -120,18 +122,29 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function save() {
     cancel()
-    if (!dirty || !owner || typeof window === 'undefined') return
+    if (!owner || typeof window === 'undefined') return
     try {
-      if (hasDraft.value)
-        localStorage.setItem(
-          draftKey(owner),
-          JSON.stringify({
+      if (publishedCleanup) {
+        const key = draftKey(publishedCleanup.owner)
+        if (localStorage.getItem(key) === publishedCleanup.raw) {
+          localStorage.removeItem(key)
+          persistedRaw = null
+        }
+        publishedCleanup = undefined
+        status.value = 'idle'
+        return
+      }
+      if (!dirty) return
+      const raw = hasDraft.value
+        ? JSON.stringify({
             ...normalizeDiscussionDraft(value.value),
             version: 1,
             savedAt: Date.now(),
           })
-        )
-      else localStorage.removeItem(draftKey(owner))
+        : null
+      if (raw === null) localStorage.removeItem(draftKey(owner))
+      else localStorage.setItem(draftKey(owner), raw)
+      persistedRaw = raw
       dirty = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
@@ -143,13 +156,17 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     (next) => {
       if (owner) save()
       owner = next
+      persistedRaw = undefined
+      publishedCleanup = undefined
       dirty = false
       undoDraft.value = null
       apply(emptyDraft())
       status.value = 'idle'
       if (!owner || typeof window === 'undefined') return
       try {
-        const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
+        const raw = localStorage.getItem(draftKey(owner))
+        persistedRaw = raw
+        const draft = decodeDiscussionDraft(raw)
         if (draft) {
           apply(draft)
           status.value = 'saved'
@@ -164,6 +181,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     value,
     () => {
       if (hydrating || !owner) return
+      publishedCleanup = undefined
       dirty = true
       undoDraft.value = null
       status.value = 'pending'
@@ -173,6 +191,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     { deep: true, flush: 'sync' }
   )
   function clear() {
+    publishedCleanup = undefined
     undoDraft.value = hasDraft.value
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
@@ -182,15 +201,26 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
+    publishedCleanup = undefined
     apply(undoDraft.value)
     undoDraft.value = null
     dirty = true
     save()
   }
   function discard() {
+    publishedCleanup = undefined
     apply(emptyDraft())
     undoDraft.value = null
     dirty = true
+    save()
+  }
+  function discardPublished() {
+    apply(emptyDraft())
+    undoDraft.value = null
+    dirty = false
+    publishedCleanup =
+      owner && persistedRaw !== undefined ? { owner, raw: persistedRaw } : undefined
+    status.value = 'idle'
     save()
   }
   const unregister = registerPrivateSessionReset(() => {
@@ -198,6 +228,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     // The scope changes before the store, and a renewed account ID won't retrigger the watcher.
     if (owner && owner === captureAuthSessionSnapshot().principalId) return
     owner = undefined
+    persistedRaw = undefined
+    publishedCleanup = undefined
     dirty = false
     apply(emptyDraft())
     undoDraft.value = null
@@ -218,5 +250,6 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     clear,
     restore,
     discard,
+    discardPublished,
   }
 }

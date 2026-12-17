@@ -276,6 +276,132 @@ describe('discussion drafts', () => {
 
     expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
   })
+  it.each(['pending', 'saved'] as const)(
+    'removes its own published %s draft without saving it again on pagehide',
+    (stateBeforePublish) => {
+      const state = setup()
+      state.fields.title.value = 'Published title'
+      state.fields.content.value = 'Published content'
+      if (stateBeforePublish === 'saved') vi.advanceTimersByTime(350)
+
+      state.draft.discardPublished()
+      vi.advanceTimersByTime(400)
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(state.fields.title.value).toBe('')
+      expect(state.fields.content.value).toBe('')
+      expect(state.draft.canUndo.value).toBe(false)
+      expect(state.draft.status.value).toBe('idle')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    }
+  )
+  it.each(['empty', 'saved'] as const)(
+    'preserves another draft after repeated publishing from a previously %s instance',
+    (initialState) => {
+      const previous = setup()
+      if (initialState === 'saved') {
+        previous.fields.title.value = 'Original draft'
+        vi.advanceTimersByTime(350)
+      }
+      const current = setup()
+      current.fields.title.value = 'Newer draft in another editor'
+      vi.advanceTimersByTime(350)
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+
+      previous.draft.discardPublished()
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+      previous.fields.title.value = 'Another quickly published title'
+      previous.draft.discardPublished()
+      vi.advanceTimersByTime(400)
+      window.dispatchEvent(new Event('pagehide'))
+      previous.wrapper.unmount()
+
+      expect(previous.fields.title.value).toBe('')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+    }
+  )
+  it.each([
+    ['getItem', false],
+    ['getItem', true],
+    ['removeItem', false],
+    ['removeItem', true],
+  ] as const)(
+    'retries published cleanup after %s fails while another editor updated: %s',
+    (operation, replaced) => {
+      const state = setup()
+      state.fields.title.value = 'Published draft'
+      vi.advanceTimersByTime(350)
+      vi.spyOn(Storage.prototype, operation).mockImplementationOnce(() => {
+        throw new Error('Storage unavailable')
+      })
+
+      state.draft.discardPublished()
+
+      expect(state.draft.status.value).toBe('failed')
+      expect(state.fields.title.value).toBe('')
+      if (replaced) {
+        const current = setup()
+        current.fields.title.value = 'Newer draft during storage failure'
+        vi.advanceTimersByTime(350)
+      }
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(state.draft.status.value).toBe('idle')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(
+        replaced ? saved : null
+      )
+    }
+  )
+  it('preserves saved data when the initial read failed before publishing', () => {
+    const current = setup()
+    current.fields.title.value = 'Saved in another editor'
+    vi.advanceTimersByTime(350)
+    const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    const state = setup()
+    expect(state.draft.status.value).toBe('failed')
+    state.fields.title.value = 'Quickly published without autosaving'
+
+    state.draft.discardPublished()
+    vi.advanceTimersByTime(400)
+    window.dispatchEvent(new Event('pagehide'))
+    state.wrapper.unmount()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+  })
+  it.each(['account change', 'session reset'] as const)(
+    'stops retrying failed published cleanup after %s',
+    (event) => {
+      transitionAuthSessionScope('alice')
+      const state = setup()
+      state.fields.title.value = 'Published Alice draft'
+      vi.advanceTimersByTime(350)
+      const aliceDraft = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      const bob = setup(ref<string | undefined>('bob'))
+      bob.fields.title.value = 'Bob draft'
+      vi.advanceTimersByTime(350)
+      const bobDraft = localStorage.getItem('momichan:discussion-draft:v1:bob')
+      const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new Error('Storage unavailable')
+      })
+      state.draft.discardPublished()
+      expect(state.draft.status.value).toBe('failed')
+
+      if (event === 'account change') state.owner.value = 'bob'
+      else {
+        transitionAuthSessionScope('bob')
+        resetPrivateSessionState()
+      }
+      remove.mockRestore()
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(aliceDraft)
+      expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBe(bobDraft)
+    }
+  )
   it('reports storage failure while retaining the unsaved text for a later retry', () => {
     const state = setup()
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

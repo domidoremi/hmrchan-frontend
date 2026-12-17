@@ -556,7 +556,7 @@ async function handleSubmit() {
     const discussion = await discussionService.create(payload, config)
 
     if (!isCurrentSubmission()) return
-    if (readForm() === submittedForm) draft.discard()
+    if (readForm() === submittedForm) draft.discardPublished()
 
     toastStore.success(t('community.publishSuccess'))
     emit('created', discussion)
@@ -574,7 +574,7 @@ async function handleSubmit() {
         const discussion = await discussionService.create(fallbackPayload, config)
 
         if (!isCurrentSubmission()) return
-        if (readForm() === submittedForm) draft.discard()
+        if (readForm() === submittedForm) draft.discardPublished()
 
         toastStore.success(t('community.publishSuccess'))
         emit('created', discussion)

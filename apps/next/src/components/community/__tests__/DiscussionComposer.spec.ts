@@ -168,6 +168,61 @@ describe('discussion publishing with a saved draft', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
+  it.each(['normal', 'fallback'] as const)(
+    'preserves another mounted composer draft when a %s publish succeeds',
+    async (requestType) => {
+      const request = Promise.withResolvers<{ id: string }>()
+      if (requestType === 'fallback') {
+        mocks.create.mockRejectedValueOnce(
+          Object.assign(new Error('unsupported tags'), { status: 422 })
+        )
+      }
+      mocks.create.mockReturnValueOnce(request.promise)
+      const publisher = makeWrapper()
+      const other = makeWrapper()
+      const key = 'momichan:discussion-draft:v1:alice'
+      const title = 'Another composer draft'
+      const content = 'This newer body must survive a reload.'
+
+      try {
+        await publisher.get('input').setValue('Original title')
+        await publisher.get('textarea').setValue('The original discussion body. #topic')
+        vi.advanceTimersByTime(350)
+        expect(decodeDiscussionDraft(localStorage.getItem(key))?.title).toBe('Original title')
+        await publisher.get('.submit-draft').trigger('click')
+        await flushPromises()
+        expect(mocks.create).toHaveBeenCalledTimes(requestType === 'fallback' ? 2 : 1)
+        expect(publisher.emitted('created')).toBeUndefined()
+
+        await other.get('input').setValue(title)
+        await other.get('textarea').setValue(content)
+        vi.advanceTimersByTime(350)
+        const saved = localStorage.getItem(key)
+        expect(decodeDiscussionDraft(saved)).toMatchObject({ title, content })
+
+        request.resolve({ id: 'discussion-1' })
+        await flushPromises()
+
+        expect.soft(localStorage.getItem(key)).toBe(saved)
+        expect(publisher.get<HTMLInputElement>('input').element.value).toBe('')
+        expect(publisher.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+        expect(mocks.success).toHaveBeenCalledExactlyOnceWith('community.publishSuccess')
+        expect(mocks.error).not.toHaveBeenCalled()
+        expect(publisher.emitted('created')).toEqual([[{ id: 'discussion-1' }]])
+        expect(other.get<HTMLInputElement>('input').element.value).toBe(title)
+        expect(other.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+
+        other.unmount()
+        const restored = makeWrapper()
+        expect.soft(restored.get<HTMLInputElement>('input').element.value).toBe(title)
+        expect.soft(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+      } finally {
+        request.resolve({ id: 'discussion-1' })
+        await flushPromises()
+      }
+    }
+  )
+
   it.each(['original', 'fallback'] as const)(
     'preserves a new saved draft when an unmounted %s publish succeeds',
     async (requestType) => {
