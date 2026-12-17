@@ -231,6 +231,54 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it('reports a failed preview navigation and allows retrying the same card', async () => {
+    const pending = Promise.withResolvers<void>()
+    void pending.promise.catch(() => {})
+    state.routerPush.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    const card = wrapper.findAll('.profile-post-preview-card-stub')[0]!
+    await card.trigger('click')
+    pending.reject(new Error('Navigation failed'))
+    await flushPromises()
+
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+      'toast.actionFailed',
+      undefined,
+      {
+        title: 'profile.tabs.favorites',
+      }
+    )
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    await card.trigger('click')
+    expect(state.routerPush).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it.each(['unmount', 'account', 'session'] as const)(
+    'ignores a late preview navigation failure after %s changes',
+    async (change) => {
+      const pending = Promise.withResolvers<void>()
+      void pending.promise.catch(() => {})
+      state.routerPush.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.find('.profile-post-preview-card-stub').trigger('click')
+      if (change === 'unmount') wrapper.unmount()
+      else if (change === 'account') state.authStore.user.id = 'bob'
+      else {
+        state.authStore.isAuthenticated = false
+        state.authStore.isAuthenticated = true
+      }
+      pending.reject(new Error('Late navigation failure'))
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      if (change !== 'unmount') wrapper.unmount()
+    }
+  )
+
   it('filters loaded favorites by author and switches to a list', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()

@@ -109,7 +109,6 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
@@ -120,6 +119,7 @@ import { useProgressiveRender } from '@/composables/useProgressiveRender'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -138,12 +138,15 @@ withDefaults(
   }
 )
 
-const router = useRouter()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const favStore = useFavoritesStore()
 const { isAuthenticated } = storeToRefs(authStore)
+const navigate = useNavigationFeedback(
+  () => t('profile.tabs.favorites'),
+  [isAuthenticated, () => authStore.user?.id]
+)
 
 const favoriteSearch = ref('')
 const favoriteLayout = ref<'grid' | 'list'>('grid')
@@ -275,7 +278,7 @@ async function removeFavorite(favoriteId: string) {
 
 function goToPreview(preview: PostPreviewModel) {
   cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
-  router.push(preview.target)
+  return navigate(preview.target)
 }
 
 watch(
