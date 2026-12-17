@@ -1,6 +1,6 @@
 <template>
   <div class="archive-page archive-home idol-home">
-    <NextStage v-if="showFeature" :posts="featuredPosts" />
+    <NextStage v-if="showFeature" :posts="featuredPosts" @open="$emit('open', $event)" />
     <div class="idol-home-feed">
       <h1 v-if="!showFeature" class="idol-search-title">{{ t('journal.nav.posts') }}</h1>
       <NextCollection

@@ -201,13 +201,14 @@ async function renderPage(
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
   const i18n = createJournalTestI18n('en')
+  const dialogs = { remember: vi.fn(), openPost: vi.fn() }
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
       plugins: [i18n],
       provide: {
         [journalKey as symbol]: shallowRef(runtime),
-        [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
+        [journalDialogsKey as symbol]: dialogs,
         [journalEventsKey as symbol]: { remember: vi.fn() },
       },
       stubs: {
@@ -233,7 +234,7 @@ async function renderPage(
     ).toBe(true)
   })
   await flushPromises()
-  return { wrapper, i18n }
+  return { wrapper, i18n, dialogs }
 }
 
 function expectCount(
@@ -664,6 +665,46 @@ afterEach(() => {
   localStorage.removeItem('momichan-journal:archive-density')
   document.body.innerHTML = ''
 })
+
+describe.each(['.idol-photo-open', '.idol-story-open'])(
+  'Next home featured opener %s',
+  (selector) => {
+    async function featuredHome() {
+      const data = controlledData()
+      data.posts.value = [
+        { ...post('019be0c0-0000-7000-8000-000000000001'), image: '/first.webp' },
+        { ...post('019be0c0-0000-7000-8000-000000000002'), image: '/second.webp' },
+      ]
+      finishRequest(data, 'ready')
+      const page = await renderPage('archive', '/', data)
+      await page.wrapper.findAll('.idol-feature-frame')[1]!.trigger('click')
+      const selected = data.posts.value[1]!
+      expect(page.wrapper.get(selector).attributes('data-open')).toBe(selected.id)
+      return { ...page, data, selected }
+    }
+
+    it('opens the selected record exactly once while it is in the current list', async () => {
+      const { wrapper, dialogs, selected } = await featuredHome()
+      await wrapper.get(selector).trigger('click')
+      expect(dialogs.openPost).toHaveBeenCalledExactlyOnceWith(selected)
+    })
+
+    it.each(['loading', 'error'] as const)(
+      'opens the retained record after a refresh clears the list (%s)',
+      async (state) => {
+        const { wrapper, dialogs, data, selected } = await featuredHome()
+        beginRequest(data, false)
+        if (state === 'error') finishRequest(data, 'error')
+        await nextTick()
+
+        expect(data.posts.value).toEqual([])
+        expect(wrapper.get(selector).attributes('data-open')).toBe(selected.id)
+        await wrapper.get(selector).trigger('click')
+        expect(dialogs.openPost).toHaveBeenCalledExactlyOnceWith(selected)
+      }
+    )
+  }
+)
 
 describe.each(['editorial', 'archive'] as const)(
   'JournalPage → %s Schedule reminders',
