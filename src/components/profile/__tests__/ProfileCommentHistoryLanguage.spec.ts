@@ -2,6 +2,9 @@ import { enableAutoUnmount, flushPromises, RouterLinkStub, shallowMount } from '
 import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api'
+import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
+import StateIndicator from '@/components/ui/StateIndicator.vue'
 import en from '@/i18n/locales/en.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
@@ -42,7 +45,7 @@ describe('profile comment history language', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it.each([
+  const tabs = [
     {
       name: 'comments',
       component: ProfileCommentsTab,
@@ -76,7 +79,9 @@ describe('profile comment history language', () => {
       source: '.card-source',
       sourceKey: 'profile.commentOn',
     },
-  ])('updates loaded $name rows when the language changes without refetching', async (tab) => {
+  ]
+
+  it.each(tabs)('updates loaded $name rows without refetching', async (tab) => {
     tab.list.mockResolvedValue({
       items: [
         {
@@ -121,5 +126,72 @@ describe('profile comment history language', () => {
     expect(row.text()).toContain('Original comment')
     expect(tab.list).toHaveBeenCalledOnce()
     expect(state.getSummary).toHaveBeenCalledOnce()
+  })
+
+  describe.each(tabs)('$name load failures', (tab) => {
+    it.each(['first page', 'next page'])(
+      'updates a generic %s error when language changes without refetching',
+      async (page) => {
+        if (page === 'next page')
+          tab.list.mockResolvedValueOnce({
+            items: [
+              {
+                id: '019ab001-0000-7000-8000-000000000001',
+                content: 'Original comment',
+                created_at: '2026-12-17T15:00:00Z',
+              },
+            ],
+            has_more: true,
+            next_cursor: 'page-2',
+          })
+        tab.list.mockRejectedValueOnce(new Error('History unavailable'))
+        const i18n = createI18n({
+          legacy: false,
+          locale: 'en',
+          messages: { en, 'zh-CN': zhCN },
+        })
+        const wrapper = shallowMount(tab.component, {
+          global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+        })
+        await flushPromises()
+        if (page === 'next page') {
+          wrapper.getComponent(LoadMoreSection).vm.$emit('load-more')
+          await flushPromises()
+        }
+        const errorText = () =>
+          page === 'first page'
+            ? wrapper.getComponent(StateIndicator).props('description')
+            : wrapper.getComponent(LoadMoreSection).props('errorMessage')
+        const initialError = errorText()
+        expect(initialError).toBe(i18n.global.t('common.error'))
+
+        i18n.global.locale.value = 'zh-CN'
+        await flushPromises()
+
+        expect(errorText()).toBe(i18n.global.t('common.error'))
+        expect(errorText()).not.toBe(initialError)
+        expect(tab.list).toHaveBeenCalledTimes(page === 'first page' ? 1 : 2)
+      }
+    )
+
+    it('keeps a server error message when the language changes', async () => {
+      tab.list.mockRejectedValueOnce(new ApiError('History unavailable', 503))
+      const i18n = createI18n({
+        legacy: false,
+        locale: 'en',
+        messages: { en, 'zh-CN': zhCN },
+      })
+      const wrapper = shallowMount(tab.component, {
+        global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+      })
+      await flushPromises()
+      expect(wrapper.getComponent(StateIndicator).props('description')).toBe('History unavailable')
+
+      i18n.global.locale.value = 'zh-CN'
+      await flushPromises()
+
+      expect(wrapper.getComponent(StateIndicator).props('description')).toBe('History unavailable')
+      expect(tab.list).toHaveBeenCalledOnce()
+    })
   })
 })

@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const language = ref('')
@@ -442,6 +443,58 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
   })
 
+  it.each(['first page', 'next page'] as const)(
+    'updates a generic %s error after changing language without refetching history',
+    async (stage) => {
+      if (stage === 'next page') {
+        state.getBrowsingHistory.mockResolvedValueOnce(page(1, 'cursor-2'))
+      }
+      state.getBrowsingHistory.mockRejectedValueOnce(new Error('Unavailable'))
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      if (stage === 'next page') {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      const errorSelector =
+        stage === 'first page' ? '.state-indicator__description' : '[role="status"]'
+      expect(wrapper.get(errorSelector).text()).toBe('common.error')
+
+      language.value = 'changed'
+      await flushPromises()
+
+      expect(wrapper.get(errorSelector).text()).toBe('changed:common.error')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(stage === 'first page' ? 1 : 2)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['first page', 'next page'] as const)(
+    'preserves an API %s error after changing language without refetching history',
+    async (stage) => {
+      if (stage === 'next page') {
+        state.getBrowsingHistory.mockResolvedValueOnce(page(1, 'cursor-2'))
+      }
+      state.getBrowsingHistory.mockRejectedValueOnce(new ApiError('History unavailable', 503))
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      if (stage === 'next page') {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      const errorSelector =
+        stage === 'first page' ? '.state-indicator__description' : '[role="status"]'
+      expect(wrapper.get(errorSelector).text()).toBe('History unavailable')
+
+      language.value = 'changed'
+      await flushPromises()
+
+      expect(wrapper.get(errorSelector).text()).toBe('History unavailable')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(stage === 'first page' ? 1 : 2)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('keeps the next page available for retry when the first page is empty', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory
@@ -621,6 +674,31 @@ describe('ProfileHistoryTab', () => {
     expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(2)
     expect(state.clearViewRecords).toHaveBeenCalledExactlyOnceWith('account-a')
     expect(wrapper.findAll('.history-card')).toHaveLength(0)
+  })
+
+  it('clears a pagination error after clearing browsing history', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+    state.clearBrowsingHistory.mockResolvedValueOnce(undefined)
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+
+    await wrapper.get('.profile-tab-header__actions button').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+    language.value = 'changed'
+    await flushPromises()
+
+    expect(wrapper.findAll('.history-card')).toHaveLength(0)
+    expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(wrapper.get('.state-indicator--empty').text()).toContain('profile.noHistory')
+    expect(state.clearBrowsingHistory).toHaveBeenCalledOnce()
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
   })
 
   it('does not restore the old total when a pending summary finishes after history was cleared', async () => {

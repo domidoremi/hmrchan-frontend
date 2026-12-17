@@ -163,7 +163,10 @@ const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const loadError = ref<{ message?: string } | null>(null)
+const error = computed(() =>
+  loadError.value ? (loadError.value.message ?? t('common.error')) : null
+)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let commentFavoritesController: AbortController | null = null
@@ -196,7 +199,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
-  error.value = null
+  loadError.value = null
   const controller = new AbortController()
   commentFavoritesController = controller
   const requestToken = ++commentFavoritesRequestToken
@@ -220,11 +223,11 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    const message = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
-      toastStore.error(message)
+      toastStore.error(message ?? t('common.error'))
     } else {
-      error.value = message
+      loadError.value = message === undefined ? {} : { message }
     }
     return false
   } finally {
