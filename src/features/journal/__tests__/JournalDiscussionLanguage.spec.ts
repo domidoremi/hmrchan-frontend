@@ -100,6 +100,34 @@ afterEach(() => {
 })
 
 describe('discussion dialog language', () => {
+  it.each(['success', 'failure'] as const)(
+    'keeps close focus and the reply draft after detail load %s',
+    async (outcome) => {
+      const detail = Promise.withResolvers<unknown>()
+      mocks.get.mockReturnValueOnce(detail.promise)
+      discussion.open(item())
+      const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+      input.value = 'Unsent reply'
+      input.setSelectionRange(2, 5)
+      const close = host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
+      close.focus()
+      host.content.scrollTop = 120
+
+      if (outcome === 'success') detail.resolve({ ...item(), is_closed: false })
+      else detail.reject(new Error('Offline'))
+      await flushPromises()
+
+      const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
+      expect(document.activeElement).toBe(close)
+      expect(restored.value).toBe('Unsent reply')
+      expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 5])
+      expect(host.content.scrollTop).toBe(120)
+      expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(
+        outcome === 'failure'
+      )
+    }
+  )
+
   it('preserves a draft, caret, focus, scroll and detail request during language change', async () => {
     let finish!: (value: unknown) => void
     mocks.get.mockReturnValueOnce(
