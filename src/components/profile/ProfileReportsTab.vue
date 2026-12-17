@@ -110,7 +110,10 @@ const {
   applyPage,
 } = useHistoryPagination((report: ReportItem) => report)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const loadError = ref<{ message?: string } | null>(null)
+const error = computed(() =>
+  loadError.value ? (loadError.value.message ?? t('common.error')) : null
+)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let reportsController: AbortController | null = null
@@ -137,7 +140,7 @@ async function fetchReports(reset = true) {
   }
 
   isLoading.value = true
-  error.value = null
+  loadError.value = null
   const controller = new AbortController()
   reportsController = controller
   const requestToken = ++reportsRequestToken
@@ -161,11 +164,11 @@ async function fetchReports(reset = true) {
     }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== reportsRequestToken) return
-    const message = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
-      toastStore.error(message)
+      toastStore.error(message ?? t('common.error'))
     } else {
-      error.value = message
+      loadError.value = message === undefined ? {} : { message }
     }
   } finally {
     if (requestToken === reportsRequestToken) {

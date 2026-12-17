@@ -31,10 +31,11 @@ const state = vi.hoisted(() => ({
 }))
 
 const pageSize = ref(20)
+const language = ref('')
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => (language.value ? `${language.value}:${key}` : key),
   }),
 }))
 
@@ -140,6 +141,7 @@ import ProfileRelationsTab from '../ProfileRelationsTab.vue'
 describe('ProfileRelationsTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    language.value = ''
     state.routerPush.mockReset()
     state.getFollowers.mockReset()
     state.getFollowing.mockReset()
@@ -481,6 +483,52 @@ describe('ProfileRelationsTab', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
   }
+
+  it.each(['first page', 'next page'])(
+    'updates a generic %s error after changing language without refetching',
+    async (page) => {
+      if (page === 'next page')
+        state.getFollowing.mockResolvedValueOnce({
+          ...list('followed-user'),
+          has_more: true,
+          next_cursor: 'page-2',
+        })
+      state.getFollowing.mockRejectedValueOnce(new Error('Following unavailable'))
+      state.getSummary.mockResolvedValue({ following: 2 })
+      const wrapper = mountRelations()
+      await flushPromises()
+      if (page === 'next page') {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      const errorText = () =>
+        page === 'first page'
+          ? wrapper.get('.state-indicator-stub').attributes('data-description')
+          : wrapper.get('[role="status"]').text()
+      expect(errorText()).toBe('common.error')
+
+      language.value = 'changed'
+      await flushPromises()
+
+      expect(errorText()).toBe('changed:common.error')
+      expect(state.getFollowing).toHaveBeenCalledTimes(page === 'first page' ? 1 : 2)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves a server error message after changing language', async () => {
+    state.getFollowing.mockRejectedValueOnce(new ApiError('Following unavailable', 503))
+    const wrapper = mountRelations()
+    await flushPromises()
+
+    language.value = 'changed'
+    await flushPromises()
+
+    expect(wrapper.get('.state-indicator-stub').attributes('data-description')).toBe(
+      'Following unavailable'
+    )
+    expect(state.getFollowing).toHaveBeenCalledOnce()
+  })
 
   it.each(['followers', 'following', 'blocked'] as const)(
     'updates the loaded %s count after the summary request fails',

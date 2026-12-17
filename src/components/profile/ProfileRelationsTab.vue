@@ -136,7 +136,10 @@ const {
 const total = ref<number | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const loadError = ref<{ message?: string } | null>(null)
+const error = computed(() =>
+  loadError.value ? (loadError.value.message ?? t('common.error')) : null
+)
 const actionUserId = ref<string | null>(null)
 let relationsController: AbortController | null = null
 let summaryController: AbortController | null = null
@@ -208,7 +211,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
 
-  error.value = null
+  loadError.value = null
   const controller = new AbortController()
   relationsController = controller
   const requestToken = ++relationsRequestToken
@@ -231,11 +234,11 @@ async function fetchRelations(reset = true): Promise<boolean> {
     return true
   } catch (err) {
     if (controller.signal.aborted || requestToken !== relationsRequestToken) return false
-    const message = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
-      toastStore.error(message)
+      toastStore.error(message ?? t('common.error'))
     } else {
-      error.value = message
+      loadError.value = message === undefined ? {} : { message }
     }
     return false
   } finally {

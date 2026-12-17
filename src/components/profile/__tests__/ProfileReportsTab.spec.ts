@@ -13,10 +13,11 @@ const state = vi.hoisted(() => ({
 }))
 
 const pageSize = ref(20)
+const language = ref('')
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => (language.value ? `${language.value}:${key}` : key),
     te: (key: string) => key.startsWith('profile.report') || key.startsWith('comment.reportReason'),
   }),
 }))
@@ -62,6 +63,7 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
   },
 }))
 
+import { ApiError } from '@/api'
 import ProfileReportsTab from '../ProfileReportsTab.vue'
 
 describe('ProfileReportsTab', () => {
@@ -83,6 +85,7 @@ describe('ProfileReportsTab', () => {
 
   beforeEach(() => {
     pageSize.value = 20
+    language.value = ''
     state.getMyReports.mockReset()
     state.getSummary.mockReset()
     state.toastError.mockClear()
@@ -157,6 +160,52 @@ describe('ProfileReportsTab', () => {
 
     expect(state.getMyReports).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
+  })
+
+  it.each(['first page', 'next page'])(
+    'updates a generic %s error after changing language without refetching',
+    async (page) => {
+      if (page === 'next page')
+        state.getMyReports.mockResolvedValueOnce(reportPage('report-1', 'page-2'))
+      state.getMyReports.mockRejectedValueOnce(new Error('Reports unavailable'))
+      state.getSummary.mockResolvedValue({ reports_count: 2 })
+      const wrapper = mount(ProfileReportsTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      if (page === 'next page') {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      const errorText = () =>
+        page === 'first page'
+          ? wrapper.get('.state-indicator-stub').attributes('data-description')
+          : wrapper.get('[role="status"]').text()
+      expect(errorText()).toBe('common.error')
+
+      language.value = 'changed'
+      await flushPromises()
+
+      expect(errorText()).toBe('changed:common.error')
+      expect(state.getMyReports).toHaveBeenCalledTimes(page === 'first page' ? 1 : 2)
+      expect(state.toastError).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves a server error message after changing language', async () => {
+    state.getMyReports.mockRejectedValueOnce(new ApiError('Reports unavailable', 503))
+    const wrapper = mount(ProfileReportsTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    language.value = 'changed'
+    await flushPromises()
+
+    expect(wrapper.get('.state-indicator-stub').attributes('data-description')).toBe(
+      'Reports unavailable'
+    )
+    expect(state.getMyReports).toHaveBeenCalledOnce()
   })
 
   it('keeps reports and the failed cursor available for a visible pagination retry', async () => {
