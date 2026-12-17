@@ -7,6 +7,11 @@ import ErrorBoundary from '../ErrorBoundary.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
 
 vi.mock('@/utils/modernAPIs', () => ({ copyToClipboard: vi.fn() }))
+const { toastError, eventError } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  eventError: vi.fn(),
+}))
+vi.mock('@/stores', () => ({ useToastStore: () => ({ error: toastError }) }))
 
 let wrapper: VueWrapper | undefined
 
@@ -14,6 +19,7 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
   vi.restoreAllMocks()
+  vi.clearAllMocks()
 })
 
 async function mountBoundary() {
@@ -43,6 +49,7 @@ async function mountBoundary() {
     }),
     {
       global: {
+        config: { errorHandler: eventError },
         plugins: [
           router,
           createI18n({
@@ -59,6 +66,7 @@ async function mountBoundary() {
                 },
                 common: { retry: 'Retry' },
                 nav: { home: 'Home' },
+                toast: { actionFailed: 'Action failed' },
               },
             },
           }),
@@ -108,6 +116,57 @@ describe('ErrorBoundary navigation recovery', () => {
     expect(view.findComponent(ErrorBoundary).emitted('error')).toHaveLength(2)
     expect(attempt).toHaveBeenCalledTimes(2)
   })
+
+  it('reports a rejected home navigation and preserves the recovery actions', async () => {
+    const { router, view } = await mountBoundary()
+    router.onError(() => {})
+    router.beforeEach(() => {
+      throw new Error('Home module unavailable')
+    })
+
+    await view.get('.error-actions button:last-child').trigger('click')
+    await flushPromises()
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('Action failed', undefined, {
+      title: 'Home',
+    })
+    expect(eventError).not.toHaveBeenCalled()
+    expect(view.get('.error-message').text()).toBe('Synthetic page failure')
+    expect(view.findAll('.error-actions button')).toHaveLength(3)
+    expect(router.currentRoute.value.path).toBe('/broken')
+  })
+
+  it.each(['route', 'retry', 'unmount', 'newer navigation'])(
+    'ignores a rejected home navigation after %s changes',
+    async (change) => {
+      const { router, view, recover } = await mountBoundary()
+      const pending = Promise.withResolvers<void>()
+      const push = router.push.bind(router)
+      vi.spyOn(router, 'push').mockReturnValueOnce(pending.promise)
+      try {
+        await view.get('.error-actions button:last-child').trigger('click')
+        if (change === 'route') await push('/healthy')
+        if (change === 'retry') {
+          recover()
+          await view.get('.error-actions button:first-child').trigger('click')
+        }
+        if (change === 'unmount') {
+          view.unmount()
+          wrapper = undefined
+        }
+        if (change === 'newer navigation') {
+          await view.get('.error-actions button:last-child').trigger('click')
+        }
+        await flushPromises()
+        pending.reject(new Error('Old home navigation failed'))
+        await flushPromises()
+        expect(toastError).not.toHaveBeenCalled()
+        expect(eventError).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve()
+      }
+    }
+  )
 
   it.each([true, false])('waits for home navigation to settle with allowed=%s', async (allowed) => {
     const { router, view, attempt } = await mountBoundary()

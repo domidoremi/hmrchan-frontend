@@ -42,11 +42,12 @@
 <script setup lang="ts">
 import { ref, onErrorCaptured, onScopeDispose, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 
 interface Props {
   fallbackMessage?: string
@@ -67,10 +68,10 @@ const emit = defineEmits<{
   retry: []
 }>()
 
-const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
+const navigate = useNavigationFeedback(() => t('nav.home'), [() => route.fullPath, hasError])
 const errorMessage = ref('')
 const errorDetails = ref('')
 const timestamp = ref('')
@@ -120,7 +121,7 @@ function retry() {
 }
 
 function goHome() {
-  return router.push('/')
+  return navigate('/')
 }
 
 async function copyReport() {
