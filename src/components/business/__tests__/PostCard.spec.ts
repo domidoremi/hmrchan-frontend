@@ -15,7 +15,7 @@ vi.mock('@/utils/prefetch', () => prefetch)
 
 vi.mock('@/utils/performance', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/performance')>()),
-  warmDecodedImage: vi.fn().mockResolvedValue(undefined),
+  warmDecodedImage: vi.fn().mockResolvedValue(true),
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -416,6 +416,32 @@ describe('PostCard', () => {
     expect(warmDecodedImage).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(`/media/${mediaId}/thumbnail?size=large`)
     )
+  })
+
+  it('retries failed large image warming while deduplicating pending and successful requests', async () => {
+    let finishWarm!: (success: boolean) => void
+    vi.mocked(warmDecodedImage).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishWarm = resolve
+        })
+    )
+    const { host } = mountPostCard(
+      createPost({ thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174039/thumbnail' }),
+      { preloadLargeImageOnHover: true }
+    )
+    const button = host.querySelector('button')!
+    button.dispatchEvent(new Event('focus'))
+    button.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(warmDecodedImage).toHaveBeenCalledTimes(1)
+
+    finishWarm(false)
+    await flushPromises()
+    button.dispatchEvent(new Event('focus'))
+    expect(warmDecodedImage).toHaveBeenCalledTimes(2)
+    await flushPromises()
+    button.dispatchEvent(new MouseEvent('mouseenter'))
+    expect(warmDecodedImage).toHaveBeenCalledTimes(2)
   })
 
   it('preloads each new large image even if the first thumbnail has no media ID', async () => {

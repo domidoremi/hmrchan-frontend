@@ -543,7 +543,11 @@ function preloadLargeImage() {
   const largeUrl = getMediaThumbnailUrl(mediaId, 'large')
   if (preloadedLargeImageUrl === largeUrl) return
   preloadedLargeImageUrl = largeUrl
-  void warmDecodedImage(largeUrl)
+  void warmDecodedImage(largeUrl).then((success) => {
+    if (!success && preloadedLargeImageUrl === largeUrl) {
+      preloadedLargeImageUrl = null
+    }
+  })
 }
 
 function onImageLoad(event: Event) {

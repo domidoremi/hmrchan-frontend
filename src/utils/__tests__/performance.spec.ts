@@ -276,6 +276,48 @@ describe('warmDecodedImage', () => {
     expect(decode).toHaveBeenCalledTimes(1)
   })
 
+  it('reports failed image loads and allows another request for the same URL', async () => {
+    let attempts = 0
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      decoding = ''
+      complete = false
+      set src(_value: string) {
+        attempts += 1
+        if (attempts === 1) this.onerror?.()
+        else this.onload?.()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    expect(await warmDecodedImage('/img/retry.webp')).toBe(false)
+    expect(await warmDecodedImage('/img/retry.webp')).toBe(true)
+    expect(attempts).toBe(2)
+  })
+
+  it('reports decoding failure and releases the pending request', async () => {
+    const decode = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Decode failed'))
+      .mockResolvedValue(undefined)
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      decoding = ''
+      complete = false
+      decode = decode
+      set src(_value: string) {
+        this.onload?.()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    expect(await warmDecodedImage('/img/decode-retry.webp')).toBe(false)
+    expect(await warmDecodedImage('/img/decode-retry.webp')).toBe(true)
+    expect(decode).toHaveBeenCalledTimes(2)
+  })
+
   it('deduplicates in-flight warm requests for the same image url', async () => {
     let resolveDecode: (() => void) | null = null
     const decode = vi.fn(

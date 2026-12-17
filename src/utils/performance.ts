@@ -228,11 +228,11 @@ export function preconnect(url: string, signal?: AbortSignal): void {
   appendResourceHint(link, signal)
 }
 
-const pendingDecodedImages = new Map<string, Promise<void>>()
+const pendingDecodedImages = new Map<string, Promise<boolean>>()
 
-export function warmDecodedImage(url: string | null | undefined): Promise<void> {
+export function warmDecodedImage(url: string | null | undefined): Promise<boolean> {
   if (typeof window === 'undefined' || typeof Image === 'undefined' || !url) {
-    return Promise.resolve()
+    return Promise.resolve(false)
   }
 
   const existing = pendingDecodedImages.get(url)
@@ -240,15 +240,15 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
     return existing
   }
 
-  const promise = new Promise<void>((resolve) => {
+  const promise = new Promise<boolean>((resolve) => {
     const image = new Image()
     image.decoding = 'async'
     let decodeStarted = false
 
-    const settle = () => {
+    const settle = (success: boolean) => {
       image.onload = null
       image.onerror = null
-      resolve()
+      resolve(success)
     }
 
     const decodeIfPossible = () => {
@@ -256,21 +256,21 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
       decodeStarted = true
 
       if (typeof image.decode !== 'function') {
-        settle()
+        settle(true)
         return
       }
 
-      image
-        .decode()
-        .catch(() => undefined)
-        .finally(settle)
+      image.decode().then(
+        () => settle(true),
+        () => settle(false)
+      )
     }
 
     image.onload = () => {
       decodeIfPossible()
     }
     image.onerror = () => {
-      settle()
+      settle(false)
     }
     image.src = url
 
