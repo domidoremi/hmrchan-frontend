@@ -15,6 +15,42 @@ afterEach(() => {
 })
 
 describe('smooth scroll bridge lifecycle', () => {
+  it.each(['Tab', 'ArrowDown'])('keeps waiting after a non-scroll key event: %s', async (key) => {
+    const construct = vi.fn()
+    vi.doMock('lenis', () => ({
+      default: class {
+        destroy = vi.fn()
+        constructor() {
+          construct()
+        }
+      },
+    }))
+    vi.doMock('@/utils/performance', () => ({ prefersReducedMotion: () => false }))
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const { useSmoothScroll } = await import('../useSmoothScroll')
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          useSmoothScroll(ref(true), ref('normal'))
+          return () => null
+        },
+      })
+    )
+    wrappers.push(wrapper)
+    const firstKey = new KeyboardEvent('keydown', { key, cancelable: true })
+    if (key === 'ArrowDown') firstKey.preventDefault()
+    window.dispatchEvent(firstKey)
+    await flushPromises()
+    expect(construct).not.toHaveBeenCalled()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))
+    await flushPromises()
+    expect(construct).toHaveBeenCalledOnce()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))
+    await flushPromises()
+    expect(construct).toHaveBeenCalledOnce()
+  })
+
   it.each(['disable', 'replace'] as const)(
     'ignores a delayed bridge after the active instance changes: %s',
     async (change) => {

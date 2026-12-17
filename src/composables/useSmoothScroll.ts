@@ -102,7 +102,7 @@ function bindSmoothScrollIntentListeners() {
   window.addEventListener('wheel', onIntent, { once: true, passive: true })
   window.addEventListener('touchstart', onIntent, { once: true, passive: true })
   window.addEventListener('pointerdown', onIntent, { once: true, passive: true })
-  window.addEventListener('keydown', onKeydown, { once: true })
+  window.addEventListener('keydown', onKeydown)
 
   smoothScrollIntentCleanup = () => {
     window.removeEventListener('wheel', onIntent)
