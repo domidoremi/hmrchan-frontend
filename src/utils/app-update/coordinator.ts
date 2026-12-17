@@ -1,3 +1,5 @@
+import { optionalLocalStorage } from '../optionalStorage'
+
 export type AppUpdateCoordinatorMessage =
   | {
       type: 'leader-heartbeat'
@@ -163,7 +165,7 @@ export class AppUpdateCoordinator {
   releaseLeadership(reason: string): void {
     const currentLease = this.readLeaderLease()
     if (currentLease?.tabId === this.tabId) {
-      localStorage.removeItem(this.leaderStorageKey)
+      optionalLocalStorage.removeItem(this.leaderStorageKey)
     }
 
     if (this.leadership) {
@@ -184,7 +186,7 @@ export class AppUpdateCoordinator {
     this.channel?.postMessage(message)
 
     this.lastMessageCounter += 1
-    localStorage.setItem(
+    optionalLocalStorage.setItem(
       this.messageStorageKey,
       JSON.stringify({
         id: `${this.tabId}:${this.lastMessageCounter}`,
@@ -268,7 +270,7 @@ export class AppUpdateCoordinator {
   }
 
   private writeLeaderLease(): void {
-    localStorage.setItem(
+    optionalLocalStorage.setItem(
       this.leaderStorageKey,
       JSON.stringify({
         tabId: this.tabId,
@@ -279,7 +281,7 @@ export class AppUpdateCoordinator {
 
   private readLeaderLease(): LeaderLease | null {
     try {
-      const rawValue = localStorage.getItem(this.leaderStorageKey)
+      const rawValue = optionalLocalStorage.getItem(this.leaderStorageKey)
       if (!rawValue) return null
 
       const parsed = JSON.parse(rawValue) as Partial<LeaderLease>

@@ -155,6 +155,38 @@ describe('sw-update-checker', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps checking and can restart when optional storage cannot write', async () => {
+    const registration: MockRegistration = {
+      waiting: null,
+      update: vi.fn().mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(
+      registration,
+      'https://momichan.com/sw-v1.js'
+    )
+    vi.stubGlobal('navigator', { serviceWorker })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    })
+
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000 })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(60_000)
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(2)
+
+    swUpdateChecker.disposeSwUpdateChecker()
+    expect(vi.getTimerCount()).toBe(0)
+
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000 })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(3)
+  })
+
   it('shows a prompt toast on protected routes instead of auto activating', async () => {
     setRoute('/login', 'prompt')
 
