@@ -807,6 +807,56 @@ describe('ProfileCommentFavoritesTab', () => {
     )
   })
 
+  it('renders and refreshes the comment author from the history response field', async () => {
+    const comment: MyCommentFavoriteItem = {
+      comment_id: favoriteIds.initial,
+      favorited_at: '2026-04-14T05:00:00.000Z',
+      comment_content: 'A saved reply',
+      comment_author: 'original-author',
+    }
+    const page: FavoritesPage = { items: [comment], has_more: false, next_cursor: null }
+    state.getMyCommentFavorites.mockResolvedValueOnce(page).mockResolvedValueOnce({
+      ...page,
+      items: [{ ...comment, comment_author: 'updated-author' }],
+    })
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    const wrapper = mountFavoritesTab()
+    await flushPromises()
+    const row = wrapper.get('.timeline-item').element
+
+    expect(wrapper.get('.card-author').text()).toBe('@original-author')
+
+    pageSize.value = 30
+    await flushPromises()
+
+    expect(wrapper.get('.timeline-item').element).toBe(row)
+    expect(wrapper.get('.card-author').text()).toBe('@updated-author')
+  })
+
+  it.each(['explicit-author', ''])(
+    'preserves an explicit author_username value of %j',
+    async (author) => {
+      const comment: MyCommentFavoriteItem = {
+        comment_id: favoriteIds.initial,
+        favorited_at: '2026-04-14T05:00:00.000Z',
+        comment_author: 'fallback-author',
+        author_username: author,
+      }
+      state.getMyCommentFavorites.mockResolvedValue({
+        items: [comment],
+        has_more: false,
+        next_cursor: null,
+      })
+      state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+
+      expect(wrapper.findAll('.card-author').map((node) => node.text())).toEqual(
+        author ? [`@${author}`] : []
+      )
+    }
+  )
+
   it.each(['content', 'comment_content'] as const)(
     'updates the rendered %s for the same favorited comment after a page-size reset',
     async (contentField) => {

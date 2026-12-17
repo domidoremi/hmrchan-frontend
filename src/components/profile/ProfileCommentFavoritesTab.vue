@@ -260,6 +260,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
         id: item.id ?? item.comment_id,
         created_at: item.created_at ?? item.favorited_at,
         content: item.content ?? item.comment_content ?? '',
+        author_username: item.author_username ?? item.comment_author ?? '',
       }))
       .filter((item) => !removedIds.has(String(item.id)))
 
