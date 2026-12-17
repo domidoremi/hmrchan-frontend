@@ -273,7 +273,7 @@ async function refreshRelationsSummary() {
           : counts.blocked
   } catch {
     if (controller.signal.aborted) return
-    total.value = users.value.length > 0 ? users.value.length : null
+    total.value = null
   } finally {
     if (summaryController === controller) {
       summaryController = null

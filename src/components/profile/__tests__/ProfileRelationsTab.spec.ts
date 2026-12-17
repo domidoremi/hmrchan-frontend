@@ -482,6 +482,36 @@ describe('ProfileRelationsTab', () => {
     })
   }
 
+  it.each(['followers', 'following', 'blocked'] as const)(
+    'updates the loaded %s count after the summary request fails',
+    async (mode) => {
+      const request = {
+        followers: state.getFollowers,
+        following: state.getFollowing,
+        blocked: state.getBlockedUsers,
+      }[mode]
+      request
+        .mockResolvedValueOnce({ ...list('first-user'), has_more: true, next_cursor: 'page-2' })
+        .mockResolvedValueOnce(list('second-user'))
+      state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+      const wrapper = mountRelations(mode)
+      await flushPromises()
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('1')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(request).toHaveBeenLastCalledWith(
+        { limit: 20, cursor: 'page-2' },
+        expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+      )
+      expect(wrapper.findAll('.relation-card')).toHaveLength(2)
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('2')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    }
+  )
+
   it('reloads the remaining blocked users when the last visible user is unblocked', async () => {
     const remaining = Promise.withResolvers<CursorCollectionResponse<UserListItem>>()
     state.getBlockedUsers
