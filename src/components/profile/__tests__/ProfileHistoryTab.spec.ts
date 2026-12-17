@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
+const language = ref('')
+
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
@@ -21,7 +23,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => (language.value ? `${language.value}:${key}` : key),
   }),
 }))
 
@@ -100,6 +102,7 @@ describe('ProfileHistoryTab', () => {
   }
 
   beforeEach(() => {
+    language.value = ''
     transitionAuthSessionScope('account-a')
     pageSize.value = 20
     state.routerPush.mockReset()
@@ -149,6 +152,34 @@ describe('ProfileHistoryTab', () => {
 
   afterEach(() => {
     transitionAuthSessionScope(null)
+  })
+
+  it('updates loaded fallback titles after changing language without refetching history', async () => {
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [
+        { id: 1, content_uuid: 'post-1', post_title: 'Saved title' },
+        { id: 2, content_uuid: 'post-2', post_title: '' },
+        { id: 3, content_type: 'author', content_uuid: 'author-1' },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const wrapper = mountHistory()
+    await flushPromises()
+    expect(wrapper.findAll('h3').map((title) => title.text())).toEqual([
+      'Saved title',
+      'profile.unknownPost',
+      'nav.authorDetail',
+    ])
+
+    language.value = 'changed'
+    await flushPromises()
+    expect(wrapper.findAll('h3').map((title) => title.text())).toEqual([
+      'Saved title',
+      'changed:profile.unknownPost',
+      'changed:nav.authorDetail',
+    ])
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {

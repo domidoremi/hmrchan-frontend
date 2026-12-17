@@ -140,16 +140,19 @@ const toastStore = useToastStore()
 const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 
 const {
-  items: history,
+  items: historyRecords,
   nextCursor,
   hasMore,
   isEmpty,
   applyPage,
   clear: clearHistory,
-} = useHistoryPagination((item: BrowsingHistoryItem) =>
-  buildHistoryPostPreview(
-    item,
-    t(item.content_type === 'author' ? 'nav.authorDetail' : 'profile.unknownPost')
+} = useHistoryPagination((item: BrowsingHistoryItem) => ({ ...item, id: String(item.id) }))
+const history = computed(() =>
+  historyRecords.value.map((item) =>
+    buildHistoryPostPreview(
+      item,
+      t(item.content_type === 'author' ? 'nav.authorDetail' : 'profile.unknownPost')
+    )
   )
 )
 const navigate = useNavigationFeedback(() => t('profile.tabs.history'), [isEmpty])
