@@ -394,6 +394,224 @@ describe('ProfileNotificationsTab navigation', () => {
   })
 })
 
+describe('ProfileNotificationsTab action keyboard focus', () => {
+  let previousPrincipalId: string | null
+
+  beforeEach(() => {
+    previousPrincipalId = captureAuthSessionSnapshot().principalId
+    transitionAuthSessionScope('user-a')
+  })
+
+  afterEach(() => {
+    transitionAuthSessionScope(previousPrincipalId)
+  })
+
+  it('focuses the current notification title when its focused read action disappears', async () => {
+    const unread = { ...message('current', '/current'), is_read: false }
+    const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+    const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+    const navigate = vi.spyOn(router, 'push')
+    const actionButton = wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+    actionButton.element.focus()
+    expect(document.activeElement).toBe(actionButton.element)
+
+    await actionButton.trigger('click')
+    expect(actionButton.element.disabled).toBe(true)
+    pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+    await flushPromises()
+
+    expect(store.items[0]?.is_read).toBe(true)
+    expect(actionButton.element.isConnected).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.notification-item__open').element)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'archive'] as const)(
+    'focuses the next unread notification when its focused %s action removes the row',
+    async (action) => {
+      const first = { ...message('first', '/first'), is_read: false }
+      const second = { ...message('second', '/second'), is_read: false }
+      const page = { items: [first, second], has_more: false }
+      const { wrapper, store } = await renderTab(page)
+      getInbox.mockResolvedValueOnce(page)
+      store.setStatus('unread')
+      await flushPromises()
+      const pendingAction = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(
+        action === 'read' ? inboxService.markInboxRead : inboxService.archiveInboxMessage
+      ).mockReturnValueOnce(pendingAction.promise)
+      if (action === 'archive') {
+        getInbox.mockResolvedValueOnce({ items: [second], has_more: false })
+      }
+      const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
+      const actionButton = wrapper
+        .get('[data-notification-id="first"]')
+        .findAll<HTMLButtonElement>('button')
+        .find((button) => button.text() === buttonText)
+      if (!actionButton) throw new Error(`Missing ${action} action button`)
+      actionButton.element.focus()
+      expect(document.activeElement).toBe(actionButton.element)
+
+      await actionButton.trigger('click')
+      pendingAction.resolve({
+        message:
+          action === 'read'
+            ? { ...first, is_read: true }
+            : { ...first, archived_at: '2026-03-31T00:00:00Z' },
+        summary: emptySummary,
+      })
+      await flushPromises()
+
+      expect(store.items.map((item) => item.id)).toEqual(['second'])
+      expect(wrapper.find('[data-notification-id="first"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(
+        wrapper.get('[data-notification-id="second"] .notification-item__open').element
+      )
+    }
+  )
+
+  it('focuses the empty unread state before the acknowledgement summary finishes', async () => {
+    const unread = { ...message('last', '/last'), is_read: false }
+    const page = { items: [unread], has_more: false }
+    const { wrapper, store } = await renderTab(page)
+    getInbox.mockResolvedValueOnce(page)
+    store.setStatus('unread')
+    await flushPromises()
+    const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+    const pendingSummary = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(pendingSummary.promise)
+    const button = wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+    button.element.focus()
+    await button.trigger('click')
+    pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+    await flushPromises()
+
+    expect(store.items).toEqual([])
+    const empty = wrapper.get('.state-indicator--empty')
+    expect(empty.text()).toContain(en.profile.noUnreadNotifications)
+    expect(document.activeElement).toBe(empty.element)
+    expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(1)
+    pendingSummary.resolve(emptySummary)
+    await flushPromises()
+    expect(document.activeElement).toBe(empty.element)
+  })
+
+  it.each(['empty', 'error'] as const)(
+    'focuses the %s result after archiving the last notification and refreshing',
+    async (result) => {
+      const last = message('last', '/last')
+      const pendingArchive = Promise.withResolvers<InboxMessageActionResponse>()
+      const pendingRefresh = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.archiveInboxMessage).mockReturnValueOnce(pendingArchive.promise)
+      const { wrapper, store } = await renderTab({ items: [last], has_more: false })
+      getInbox.mockReturnValueOnce(pendingRefresh.promise)
+      const button = wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+      button.element.focus()
+      await button.trigger('click')
+      pendingArchive.resolve({
+        message: { ...last, archived_at: '2026-03-31T00:00:00Z' },
+        summary: emptySummary,
+      })
+      await flushPromises()
+
+      expect(store.items).toEqual([])
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+      if (result === 'empty') pendingRefresh.resolve({ items: [], has_more: false })
+      else pendingRefresh.reject(apiUnavailable)
+      await flushPromises()
+
+      const status = wrapper.get(
+        result === 'empty' ? '.state-indicator--empty' : '.state-indicator--error'
+      )
+      expect(document.activeElement).toBe(status.element)
+    }
+  )
+
+  it.each(['empty', 'error'] as const)(
+    'focuses the %s result when another refresh replaces the last archive refresh',
+    async (result) => {
+      const last = message('last', '/last')
+      const pendingArchive = Promise.withResolvers<InboxMessageActionResponse>()
+      const originalRefresh = Promise.withResolvers<InboxListResponse>()
+      const replacementRefresh = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.archiveInboxMessage).mockReturnValueOnce(pendingArchive.promise)
+      const { wrapper, store } = await renderTab({ items: [last], has_more: false })
+      const archiveAction = vi.spyOn(store, 'archiveMessage')
+      getInbox
+        .mockImplementationOnce((_, config) => {
+          config?.signal?.addEventListener(
+            'abort',
+            () => originalRefresh.reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          )
+          return originalRefresh.promise
+        })
+        .mockReturnValueOnce(replacementRefresh.promise)
+      const button = wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+      button.element.focus()
+      await button.trigger('click')
+      pendingArchive.resolve({
+        message: { ...last, archived_at: '2026-03-31T00:00:00Z' },
+        summary: emptySummary,
+      })
+      await flushPromises()
+
+      const originalSignal = getInbox.mock.calls[1]?.[1]?.signal
+      expect(originalSignal?.aborted).toBe(false)
+      expect(store.items).toEqual([])
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+
+      // A background reconnect also replaces the archive's first-page refresh.
+      const replacement = store.fetchNotifications(true)
+      await flushPromises()
+      expect(originalSignal?.aborted).toBe(true)
+      await expect(archiveAction.mock.results[0]?.value).resolves.toBe(true)
+      await flushPromises()
+      expect(store.isLoading).toBe(true)
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+      expect(document.activeElement).toBe(document.body)
+
+      if (result === 'empty') replacementRefresh.resolve({ items: [], has_more: false })
+      else replacementRefresh.reject(apiUnavailable)
+      expect(await replacement).toBe(result === 'empty')
+      await flushPromises()
+
+      const status = wrapper.get(
+        result === 'empty' ? '.state-indicator--empty' : '.state-indicator--error'
+      )
+      expect(document.activeElement === status.element).toBe(true)
+    }
+  )
+
+  it('preserves focus moved to another notification while a read action is pending', async () => {
+    const unread = { ...message('first', '/first'), is_read: false }
+    const pendingRead = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(pendingRead.promise)
+    const { wrapper } = await renderTab({
+      items: [unread, message('second', '/second')],
+      has_more: false,
+    })
+    const actionButton = wrapper.get<HTMLButtonElement>(
+      '[data-notification-id="first"] .notification-item__actions button'
+    )
+    const nextTitle = wrapper.get<HTMLButtonElement>(
+      '[data-notification-id="second"] .notification-item__open'
+    )
+    actionButton.element.focus()
+    await actionButton.trigger('click')
+    nextTitle.element.focus()
+    expect(document.activeElement).toBe(nextTitle.element)
+
+    pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+    await flushPromises()
+
+    expect(actionButton.element.isConnected).toBe(false)
+    expect(document.activeElement).toBe(nextTitle.element)
+  })
+})
+
 describe('ProfileNotificationsTab action feedback', () => {
   let previousPrincipalId: string | null
 
@@ -426,16 +644,21 @@ describe('ProfileNotificationsTab action feedback', () => {
 
       const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
       const actionButton = wrapper
-        .findAll('article button')
+        .findAll<HTMLButtonElement>('article button')
         .find((button) => button.text() === buttonText)
       if (!actionButton) throw new Error(`Missing ${action} action button`)
+      actionButton.element.focus()
+      expect(document.activeElement).toBe(actionButton.element)
 
       await actionButton.trigger('click')
       await flushPromises()
 
       expect(showFailure).toHaveBeenCalledExactlyOnceWith(en.notification.error.fetchFailed)
       expect(store.items).toEqual([item])
-      expect(actionButton.attributes('disabled')).toBeUndefined()
+      expect(actionButton.element.isConnected).toBe(true)
+      expect(actionButton.element.disabled).toBe(false)
+      actionButton.element.focus()
+      expect(document.activeElement).toBe(actionButton.element)
 
       await actionButton.trigger('click')
       await flushPromises()

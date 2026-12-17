@@ -1,9 +1,11 @@
 <template>
-  <div class="notifications-tab" data-testid="profile-notifications-tab">
+  <div ref="notificationsTab" class="notifications-tab" data-testid="profile-notifications-tab">
     <StateIndicator
       v-if="error && !showContinuation && notifications.length === 0"
+      class="notifications-result"
       variant="error"
       :description="error"
+      tabindex="-1"
       @action="fetchNotifications"
     />
 
@@ -24,8 +26,10 @@
     <template v-else>
       <StateIndicator
         v-if="notifications.length === 0"
+        class="notifications-result"
         variant="empty"
         :description="emptyDescription"
+        tabindex="-1"
       />
 
       <div v-else class="notifications-list">
@@ -119,7 +123,7 @@
               variant="ghost"
               size="sm"
               :loading="pendingReadIds.has(message.id)"
-              @click.stop="handleMarkAsRead(message.id)"
+              @click.stop="handleMarkAsRead(message.id, $event)"
             >
               {{ t('profile.markAsRead') }}
             </Button>
@@ -128,7 +132,7 @@
               variant="ghost"
               size="sm"
               :loading="pendingArchiveIds.has(message.id)"
-              @click.stop="handleArchive(message.id)"
+              @click.stop="handleArchive(message.id, $event)"
             >
               {{ t('profile.archiveAction') }}
             </Button>
@@ -187,6 +191,7 @@ import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/v
 import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
 import {
+  type AuthSessionSnapshot,
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
 } from '@/services/authSessionScope'
@@ -237,6 +242,14 @@ const emptyDescription = computed(() => {
 
 const pendingReadIds = shallowReactive(new Set<string>())
 const pendingArchiveIds = shallowReactive(new Set<string>())
+const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
+type ActionFocus = {
+  button: HTMLButtonElement
+  messageId: string
+  index: number
+  session: AuthSessionSnapshot
+}
+let pendingActionFocus: ActionFocus | null = null
 let latestNavigation = 0
 let disposed = false
 
@@ -249,8 +262,46 @@ watch(
   () => {
     latestNavigation++
     pendingPage.value = null
+    pendingActionFocus = null
   },
   { flush: 'sync' }
+)
+
+watch([notifications, isLoading], () => {
+  const source = pendingActionFocus
+  if (!source) return
+  const { activeElement, body } = source.button.ownerDocument
+  if (
+    !isAuthSessionSnapshotCurrent(source.session) ||
+    (activeElement !== source.button && activeElement !== body)
+  ) {
+    pendingActionFocus = null
+  }
+})
+
+watch(
+  [notifications, isLoading],
+  () => {
+    const source = pendingActionFocus
+    if (!source || source.button.isConnected) return
+    const { activeElement, body } = source.button.ownerDocument
+    if (disposed || !isAuthSessionSnapshotCurrent(source.session) || activeElement !== body) return
+
+    const rows = Array.from(
+      notificationsTab.value?.querySelectorAll<HTMLElement>('[data-notification-id]') ?? []
+    )
+    const row =
+      rows.find((item) => item.dataset['notificationId'] === source.messageId) ??
+      rows[Math.min(source.index, rows.length - 1)]
+    const target =
+      row?.querySelector<HTMLElement>(
+        '.notification-item__open, .notification-item__title[tabindex]'
+      ) ?? notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
+    if (!target) return
+    pendingActionFocus = null
+    target.focus()
+  },
+  { flush: 'post' }
 )
 
 watch(
@@ -332,10 +383,33 @@ async function loadPage(event: MouseEvent) {
   }
 }
 
-async function handleMarkAsRead(messageId: string) {
+function captureActionFocus(messageId: string, event: MouseEvent, session: AuthSessionSnapshot) {
+  const button = event.currentTarget
+  const source =
+    button instanceof HTMLButtonElement && button.ownerDocument.activeElement === button
+      ? {
+          button,
+          messageId,
+          index: notifications.value.findIndex((message) => message.id === messageId),
+          session,
+        }
+      : null
+  pendingActionFocus = source
+  return source
+}
+
+function clearFinishedActionFocus(source: ActionFocus | null) {
+  if (pendingActionFocus !== source) return
+  // A replacement refresh can outlive the action that removed this button.
+  if (source && !source.button.isConnected && isLoading.value) return
+  pendingActionFocus = null
+}
+
+async function handleMarkAsRead(messageId: string, event: MouseEvent) {
   if (pendingReadIds.has(messageId)) return
 
   const session = captureAuthSessionSnapshot()
+  const source = captureActionFocus(messageId, event, session)
   pendingReadIds.add(messageId)
   try {
     const ok = await notifStore.markAsRead(messageId)
@@ -344,13 +418,15 @@ async function handleMarkAsRead(messageId: string) {
     }
   } finally {
     pendingReadIds.delete(messageId)
+    clearFinishedActionFocus(source)
   }
 }
 
-async function handleArchive(messageId: string) {
+async function handleArchive(messageId: string, event: MouseEvent) {
   if (pendingArchiveIds.has(messageId)) return
 
   const session = captureAuthSessionSnapshot()
+  const source = captureActionFocus(messageId, event, session)
   pendingArchiveIds.add(messageId)
   try {
     const ok = await notifStore.archiveMessage(messageId)
@@ -359,6 +435,7 @@ async function handleArchive(messageId: string) {
     }
   } finally {
     pendingArchiveIds.delete(messageId)
+    clearFinishedActionFocus(source)
   }
 }
 
@@ -626,6 +703,7 @@ function formatDate(dateStr: string): string {
   color: var(--color-error);
 }
 
+.notifications-result:focus-visible,
 .notifications-load-more__status:focus-visible,
 .notification-item__title[tabindex]:focus-visible {
   outline: 0.125rem solid var(--color-primary);
