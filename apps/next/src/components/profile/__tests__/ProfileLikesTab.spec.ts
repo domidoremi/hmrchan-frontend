@@ -347,7 +347,7 @@ describe('ProfileLikesTab', () => {
       const requestSignal = state.apiDelete.mock.calls[0]?.[1]?.signal
       const buttons = wrapper.findAll('.unlike-btn')
       expect(buttons).toHaveLength(2)
-      expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+      expect(buttons.every((button) => button.attributes('aria-disabled') === 'true')).toBe(true)
 
       await buttons[index]!.trigger('click')
       expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
@@ -358,9 +358,9 @@ describe('ProfileLikesTab', () => {
       await flushPromises()
 
       const remainingButtons = wrapper.findAll('.unlike-btn')
-      expect(remainingButtons.every((button) => button.attributes('disabled') === undefined)).toBe(
-        true
-      )
+      expect(
+        remainingButtons.every((button) => button.attributes('aria-disabled') === undefined)
+      ).toBe(true)
       expect(state.toastStore.success).toHaveBeenCalledTimes(1)
 
       await remainingButtons[0]!.trigger('click')

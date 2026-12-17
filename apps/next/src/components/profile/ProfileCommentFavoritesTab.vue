@@ -1,12 +1,23 @@
 <template>
-  <div class="comment-favorites-tab" data-testid="profile-comment-favorites-tab">
+  <div
+    ref="root"
+    class="comment-favorites-tab"
+    data-testid="profile-comment-favorites-tab"
+    tabindex="-1"
+  >
     <ProfileTabHeader
       v-if="showHeader"
       :title="$t('profile.tabs.commentFavorites')"
       :count="displayTotal"
     />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchFavorites" />
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchFavorites"
+    />
 
     <div v-else-if="isLoading && items.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -24,6 +35,7 @@
         v-if="isEmpty"
         variant="empty"
         :description="$t('profile.noCommentFavorites')"
+        tabindex="-1"
       />
 
       <div v-else-if="items.length > 0" class="timeline content-auto-xl">
@@ -67,8 +79,8 @@
                 <button
                   type="button"
                   class="unfav-btn"
-                  :disabled="unfavoritingId === item.id"
-                  @click.stop="handleUnfavorite(item)"
+                  :aria-disabled="unfavoritingId === item.id || undefined"
+                  @click.stop="handleUnfavorite(item, $event)"
                 >
                   <BookmarkMinus :size="12" />
                   <span>{{ $t('profile.unfavorite') }}</span>
@@ -103,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted, defineAsyncComponent, watch } from 'vue'
+import { ref, computed, onUnmounted, defineAsyncComponent, watch, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, Bookmark, BookmarkMinus } from '@lucide/vue'
@@ -121,6 +133,7 @@ import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
 
@@ -137,6 +150,8 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.unfav-btn')
 const currentUserId = computed(() => authStore.user?.id ?? '')
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
@@ -390,8 +405,9 @@ function goToPost(postId?: string) {
   if (postId) router.push(`/post/${postId}`)
 }
 
-function handleUnfavorite(item: CommentFavorite) {
-  if (!activeFavoritesScope?.()) return
+function handleUnfavorite(item: CommentFavorite, event?: MouseEvent) {
+  if (!activeFavoritesScope?.() || unfavoritingId.value === item.id) return
+  removalFocus.remember(event)
   pendingUnfavoriteItem.value = item
   pendingUnfavoriteScope = activeFavoritesScope
   showConfirmDialog.value = true
@@ -402,6 +418,7 @@ async function confirmUnfavorite() {
     return
   const isCurrent = pendingUnfavoriteScope
   const item = pendingUnfavoriteItem.value
+  const restoreFocus = removalFocus.prepareRemoval()
   abortUnfavoriteRequest()
   cancelCommentFavoritesSummary()
   const controller = new AbortController()
@@ -416,7 +433,9 @@ async function confirmUnfavorite() {
     })
     if (!isCurrent() || controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
     pendingFavoriteRemovals?.add(String(item.id))
+    const index = items.value.findIndex((c) => c.id === item.id)
     items.value = items.value.filter((c) => c.id !== item.id)
+    void restoreFocus(index, () => isCurrent() && requestToken === unfavoriteRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
@@ -676,17 +695,18 @@ onUnmounted(() => {
     background var(--duration-fast) var(--ease-smooth);
 }
 
-.timeline-card:hover .unfav-btn {
+.timeline-card:hover .unfav-btn,
+.unfav-btn:focus-visible {
   opacity: 1;
 }
 
-.unfav-btn:hover:not(:disabled) {
+.unfav-btn:hover:not([aria-disabled='true']) {
   border-color: #f59e0b;
   color: #f59e0b;
   background: rgba(245, 158, 11, 0.08);
 }
 
-.unfav-btn:disabled {
+.unfav-btn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
 }

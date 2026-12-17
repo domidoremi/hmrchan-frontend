@@ -1,8 +1,14 @@
 <template>
-  <div class="likes-tab" data-testid="profile-likes-tab">
+  <div ref="root" class="likes-tab" data-testid="profile-likes-tab" tabindex="-1">
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.likes')" :count="displayTotal" />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchLikes" />
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchLikes"
+    />
 
     <div v-else-if="isLoading && comments.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -16,7 +22,12 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noLikes')" />
+      <StateIndicator
+        v-if="isEmpty"
+        variant="empty"
+        :description="$t('profile.noLikes')"
+        tabindex="-1"
+      />
 
       <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
@@ -61,8 +72,8 @@
               <button
                 type="button"
                 class="unlike-btn"
-                :disabled="unlikingId !== null"
-                @click.stop="handleUnlike(comment)"
+                :aria-disabled="unlikingId !== null || undefined"
+                @click.stop="handleUnlike(comment, $event)"
               >
                 <HeartOff :size="12" />
                 <span>{{ $t('profile.unlike') }}</span>
@@ -95,7 +106,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, HeartOff } from '@lucide/vue'
@@ -113,6 +124,7 @@ import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -152,6 +164,8 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.unlike-btn')
 
 const comments = ref<LikedComment[]>([])
 const unlikingId = ref<LikedComment['id'] | null>(null)
@@ -377,9 +391,10 @@ function goToPost(postUuid: string) {
   router.push(`/post/${postUuid}`)
 }
 
-function handleUnlike(comment: LikedComment) {
+function handleUnlike(comment: LikedComment, event?: MouseEvent) {
   const isCurrent = activeLikesScope
   if (!isCurrent?.() || unlikingId.value !== null) return
+  removalFocus.remember(event)
   pendingUnlikeScope = isCurrent
   pendingUnlikeComment.value = comment
   showConfirmDialog.value = true
@@ -390,6 +405,7 @@ async function confirmUnlike() {
   if (!isCurrent?.() || unlikingId.value !== null) return
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
+  const restoreFocus = removalFocus.prepareRemoval()
   cancelLikesSummary()
   const controller = new AbortController()
   unlikeController = controller
@@ -403,8 +419,10 @@ async function confirmUnlike() {
     })
     if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
     const removedId = String(comment.id)
+    const index = comments.value.findIndex((c) => String(c.id) === removedId)
     pendingLikeRemovals?.add(removedId)
     comments.value = comments.value.filter((c) => String(c.id) !== removedId)
+    void restoreFocus(index, () => isCurrent() && requestToken === unlikeRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
@@ -657,18 +675,19 @@ onUnmounted(() => {
     transform var(--duration-fast) var(--ease-bounce-soft);
 }
 
-.timeline-card:hover .unlike-btn {
+.timeline-card:hover .unlike-btn,
+.unlike-btn:focus-visible {
   opacity: 1;
 }
 
-.unlike-btn:hover:not(:disabled) {
+.unlike-btn:hover:not([aria-disabled='true']) {
   border-color: var(--color-error);
   color: var(--color-error);
   background: rgba(239, 68, 68, 0.08);
   transform: none;
 }
 
-.unlike-btn:disabled {
+.unlike-btn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
 }

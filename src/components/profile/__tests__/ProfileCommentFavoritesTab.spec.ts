@@ -618,8 +618,9 @@ describe('ProfileCommentFavoritesTab', () => {
       const second = wrapper.get<HTMLButtonElement>('.timeline-item:nth-child(2) .unfav-btn')
       await first.trigger('click')
       await wrapper.get('.confirm-dialog-confirm').trigger('click')
-      expect.soft(first.element.disabled).toBe(true)
-      expect(second.element.disabled).toBe(false)
+      expect.soft(first.attributes('aria-disabled')).toBe('true')
+      expect(first.element.disabled).toBe(false)
+      expect(second.attributes('aria-disabled')).toBeUndefined()
       expect(wrapper.find('.confirm-dialog-confirm').exists()).toBe(false)
 
       await second.trigger('click')
@@ -633,7 +634,7 @@ describe('ProfileCommentFavoritesTab', () => {
       if (outcome === 'success') previous.resolve()
       else previous.reject(new Error('Unfavorite failed'))
       await flushPromises()
-      expect(wrapper.find('.unfav-btn:disabled').exists()).toBe(false)
+      expect(wrapper.find('.unfav-btn[aria-disabled="true"]').exists()).toBe(false)
       expect(state.apiDelete).toHaveBeenCalledTimes(1)
 
       expect(wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm').element.disabled).toBe(false)
