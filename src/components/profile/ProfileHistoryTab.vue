@@ -41,9 +41,9 @@
       <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noHistory')" />
 
       <div v-else-if="history.length" class="history-groups">
-        <section v-for="group in groupedHistory" :key="group.label" class="history-group">
+        <section v-for="group in groupedHistory" :key="group.labelKey" class="history-group">
           <div class="group-header">
-            <span class="group-label">{{ group.label }}</span>
+            <span class="group-label">{{ t(group.labelKey) }}</span>
             <span class="group-count">{{ group.items.length }}</span>
             <span class="group-line" />
           </div>
@@ -131,7 +131,7 @@ withDefaults(
 )
 
 interface HistoryGroup {
-  label: string
+  labelKey: 'common.today' | 'common.yesterday' | 'common.thisWeek' | 'common.earlier'
   items: (HistoryPreviewRecord & { timeLabel: string })[]
 }
 
@@ -198,24 +198,24 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
   const yesterday = new Date(year, month, day - 1)
   const weekAgo = new Date(year, month, day - 7)
 
-  const groups = new Map<string, HistoryGroup>()
+  const groups = new Map<HistoryGroup['labelKey'], HistoryGroup>()
 
   for (const item of history.value) {
     const d = parseServerDate(item.viewedAt)
-    let label: string
+    let labelKey: HistoryGroup['labelKey']
     if (d >= today) {
-      label = t('common.today')
+      labelKey = 'common.today'
     } else if (d >= yesterday) {
-      label = t('common.yesterday')
+      labelKey = 'common.yesterday'
     } else if (d >= weekAgo) {
-      label = t('common.thisWeek')
+      labelKey = 'common.thisWeek'
     } else {
-      label = t('common.earlier')
+      labelKey = 'common.earlier'
     }
-    let group = groups.get(label)
+    let group = groups.get(labelKey)
     if (!group) {
-      group = { label, items: [] }
-      groups.set(label, group)
+      group = { labelKey, items: [] }
+      groups.set(labelKey, group)
     }
     group.items.push({
       ...item,

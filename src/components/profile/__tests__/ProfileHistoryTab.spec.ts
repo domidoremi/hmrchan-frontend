@@ -83,9 +83,10 @@ vi.mock('@/components/ui/ThumbnailImage.vue', () => ({
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 
 describe('ProfileHistoryTab', () => {
-  function mountHistory(showHeader = true) {
+  function mountHistory(showHeader = true, attachTo?: HTMLElement) {
     return mount(ProfileHistoryTab, {
       props: { showHeader },
+      ...(attachTo ? { attachTo } : {}),
       global: { mocks: { $t: (key: string) => key }, stubs: { teleport: true } },
     })
   }
@@ -186,6 +187,41 @@ describe('ProfileHistoryTab', () => {
       'changed:nav.authorDetail',
     ])
     expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves visit cards and keyboard focus when translated day headings change', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-30T12:00:00'))
+    try {
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [
+          { id: 1, post_id: 'post-1', viewed_at: new Date().toISOString() },
+          { id: 2, post_id: 'post-2', viewed_at: new Date('2026-11-29T12:00:00').toISOString() },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      const wrapper = mountHistory(false, document.body)
+      await flushPromises()
+      const groups = wrapper.findAll('.history-group')
+      const cards = wrapper.findAll<HTMLElement>('.history-card')
+      cards[1]!.element.focus()
+      expect(document.activeElement).toBe(cards[1]!.element)
+
+      language.value = 'changed'
+      await flushPromises()
+
+      expect(wrapper.findAll('.group-label').map((label) => label.text())).toEqual([
+        'changed:common.today',
+        'changed:common.yesterday',
+      ])
+      expect.soft(document.activeElement).toBe(cards[1]!.element)
+      expect.soft(wrapper.findAll('.history-group')[0]!.element).toBe(groups[0]!.element)
+      expect.soft(wrapper.findAll('.history-card')[1]!.element).toBe(cards[1]!.element)
+      expect(state.getBrowsingHistory).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each(['en', 'ja', 'zh-CN', 'zh-TW'])(
