@@ -129,6 +129,7 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.fetchSessions).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+    expect(wrapper.attributes('aria-busy')).toBe('true')
   })
 
   it('follows its own loading state when no loading prop is provided', async () => {
@@ -140,6 +141,7 @@ describe('DeviceManagement', () => {
     await flushPromises()
     expect(wrapper.findAll('.skeleton-card')).toHaveLength(0)
     expect(wrapper.find('.device-list').exists()).toBe(true)
+    expect(wrapper.attributes('aria-busy')).toBe('false')
   })
 
   it('renders the supplied management state after rename, trust and revoke actions', async () => {
@@ -190,7 +192,9 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
     management.isLoading.value = true
     await flushPromises()
-    expect(wrapper.findAll('.skeleton-card')).toHaveLength(3)
+    expect(wrapper.findAll('.skeleton-card')).toHaveLength(0)
+    expect(wrapper.text()).toContain('Shared device')
+    expect(wrapper.attributes('aria-busy')).toBe('true')
     management.isLoading.value = false
     await flushPromises()
     await wrapper.get('.btn-edit').trigger('click')
@@ -414,7 +418,7 @@ describe('DeviceManagement', () => {
     save.element.focus()
     await save.trigger('click')
     await wrapper.setProps({ isLoading: true })
-    expect(document.activeElement).toBe(document.body)
+    expect(wrapper.get('[aria-label="common.save"]').element).toBe(save.element)
     await wrapper.setProps({ isLoading: false })
 
     pending.resolve(true)
@@ -501,20 +505,32 @@ describe('DeviceManagement', () => {
     expect(wrapper.find('.device-name-input').exists()).toBe(false)
   })
 
-  it('preserves another device draft when an earlier save completes', async () => {
+  it('preserves another device draft and focus while an earlier save refreshes the list', async () => {
     const pending = Promise.withResolvers<boolean>()
     deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
-    const wrapper = renderNameEditor()
+    const wrapper = renderNameEditor(true)
     await wrapper.get('.btn-edit').trigger('click')
     await wrapper.get('.device-name-input').setValue('First draft')
     await wrapper.get('[aria-label="common.save"]').trigger('click')
     await wrapper.get('.btn-edit').trigger('click')
-    await wrapper.get('.device-name-input').setValue('Second draft')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    await input.setValue('Second draft')
+    input.element.setSelectionRange(2, 6)
+
+    ownSessionState.isLoading.value = true
+    await flushPromises()
+    expect(wrapper.find('.device-name-input').exists()).toBe(true)
+    expect(wrapper.find('.device-name-input').element).toBe(input.element)
+    expect(document.activeElement).toBe(input.element)
+    expect([input.element.selectionStart, input.element.selectionEnd]).toEqual([2, 6])
+    ownSessionState.isLoading.value = false
 
     pending.resolve(true)
     await flushPromises()
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith('first', 'First draft')
     expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Second draft')
+    expect(document.activeElement).toBe(input.element)
+    expect([input.element.selectionStart, input.element.selectionEnd]).toEqual([2, 6])
     expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
   })
 

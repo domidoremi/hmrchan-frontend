@@ -150,8 +150,8 @@ function getLocationText(session: Device): string {
 </script>
 
 <template>
-  <div class="device-management" data-testid="profile-devices-management">
-    <div v-if="isLoading" class="device-loading">
+  <div class="device-management" data-testid="profile-devices-management" :aria-busy="isLoading">
+    <div v-if="isLoading && !sessions.length" class="device-loading">
       <div v-for="i in 3" :key="i" class="skeleton-card" />
     </div>
 
