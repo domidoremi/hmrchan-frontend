@@ -1,8 +1,10 @@
 <template>
   <div
+    ref="root"
     class="relations-tab"
     data-testid="profile-relations-tab"
     :data-profile-relations-mode="props.mode"
+    tabindex="-1"
   >
     <ProfileTabHeader v-if="props.showHeader" :title="tabTitle" :count="displayTotal" />
 
@@ -10,6 +12,7 @@
       v-if="error"
       variant="error"
       :description="error"
+      tabindex="-1"
       @action="() => fetchRelations(true)"
     />
 
@@ -25,7 +28,12 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="emptyDescription" />
+      <StateIndicator
+        v-if="isEmpty"
+        variant="empty"
+        :description="emptyDescription"
+        tabindex="-1"
+      />
 
       <div v-else-if="users.length > 0" class="relations-list">
         <article v-for="item in users" :key="item.id" class="relation-card glass-surface--elevated">
@@ -64,12 +72,20 @@
             </Button>
             <Button
               v-if="actionLabel && item.id !== currentUserId"
+              class="relation-action"
               type="button"
               :variant="props.mode === 'blocked' ? 'secondary' : 'ghost'"
               size="sm"
-              :loading="actionUserId === item.id"
-              @click="handleRelationAction(item)"
+              :aria-disabled="Boolean(actionUserId) || undefined"
+              :aria-busy="actionUserId === item.id || undefined"
+              @click="handleRelationAction(item, $event)"
             >
+              <Loader2
+                v-if="actionUserId === item.id"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ actionLabel }}
             </Button>
           </div>
@@ -89,7 +105,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { Loader2 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -109,6 +126,7 @@ import Button from '@/components/ui/Button.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -127,6 +145,8 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const { user } = storeToRefs(authStore)
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.relation-action')
 
 const users = ref<UserListItem[]>([])
 const nextCursor = ref<string | null>(null)
@@ -334,28 +354,34 @@ function openUserProfile(userId: string) {
 
 function removeConfirmedRelation(userId: string) {
   pendingRelationRemovals?.add(userId)
+  const index = users.value.findIndex((item) => item.id === userId)
   users.value = users.value.filter((item) => item.id !== userId)
   if (typeof total.value === 'number') {
     total.value = Math.max(0, total.value - 1)
   }
   void refreshRelationsSummary()
+  return index
 }
 
-async function handleRelationAction(target: UserListItem) {
+async function handleRelationAction(target: UserListItem, event?: MouseEvent) {
   const isCurrent = activeRelationsScope
   if (!isCurrent?.() || actionUserId.value || target.id === currentUserId.value) return
+  removalFocus.remember(event)
+  const restoreFocus = removalFocus.prepareRemoval()
 
   actionUserId.value = target.id
   try {
     if (props.mode === 'following') {
       await userRelationsService.unfollowUser(target.id, { skipErrorToast: true })
       if (!isCurrent()) return
-      removeConfirmedRelation(target.id)
+      const index = removeConfirmedRelation(target.id)
+      void restoreFocus(index, isCurrent)
       toastStore.success(t('profile.unfollowSuccess'))
     } else if (props.mode === 'blocked') {
       await userRelationsService.unblockUser(target.id, { skipErrorToast: true })
       if (!isCurrent()) return
-      removeConfirmedRelation(target.id)
+      const index = removeConfirmedRelation(target.id)
+      void restoreFocus(index, isCurrent)
       toastStore.success(t('profile.unblockSuccess'))
     }
   } catch (err) {
