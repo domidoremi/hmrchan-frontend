@@ -1,7 +1,8 @@
-import { effectScope, reactive, ref, type EffectScope } from 'vue'
+import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from '../useJournalFavoritePosts'
 
 const mocks = vi.hoisted(() => ({
@@ -34,6 +35,7 @@ function start(enabled = ref(true)) {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.getPost.mockReset()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
   mocks.favorites = reactive({ items: [item('photo')] })
 })
@@ -112,6 +114,46 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     expect(posts.value[0]?.title).toBe('summary')
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])(
+    'invalidates same-account session details after completion=%s',
+    async (completed) => {
+      const oldDetail = Promise.withResolvers<{ title: string }>()
+      const newDetail = Promise.withResolvers<{ title: string }>()
+      mocks.getPost.mockReturnValueOnce(oldDetail.promise).mockReturnValueOnce(newDetail.promise)
+      const posts = start()
+      const oldSignal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+      oldDetail.resolve({ title: 'Old session detail' })
+      if (completed) await flushPromises()
+
+      resetPrivateSessionState()
+      mocks.favorites.items = []
+      mocks.auth.isAuthenticated = false
+      mocks.auth.isAuthenticated = true
+      mocks.favorites.items = [{ ...item('photo'), id: 'new-favorite', notes: 'new note' }]
+      await nextTick()
+
+      expect(oldSignal.aborted).toBe(true)
+      expect(mocks.getPost).toHaveBeenCalledTimes(2)
+      expect(posts.value[0]).toMatchObject({
+        favoriteId: 'new-favorite',
+        title: 'summary',
+        text: 'new note',
+      })
+      newDetail.resolve({ title: 'New session detail' })
+      await flushPromises()
+      expect(posts.value[0]?.title).toBe('New session detail')
+    }
+  )
+
+  it('unregisters session cleanup when the owning scope stops', async () => {
+    mocks.getPost.mockResolvedValue({ title: 'Loaded detail' })
+    const posts = start()
+    await flushPromises()
+    scope.stop()
+    resetPrivateSessionState()
+    expect(posts.value[0]?.title).toBe('Loaded detail')
   })
 
   it('reuses a loaded cover after canceling and restoring a favorite', async () => {

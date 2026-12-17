@@ -1,6 +1,7 @@
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { favoriteModel, type JournalPost } from './models'
 
 const INACTIVE_DETAIL_LIMIT = 300
@@ -11,11 +12,22 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
   const posts = ref<JournalPost[]>([])
   const details = new Map<string, PostDetailResponse>()
   let owner: string | undefined
+  let generation = 0
+  let activeController: AbortController | undefined
+  const unregister = registerPrivateSessionReset(() => {
+    generation++
+    activeController?.abort()
+    details.clear()
+    posts.value = []
+  })
+  onScopeDispose(unregister)
 
   watch(
     [enabled, () => auth.user?.id, () => auth.isAuthenticated, () => favorites.items],
     async ([active, userId, authenticated], _, onCleanup) => {
       const controller = new AbortController()
+      activeController = controller
+      const session = generation
       onCleanup(() => controller.abort())
       if (owner !== userId || !authenticated) {
         details.clear()
@@ -36,7 +48,8 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
       }
       posts.value = rows.slice()
       if (!items.length) return
-      const current = () => !controller.signal.aborted && auth.user?.id === userId
+      const current = () =>
+        !controller.signal.aborted && generation === session && auth.user?.id === userId
       const queue = positions.entries()
       async function worker() {
         for (const [id, indices] of queue) {
