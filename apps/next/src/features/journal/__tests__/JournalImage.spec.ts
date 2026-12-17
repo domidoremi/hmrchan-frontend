@@ -80,6 +80,25 @@ describe('journal images', () => {
       wrapper.unmount()
     }
   })
+  it('ignores a delayed error from a replaced backend image', async () => {
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/previous.jpg', alt: 'Previous photo' },
+    })
+    try {
+      const previous = wrapper.get('img')
+      await wrapper.setProps({ src: '/replacement.jpg', alt: 'Replacement photo' })
+      await previous.trigger('error')
+
+      expect(wrapper.get('img').attributes()).toMatchObject({
+        src: '/replacement.jpg',
+        alt: 'Replacement photo',
+      })
+      expect(wrapper.find('.image-fallback').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('retries a replacement original after the previous original failed', async () => {
     vi.stubGlobal('devicePixelRatio', 2)
     const wrapper = shallowMount(JournalImage, {
