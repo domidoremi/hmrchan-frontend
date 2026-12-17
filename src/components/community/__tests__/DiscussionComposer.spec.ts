@@ -373,6 +373,58 @@ describe.each(['original', 'fallback'] as const)(
   }
 )
 
+describe('discussion tag keyboard input', () => {
+  describe.each([
+    { label: 'IME composition', isComposing: true, keyCode: 0 },
+    { label: 'legacy IME confirmation', isComposing: false, keyCode: 229 },
+  ])('$label', (eventOptions) => {
+    it.each(['Enter', ' '])(
+      'keeps %j for the input method before adding the completed tag',
+      async (key) => {
+        const wrapper = mount(DiscussionComposer, {
+          global: { ...globalOptions, stubs: { ...globalOptions.stubs, Input: false } },
+        })
+        wrappers.push(wrapper)
+        const input = wrapper.get<HTMLInputElement>('input.tag-input')
+        await input.setValue('topic')
+        await input.trigger('compositionstart')
+        input.element.value = 'topic春'
+        input.element.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+
+        const composingKey = new KeyboardEvent('keydown', {
+          key,
+          isComposing: eventOptions.isComposing,
+          keyCode: eventOptions.keyCode,
+          bubbles: true,
+          cancelable: true,
+        })
+        input.element.dispatchEvent(composingKey)
+        await nextTick()
+
+        expect(composingKey.defaultPrevented).toBe(false)
+        expect(wrapper.find('.tag-badge').exists()).toBe(false)
+        expect(input.element.value).toBe('topic春')
+
+        await input.trigger('compositionend')
+        expect(wrapper.find('.tag-badge').exists()).toBe(false)
+        const confirmedKey = new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          cancelable: true,
+        })
+        input.element.dispatchEvent(confirmedKey)
+        await nextTick()
+
+        expect(confirmedKey.defaultPrevented).toBe(true)
+        expect(wrapper.findAll('.tag-badge').map((tag) => tag.text().replace(/\s+/g, ' '))).toEqual(
+          ['#topic春 ×']
+        )
+        expect(input.element.value).toBe('')
+      }
+    )
+  })
+})
+
 describe('discussion post mentions', () => {
   describe.each([
     { label: 'IME composition', isComposing: true, keyCode: 0 },

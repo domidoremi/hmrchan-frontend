@@ -197,8 +197,7 @@
           class="tag-input"
           maxlength="100"
           :placeholder="$t('community.addTags')"
-          @keydown.enter.prevent="addTag"
-          @keydown.space.prevent="addTag"
+          @keydown="handleTagKeydown"
         />
         <div v-if="tags.length > 0" class="tags-list">
           <span v-for="tag in tags" :key="tag" class="tag-badge">
@@ -499,6 +498,14 @@ function extractTagsFromContent(text: string): string[] {
     }
   }
   return extracted
+}
+
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' && event.key !== ' ') return
+
+  event.preventDefault()
+  addTag()
 }
 
 function addTag() {
