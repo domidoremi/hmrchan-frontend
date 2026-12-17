@@ -137,6 +137,8 @@ interface HistoryGroup {
 
 const { t, locale } = useI18n()
 const toastStore = useToastStore()
+const currentDate = ref(new Date())
+let dayRolloverTimer: ReturnType<typeof setTimeout> | null = null
 const timeFormatter = computed(
   () => new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' })
 )
@@ -188,7 +190,7 @@ function abortHistorySummary() {
 }
 
 const groupedHistory = computed<HistoryGroup[]>(() => {
-  const now = new Date()
+  const now = currentDate.value
   const year = now.getFullYear()
   const month = now.getMonth()
   const day = now.getDate()
@@ -337,7 +339,15 @@ function goToPreview(preview: HistoryPreviewRecord['preview']) {
   return navigate(preview.target)
 }
 
+function scheduleDayRollover() {
+  const now = new Date()
+  currentDate.value = now
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+  dayRolloverTimer = setTimeout(scheduleDayRollover, nextMidnight.getTime() - now.getTime())
+}
+
 onMounted(() => {
+  scheduleDayRollover()
   void fetchHistory()
 })
 
@@ -348,6 +358,7 @@ watch(pageSize, () => {
 
 onUnmounted(() => {
   isUnmounted = true
+  if (dayRolloverTimer !== null) clearTimeout(dayRolloverTimer)
   abortHistoryRequest()
   abortHistorySummary()
 })

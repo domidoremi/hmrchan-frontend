@@ -311,6 +311,42 @@ describe('ProfileHistoryTab', () => {
     }
   })
 
+  it.each([
+    ['2026-03-08', '2026-03-09', 23],
+    ['2026-11-01', '2026-11-02', 25],
+    ['2026-12-31', '2027-01-01', 24],
+  ])('regroups a mounted history at local midnight after %s', async (today, tomorrow, dayHours) => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let wrapper: ReturnType<typeof mountHistory> | undefined
+    try {
+      vi.setSystemTime(new Date(`${today}T00:00:00`))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [{ id: 1, post_id: 'post-1', created_at: new Date().toISOString() }],
+        has_more: false,
+      })
+      wrapper = mountHistory(false)
+      await flushPromises()
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+
+      await vi.advanceTimersByTimeAsync(dayHours * 60 * 60 * 1000 - 1)
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(new Date().getTime()).toBe(new Date(`${tomorrow}T00:00:00`).getTime())
+      expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
+      expect(wrapper.get('.group-label').text()).toBe('common.thisWeek')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      wrapper = undefined
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('uses the same local day and badge for UTC, offset and unzoned server timestamps', async () => {
     vi.stubEnv('TZ', 'America/New_York')
     vi.useFakeTimers({ toFake: ['Date'] })
