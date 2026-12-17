@@ -209,6 +209,30 @@ describe('ProfileCommentFavoritesTab', () => {
     }
   )
 
+  it.each(['summary', 'stats'] as const)(
+    'updates the loaded count during pagination when %s is unavailable',
+    async (failure) => {
+      state.getMyCommentFavorites
+        .mockResolvedValueOnce(page('first', 'next-page'))
+        .mockResolvedValueOnce(page('second'))
+      if (failure === 'summary') state.getSummary.mockRejectedValueOnce(new Error('Unavailable'))
+      else {
+        state.getSummary.mockResolvedValueOnce({ commentFavorites: null })
+        state.getStats.mockRejectedValueOnce(new Error('Unavailable'))
+      }
+      const wrapper = mountFavorites()
+      await flushPromises()
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('1')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(wrapper.get('.profile-tab-header-stub').attributes('data-count')).toBe('2')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('preserves the last successful cursor when a page-size refresh fails', async () => {
     state.getMyCommentFavorites
       .mockResolvedValueOnce(page('first-comment', 'page-2'))

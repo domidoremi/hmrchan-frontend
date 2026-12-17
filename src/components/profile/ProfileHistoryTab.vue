@@ -291,7 +291,7 @@ async function refreshHistorySummary() {
     }
   } catch {
     if (!isCurrent()) return
-    total.value = history.value.length > 0 ? history.value.length : null
+    total.value = null
   } finally {
     if (historySummaryController === controller) {
       historySummaryController = null

@@ -275,7 +275,7 @@ async function refreshLikesSummary() {
     }
   } catch {
     if (!isCurrent()) return
-    total.value = comments.value.length > 0 ? comments.value.length : null
+    total.value = null
   } finally {
     if (likesSummaryController === controller) {
       likesSummaryController = null

@@ -73,6 +73,7 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 }))
 
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
+import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 
 describe('ProfileCommentsTab', () => {
   beforeEach(() => {
@@ -218,6 +219,30 @@ describe('ProfileCommentsTab', () => {
     await flushPromises()
     expect(wrapper.findAll('.card-body').map((card) => card.text())).toEqual(['new', 'next'])
   })
+
+  it.each(['summary', 'stats'] as const)(
+    'updates the loaded count during pagination when %s is unavailable',
+    async (failure) => {
+      state.getMyComments
+        .mockResolvedValueOnce(page(['first'], 'next-page'))
+        .mockResolvedValueOnce(page(['second'], 'last-page'))
+      if (failure === 'summary') state.getSummary.mockRejectedValueOnce(new Error('Unavailable'))
+      else {
+        state.getSummary.mockResolvedValueOnce({ comments: null })
+        state.getStats.mockRejectedValueOnce(new Error('Unavailable'))
+      }
+      const wrapper = mountComments()
+      await flushPromises()
+      expect(wrapper.getComponent(LoadMoreSection).props('total')).toBe(1)
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(wrapper.getComponent(LoadMoreSection).props('total')).toBe(2)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 
   it('retains the cursor after a failed page size change', async () => {
     state.getMyComments

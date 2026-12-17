@@ -450,6 +450,30 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it.each(['stats', 'summary'] as const)(
+    'updates the loaded count during pagination when %s is unavailable',
+    async (failure) => {
+      state.getBrowsingHistory
+        .mockResolvedValueOnce(page(1, 'next-page'))
+        .mockResolvedValueOnce(page(2))
+      if (failure === 'stats') state.getStats.mockRejectedValueOnce(new Error('Unavailable'))
+      else {
+        state.getStats.mockResolvedValueOnce({ history: null })
+        state.getSummary.mockRejectedValueOnce(new Error('Unavailable'))
+      }
+      const wrapper = mountHistory()
+      await flushPromises()
+      expect(wrapper.get('.profile-tab-header__count').text()).toBe('1')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('.history-card')).toHaveLength(2)
+      expect(wrapper.get('.profile-tab-header__count').text()).toBe('2')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   it('keeps the prior cursor when a change of page size fails', async () => {
     const refresh = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory

@@ -271,7 +271,7 @@ async function refreshCommentFavoritesSummary() {
     }
   } catch {
     if (!isCurrent()) return
-    total.value = items.value.length > 0 ? items.value.length : null
+    total.value = null
   } finally {
     if (commentFavoritesSummaryController === controller) {
       commentFavoritesSummaryController = null
