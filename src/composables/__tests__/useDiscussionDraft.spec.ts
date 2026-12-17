@@ -86,6 +86,58 @@ describe('discussion drafts', () => {
     window.dispatchEvent(new Event('pagehide'))
     expect(setup().fields.title.value).toBe('New revision')
   })
+  it('preserves another editor’s saved draft after the original editor publishes', () => {
+    const submitted = setup()
+    submitted.fields.title.value = 'Original submission'
+    vi.advanceTimersByTime(350)
+    const other = setup()
+    other.fields.title.value = 'Newer draft in second tab'
+    vi.advanceTimersByTime(350)
+
+    submitted.draft.discard()
+    expect(submitted.draft.hasDraft.value).toBe(false)
+    expect(submitted.draft.canUndo.value).toBe(false)
+    expect(submitted.draft.status.value).toBe('idle')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(setup().fields.title.value).toBe('Newer draft in second tab')
+  })
+  it('removes the editor’s own saved draft after publishing', () => {
+    const submitted = setup()
+    submitted.fields.title.value = 'Published draft'
+    vi.advanceTimersByTime(350)
+    submitted.draft.discard()
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    expect(setup().draft.hasDraft.value).toBe(false)
+  })
+  it('preserves a saved draft when an empty editor publishes unsaved input', () => {
+    const submitted = setup()
+    submitted.fields.title.value = 'Unsaved submission'
+    const other = setup()
+    other.fields.title.value = 'Saved elsewhere'
+    // Save the second editor without running the first editor’s debounce.
+    mounted.pop()?.unmount()
+    submitted.draft.discard()
+    vi.advanceTimersByTime(350)
+    expect(setup().fields.title.value).toBe('Saved elsewhere')
+  })
+  it('retries an unreadable draft cleanup without deleting a newer saved draft', () => {
+    const submitted = setup()
+    submitted.fields.title.value = 'Published draft'
+    vi.advanceTimersByTime(350)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('read unavailable')
+    })
+    submitted.draft.discard()
+    expect(submitted.draft.status.value).toBe('failed')
+    expect(submitted.draft.hasDraft.value).toBe(false)
+
+    const other = setup()
+    other.fields.title.value = 'Saved after cleanup failed'
+    vi.advanceTimersByTime(350)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(submitted.draft.status.value).toBe('idle')
+    expect(setup().fields.title.value).toBe('Saved after cleanup failed')
+  })
   it('keeps a draft saved elsewhere when an untouched empty editor switches users', () => {
     const idle = setup()
     const active = setup()

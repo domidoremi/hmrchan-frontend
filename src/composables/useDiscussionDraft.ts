@@ -81,6 +81,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
   let hasUnsavedChanges = false
+  let persistedRaw: string | null = null
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -125,7 +126,13 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
         })
         if (raw.length > MAX_DRAFT_LENGTH) throw new RangeError('Discussion draft too large')
         localStorage.setItem(draftKey(owner), raw)
-      } else localStorage.removeItem(draftKey(owner))
+        persistedRaw = raw
+      } else {
+        if (localStorage.getItem(draftKey(owner)) === persistedRaw) {
+          localStorage.removeItem(draftKey(owner))
+        }
+        persistedRaw = null
+      }
       hasUnsavedChanges = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
@@ -139,13 +146,16 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   function switchOwner(next: string | undefined) {
     flush()
     owner = next
+    persistedRaw = null
     hasUnsavedChanges = false
     undoDraft.value = null
     apply(emptyDraft())
     status.value = 'idle'
     if (!owner || typeof window === 'undefined') return
     try {
-      const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
+      const raw = localStorage.getItem(draftKey(owner))
+      const draft = decodeDiscussionDraft(raw)
+      persistedRaw = raw
       if (draft) {
         apply(draft)
         status.value = 'saved'
