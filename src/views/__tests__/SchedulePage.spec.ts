@@ -1093,6 +1093,161 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each(['week', 'day', 'month'] as const)(
+    'restores the default %s selection after a calendar 404 without a date',
+    async (view) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      scheduleApi.calendar.mockRejectedValueOnce(new ApiError('not found', 404))
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(`/schedule?month=2027-02&view=${view}&category=live`)
+        const { wrapper, router } = mounted
+
+        expect
+          .soft(
+            wrapper.findAll('.day-events-header .page-section-title').map((title) => title.text())
+          )
+          .toEqual(view === 'month' ? [] : ['Monday, February 1'])
+        expect
+          .soft(
+            wrapper
+              .findAll('.day-events [variant="empty"]')
+              .map((indicator) => indicator.attributes('description'))
+          )
+          .toEqual(view === 'month' ? [] : ['schedule.noEvents'])
+        expect
+          .soft(
+            wrapper
+              .findAll('.planner-week-day.is-selected .planner-week-day__date')
+              .map((day) => day.text())
+          )
+          .toEqual(view === 'week' ? ['1'] : [])
+        expect
+          .soft(wrapper.findAll('.planner-day-focus__title').map((title) => title.text()))
+          .toEqual(view === 'day' ? ['Monday, February 1'] : [])
+        expect
+          .soft(wrapper.find('.calendar-cell--selected, [variant="error"]').exists())
+          .toBe(false)
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+        expect.soft(getPublicSnapshot).not.toHaveBeenCalled()
+        expect.soft(getFallbackScheduleCalendar).not.toHaveBeenCalled()
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          view,
+          category: 'live',
+          ...(view === 'month' ? {} : { date: '2027-02-01' }),
+        })
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([
+    ['calendar success', 'week'],
+    ['calendar 404', 'day'],
+    ['snapshot write', 'week'],
+    ['snapshot read', 'day'],
+  ] as const)(
+    'keeps the selected day closed after a pending %s completes in %s view',
+    async (waitingFor, view) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+      if (waitingFor === 'snapshot write') {
+        scheduleApi.calendar.mockResolvedValueOnce([])
+        vi.mocked(setPublicSnapshot).mockReturnValueOnce(pending.promise.then(() => undefined))
+      } else if (waitingFor === 'snapshot read') {
+        scheduleApi.calendar.mockRejectedValueOnce(new ApiError('unavailable', 503))
+        vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+        vi.mocked(getPublicSnapshot).mockReturnValueOnce(pending.promise)
+      } else {
+        scheduleApi.calendar.mockReturnValueOnce(pending.promise)
+      }
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          `/schedule?month=2027-02&date=2027-02-14&view=${view}&category=live`
+        )
+        const { wrapper, router } = mounted
+        expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
+          'Sunday, February 14'
+        )
+        expect(setPublicSnapshot).toHaveBeenCalledTimes(waitingFor === 'snapshot write' ? 1 : 0)
+        expect(getPublicSnapshot).toHaveBeenCalledTimes(waitingFor === 'snapshot read' ? 1 : 0)
+
+        await wrapper.get('.day-events .close-btn').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('.day-events').exists()).toBe(false)
+        expect(router.currentRoute.value.query['date']).toBeUndefined()
+
+        if (waitingFor === 'calendar 404') pending.reject(new ApiError('not found', 404))
+        else pending.resolve([])
+        await flushPromises()
+        await flushPromises()
+
+        expect.soft(wrapper.find('.day-events').exists()).toBe(false)
+        expect
+          .soft(wrapper.find('.calendar-cell--selected, .planner-week-day.is-selected').exists())
+          .toBe(false)
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          view,
+          category: 'live',
+        })
+      } finally {
+        pending.resolve([])
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('keeps an initially unselected week closed after selecting and dismissing a day during loading', async () => {
+    vi.setSystemTime(new Date(2026, 11, 17, 12))
+    const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar.mockReturnValueOnce(pending.promise)
+    let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+    try {
+      mounted = await mountSchedule('/schedule?month=2027-02&view=week&category=live')
+      const { wrapper, router } = mounted
+      expect(wrapper.find('.day-events').exists()).toBe(false)
+      expect(router.currentRoute.value.query['date']).toBeUndefined()
+
+      const firstDay = wrapper.get('.planner-week-day:nth-child(2)')
+      expect(firstDay.get('.planner-week-day__date').text()).toBe('1')
+      await firstDay.trigger('click')
+      expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
+        'Monday, February 1'
+      )
+      await wrapper.get('.day-events .close-btn').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.day-events').exists()).toBe(false)
+      expect(router.currentRoute.value.query['date']).toBeUndefined()
+
+      pending.resolve([])
+      await flushPromises()
+      await flushPromises()
+
+      expect.soft(wrapper.find('.day-events').exists()).toBe(false)
+      expect.soft(wrapper.find('.planner-week-day.is-selected').exists()).toBe(false)
+      expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+      expect.soft(router.currentRoute.value.query).toEqual({
+        month: '2027-02',
+        view: 'week',
+        category: 'live',
+      })
+    } finally {
+      pending.resolve([])
+      mounted?.wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not select today for a new month when an older snapshot write finishes', async () => {
     vi.setSystemTime(new Date(2026, 11, 17, 12))
     const pendingWrite = Promise.withResolvers<void>()

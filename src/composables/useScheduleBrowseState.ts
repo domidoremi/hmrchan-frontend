@@ -21,6 +21,23 @@ export function useScheduleBrowseState() {
       selectedDay.value?.fullDate ??
       (isCurrentMonth.value ? new Date() : new Date(currentYear.value, currentMonth.value, 1))
   )
+  let selectionRevision = 0
+  watch(
+    selectedDay,
+    () => {
+      selectionRevision += 1
+    },
+    { flush: 'sync' }
+  )
+
+  function createDefaultDaySelector(buildDay: (date: Date) => CalendarDay) {
+    const revision = selectionRevision
+    return () => {
+      if (revision === selectionRevision && !selectedDay.value && plannerView.value !== 'month') {
+        selectedDay.value = buildDay(plannerAnchorDate.value)
+      }
+    }
+  }
 
   function connectCalendar(
     buildDay: (date: Date) => CalendarDay,
@@ -84,6 +101,7 @@ export function useScheduleBrowseState() {
     plannerView,
     isCurrentMonth,
     plannerAnchorDate,
+    createDefaultDaySelector,
     connectCalendar,
   }
 }

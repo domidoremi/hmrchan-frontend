@@ -809,6 +809,7 @@ const {
   plannerView,
   isCurrentMonth,
   plannerAnchorDate,
+  createDefaultDaySelector,
   connectCalendar,
 } = useScheduleBrowseState()
 const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
@@ -1311,6 +1312,7 @@ function isAbortError(err: unknown): boolean {
 
 async function loadCalendar() {
   if (initialDetailLoadPending.value) return
+  const selectDefaultDay = createDefaultDaySelector(buildCalendarDay)
   const controller = new AbortController()
   onWatcherCleanup(() => controller.abort())
   const { signal } = controller
@@ -1323,9 +1325,7 @@ async function loadCalendar() {
   if (import.meta.env.VITE_ENABLE_SCHEDULE_API === 'false') {
     events.value = getFallbackScheduleCalendar({ start, end })
     eventsSource.value = 'fallback'
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
-    }
+    selectDefaultDay()
     isLoading.value = false
     return
   }
@@ -1337,15 +1337,14 @@ async function loadCalendar() {
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
     if (signal.aborted) return
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
-    }
+    selectDefaultDay()
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
 
     if (err instanceof ApiError && err.status === 404) {
       events.value = []
       eventsSource.value = 'live'
+      selectDefaultDay()
     } else if (isServiceUnavailableError(err)) {
       const cachedEvents = await getPublicSnapshot<ScheduleCalendarItem[]>(
         SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
@@ -1359,9 +1358,7 @@ async function loadCalendar() {
         events.value = getFallbackScheduleCalendar({ start, end })
         eventsSource.value = 'fallback'
       }
-      if (!selectedDay.value && plannerView.value !== 'month') {
-        selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
-      }
+      selectDefaultDay()
     } else {
       events.value = []
       error.value = err instanceof ApiError ? err.message : t('common.error')
