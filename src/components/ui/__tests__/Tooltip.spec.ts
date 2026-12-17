@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
 import Tooltip from '../Tooltip.vue'
 
 describe('Tooltip', () => {
@@ -133,6 +134,81 @@ describe('Tooltip', () => {
       removeListener.mockRestore()
     }
   })
+
+  it.each([
+    { phase: 'pending', interaction: 'hover' },
+    { phase: 'pending', interaction: 'focus' },
+    { phase: 'visible', interaction: 'hover' },
+    { phase: 'visible', interaction: 'focus' },
+    { phase: 'dismissed', interaction: 'hover' },
+    { phase: 'dismissed', interaction: 'focus' },
+  ])(
+    'clears a $phase $interaction tooltip when its page is cached',
+    async ({ phase, interaction }) => {
+      vi.useFakeTimers()
+      const isActive = ref(true)
+      const addListener = vi.spyOn(document, 'addEventListener')
+      const removeListener = vi.spyOn(document, 'removeEventListener')
+      const wrapper = mount(
+        defineComponent({
+          setup: () => () =>
+            h(KeepAlive, null, {
+              default: () =>
+                isActive.value
+                  ? h(
+                      Tooltip,
+                      { content: 'Helpful detail', delay: 100 },
+                      { default: () => h('button', 'Open') }
+                    )
+                  : null,
+            }),
+        }),
+        { attachTo: document.body }
+      )
+
+      try {
+        const trigger = wrapper.get('.ui-tooltip-trigger')
+        const button = wrapper.get('button')
+        if (interaction === 'hover') await trigger.trigger('mouseenter')
+        else await button.trigger('focusin')
+        const keyboardListener = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1]
+        expect(keyboardListener).toEqual(expect.any(Function))
+        if (phase !== 'pending') await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]') !== null).toBe(phase !== 'pending')
+        if (phase === 'dismissed') {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+          await wrapper.vm.$nextTick()
+        }
+
+        isActive.value = false
+        await wrapper.vm.$nextTick()
+        expect(document.body.contains(trigger.element)).toBe(false)
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+        expect(removeListener).toHaveBeenCalledWith('keydown', keyboardListener)
+        expect(vi.getTimerCount()).toBe(0)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+
+        isActive.value = true
+        await wrapper.vm.$nextTick()
+        await vi.advanceTimersByTimeAsync(100)
+        expect(wrapper.get('.ui-tooltip-trigger').element).toBe(trigger.element)
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+
+        if (interaction === 'hover') await button.trigger('focusin')
+        else await trigger.trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
+        if (interaction === 'hover') await button.trigger('focusout')
+        else await trigger.trigger('mouseleave')
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+      } finally {
+        wrapper.unmount()
+        addListener.mockRestore()
+        removeListener.mockRestore()
+      }
+    }
+  )
 
   it.each([{ isComposing: true }, { keyCode: 229 }])(
     'keeps the tooltip open for an input method Escape (%j)',

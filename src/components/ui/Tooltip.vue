@@ -25,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onDeactivated, onUnmounted } from 'vue'
 
 defineOptions({ name: 'UiTooltip' })
 
@@ -140,10 +140,17 @@ function handleKeydown(event: KeyboardEvent) {
   document.removeEventListener('keydown', handleKeydown)
 }
 
-onUnmounted(() => {
+function resetTooltip() {
   clearShowTimeout()
   document.removeEventListener('keydown', handleKeydown)
-})
+  isVisible.value = false
+  isHovered.value = false
+  isFocused.value = false
+  isDismissed = false
+}
+
+onDeactivated(resetTooltip)
+onUnmounted(resetTooltip)
 </script>
 
 <style scoped>
