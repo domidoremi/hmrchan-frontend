@@ -84,8 +84,9 @@ describe('preferencesSyncService', () => {
     const resetting = sync.resetPreferences()
     return async () => {
       response.resolve()
-      await resetting
+      const completed = await resetting
       await nextTick()
+      return completed
     }
   }
 
@@ -892,6 +893,52 @@ describe('preferencesSyncService', () => {
     expect(sync.isSavingPreferences.value).toBe(false)
   })
 
+  it('returns true after resetting local preferences without an authenticated user', async () => {
+    const settingsStore = runtime.useSettingsStore()
+    const defaults = { ...settingsStore.settings }
+    settingsStore.updateSetting('postsPerPage', 60)
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+
+    await expect(sync.resetPreferences()).resolves.toBe(true)
+
+    expect(settingsStore.settings).toEqual(defaults)
+    expect(preferencesMocks.reset).not.toHaveBeenCalled()
+  })
+
+  it('returns false when the reset session is already invalid', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    settingsStore.updateSetting('postsPerPage', 60)
+    await nextTick()
+    runtime.transitionAuthSessionScope(null)
+
+    await expect(sync.resetPreferences()).resolves.toBe(false)
+
+    expect(settingsStore.settings.postsPerPage).toBe(60)
+    expect(preferencesMocks.reset).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'returns false after a reset settles with %s in a previous session',
+    async (outcome) => {
+      const { settingsStore, sync } = await loadPreferences()
+      const response = Promise.withResolvers<void>()
+      preferencesMocks.reset.mockReturnValueOnce(response.promise)
+      settingsStore.updateSetting('postsPerPage', 60)
+      await nextTick()
+      const resetting = sync.resetPreferences()
+
+      runtime.transitionAuthSessionScope('user-a')
+      if (outcome === 'success') response.resolve()
+      else response.reject(new Error('Previous session reset failed'))
+
+      await expect(resetting).resolves.toBe(false)
+
+      expect(settingsStore.settings.postsPerPage).toBe(60)
+      expect(sync.isSavingPreferences.value).toBe(false)
+    }
+  )
+
   it.each([
     { setting: 'analyticsEnabled', remoteConsent: false },
     { setting: 'analyticsEnabled', remoteConsent: null },
@@ -1234,7 +1281,7 @@ describe('preferencesSyncService', () => {
 
     const completeReset = deferReset(sync)
     await consumeResetDebounce()
-    await completeReset()
+    expect(await completeReset()).toBe(true)
 
     expect(settingsStore.settings).toEqual(defaults)
     expect(sync.isSavingPreferences.value).toBe(false)

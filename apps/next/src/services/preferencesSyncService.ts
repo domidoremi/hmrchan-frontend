@@ -356,11 +356,11 @@ export function usePreferencesSyncService() {
     }
   }
 
-  async function resetPreferences() {
+  async function resetPreferences(): Promise<boolean> {
     const userId = currentUserId.value
     if (!isAuthenticated.value || !userId) {
       settingsStore.resetSettings()
-      return
+      return true
     }
 
     let snapshot = localSnapshot.value
@@ -369,14 +369,14 @@ export function usePreferencesSyncService() {
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
-      return
+      return false
     }
     isSavingPreferences.value = true
     let shouldResumeInitialLoad = false
 
     try {
       await preferencesService.reset({ signal: operation.signal })
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       const localSettings = settingsStore.settings
       const localOverrides = getLocalChanges(resetBaseline, localSettings)
       if (
@@ -394,8 +394,9 @@ export function usePreferencesSyncService() {
       snapshot = lastSyncedSnapshot
       settingsStore.applySettings(localOverrides)
       markPreferencesLoaded(userId)
+      return true
     } catch (error) {
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
         shouldResumeInitialLoad = true
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))

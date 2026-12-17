@@ -184,7 +184,7 @@ describe('SettingsPanel', () => {
     panelMocks.setLocale.mockReset()
     panelMocks.setLocale.mockResolvedValue(undefined)
     panelMocks.resetPreferences.mockReset()
-    panelMocks.resetPreferences.mockResolvedValue(undefined)
+    panelMocks.resetPreferences.mockResolvedValue(true)
     panelMocks.replacePreferences.mockReset()
     panelMocks.replacePreferences.mockResolvedValue(true)
     panelMocks.resetVideoSettings.mockReset()
@@ -430,6 +430,19 @@ describe('SettingsPanel', () => {
 
     expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
     expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('reports reset success only when completion is %s', async (completed) => {
+    panelMocks.resetPreferences.mockResolvedValueOnce(completed)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.resetPreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.resetPreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess.mock.calls).toEqual(
+      completed ? [['settings.preferencesReset']] : []
+    )
   })
 
   it('removes deprecated style and visual runtime controls', () => {
