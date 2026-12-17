@@ -204,7 +204,7 @@ describe.each([false, true])('EditorialFilm pointer gestures (chapter %s)', (cha
       releasePointerCapture: { configurable: true, value: release },
     })
     track.scrollLeft = 160
-    return { track, chapter, capture, release }
+    return { track, chapter, capture, release, captured }
   }
 
   function pointer(target: EventTarget, type: string, options: PointerEventInit = {}) {
@@ -284,6 +284,47 @@ describe.each([false, true])('EditorialFilm pointer gestures (chapter %s)', (cha
       expect(track.scrollLeft).toBe(endedLeft + 30)
       expect(track.classList.contains('is-dragging')).toBe(true)
       expect(capture).toHaveBeenCalledTimes(started ? 2 : 1)
+    }
+  )
+
+  it.each(['pointerup', 'pointercancel', 'lostpointercapture'])(
+    'keeps a pen drag after its photo transfers capture until %s',
+    async (end) => {
+      const { track, chapter, capture, release, captured } = await renderPointerFilm()
+      const photo = track.querySelector('.film-photo')!
+      pointer(photo, 'pointerdown', { pointerType: 'pen' })
+      pointer(photo, 'pointermove', { pointerType: 'pen', clientX: 260 })
+      await nextTick()
+      expect(track.scrollLeft).toBe(200)
+      expect(track.classList.contains('is-dragging')).toBe(true)
+      expect(capture).toHaveBeenCalledExactlyOnceWith(1)
+
+      pointer(photo, 'lostpointercapture', { pointerType: 'pen', clientX: 260 })
+      const move = pointer(track, 'pointermove', { pointerType: 'pen', clientX: 200 })
+      await nextTick()
+      expect.soft(track.scrollLeft).toBe(260)
+      expect.soft(track.classList.contains('is-dragging')).toBe(true)
+      expect.soft(move.defaultPrevented).toBe(true)
+      expect.soft(release).not.toHaveBeenCalled()
+      expect
+        .soft(vi.mocked(chapter.seek).mock.calls)
+        .toEqual(chapterEnabled ? [[200 / 472], [260 / 472]] : [])
+
+      if (end === 'lostpointercapture') captured.delete(1)
+      pointer(end === 'lostpointercapture' ? track : photo, end, {
+        pointerType: 'pen',
+        clientX: 200,
+        buttons: 0,
+      })
+      await nextTick()
+      expect(track.classList.contains('is-dragging')).toBe(false)
+      expect(release).toHaveBeenCalledTimes(end === 'lostpointercapture' ? 0 : 1)
+      const endedLeft = track.scrollLeft
+      const endedSeeks = vi.mocked(chapter.seek).mock.calls.length
+      const laterMove = pointer(track, 'pointermove', { pointerType: 'pen', clientX: 150 })
+      expect(track.scrollLeft).toBe(endedLeft)
+      expect(chapter.seek).toHaveBeenCalledTimes(endedSeeks)
+      expect(laterMove.defaultPrevented).toBe(false)
     }
   )
 

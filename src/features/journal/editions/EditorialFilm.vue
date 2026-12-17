@@ -36,7 +36,7 @@
       @pointerleave="pointerleave"
       @pointerup="pointerend"
       @pointercancel="pointerend"
-      @lostpointercapture="pointerend"
+      @lostpointercapture.self="pointerend"
       @click.capture="click"
       @dragstart.prevent
     >
