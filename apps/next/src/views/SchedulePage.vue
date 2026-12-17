@@ -1379,7 +1379,7 @@ watch([currentYear, currentMonth, initialDetailLoadPending, calendarRetry], load
 connectRoute()
 
 watch(plannerView, () => {
-  if (!selectedDay.value) {
+  if (plannerView.value !== 'month' && !selectedDay.value) {
     selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
   }
 })

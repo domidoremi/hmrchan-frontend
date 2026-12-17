@@ -1428,9 +1428,15 @@ describe('SchedulePage', () => {
     }
   )
 
-  it.each(['week', 'day', 'month'] as const)(
-    'restores the %s view when a same-month route removes the date',
-    async (view) => {
+  it.each([
+    ['week', 'week'],
+    ['day', 'day'],
+    ['month', 'month'],
+    ['week', 'month'],
+    ['day', 'month'],
+  ] as const)(
+    'restores the %s view to %s when a same-month route removes the date',
+    async (initialView, view) => {
       vi.setSystemTime(new Date(2026, 11, 17, 12))
       const title = 'First day live'
       scheduleApi.calendar.mockResolvedValue([
@@ -1440,7 +1446,7 @@ describe('SchedulePage', () => {
 
       try {
         mounted = await mountSchedule(
-          `/schedule?month=2027-02&date=2027-02-14&view=${view}&category=live`
+          `/schedule?month=2027-02&date=2027-02-14&view=${initialView}&category=live`
         )
         const { wrapper, router } = mounted
         expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
