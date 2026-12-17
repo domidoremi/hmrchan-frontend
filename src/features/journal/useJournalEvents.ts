@@ -40,17 +40,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           ? t('journal.calendar.eventCount', { count: notificationState.count })
           : t('journal.states.noEvents')
   }
-  function readReminders(): Set<string> {
+  function readReminders(): Set<string> | null {
     try {
       const values: unknown = JSON.parse(localStorage.getItem(key.value) || '[]')
       return new Set(
         Array.isArray(values) ? values.filter((id): id is string => typeof id === 'string') : []
       )
     } catch {
-      return new Set()
+      return null
     }
   }
-  const reminders = shallowRef(readReminders())
+  const reminders = shallowRef(readReminders() ?? new Set<string>())
   function storageChanged(event: StorageEvent) {
     if (event.key !== null && event.key !== key.value) return
     if (event.storageArea && event.storageArea !== localStorage) return
@@ -58,7 +58,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       void notifications()
       return
     }
-    reminders.value = readReminders()
+    reminders.value = readReminders() ?? new Set<string>()
     refreshLocalizedControls()
   }
   function trimRecentEvents() {
@@ -115,7 +115,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function openEvent(id: string) {
     const item = findEvent(id)
     if (!item) return
-    reminders.value = readReminders()
+    reminders.value = readReminders() ?? new Set<string>()
     const esc = ui().escape,
       saved = reminders.value.has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
@@ -128,6 +128,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function toggle(id: string, pressed: string | null) {
     if (!findEvent(id)) return
     const selected = readReminders()
+    if (!selected) {
+      ui().toast(t('journal.toast.saveFailed'))
+      return
+    }
     const save = pressed === null ? !selected.has(id) : pressed === 'false'
     if (save !== selected.has(id)) {
       if (save) selected.add(id)
@@ -161,7 +165,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     )
   }
   async function notifications() {
-    reminders.value = readReminders()
+    reminders.value = readReminders() ?? new Set<string>()
     const owner = key.value
     const missing = [...reminders.value].filter((id) => !findEvent(id))
     renderNotifications(missing.length > 0)
@@ -264,7 +268,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   watch(
     key,
     () => {
-      reminders.value = readReminders()
+      reminders.value = readReminders() ?? new Set<string>()
       if (document.querySelector('#app-dialog.notifications-dialog[open]')) {
         runtime.value?.UI.closeDialog(true)
       } else refreshLocalizedControls()

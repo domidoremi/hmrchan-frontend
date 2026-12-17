@@ -525,6 +525,37 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['adding', false],
+    ['removing', true],
+  ] as const)(
+    'keeps existing reminders when reading storage fails before %s a reminder',
+    (_, saved) => {
+      values = JSON.stringify(saved ? [id, 'other'] : ['other'])
+      openEvent()
+      const stored = values
+      const selected = events.reminders.value
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+        throw new Error('denied')
+      })
+
+      button.click()
+
+      expect.soft(button.getAttribute('aria-pressed')).toBe(String(saved))
+      expect.soft(events.reminders.value).toBe(selected)
+      expect.soft(values).toBe(stored)
+      expect.soft(localStorage.setItem).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('journal.toast.saveFailed')
+      )
+
+      button.click()
+      expect(button.getAttribute('aria-pressed')).toBe(String(!saved))
+      expect(JSON.parse(values)).toEqual(saved ? ['other'] : ['other', id])
+    }
+  )
+
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {
     openEvent()
     i18n.global.locale.value = 'ja'
