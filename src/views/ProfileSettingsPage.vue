@@ -856,6 +856,10 @@ async function refreshSettingsData() {
   ])
 }
 
+function showAccountOperationError(error: unknown) {
+  toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+}
+
 async function saveProfile() {
   const userId = authStore.user?.id
   const generation = settingsSessionGeneration
@@ -884,11 +888,7 @@ async function saveProfile() {
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    showAccountOperationError(err)
   } finally {
     if (isCurrentSettingsSession(userId, generation)) isSaving.value = false
   }
@@ -929,11 +929,7 @@ async function exportAccountData() {
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    showAccountOperationError(err)
   } finally {
     if (isCurrentSettingsSession(userId, generation)) isExportingData.value = false
   }
@@ -957,11 +953,7 @@ async function confirmDeleteAccount() {
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    showAccountOperationError(err)
   } finally {
     if (isCurrentSettingsSession(userId, generation)) isDeletingAccount.value = false
   }
