@@ -60,7 +60,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
       function setPending(action: 'reply' | 'more' | null) {
         pending = action !== null
-        if (submit) submit.disabled = pending || state !== 'ready'
+        if (submit) {
+          submit.disabled = pending || state !== 'ready'
+          if (action === 'reply') submit.setAttribute('aria-busy', 'true')
+          else submit.removeAttribute('aria-busy')
+          submit.textContent = t(action === 'reply' ? 'common.loading' : 'comment.reply')
+        }
         if (more) {
           more.disabled = pending
           if (action === 'more') more.setAttribute('aria-busy', 'true')

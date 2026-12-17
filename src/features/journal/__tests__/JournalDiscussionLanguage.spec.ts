@@ -228,13 +228,14 @@ describe('discussion dialog language', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
     expect(submit.disabled).toBe(true)
+    expect(submit.getAttribute('aria-busy')).toBe('true')
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
     expect(more.disabled).toBe(true)
     i18n.global.locale.value = 'ja'
     await nextTick()
     expect(form.querySelector('input')).toBe(input)
     expect(submit.disabled).toBe(true)
-    expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
+    expect(submit.textContent).toBe(i18n.global.t('common.loading'))
     expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
       id,
       { content: '作者原回复 <&>' },
@@ -247,11 +248,36 @@ describe('discussion dialog language', () => {
     })
     await flushPromises()
     expect(submit.disabled).toBe(false)
+    expect(submit.hasAttribute('aria-busy')).toBe(false)
+    expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
     expect(more.disabled).toBe(false)
     expect(input.value).toBe('')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('作者原回复 <&>')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('原作者 <&>')
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.submitSuccess'))
+  })
+
+  it('restores the reply action after a failed submission and keeps the draft', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const pending = Promise.withResolvers<unknown>()
+    mocks.addComment.mockReturnValueOnce(pending.promise)
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = form.querySelector('input')!
+    const submit = form.querySelector('button')!
+    input.value = 'Retry this reply'
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(submit.getAttribute('aria-busy')).toBe('true')
+    expect(submit.textContent).toBe(i18n.global.t('common.loading'))
+
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    expect(submit.disabled).toBe(false)
+    expect(submit.hasAttribute('aria-busy')).toBe(false)
+    expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
+    expect(input.value).toBe('Retry this reply')
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.addFailed'))
   })
 
   it('localizes a closed discussion and more-replies control without treating author content as keys', async () => {
