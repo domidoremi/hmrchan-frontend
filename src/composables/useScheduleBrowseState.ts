@@ -34,12 +34,20 @@ export function useScheduleBrowseState() {
       () => {
         if (!isScheduleRoute()) return
         const state = readScheduleState(route.query)
+        const restoreDefaultDay =
+          !state.date &&
+          selectedDay.value !== null &&
+          state.view !== 'month' &&
+          state.year === currentYear.value &&
+          state.month === currentMonth.value &&
+          state.view === plannerView.value
         restoring = true
         currentYear.value = state.year
         currentMonth.value = state.month
         activeCategory.value = state.category
         plannerView.value = state.view
         selectedDay.value = state.date ? buildDay(state.date) : null
+        if (restoreDefaultDay) selectedDay.value = buildDay(plannerAnchorDate.value)
         void nextTick(() => {
           restoring = false
         })

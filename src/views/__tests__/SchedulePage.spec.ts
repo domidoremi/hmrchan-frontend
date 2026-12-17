@@ -1009,6 +1009,90 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each(['week', 'day', 'month'] as const)(
+    'restores the %s view when a same-month route removes the date',
+    async (view) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const title = 'First day live'
+      scheduleApi.calendar.mockResolvedValue([
+        { id: 'month-start', title, start: '2027-02-01', allDay: true, category: 'live' },
+      ])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          `/schedule?month=2027-02&date=2027-02-14&view=${view}&category=live`
+        )
+        const { wrapper, router } = mounted
+        expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
+          'Sunday, February 14'
+        )
+
+        await router.replace(`/schedule?month=2027-02&view=${view}&category=live`)
+        await flushPromises()
+        await flushPromises()
+
+        expect
+          .soft(
+            wrapper.findAll('.day-events-header .page-section-title').map((title) => title.text())
+          )
+          .toEqual(view === 'month' ? [] : ['Monday, February 1'])
+        expect
+          .soft(
+            wrapper.findAll('.day-events .event-card .event-title').map((event) => event.text())
+          )
+          .toEqual(view === 'month' ? [] : [title])
+        expect.soft(wrapper.find('.calendar-cell--selected').exists()).toBe(false)
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          view,
+          category: 'live',
+        })
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([
+    ['week', '.day-events .close-btn'],
+    ['day', '.day-events .close-btn'],
+    ['month', '.calendar-cell--selected'],
+  ] as const)(
+    'keeps the %s view deselected after the selected day is dismissed',
+    async (view, dismissSelector) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          `/schedule?month=2027-02&date=2027-02-14&view=${view}&category=live`
+        )
+        const { wrapper, router } = mounted
+        expect(wrapper.find('.day-events').exists()).toBe(true)
+        await wrapper.get(dismissSelector).trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect.soft(wrapper.find('.day-events').exists()).toBe(false)
+        expect
+          .soft(wrapper.find('.calendar-cell--selected, .planner-week-day.is-selected').exists())
+          .toBe(false)
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month: '2027-02',
+          view,
+          category: 'live',
+        })
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('does not select today for a new month when an older snapshot write finishes', async () => {
     vi.setSystemTime(new Date(2026, 11, 17, 12))
     const pendingWrite = Promise.withResolvers<void>()
