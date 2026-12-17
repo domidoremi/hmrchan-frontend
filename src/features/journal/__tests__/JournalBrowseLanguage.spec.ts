@@ -178,6 +178,47 @@ it('keeps the Next density from settings, selected record and exact reset values
   ])
 })
 
+it.each([
+  ['standard', 'compact'],
+  ['compact', 'standard'],
+] as const)(
+  'keeps the selected %s to %s density after remounting when storage writes fail',
+  async (storedDensity, selectedDensity) => {
+    setDisplayPreference('density', storedDensity)
+    const i18n = createJournalTestI18n('en')
+    const options = {
+      attachTo: document.body,
+      props: baseProps(),
+      global: global(i18n),
+    }
+    const current = mount(ArchiveBrowse, options)
+    wrappers.push(current)
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage is full', 'QuotaExceededError')
+    })
+    try {
+      setDisplayPreference('density', selectedDensity)
+    } finally {
+      write.mockRestore()
+    }
+    await nextTick()
+    expect(current.get('.next-collection').classes().includes('compact')).toBe(
+      selectedDensity === 'compact'
+    )
+    expect(localStorage.getItem('momichan-journal:archive-density')).toBe(storedDensity)
+    current.unmount()
+    wrappers.pop()
+
+    const remounted = mount(ArchiveBrowse, options)
+    wrappers.push(remounted)
+    await nextTick()
+    expect(remounted.get('.next-collection').classes().includes('compact')).toBe(
+      selectedDensity === 'compact'
+    )
+    expect(document.body.dataset['archiveDensity']).toBe(selectedDensity)
+  }
+)
+
 it('localizes preview actions and omits redundant taxonomy labels', async () => {
   const i18n = createJournalTestI18n('en')
   const item = post('first')

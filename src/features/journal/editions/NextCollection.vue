@@ -401,7 +401,9 @@ const vFavoriteCard = useFavoriteCard()
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
-const compact = ref(readDisplayPreference('density') === 'compact')
+const compact = ref(
+  (document.body.dataset['archiveDensity'] ?? readDisplayPreference('density')) === 'compact'
+)
 const sources = computed(() => {
   const values = sourceGroups(props.allPosts)
   if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))
