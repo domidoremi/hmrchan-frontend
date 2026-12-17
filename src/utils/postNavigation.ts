@@ -211,7 +211,12 @@ export function storePostNavigationContext(
       timestamp,
     }
 
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(context))
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(context))
+    } catch (error) {
+      sessionStorage.removeItem(STORAGE_KEY)
+      throw error
+    }
     storePostNavigationSummaries(trimmedItems, timestamp)
   } catch (error) {
     console.warn('[postNavigation] Failed to store context:', error)

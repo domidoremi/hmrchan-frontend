@@ -55,6 +55,33 @@ describe('post navigation cache', () => {
     expect(getPostNavigationSummary('second')).toBeNull()
   })
 
+  it('invalidates the previous list when writing the new navigation context fails', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    storePostNavigationContext([{ id: 'a' }, { id: 'b' }], 'b', 'author')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    })
+    storePostNavigationContext([{ id: 'b' }, { id: 'c' }], 'b', 'explore')
+    expect(getPostNavigationContext()).toBeNull()
+  })
+
+  it('preserves the new context when only its summaries fail to persist', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    storePostNavigationContext(posts, 'first', 'author')
+    const setItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === 'post-navigation-summaries')
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      setItem.call(this, key, value)
+    })
+    storePostNavigationContext(posts, 'second', 'explore')
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['first', 'second'],
+      index: 1,
+      source: 'explore',
+    })
+  })
+
   it('uses the same 200 valid posts for navigation and summaries at the end of a list', () => {
     const results = makePosts(1, 201)
     storePostNavigationContext([{ id: '' }, ...results], '201', 'search')
