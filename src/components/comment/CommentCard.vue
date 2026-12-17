@@ -349,6 +349,7 @@ const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
+let isUnmounted = false
 
 function cancelCardActions() {
   liking.cancel()
@@ -614,7 +615,7 @@ async function confirmDelete() {
     if (result.success) {
       toastStore.success(t('comment.deleteSuccess'))
       commentTreeContext?.onDeleted(commentId)
-    } else {
+    } else if (!isUnmounted) {
       toastStore.error(t('comment.error.deleteFailed'))
     }
   } finally {
@@ -671,6 +672,7 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
+  isUnmounted = true
   fetchRepliesController?.abort()
 })
 </script>

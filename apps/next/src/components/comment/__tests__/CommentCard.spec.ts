@@ -621,15 +621,32 @@ describe('CommentCard', () => {
     expect(onDeleted).not.toHaveBeenCalled()
   })
 
+  it('ignores a delete failure after the card unmounts', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, onDeleted } = await openDeleteDialog()
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.deleteComment).toHaveBeenCalledExactlyOnceWith('post-1', 'comment-1')
+
+    wrapper.unmount()
+    pending.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(onDeleted).not.toHaveBeenCalled()
+  })
+
   it('keeps the success toast when deleting removes the card before the call returns', async () => {
     const pending = Promise.withResolvers<{ success: boolean }>()
     state.deleteComment.mockReturnValueOnce(pending.promise)
-    const { wrapper } = await openDeleteDialog()
+    const { wrapper, onDeleted } = await openDeleteDialog()
     await wrapper.get('.confirm-delete-btn').trigger('click')
     wrapper.unmount()
     pending.resolve({ success: true })
     await flushPromises()
     expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('comment-1')
   })
 
   it('submits reports successfully and surfaces report failures', async () => {
