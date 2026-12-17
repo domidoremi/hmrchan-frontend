@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -17,6 +17,7 @@ import {
 } from '@lucide/vue'
 import { useSessionManagement } from '@/composables/useSessionManagement'
 import { useDeviceNameEditor } from '@/composables/useDeviceNameEditor'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 import { getDeviceIcon, formatRelativeTime } from '@/utils/deviceHelpers'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -46,10 +47,13 @@ const fetchFailed = computed(
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+const deviceManagementRef = ref<HTMLElement | null>(null)
 const savingSessionIds = shallowReactive(new Set<Device['id']>())
 const pendingDeviceActions = shallowReactive(new Set<Device['id']>())
 let disposed = false
 let editRevision = 0
+let focusRevision = 0
+let focusDocument: Document | undefined
 
 watch(
   [editingSessionId, editingDeviceName],
@@ -61,24 +65,113 @@ watch(
 
 onScopeDispose(() => {
   disposed = true
+  focusDocument?.removeEventListener('focusin', handleDocumentFocusIn)
 })
 
 onMounted(() => {
+  focusDocument = deviceManagementRef.value?.ownerDocument
+  focusDocument?.addEventListener('focusin', handleDocumentFocusIn)
   // Only fetch when the component owns the session state.
   if (props.sessionManagement === undefined && props.sessions === undefined) {
     sessionManagement.fetchSessions()
   }
 })
 
+function getDeviceElement(sessionId: string, selector: string) {
+  return deviceManagementRef.value?.querySelector<HTMLElement>(
+    `[data-session-id="${sessionId}"] ${selector}`
+  )
+}
+
+function handleDocumentFocusIn(event: FocusEvent) {
+  const editor = editingSessionId.value
+    ? getDeviceElement(editingSessionId.value, '.device-name-edit')
+    : undefined
+  if (!(event.target instanceof Node) || !editor?.contains(event.target)) focusRevision += 1
+}
+
+function handleEditorBlur(event: FocusEvent) {
+  if (
+    event.relatedTarget === null &&
+    !isLoading.value &&
+    editingSessionId.value &&
+    event.currentTarget === getDeviceElement(editingSessionId.value, '.device-name-edit') &&
+    !(event.target instanceof HTMLButtonElement && event.target.disabled)
+  ) {
+    focusRevision += 1
+  }
+}
+
+async function focusDeviceElement(sessionId: string, selector: string) {
+  const revision = editRevision
+  const focus = focusRevision
+  const previousFocus = focusDocument?.activeElement
+  await nextTick()
+  if (disposed || revision !== editRevision || focus !== focusRevision) return
+  const activeElement = focusDocument?.activeElement
+  if (
+    activeElement === previousFocus ||
+    (previousFocus && !previousFocus.isConnected && activeElement === focusDocument?.body)
+  ) {
+    const target = getDeviceElement(sessionId, selector)
+    const trap = getTopFocusTrap()
+    if (
+      !target?.isConnected ||
+      target.closest('[hidden], [inert]') ||
+      (trap && !trap.container.contains(target))
+    ) {
+      return
+    }
+    for (let element: HTMLElement | null = target; element; element = element.parentElement) {
+      const style = getComputedStyle(element)
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse'
+      ) {
+        return
+      }
+    }
+    target.focus()
+  }
+}
+
+function startDeviceNameEditing(session: Device) {
+  startEditing(session)
+  void focusDeviceElement(session.id, '.device-name-input')
+}
+
+function cancelDeviceNameEditing(restoreFocus?: boolean) {
+  const sessionId = editingSessionId.value
+  const editor = sessionId ? getDeviceElement(sessionId, '.device-name-edit') : undefined
+  const shouldRestore =
+    restoreFocus ?? Boolean(editor?.contains(focusDocument?.activeElement ?? null))
+  cancelEditing()
+  if (sessionId && shouldRestore) void focusDeviceElement(sessionId, '.btn-edit')
+}
+
 async function saveDeviceName(sessionId: Device['id']) {
   if (savingSessionIds.has(sessionId)) return
 
   savingSessionIds.add(sessionId)
   const revision = editRevision
+  const focus = focusRevision
+  const previousFocus = focusDocument?.activeElement
+  const ownedFocus = Boolean(
+    getDeviceElement(sessionId, '.device-name-edit')?.contains(previousFocus ?? null)
+  )
   try {
     const success = await updateDeviceName(sessionId, editingDeviceName.value)
     if (success && !disposed && revision === editRevision) {
-      cancelEditing()
+      const editor = getDeviceElement(sessionId, '.device-name-edit')
+      // Refreshing sessions can remove the focused editor before the save resolves.
+      const restoreFocus =
+        Boolean(editor?.contains(focusDocument?.activeElement ?? null)) ||
+        (ownedFocus &&
+          focus === focusRevision &&
+          Boolean(previousFocus && !previousFocus.isConnected) &&
+          focusDocument?.activeElement === focusDocument?.body)
+      cancelDeviceNameEditing(restoreFocus)
     }
   } finally {
     savingSessionIds.delete(sessionId)
@@ -104,7 +197,7 @@ function handleDeviceNameKeydown(event: KeyboardEvent, sessionId: Device['id']) 
     void saveDeviceName(sessionId)
   } else if (event.key === 'Escape') {
     event.preventDefault()
-    cancelEditing()
+    cancelDeviceNameEditing()
   }
 }
 
@@ -153,7 +246,7 @@ function getLocationText(session: Device): string {
 </script>
 
 <template>
-  <div class="device-management" data-testid="profile-devices-management">
+  <div ref="deviceManagementRef" class="device-management" data-testid="profile-devices-management">
     <div v-if="isLoading" class="device-loading">
       <div v-for="i in 3" :key="i" class="skeleton-card" />
     </div>
@@ -171,6 +264,7 @@ function getLocationText(session: Device): string {
         :key="session.id"
         class="device-card glass-surface--elevated"
         :class="{ 'is-current': session.is_current }"
+        :data-session-id="session.id"
       >
         <div class="device-icon">
           <AnimatedIcon
@@ -182,7 +276,11 @@ function getLocationText(session: Device): string {
 
         <div class="device-info">
           <div class="device-name-row">
-            <div v-if="editingSessionId === session.id" class="device-name-edit">
+            <div
+              v-if="editingSessionId === session.id"
+              class="device-name-edit"
+              @focusout="handleEditorBlur"
+            >
               <input
                 v-model="editingDeviceName"
                 type="text"
@@ -205,7 +303,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.cancel')"
-                @click="cancelEditing"
+                @click="cancelDeviceNameEditing()"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="X" size="sm" />
               </button>
@@ -225,7 +323,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-edit"
                 :aria-label="t('common.edit')"
-                @click="startEditing(session)"
+                @click="startDeviceNameEditing(session)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="Edit2" size="sm" />
               </button>
@@ -455,7 +553,8 @@ function getLocationText(session: Device): string {
     color var(--duration-fast) var(--ease-smooth);
 }
 
-.device-card:hover .btn-edit {
+.device-card:hover .btn-edit,
+.device-card:focus-within .btn-edit {
   opacity: 1;
 }
 
