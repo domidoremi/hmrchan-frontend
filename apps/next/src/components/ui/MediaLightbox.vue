@@ -576,6 +576,7 @@ function resetGesture() {
 
 function onDrag(e: MouseEvent | TouchEvent) {
   if (!isDragging.value) return
+  if ('buttons' in e && !(e.buttons & 1)) return stopDrag()
   if ('touches' in e && e.touches.length !== 1) return stopDrag()
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return

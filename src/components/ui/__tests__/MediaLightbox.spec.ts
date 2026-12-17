@@ -547,6 +547,61 @@ describe('MediaLightbox', () => {
     expect(stage.element.style.transform).toBe(resting)
   })
 
+  it.each([0, 2, 4])(
+    'ends a mouse pan when the left button is no longer held (buttons=%i)',
+    async (buttons) => {
+      const wrapper = createWrapper()
+      await wrapper.get('input[type="range"]').setValue('2')
+      const stage = wrapper.get<HTMLElement>('.media-stage')
+      const resting = stage.element.style.transform
+      await stage.trigger('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 100 })
+      const combinedButtons = new MouseEvent('mousemove', {
+        buttons: 3,
+        clientX: 150,
+        clientY: 130,
+        cancelable: true,
+      })
+      document.dispatchEvent(combinedButtons)
+      await wrapper.vm.$nextTick()
+      expect(combinedButtons.defaultPrevented).toBe(true)
+      expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+      expect(stage.element.style.transform).not.toBe(resting)
+      const interruptedTransform = stage.element.style.transform
+
+      const released = new MouseEvent('mousemove', {
+        buttons,
+        clientX: 220,
+        clientY: 180,
+        cancelable: true,
+      })
+      document.dispatchEvent(released)
+      await wrapper.vm.$nextTick()
+      expect(released.defaultPrevented).toBe(false)
+      expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+      expect(stage.element.style.transform).toBe(interruptedTransform)
+
+      const laterMovement = new MouseEvent('mousemove', {
+        buttons: 1,
+        clientX: 270,
+        clientY: 230,
+        cancelable: true,
+      })
+      document.dispatchEvent(laterMovement)
+      await wrapper.vm.$nextTick()
+      expect(laterMovement.defaultPrevented).toBe(false)
+      expect(stage.element.style.transform).toBe(interruptedTransform)
+
+      await stage.trigger('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 100 })
+      document.dispatchEvent(
+        new MouseEvent('mousemove', { buttons: 1, clientX: 120, clientY: 100 })
+      )
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await wrapper.vm.$nextTick()
+      expect(stage.element.style.transform).not.toBe(interruptedTransform)
+      expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    }
+  )
+
   it('ends a zoomed pan when a second finger joins and ignores remaining movement', async () => {
     const wrapper = createWrapper()
     await wrapper.get('input[type="range"]').setValue('2')
@@ -630,7 +685,7 @@ describe('MediaLightbox', () => {
     await wrapper.get('input[type="range"]').setValue('1.25')
     const stage = wrapper.get<HTMLElement>('.media-stage')
     await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 125, clientY: 110 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 125, clientY: 110 }))
     await wrapper.vm.$nextTick()
     expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
 
@@ -641,7 +696,7 @@ describe('MediaLightbox', () => {
 
     await wrapper.get('input[type="range"]').setValue('2')
     const centered = stage.element.style.transform
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 180, clientY: 130 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 180, clientY: 130 }))
     await wrapper.vm.$nextTick()
     expect(stage.element.style.transform).toBe(centered)
   })
@@ -651,7 +706,7 @@ describe('MediaLightbox', () => {
     await wrapper.get('input[type="range"]').setValue('2')
     const stage = wrapper.get<HTMLElement>('.media-stage')
     await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 150, clientY: 130 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 150, clientY: 130 }))
     await wrapper.vm.$nextTick()
     expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
     const interruptedTransform = stage.element.style.transform
@@ -660,12 +715,12 @@ describe('MediaLightbox', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 180 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 220, clientY: 180 }))
     await wrapper.vm.$nextTick()
     expect(stage.element.style.transform).toBe(interruptedTransform)
 
     await stage.trigger('mousedown', { clientX: 100, clientY: 100 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 100 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 120, clientY: 100 }))
     document.dispatchEvent(new MouseEvent('mouseup'))
     await wrapper.vm.$nextTick()
     expect(stage.element.style.transform).not.toBe(interruptedTransform)
