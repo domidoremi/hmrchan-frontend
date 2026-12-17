@@ -181,6 +181,16 @@ export function usePreferencesSyncService() {
     }
   }
 
+  function resumeInitialPreferencesLoad(
+    userId: string,
+    generation: number,
+    operation: AuthSessionOperation
+  ) {
+    if (!hasLoadedPreferences.value && isOperationCurrent(userId, generation, operation)) {
+      void loadPreferences({ force: true, silent: true })
+    }
+  }
+
   async function loadPreferences(options: { force?: boolean; silent?: boolean } = {}) {
     const { force = false, silent = false } = options
     const userId = currentUserId.value
@@ -322,6 +332,7 @@ export function usePreferencesSyncService() {
       return false
     }
     isSavingPreferences.value = true
+    let shouldResumeInitialLoad = false
 
     try {
       const remotePreferences = await preferencesService.replace(payload, {
@@ -334,12 +345,14 @@ export function usePreferencesSyncService() {
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return false
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
+        shouldResumeInitialLoad = true
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
       throw error
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
+      if (shouldResumeInitialLoad) resumeInitialPreferencesLoad(userId, generation, operation)
     }
   }
 
@@ -359,6 +372,7 @@ export function usePreferencesSyncService() {
       return
     }
     isSavingPreferences.value = true
+    let shouldResumeInitialLoad = false
 
     try {
       await preferencesService.reset({ signal: operation.signal })
@@ -383,12 +397,14 @@ export function usePreferencesSyncService() {
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
+        shouldResumeInitialLoad = true
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
       throw error
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
+      if (shouldResumeInitialLoad) resumeInitialPreferencesLoad(userId, generation, operation)
     }
   }
 

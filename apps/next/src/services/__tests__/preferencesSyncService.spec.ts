@@ -681,6 +681,193 @@ describe('preferencesSyncService', () => {
     }
   )
 
+  describe.each(['replacePreferences', 'resetPreferences'] as const)(
+    'initial load recovery after %s fails',
+    (method) => {
+      function startSave(sync: ReturnType<typeof runtime.usePreferencesSyncService>) {
+        const response = Promise.withResolvers<never>()
+        const saveMock =
+          method === 'replacePreferences' ? preferencesMocks.replace : preferencesMocks.reset
+        saveMock.mockReturnValueOnce(response.promise)
+        return { response, saving: sync[method](), saveMock }
+      }
+
+      it.each(['pending', 'failed'] as const)(
+        'resumes a %s initial load and preserves edits across the failed save and recovery',
+        async (loadState) => {
+          const { settingsStore, sync, response: initial } = await startLoadWithConsent()
+          if (loadState === 'failed') {
+            initial.reject(new ApiError('Initial load unavailable', 503))
+            await flushPromises()
+          }
+          settingsStore.updateSetting('postsPerPage', 60)
+          await nextTick()
+          const recovery = Promise.withResolvers<UserPreferences>()
+          preferencesMocks.get.mockReturnValueOnce(recovery.promise)
+          const { response, saving, saveMock } = startSave(sync)
+          settingsStore.updateSetting('showHeroSection', false)
+          await nextTick()
+
+          const failure = new ApiError('Save unavailable', 503)
+          response.reject(failure)
+          await expect(saving).rejects.toBe(failure)
+          expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+          expect(sync.isSavingPreferences.value).toBe(false)
+          expect(sync.isLoadingPreferences.value).toBe(true)
+          expect(sync.hasLoadedPreferences.value).toBe(false)
+
+          settingsStore.updateSetting('enableAnimations', false)
+          await nextTick()
+          recovery.resolve({
+            posts_per_page: 40,
+            show_hero_section: true,
+            enable_animations: true,
+          })
+          await flushPromises()
+          if (loadState === 'pending') {
+            initial.resolve({
+              posts_per_page: 10,
+              show_hero_section: true,
+              enable_animations: true,
+            })
+            await flushPromises()
+          }
+          expect(sync.hasLoadedPreferences.value).toBe(true)
+          expect(sync.isLoadingPreferences.value).toBe(false)
+          expect(settingsStore.exportPreferences()).toEqual(
+            expect.objectContaining({
+              posts_per_page: 60,
+              show_hero_section: false,
+              enable_animations: false,
+            })
+          )
+          await vi.advanceTimersByTimeAsync(500)
+          expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              posts_per_page: 60,
+              show_hero_section: false,
+              enable_animations: false,
+            }),
+            expect.objectContaining({ signal: expect.any(AbortSignal) })
+          )
+          window.dispatchEvent(new Event('online'))
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+          expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+          expect(saveMock).toHaveBeenCalledTimes(1)
+        }
+      )
+
+      it('waits for reconnect after a failed recovery read without replaying the explicit save', async () => {
+        const { settingsStore, sync, response: initial } = await startLoadWithConsent()
+        const recovery = Promise.withResolvers<UserPreferences>()
+        preferencesMocks.get.mockReturnValueOnce(recovery.promise)
+        settingsStore.updateSetting('postsPerPage', 60)
+        await nextTick()
+        const { response, saving, saveMock } = startSave(sync)
+        const failure = new ApiError('Save unavailable', 503)
+        response.reject(failure)
+        await expect(saving).rejects.toBe(failure)
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+
+        recovery.reject(new ApiError('Recovery unavailable', 503))
+        initial.resolve({ posts_per_page: 10 })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(2)
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+        expect(sync.hasLoadedPreferences.value).toBe(false)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+
+        preferencesMocks.get.mockResolvedValueOnce({ posts_per_page: 40 })
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(3)
+        expect(sync.hasLoadedPreferences.value).toBe(true)
+        expect(settingsStore.settings.postsPerPage).toBe(60)
+        await vi.advanceTimersByTimeAsync(500)
+        expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ posts_per_page: 60 }),
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        )
+        expect(saveMock).toHaveBeenCalledTimes(1)
+      })
+
+      it.each([401, 403])('does not restart the initial load after status %s', async (status) => {
+        const { sync, response: initial } = await startLoadWithConsent()
+        const { response, saving, saveMock } = startSave(sync)
+        const failure = new ApiError('Save rejected', status)
+        response.reject(failure)
+        await expect(saving).rejects.toBe(failure)
+        initial.resolve({ posts_per_page: 40 })
+        window.dispatchEvent(new Event('online'))
+        await flushPromises()
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+        expect(sync.hasLoadedPreferences.value).toBe(false)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+        expect(sync.isSavingPreferences.value).toBe(false)
+        expect(saveMock).toHaveBeenCalledTimes(1)
+      })
+
+      it('keeps loaded preferences and automatic saving after the explicit save fails', async () => {
+        const { settingsStore, sync } = await loadPreferences()
+        preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+        const { response, saving } = startSave(sync)
+        const failure = new ApiError('Save unavailable', 503)
+        response.reject(failure)
+        await expect(saving).rejects.toBe(failure)
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+        expect(sync.hasLoadedPreferences.value).toBe(true)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+        expect(sync.isSavingPreferences.value).toBe(false)
+
+        settingsStore.updateSetting('postsPerPage', 60)
+        await nextTick()
+        await vi.advanceTimersByTimeAsync(500)
+        expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ posts_per_page: 60 }),
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        )
+      })
+
+      it.each(['same-user sign-in', 'account change', 'forced reload', 'scope disposal'] as const)(
+        'does not start another recovery after %s takes over',
+        async (reason) => {
+          const { sync, response: initial } = await startLoadWithConsent()
+          const latest = Promise.withResolvers<UserPreferences>()
+          preferencesMocks.get.mockReturnValueOnce(latest.promise)
+          const { response, saving, saveMock } = startSave(sync)
+          let reloading: Promise<void> | undefined
+          if (reason === 'same-user sign-in') {
+            runtime.transitionAuthSessionScope('user-a')
+          } else if (reason === 'account change') {
+            runtime.transitionAuthSessionScope('user-b')
+            runtime.useAuthStore().$patch({ user: { id: 'user-b' } })
+          } else if (reason === 'forced reload') {
+            reloading = sync.loadPreferences({ force: true, silent: true })
+          } else {
+            scope.stop()
+          }
+          await nextTick()
+
+          response.reject(new ApiError('Previous save unavailable', 503))
+          await saving
+          initial.resolve({ posts_per_page: 10 })
+          await flushPromises()
+          expect(preferencesMocks.get).toHaveBeenCalledTimes(reason === 'scope disposal' ? 1 : 2)
+          expect(sync.hasLoadedPreferences.value).toBe(false)
+          expect(sync.isLoadingPreferences.value).toBe(reason !== 'scope disposal')
+          latest.resolve({ posts_per_page: 40 })
+          await reloading
+          await flushPromises()
+          expect(sync.hasLoadedPreferences.value).toBe(reason !== 'scope disposal')
+          expect(sync.isLoadingPreferences.value).toBe(false)
+          expect(saveMock).toHaveBeenCalledTimes(1)
+        }
+      )
+    }
+  )
+
   it('returns false when replacement has no authenticated user', async () => {
     const sync = scope.run(runtime.usePreferencesSyncService)
     if (!sync) throw new Error('Expected a preferences sync instance')
