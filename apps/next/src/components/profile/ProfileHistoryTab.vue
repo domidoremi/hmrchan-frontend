@@ -1,5 +1,5 @@
 <template>
-  <div class="history-tab" data-testid="profile-history-tab">
+  <div ref="root" class="history-tab" data-testid="profile-history-tab" tabindex="-1">
     <ProfileTabHeader
       v-if="showHeader || history.length > 0"
       :title="$t('profile.tabs.history')"
@@ -9,18 +9,27 @@
       <template #actions>
         <Button
           v-if="history.length > 0"
+          class="clear-history-btn"
           variant="ghost"
           size="sm"
-          :loading="isClearing"
+          :aria-disabled="isClearing || undefined"
+          :aria-busy="isClearing || undefined"
           @click="clearHistory"
         >
-          <Trash2 :size="14" />
+          <Loader2 v-if="isClearing" :size="14" class="animate-spin" aria-hidden="true" />
+          <Trash2 v-else :size="14" />
           {{ $t('profile.clearHistory') }}
         </Button>
       </template>
     </ProfileTabHeader>
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchHistory" />
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchHistory"
+    />
 
     <div v-else-if="isLoading && history.length === 0" class="history-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-row">
@@ -37,6 +46,7 @@
         v-if="history.length === 0 && !hasMore"
         variant="empty"
         :description="$t('profile.noHistory')"
+        tabindex="-1"
       />
 
       <div v-else-if="history.length > 0" class="history-groups">
@@ -93,11 +103,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useDocumentVisibility } from '@vueuse/core'
-import { Trash2 } from '@lucide/vue'
+import { Loader2, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore } from '@/stores'
 import { ApiError, historyService } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
@@ -120,6 +130,7 @@ import {
   type HistoryPreviewRecord,
   type PostPreviewModel,
 } from '@/components/profile/postPreview'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 
 withDefaults(
   defineProps<{
@@ -139,6 +150,8 @@ const router = useRouter()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.clear-history-btn')
 
 const history = ref<HistoryPreviewRecord[]>([])
 const isLoading = ref(false)
@@ -349,9 +362,10 @@ function cancelClearRequest() {
   pendingClearScope = null
 }
 
-function clearHistory() {
+function clearHistory(event?: MouseEvent) {
   const isCurrent = activeHistoryScope
-  if (!isCurrent?.()) return
+  if (!isCurrent?.() || isClearing.value) return
+  removalFocus.remember(event)
   pendingClearScope = isCurrent
   showClearDialog.value = true
 }
@@ -359,6 +373,7 @@ function clearHistory() {
 async function confirmClearHistory() {
   const isCurrent = pendingClearScope
   if (!isCurrent?.() || disposed || isClearing.value) return
+  const restoreFocus = removalFocus.prepareRemoval()
   const controller = new AbortController()
   clearController = controller
   const requestToken = ++clearRequestToken
@@ -383,6 +398,7 @@ async function confirmClearHistory() {
     hasMoreState.value = false
     showClearDialog.value = false
     pendingClearScope = null
+    void restoreFocus(0, () => isCurrent() && requestToken === clearRequestToken)
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== clearRequestToken) return
