@@ -107,24 +107,33 @@ export async function claimNextOfflineAction(
 
   const now = options.now ?? Date.now()
   const excludedIds = options.excludeIds ?? new Set<string>()
+  const blockedResources = new Set<string>()
   const leaseId = createOfflineActionId('lease' as OfflineAction['type'], ownerId)
 
   return idbUpdateFirst<OfflineAction>(
     QUEUE_STORE,
-    (action) =>
-      action.ownerId === ownerId &&
-      action.retryCount < MAX_RETRY &&
-      !excludedIds.has(action.id) &&
-      (action.status === 'pending' ||
+    (action) => {
+      if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
+      if (blockedResources.has(action.resourceId)) return false
+
+      const claimable =
+        action.status === 'pending' ||
         action.status === 'failed' ||
         (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))),
+          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))
+      if (excludedIds.has(action.id) || !claimable) {
+        blockedResources.add(action.resourceId)
+        return false
+      }
+      return true
+    },
     (action) => ({
       ...action,
       status: 'syncing',
       leaseId,
       leaseExpiresAt: now + OFFLINE_ACTION_LEASE_MS,
-    })
+    }),
+    'timestamp'
   )
 }
 

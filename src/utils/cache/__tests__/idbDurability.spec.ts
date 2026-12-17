@@ -241,6 +241,70 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     expect(success).toHaveBeenCalledOnce()
   })
 
+  it.each([undefined, 'timestamp'])(
+    'updates the first matching cursor atomically and returns after commit (index: %s)',
+    async (indexName) => {
+      const { requests } = installIndexedDB()
+      const { idbUpdateFirst } = await import('../idb')
+      const { db, store, tx } = makeDatabase()
+      type Record = { id: string; status: string }
+      const request = makeRequest<{
+        value: Record
+        continue: () => void
+        update: (value: Record) => void
+      }>()
+      const index = { openCursor: vi.fn(() => request) }
+      const cursors = {
+        index: vi.fn(() => index),
+        openCursor: vi.fn(() => request),
+      }
+      Object.assign(store, cursors)
+      const update = idbUpdateFirst<Record>(
+        STORES.OFFLINE_QUEUE,
+        (value) => value.status === 'pending',
+        (value) => ({ ...value, status: 'syncing' }),
+        indexName
+      )
+      const opening = requests[0]!
+      opening.result = db
+      opening.onsuccess?.()
+      await vi.waitFor(() => expect(db.transaction).toHaveBeenCalled())
+
+      expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE, 'readwrite')
+      expect(tx.objectStore).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE)
+      expect(cursors.index.mock.calls).toEqual(indexName === undefined ? [] : [[indexName]])
+      expect(index.openCursor).toHaveBeenCalledTimes(indexName === undefined ? 0 : 1)
+      expect(cursors.openCursor).toHaveBeenCalledTimes(indexName === undefined ? 1 : 0)
+
+      const skipped = {
+        value: { id: 'claimed', status: 'syncing' },
+        continue: vi.fn(),
+        update: vi.fn(),
+      }
+      request.result = skipped
+      request.onsuccess?.()
+      expect(skipped.continue).toHaveBeenCalledOnce()
+      expect(skipped.update).not.toHaveBeenCalled()
+
+      const selected = {
+        value: { id: 'pending', status: 'pending' },
+        continue: vi.fn(),
+        update: vi.fn(),
+      }
+      request.result = selected
+      request.onsuccess?.()
+      expect(selected.update).toHaveBeenCalledExactlyOnceWith({ id: 'pending', status: 'syncing' })
+      expect(selected.continue).not.toHaveBeenCalled()
+      const success = vi.fn()
+      void update.then(success)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(success).not.toHaveBeenCalled()
+      tx.oncomplete?.()
+      await expect(update).resolves.toEqual({ id: 'pending', status: 'syncing' })
+      expect(success).toHaveBeenCalledOnce()
+    }
+  )
+
   it('rejects an explicit abort even after the insertion request succeeds', async () => {
     const { tx, request, write } = await beginWrite()
     request.onsuccess?.()

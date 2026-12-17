@@ -25,9 +25,17 @@ vi.mock('../idb', () => ({
     async (
       _store: string,
       predicate: (value: Record<string, unknown>) => boolean,
-      update: (value: Record<string, unknown>) => Record<string, unknown>
+      update: (value: Record<string, unknown>) => Record<string, unknown>,
+      indexName?: string
     ) => {
-      for (const [id, value] of queueStore) {
+      const entries = [...queueStore].sort(([leftId, left], [rightId, right]) => {
+        if (indexName === 'timestamp') {
+          const difference = Number(left.timestamp) - Number(right.timestamp)
+          if (difference !== 0) return difference
+        }
+        return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
+      })
+      for (const [id, value] of entries) {
         const current = structuredClone(value)
         if (!predicate(current)) continue
 
@@ -61,6 +69,7 @@ import {
   claimNextOfflineAction,
   cleanupFailedActions,
   completeClaimedAction,
+  failClaimedAction,
   getPendingActions,
   getQueueStats,
   hasPendingActions,
@@ -233,20 +242,118 @@ describe('offlineQueue', () => {
     expect([first, second].filter(Boolean)).toHaveLength(1)
   })
 
-  it('reclaims expired leases and rejects completion from the stale claimant', async () => {
-    await addOfflineAction('favorite', 'post-lease', 'user-a')
-    const firstClaim = await claimNextOfflineAction('user-a', { now: 1_000 })
-    const secondClaim = await claimNextOfflineAction('user-a', {
-      now: 1_000 + OFFLINE_ACTION_LEASE_MS + 1,
-    })
+  it('claims actions in timestamp order even when their primary keys sort differently', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const olderId = await addOfflineAction('unfavorite', 'post-ordered', 'user-a')
+    now.mockReturnValue(2_000)
+    const newerId = await addOfflineAction('favorite', 'post-ordered', 'user-a')
 
-    expect(firstClaim?.leaseId).toBeTruthy()
-    expect(secondClaim?.leaseId).toBeTruthy()
-    expect(secondClaim?.leaseId).not.toBe(firstClaim?.leaseId)
-    await expect(completeClaimedAction(firstClaim!.id, firstClaim!.leaseId!)).resolves.toBe(false)
-    await expect(completeClaimedAction(secondClaim!.id, secondClaim!.leaseId!)).resolves.toBe(true)
-    await expect(getPendingActions('user-a')).resolves.toEqual([])
+    const olderClaim = await claimNextOfflineAction('user-a')
+    expect(olderClaim).toMatchObject({
+      id: olderId,
+      type: 'unfavorite',
+      timestamp: 1_000,
+    })
+    await expect(completeClaimedAction(olderClaim!.id, olderClaim!.leaseId!)).resolves.toBe(true)
+    await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({
+      id: newerId,
+      type: 'favorite',
+      timestamp: 2_000,
+    })
   })
+
+  it('keeps newer actions behind an active lease while other resources can be claimed', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const olderId = await addOfflineAction('unfavorite', 'post-ordered', 'user-a')
+    now.mockReturnValue(2_000)
+    const newerId = await addOfflineAction('favorite', 'post-ordered', 'user-a')
+    now.mockReturnValue(3_000)
+    const otherId = await addOfflineAction('favorite', 'post-independent', 'user-a')
+    const olderClaim = await claimNextOfflineAction('user-a')
+    expect(olderClaim?.id).toBe(olderId)
+
+    const claims = await Promise.all([
+      claimNextOfflineAction('user-a'),
+      claimNextOfflineAction('user-a'),
+    ])
+    expect(claims.filter(Boolean)).toMatchObject([{ id: otherId }])
+    expect(queueStore.get(newerId)?.status).toBe('pending')
+    await expect(completeClaimedAction(olderClaim!.id, olderClaim!.leaseId!)).resolves.toBe(true)
+    await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({ id: newerId })
+  })
+
+  it('keeps newer actions behind an excluded failed action until its retry completes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const olderId = await addOfflineAction('unfavorite', 'post-ordered', 'user-a')
+    now.mockReturnValue(2_000)
+    const newerId = await addOfflineAction('favorite', 'post-ordered', 'user-a')
+    now.mockReturnValue(3_000)
+    const otherId = await addOfflineAction('favorite', 'post-independent', 'user-a')
+    const olderClaim = await claimNextOfflineAction('user-a')
+    await expect(failClaimedAction(olderClaim!.id, olderClaim!.leaseId!)).resolves.toBe(true)
+    const excludeIds = new Set([olderId])
+
+    await expect(claimNextOfflineAction('user-a', { excludeIds })).resolves.toMatchObject({
+      id: otherId,
+    })
+    await expect(claimNextOfflineAction('user-a', { excludeIds })).resolves.toBeUndefined()
+    expect(queueStore.get(newerId)?.status).toBe('pending')
+    const retry = await claimNextOfflineAction('user-a')
+    expect(retry).toMatchObject({ id: olderId, retryCount: 1 })
+    await expect(completeClaimedAction(retry!.id, retry!.leaseId!)).resolves.toBe(true)
+    await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({ id: newerId })
+  })
+
+  it('does not block newer actions behind an excluded action with exhausted retries', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const olderId = await addOfflineAction('unfavorite', 'post-ordered', 'user-a')
+    await updateActionStatus(olderId, 'failed', true)
+    await updateActionStatus(olderId, 'failed', true)
+    await updateActionStatus(olderId, 'failed', true)
+    now.mockReturnValue(2_000)
+    const newerId = await addOfflineAction('favorite', 'post-ordered', 'user-a')
+
+    await expect(
+      claimNextOfflineAction('user-a', { excludeIds: new Set([olderId]) })
+    ).resolves.toMatchObject({ id: newerId })
+  })
+
+  it('does not block an account behind another account active or excluded action', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const otherId = await addOfflineAction('unfavorite', 'post-shared', 'user-b')
+    await claimNextOfflineAction('user-b')
+    now.mockReturnValue(2_000)
+    const ownId = await addOfflineAction('favorite', 'post-shared', 'user-a')
+
+    await expect(
+      claimNextOfflineAction('user-a', { excludeIds: new Set([otherId]) })
+    ).resolves.toMatchObject({ id: ownId })
+  })
+
+  it.each([0, 1])(
+    'reclaims expired leases before newer actions and rejects stale completion (offset: %i)',
+    async (offset) => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+      const olderId = await addOfflineAction('favorite', 'post-lease', 'user-a')
+      now.mockReturnValue(2_000)
+      const newerId = await addOfflineAction('unfavorite', 'post-lease', 'user-a')
+      const firstClaim = await claimNextOfflineAction('user-a', { now: 2_000 })
+      const secondClaim = await claimNextOfflineAction('user-a', {
+        now: 2_000 + OFFLINE_ACTION_LEASE_MS + offset,
+      })
+
+      expect(firstClaim?.id).toBe(olderId)
+      expect(secondClaim?.id).toBe(olderId)
+      expect(firstClaim?.leaseId).toBeTruthy()
+      expect(secondClaim?.leaseId).toBeTruthy()
+      expect(secondClaim?.leaseId).not.toBe(firstClaim?.leaseId)
+      await expect(completeClaimedAction(firstClaim!.id, firstClaim!.leaseId!)).resolves.toBe(false)
+      await expect(completeClaimedAction(secondClaim!.id, secondClaim!.leaseId!)).resolves.toBe(
+        true
+      )
+      await expect(getPendingActions('user-a')).resolves.toMatchObject([{ id: newerId }])
+    }
+  )
 
   it('releases a session-cancelled lease without consuming a retry attempt', async () => {
     await addOfflineAction('favorite', 'post-session', 'user-a')

@@ -214,11 +214,12 @@ export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
   })
 }
 
-/** Atomically updates the first record matching a synchronous predicate. */
+/** Atomically updates the first match in primary-key order or the specified index order. */
 export async function idbUpdateFirst<T>(
   store: StoreName,
   predicate: (value: T) => boolean,
-  update: (value: T) => T
+  update: (value: T) => T,
+  indexName?: string
 ): Promise<T | undefined> {
   return withStoreRecovery<T | undefined>(
     store,
@@ -228,7 +229,8 @@ export async function idbUpdateFirst<T>(
       return new Promise<T | undefined>((resolve, reject) => {
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
-        const request = objectStore.openCursor()
+        const source = indexName === undefined ? objectStore : objectStore.index(indexName)
+        const request = source.openCursor()
         let updatedValue: T | undefined
 
         request.onsuccess = () => {
