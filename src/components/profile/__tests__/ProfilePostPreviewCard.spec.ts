@@ -15,6 +15,51 @@ const preview = {
 }
 
 describe('ProfilePostPreviewCard', () => {
+  it('shows the existing placeholder icon and copy when a thumbnail fails to load', async () => {
+    const wrapper = mount(ProfilePostPreviewCard, {
+      props: {
+        preview: {
+          ...preview,
+          thumbnailUrl: '/api/v1/media/first/thumbnail?size=medium',
+        },
+        emptyLabel: 'Preview unavailable',
+        emptyHint: 'Open this item to read it.',
+      },
+    })
+
+    await wrapper.get('img').trigger('error')
+
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('.post-preview-card__placeholder-icon svg').exists()).toBe(true)
+    expect(wrapper.get('.post-preview-card__placeholder-label').text()).toBe('Preview unavailable')
+    expect(wrapper.get('.post-preview-card__placeholder-hint').text()).toBe(
+      'Open this item to read it.'
+    )
+  })
+
+  it('shows a replacement thumbnail after the previous source failed', async () => {
+    const wrapper = mount(ProfilePostPreviewCard, {
+      props: {
+        preview: {
+          ...preview,
+          thumbnailUrl: '/api/v1/media/first/thumbnail?size=medium',
+        },
+      },
+    })
+    await wrapper.get('img').trigger('error')
+    expect(wrapper.find('.post-preview-card__placeholder').exists()).toBe(true)
+
+    await wrapper.setProps({
+      preview: {
+        ...preview,
+        thumbnailUrl: '/api/v1/media/second/thumbnail?size=medium',
+      },
+    })
+
+    expect(wrapper.get('img').attributes('src')).toContain('/second/thumbnail?size=medium')
+    expect(wrapper.find('.post-preview-card__placeholder').exists()).toBe(false)
+  })
+
   it.each(['Enter', ' '])('selects the focused card with %s', (key) => {
     const wrapper = mount(ProfilePostPreviewCard, { props: { preview } })
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
