@@ -282,7 +282,7 @@ function onImageError(event: Event) {
 }
 
 function startGesture(e: MouseEvent | TouchEvent, handle = '') {
-  if (gesture) return
+  if (gesture || ('button' in e && e.button !== 0)) return
   const point = 'touches' in e ? e.touches[0] : e
   if (!point || ('touches' in e && e.touches.length !== 1)) return
   gesture = {
@@ -296,6 +296,10 @@ function startGesture(e: MouseEvent | TouchEvent, handle = '') {
 
 function onMouseMove(e: MouseEvent | TouchEvent) {
   if (!gesture) return
+  if ('buttons' in e && !(e.buttons & 1)) {
+    onMouseUp(e)
+    return
+  }
   const { touchId, handle, box } = gesture
   const point =
     'touches' in e

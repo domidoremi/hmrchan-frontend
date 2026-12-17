@@ -118,7 +118,7 @@ async function changeCrop(
   } else {
     const target = change === 'drag' ? '.crop-overlay' : '.resize-handle.se'
     await wrapper.get(target).trigger('mousedown', { clientX: 200, clientY: 150 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 170 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 220, clientY: 170 }))
     document.dispatchEvent(new MouseEvent('mouseup'))
     await nextTick()
   }
@@ -243,10 +243,10 @@ describe('ImageCropper', () => {
     const overlay = wrapper.get<HTMLElement>('.crop-overlay')
     await overlay.trigger('mousedown', { clientX: 100, clientY: 50 })
     notifyResize?.()
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 70 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 140, clientY: 70 }))
     vi.mocked(container.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 200, 300))
     notifyResize?.()
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 100 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 200, clientY: 100 }))
     await nextTick()
 
     expect(overlay.element.style.left).toBe('70px')
@@ -330,7 +330,7 @@ describe('ImageCropper', () => {
 
         if (input === 'mouse') {
           await corner.trigger('mousedown', start)
-          document.dispatchEvent(new MouseEvent('mousemove', end))
+          document.dispatchEvent(new MouseEvent('mousemove', { ...end, buttons: 1 }))
           document.dispatchEvent(new MouseEvent('mouseup'))
         } else {
           const container = wrapper.get('.crop-container')
@@ -360,7 +360,7 @@ describe('ImageCropper', () => {
     const wrapper = createWrapper()
     const image = await loadImage(wrapper, { width, height })
     await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 100, clientY: 100 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 101, clientY: 101 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 101, clientY: 101 }))
     document.dispatchEvent(new MouseEvent('mouseup'))
     await nextTick()
 
@@ -393,7 +393,7 @@ describe('ImageCropper', () => {
     const wrapper = createWrapper()
     await loadImage(wrapper)
     await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 300, clientY: 300 })
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 0 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 0, clientY: 0 }))
     document.dispatchEvent(new MouseEvent('mouseup'))
     await nextTick()
 
@@ -406,6 +406,99 @@ describe('ImageCropper', () => {
     { gesture: 'dragging', selector: '.crop-overlay' },
     { gesture: 'resizing', selector: '.resize-handle.se' },
   ])('interrupted $gesture', ({ selector }) => {
+    it.each([
+      { button: 1, buttons: 4 },
+      { button: 2, buttons: 2 },
+    ])(
+      'does not start with mouse button $button and accepts a later primary press',
+      async ({ button, buttons }) => {
+        const wrapper = createWrapper()
+        await loadImage(wrapper)
+        const overlay = wrapper.get<HTMLElement>('.crop-overlay')
+        const initialStyle = overlay.attributes('style')
+        await wrapper
+          .get(selector)
+          .trigger('mousedown', { button, buttons, clientX: 200, clientY: 150 })
+        document.dispatchEvent(new MouseEvent('mousemove', { buttons, clientX: 220, clientY: 160 }))
+        await nextTick()
+
+        expect(overlay.attributes('style')).toBe(initialStyle)
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 1, clientX: 230, clientY: 170 })
+        )
+        await nextTick()
+        expect(overlay.attributes('style')).toBe(initialStyle)
+
+        await wrapper
+          .get(selector)
+          .trigger('mousedown', { button: 0, buttons: 1, clientX: 200, clientY: 150 })
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 3, clientX: 210, clientY: 155 })
+        )
+        await nextTick()
+        const isDrag = selector === '.crop-overlay'
+        expect(overlay.element.style.left).toBe(isDrag ? '110px' : '100px')
+        expect(overlay.element.style.top).toBe(isDrag ? '55px' : '50px')
+        expect(overlay.element.style.width).toBe(isDrag ? '200px' : '210px')
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 5, clientX: 220, clientY: 160 })
+        )
+        await nextTick()
+        expect(overlay.element.style.left).toBe(isDrag ? '120px' : '100px')
+        expect(overlay.element.style.top).toBe(isDrag ? '60px' : '50px')
+        expect(overlay.element.style.width).toBe(isDrag ? '200px' : '220px')
+        document.dispatchEvent(new MouseEvent('mouseup', { button: 0 }))
+      }
+    )
+
+    it.each([0, 2, 4])(
+      'stops when mouse buttons are %i until a new primary press',
+      async (buttons) => {
+        const wrapper = createWrapper()
+        await loadImage(wrapper)
+        const overlay = wrapper.get<HTMLElement>('.crop-overlay')
+        const initialStyle = overlay.attributes('style')
+        await wrapper
+          .get(selector)
+          .trigger('mousedown', { button: 0, buttons: 1, clientX: 200, clientY: 150 })
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 1, clientX: 210, clientY: 155 })
+        )
+        await nextTick()
+        const lastValidStyle = overlay.attributes('style')
+        expect(lastValidStyle).not.toBe(initialStyle)
+
+        document.dispatchEvent(new MouseEvent('mousemove', { buttons, clientX: 225, clientY: 165 }))
+        await nextTick()
+        expect(overlay.attributes('style')).toBe(lastValidStyle)
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 1, clientX: 230, clientY: 170 })
+        )
+        await nextTick()
+        expect(overlay.attributes('style')).toBe(lastValidStyle)
+
+        await wrapper
+          .get(selector)
+          .trigger('mousedown', { button: 0, buttons: 1, clientX: 200, clientY: 150 })
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 3, clientX: 205, clientY: 153 })
+        )
+        await nextTick()
+        const isDrag = selector === '.crop-overlay'
+        expect(overlay.element.style.left).toBe(isDrag ? '115px' : '100px')
+        expect(overlay.element.style.top).toBe(isDrag ? '58px' : '50px')
+        expect(overlay.element.style.width).toBe(isDrag ? '200px' : '215px')
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 5, clientX: 210, clientY: 156 })
+        )
+        await nextTick()
+        expect(overlay.element.style.left).toBe(isDrag ? '120px' : '100px')
+        expect(overlay.element.style.top).toBe(isDrag ? '61px' : '50px')
+        expect(overlay.element.style.width).toBe(isDrag ? '200px' : '220px')
+        document.dispatchEvent(new MouseEvent('mouseup', { button: 0 }))
+      }
+    )
+
     it.each(['touchend', 'touchcancel'])('ignores a second touch through %s', async (end) => {
       const wrapper = createWrapper()
       await loadImage(wrapper)
@@ -478,16 +571,16 @@ describe('ImageCropper', () => {
 
       await wrapper.get(selector).trigger('mousedown', { clientX: 100, clientY: 100 })
       const initialStyle = overlay.attributes('style')
-      await container.trigger('mousemove', { clientX: 120, clientY: 120 })
+      await container.trigger('mousemove', { buttons: 1, clientX: 120, clientY: 120 })
       const interruptedStyle = overlay.attributes('style')
       expect(interruptedStyle).not.toBe(initialStyle)
 
       window.dispatchEvent(new Event('blur'))
-      await container.trigger('mousemove', { clientX: 160, clientY: 160 })
+      await container.trigger('mousemove', { buttons: 1, clientX: 160, clientY: 160 })
       expect(overlay.attributes('style')).toBe(interruptedStyle)
 
       await wrapper.get(selector).trigger('mousedown', { clientX: 100, clientY: 100 })
-      await container.trigger('mousemove', { clientX: 110, clientY: 110 })
+      await container.trigger('mousemove', { buttons: 1, clientX: 110, clientY: 110 })
       await container.trigger('mouseup')
       expect(overlay.attributes('style')).not.toBe(interruptedStyle)
     })
@@ -647,7 +740,9 @@ describe('ImageCropper', () => {
         await wrapper.get('.control-actions button').trigger('click')
       } else {
         await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 200, clientY: 150 })
-        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 150 }))
+        document.dispatchEvent(
+          new MouseEvent('mousemove', { buttons: 1, clientX: 200, clientY: 150 })
+        )
         document.dispatchEvent(new MouseEvent('mouseup'))
         await nextTick()
       }
