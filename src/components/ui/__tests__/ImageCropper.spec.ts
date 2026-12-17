@@ -278,6 +278,55 @@ describe('ImageCropper', () => {
     expect(wrapper.emitted('crop')).toEqual([[blob]])
   })
 
+  describe.each(['mouse', 'touch'] as const)('%s corner resizing', (input) => {
+    it.each([
+      { handle: 'se', dx: -40, dy: 1, left: 100, top: 50, size: 160 },
+      { handle: 'sw', dx: 40, dy: 1, left: 140, top: 50, size: 160 },
+      { handle: 'ne', dx: -40, dy: -1, left: 100, top: 90, size: 160 },
+      { handle: 'nw', dx: 40, dy: -1, left: 140, top: 90, size: 160 },
+      { handle: 'se', dx: 1, dy: -40, left: 100, top: 50, size: 160 },
+      { handle: 'sw', dx: -1, dy: -40, left: 140, top: 50, size: 160 },
+      { handle: 'ne', dx: 1, dy: 40, left: 100, top: 90, size: 160 },
+      { handle: 'nw', dx: -1, dy: 40, left: 140, top: 90, size: 160 },
+      { handle: 'se', dx: 40, dy: -1, left: 100, top: 50, size: 240 },
+      { handle: 'se', dx: -1, dy: 40, left: 100, top: 50, size: 240 },
+      { handle: 'se', dx: 40, dy: -40, left: 100, top: 50, size: 240 },
+      { handle: 'se', dx: -40, dy: 40, left: 100, top: 50, size: 240 },
+      { handle: 'nw', dx: -400, dy: 1, left: 0, top: 0, size: 300 },
+      { handle: 'se', dx: 1, dy: -400, left: 100, top: 50, size: 50 },
+    ])(
+      'resizes $handle by ($dx, $dy) to $size pixels and exports the selected region',
+      async ({ handle, dx, dy, left, top, size }) => {
+        const wrapper = createWrapper()
+        await loadImage(wrapper)
+        const corner = wrapper.get(`.resize-handle.${handle}`)
+        const start = { clientX: 200, clientY: 150 }
+        const end = { clientX: start.clientX + dx, clientY: start.clientY + dy }
+
+        if (input === 'mouse') {
+          await corner.trigger('mousedown', start)
+          document.dispatchEvent(new MouseEvent('mousemove', end))
+          document.dispatchEvent(new MouseEvent('mouseup'))
+        } else {
+          const container = wrapper.get('.crop-container')
+          await corner.trigger('touchstart', { touches: [{ identifier: 1, ...start }] })
+          await container.trigger('touchmove', { touches: [{ identifier: 1, ...end }] })
+          await container.trigger('touchend', { touches: [] })
+        }
+        await nextTick()
+
+        const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+        expect(overlay.style.left).toBe(`${left}px`)
+        expect(overlay.style.top).toBe(`${top}px`)
+        expect(overlay.style.width).toBe(`${size}px`)
+        expect(overlay.style.height).toBe(`${size}px`)
+        await confirmButton(wrapper).trigger('click')
+        expect(canvasContext.scale).toHaveBeenNthCalledWith(1, 256 / size, 256 / size)
+        expect(canvasContext.translate).toHaveBeenNthCalledWith(1, -left, -top)
+      }
+    )
+  })
+
   it.each([
     { width: 32, height: 32 },
     { width: 64, height: 24 },

@@ -320,13 +320,16 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
     let newX = box.x
     let newY = box.y
 
-    const delta = Math.max(Math.abs(deltaX), Math.abs(deltaY))
-    const sign =
-      (handle.includes('e') ? deltaX : -deltaX) > 0 || (handle.includes('s') ? deltaY : -deltaY) > 0
-        ? 1
-        : -1
+    const horizontal = handle.includes('e') ? deltaX : -deltaX
+    const vertical = handle.includes('s') ? deltaY : -deltaY
+    const delta =
+      Math.abs(horizontal) === Math.abs(vertical)
+        ? Math.max(horizontal, vertical)
+        : Math.abs(horizontal) > Math.abs(vertical)
+          ? horizontal
+          : vertical
 
-    let newSize = box.size + delta * sign
+    let newSize = box.size + delta
 
     const maxSize = Math.min(imageSize.value.width, imageSize.value.height)
     const minSize = Math.min(50, maxSize)
