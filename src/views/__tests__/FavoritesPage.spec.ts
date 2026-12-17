@@ -1,6 +1,9 @@
-import { computed, reactive, ref, toRefs } from 'vue'
+import { computed, reactive, ref, toRefs, toValue } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, disposePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import { useFavoritesStore as useRealFavoritesStore } from '@/stores/favorites'
 
 const testState = vi.hoisted(() => {
   let resolveFreshAuthz: ((value: boolean) => void) | null = null
@@ -8,6 +11,11 @@ const testState = vi.hoisted(() => {
   return {
     routerPush: vi.fn(),
     favoriteServiceGet: vi.fn(),
+    favoriteServiceList: vi.fn(),
+    favoriteServiceGetFolders: vi.fn(),
+    favoriteServiceGetTags: vi.fn(),
+    favoriteServiceGetSummary: vi.fn(),
+    realFavoritesStore: null as ReturnType<typeof useRealFavoritesStore> | null,
     toastStore: {
       success: vi.fn(),
       error: vi.fn(),
@@ -28,6 +36,7 @@ const testState = vi.hoisted(() => {
       tags: [] as Array<Record<string, unknown>>,
       isLoading: false,
       error: null as string | null,
+      hasPaginationError: false,
       total: 0,
       hasMore: false,
       fetchFavorites: vi.fn().mockResolvedValue(true),
@@ -79,13 +88,17 @@ vi.mock('@/stores', async () => {
   return {
     useAuthStore: () => authStore,
     useToastStore: () => testState.toastStore,
-    useFavoritesStore: () => favoritesStore,
+    useFavoritesStore: () => testState.realFavoritesStore ?? favoritesStore,
   }
 })
 
 vi.mock('@/api/favoriteService', () => ({
   favoriteService: {
     get: testState.favoriteServiceGet,
+    list: testState.favoriteServiceList,
+    getFolders: testState.favoriteServiceGetFolders,
+    getTags: testState.favoriteServiceGetTags,
+    getSummary: testState.favoriteServiceGetSummary,
   },
 }))
 
@@ -110,6 +123,7 @@ vi.mock('@/composables/useForwardedElementRef', () => ({
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => computed(() => 20),
+  resolvePreferredPageSize: () => 20,
 }))
 
 vi.mock('@/composables/useProgressiveRender', () => ({
@@ -142,9 +156,19 @@ const stubFactories = vi.hoisted(() => ({
       '<div v-if="isOpen" data-testid="favorite-dialog"><p>{{ description }}</p><slot /><slot name="footer" /><button data-testid="close-editor" @click="$emit(\'update:isOpen\', false)">close</button></div>',
   },
   input: { name: 'Input', template: '<input />' },
-  loadMoreSection: { name: 'LoadMoreSection', template: '<div />' },
+  loadMoreSection: {
+    name: 'LoadMoreSection',
+    props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
+    emits: ['load-more'],
+    template: '<div />',
+  },
   select: { name: 'Select', template: '<select><slot /></select>' },
-  stateIndicator: { name: 'StateIndicator', template: '<div><slot /></div>' },
+  stateIndicator: {
+    name: 'StateIndicator',
+    props: ['variant', 'description'],
+    emits: ['action'],
+    template: '<div><slot /></div>',
+  },
   skeleton: { name: 'Skeleton', template: '<div />' },
   textarea: { name: 'Textarea', template: '<textarea />' },
   thumbnailImage: {
@@ -192,9 +216,36 @@ const globalConfig = {
   },
 }
 
+function mountWithRealFavoritesStore() {
+  const pinia = createPinia()
+  const store = useRealFavoritesStore(pinia)
+  testState.realFavoritesStore = store
+  testState.authStore.ensureFreshAuthz.mockResolvedValue(true)
+  testState.favoriteServiceGetFolders.mockResolvedValue({ folders: [] })
+  testState.favoriteServiceGetTags.mockResolvedValue([])
+  testState.favoriteServiceGetSummary.mockResolvedValue({ total: 2 })
+  const wrapper = mount(FavoritesPage, { global: { ...globalConfig, plugins: [pinia] } })
+
+  return {
+    store,
+    wrapper,
+    cleanup() {
+      wrapper.unmount()
+      disposePinia(pinia)
+      testState.realFavoritesStore = null
+    },
+  }
+}
+
 describe('FavoritesPage', () => {
   beforeEach(() => {
+    testState.realFavoritesStore = null
     testState.favoriteServiceGet.mockReset()
+    testState.favoriteServiceList.mockReset()
+    testState.favoriteServiceGetFolders.mockReset()
+    testState.favoriteServiceGetTags.mockReset()
+    testState.favoriteServiceGetSummary.mockReset()
+    vi.mocked(useInfiniteScroll).mockClear()
     testState.routerPush.mockReset()
     testState.toastStore.success.mockReset()
     testState.toastStore.error.mockReset()
@@ -215,6 +266,7 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.tags = []
     testState.favoritesStore.isLoading = false
     testState.favoritesStore.error = null
+    testState.favoritesStore.hasPaginationError = false
     testState.favoritesStore.total = 0
     testState.favoritesStore.hasMore = false
     testState.favoritesStore.fetchFavorites.mockClear()
@@ -258,6 +310,111 @@ describe('FavoritesPage', () => {
     await flushPromises()
 
     expect(testState.favoritesStore.$reset).toHaveBeenCalled()
+  })
+
+  it('keeps loaded favorites after a pagination failure and retries the same cursor manually', async () => {
+    const first = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+    }
+    const second = {
+      ...first,
+      id: '01900000-0000-7000-8000-000000000020',
+      post_id: '01900000-0000-7000-8000-000000000002',
+    }
+    testState.favoriteServiceList
+      .mockResolvedValueOnce({ items: [first], next_cursor: 'favorites-page-2', has_more: true })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({ items: [second], next_cursor: 'favorites-page-3', has_more: true })
+    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+
+    try {
+      await flushPromises()
+      const registration = vi.mocked(useInfiniteScroll).mock.lastCall
+      if (!registration) throw new Error('Missing infinite scroll registration')
+      const [, loadMore, options] = registration
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(toValue(options?.enabled)).toBe(true)
+
+      expect(await loadMore()).toBe(false)
+      await flushPromises()
+
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBe('favorites-page-2')
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      const loadMoreSection = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(loadMoreSection.props('hasMore')).toBe(true)
+      expect(loadMoreSection.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+      expect(toValue(options?.enabled)).toBe(false)
+      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+
+      loadMoreSection.vm.$emit('load-more')
+      await flushPromises()
+
+      expect(testState.favoriteServiceList.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        'favorites-page-2',
+        'favorites-page-2',
+      ])
+      expect(store.items).toEqual([first, second])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(2)
+      expect(loadMoreSection.props('errorMessage')).toBeFalsy()
+      expect(store.error).toBeNull()
+      expect(toValue(options?.enabled)).toBe(true)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('keeps a failed filter refresh in the full error state and retries from the first page', async () => {
+    const previous = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+    }
+    const replacement = {
+      ...previous,
+      id: '01900000-0000-7000-8000-000000000020',
+      post_id: '01900000-0000-7000-8000-000000000002',
+    }
+    testState.favoriteServiceList
+      .mockResolvedValueOnce({ items: [previous], next_cursor: 'previous-page-2', has_more: true })
+      .mockRejectedValueOnce(new Error('Filter refresh failed'))
+      .mockResolvedValueOnce({ items: [replacement], next_cursor: 'new-page-2', has_more: true })
+    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+
+      store.setFilter({ folder: 'New folder' })
+      await flushPromises()
+
+      expect(store.items).toEqual([previous])
+      expect(store.nextCursor).toBe('previous-page-2')
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
+      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+      const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+      expect(errorState.props('variant')).toBe('error')
+      expect(errorState.props('description')).toEqual(expect.stringMatching(/\S/))
+
+      errorState.vm.$emit('action')
+      await flushPromises()
+
+      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(3)
+      expect(testState.favoriteServiceList).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ cursor: null, folder_name: 'New folder' }),
+        expect.any(Object)
+      )
+      expect(store.items).toEqual([replacement])
+      expect(store.error).toBeNull()
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
+    } finally {
+      cleanup()
+    }
   })
 
   it('keeps the newest favorite editor when detail requests resolve out of order', async () => {

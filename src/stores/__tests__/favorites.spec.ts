@@ -49,6 +49,7 @@ describe('favorites store', () => {
       expect(await store.loadMore()).toBe(true)
       expect(await store.loadMore()).toBe(false)
       expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(store.hasPaginationError).toBe(true)
       expect(store.items).toEqual([first, second])
       expect(store.hasMore).toBe(true)
       expect(await store.loadMore()).toBe(true)
@@ -60,6 +61,7 @@ describe('favorites store', () => {
       ])
       expect(store.items).toEqual([first, second, third])
       expect(store.error).toBeNull()
+      expect(store.hasPaginationError).toBe(false)
       expect(store.hasMore).toBe(false)
     }
   )

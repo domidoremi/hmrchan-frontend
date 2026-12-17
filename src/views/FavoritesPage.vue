@@ -25,7 +25,7 @@
 
       <template v-else>
         <StateIndicator
-          v-if="error"
+          v-if="error && (favorites.length === 0 || !favStore.hasPaginationError)"
           variant="error"
           :description="error"
           @action="() => fetchFavorites(true)"
@@ -141,6 +141,7 @@
             :total="total"
             :has-more="hasMoreForUi"
             :loading="isLoadingMore"
+            :error-message="favStore.hasPaginationError ? error : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -398,7 +399,11 @@ async function loadMore(): Promise<boolean> {
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
-    isPageActive.value && hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+    isPageActive.value &&
+    hasMoreForUi.value &&
+    !isLoading.value &&
+    !isLoadingMore.value &&
+    !error.value,
 })
 
 async function removeFavorite(favoriteId: string) {

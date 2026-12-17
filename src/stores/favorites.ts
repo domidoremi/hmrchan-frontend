@@ -44,6 +44,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const hasMore = computed(() => nextCursor.value !== null)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
+  const hasPaginationError = ref(false)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingPostChecks = new Map<string, Promise<boolean | undefined>>()
@@ -103,6 +104,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
     isLoading.value = true
     error.value = null
+    hasPaginationError.value = false
 
     try {
       const params: ListFavoritesParams = {
@@ -130,6 +132,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     } catch {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
       error.value = 'favorite.error.fetchFailed'
+      hasPaginationError.value = !reset
       return false
     } finally {
       if (requestToken === fetchFavoritesToken) {
@@ -422,6 +425,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     seenCursors.clear()
     isLoading.value = false
     error.value = null
+    hasPaginationError.value = false
     checkedPosts.value.clear()
     pendingPostChecks.clear()
     currentFolder.value = undefined
@@ -444,6 +448,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     nextCursor,
     isLoading,
     error,
+    hasPaginationError,
     hasMore,
     currentFolder,
     currentTag,
