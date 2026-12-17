@@ -521,7 +521,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'
+import { ref, computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -543,7 +543,6 @@ import { useAuthStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
-import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -556,6 +555,7 @@ import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
+import { useProfileSettingsSession } from '@/views/profile-settings/useProfileSettingsSession'
 import {
   buildDataSummaryItems,
   buildRestoreAccountRouteQuery,
@@ -597,8 +597,6 @@ let deletionStatusController: AbortController | null = null
 let deletionStatusToken = 0
 let dataSummaryController: AbortController | null = null
 let dataSummaryToken = 0
-let settingsSessionGeneration = 0
-let settingsPageDisposed = false
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -652,15 +650,11 @@ const authSourceSummaryLabel = computed(() => {
   return t(resolveAuthSourceSummaryKey(normalizedIdentityProvider.value))
 })
 
-function isCurrentSettingsSession(userId: string | undefined, generation: number): boolean {
-  return (
-    !settingsPageDisposed &&
-    Boolean(userId) &&
-    !authStore.isLoggingOut &&
-    authStore.user?.id === userId &&
-    settingsSessionGeneration === generation
-  )
-}
+const { captureGeneration, isCurrent: isCurrentSettingsSession } = useProfileSettingsSession({
+  cancelReads: cancelSettingsReads,
+  clearState: clearAccountSettingsState,
+  refreshData: refreshSettingsData,
+})
 
 function cancelSettingsReads() {
   profileFetchToken += 1
@@ -705,7 +699,7 @@ function applyProfileResponse(data: UserProfile, avatarAtStart: number) {
 
 async function fetchProfile() {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (isSaving.value || !userId || !isCurrentSettingsSession(userId, generation)) return
 
   profileFetchController?.abort()
@@ -760,7 +754,7 @@ async function fetchProfile() {
 
 async function fetchDeletionStatus() {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (!userId || !isCurrentSettingsSession(userId, generation)) return
 
   deletionStatusController?.abort()
@@ -802,7 +796,7 @@ async function fetchDeletionStatus() {
 async function fetchDataSummary(options: { silent?: boolean } = {}) {
   const { silent = true } = options
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (!userId || !isCurrentSettingsSession(userId, generation)) return
 
   dataSummaryController?.abort()
@@ -863,7 +857,7 @@ function showAccountOperationError(error: unknown) {
 
 async function saveProfile() {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (isSaving.value || !isCurrentSettingsSession(userId, generation)) return
 
   const validation = userService.validateUsername(form.value.username)
@@ -919,7 +913,7 @@ async function openRestoreAccountFlow() {
 
 async function exportAccountData() {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (isExportingData.value || !isCurrentSettingsSession(userId, generation)) return
 
   isExportingData.value = true
@@ -938,7 +932,7 @@ async function exportAccountData() {
 
 async function confirmDeleteAccount() {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (isDeletingAccount.value || !isCurrentSettingsSession(userId, generation)) return
 
   isDeletingAccount.value = true
@@ -984,7 +978,7 @@ function validateAvatarUpload(file: File): string | null {
 
 function openAvatarCropper(file: File) {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (!isCurrentSettingsSession(userId, generation)) return
 
   const validationError = validateAvatarUpload(file)
@@ -1033,7 +1027,7 @@ function closeCropper() {
 
 async function handleCroppedImage(blob: Blob) {
   const userId = authStore.user?.id
-  const generation = settingsSessionGeneration
+  const generation = captureGeneration()
   if (isAvatarBusy.value || !isCurrentSettingsSession(userId, generation)) return
   isAvatarBusy.value = true
   closeCropper()
@@ -1069,39 +1063,6 @@ async function handleCroppedImage(blob: Blob) {
     if (isCurrentSettingsSession(userId, generation)) isAvatarBusy.value = false
   }
 }
-
-function resetSettingsSession() {
-  settingsSessionGeneration += 1
-  cancelSettingsReads()
-  clearAccountSettingsState()
-}
-
-const unsubscribeSession = subscribeAuthSessionScope((session) => {
-  resetSettingsSession()
-  if (authStore.user?.id === session.principalId && !authStore.isLoggingOut) {
-    void refreshSettingsData()
-  }
-})
-
-watch(
-  () => authStore.user?.id,
-  (userId, previousUserId) => {
-    if (userId === previousUserId) return
-    resetSettingsSession()
-    if (userId) void refreshSettingsData()
-  },
-  { flush: 'sync' }
-)
-
-onMounted(() => {
-  void refreshSettingsData()
-})
-
-onUnmounted(() => {
-  settingsPageDisposed = true
-  unsubscribeSession()
-  resetSettingsSession()
-})
 </script>
 
 <style scoped src="../styles/page-systems/profile-settings-page-view.css"></style>

@@ -40,7 +40,7 @@
     "src/views/ProfileSettingsPage.vue": {
       "maxLines": 1100,
       "refactorQueued": false,
-      "reason": "Account-session generation guards, cancellation, state reset, and logout-aware async operation checks were added for settings-page isolation; extract the session lifecycle into a dedicated composable in a later refactor."
+      "reason": "Session generation checks, resets, scope observation, and lifecycle cleanup are extracted into useProfileSettingsSession. Keep the existing ceiling while the page owns account data and avatar workflows."
     },
     "src/views/RegisterPage.vue": {
       "maxLines": 1427,
