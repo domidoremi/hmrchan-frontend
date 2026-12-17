@@ -174,6 +174,79 @@ describe('Passkey recovery pages', () => {
     })
   })
 
+  it('ignores a pending start result after its email is edited and starts recovery for the new email', async () => {
+    const firstStart = deferred<{ success: boolean }>()
+    const secondStart = deferred<{ success: boolean }>()
+    state.api.startPasskeyRecovery
+      .mockReturnValueOnce(firstStart.promise)
+      .mockReturnValueOnce(secondStart.promise)
+    const wrapper = mount(PasskeyRecoveryPage, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      const email = wrapper.get('#recovery-email')
+      const submit = wrapper.get('button[type="submit"]')
+      await email.setValue('first@example.com')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(state.api.startPasskeyRecovery).toHaveBeenCalledExactlyOnceWith(
+        { identifier: 'first@example.com' },
+        { signal: expect.any(AbortSignal) }
+      )
+      expect(email.attributes('disabled')).toBeUndefined()
+      expect(submit.attributes('aria-busy')).toBe('true')
+      const signal = state.api.startPasskeyRecovery.mock.calls[0]?.[1]?.signal
+
+      await email.setValue('second@example.com')
+      await flushPromises()
+
+      expect.soft(signal?.aborted).toBe(true)
+      expect.soft(submit.attributes('aria-busy')).toBeUndefined()
+      expect.soft(submit.attributes('disabled')).toBeUndefined()
+
+      firstStart.resolve({ success: true })
+      await flushPromises()
+
+      expect.soft(wrapper.find('#recovery-code').exists()).toBe(false)
+      expect.soft(wrapper.text()).not.toContain('auth.passkeyRecovery.codeSent')
+      expect.soft((email.element as HTMLInputElement).value).toBe('second@example.com')
+      expect.soft(email.attributes('disabled')).toBeUndefined()
+      expect.soft(state.api.verifyPasskeyRecovery).not.toHaveBeenCalled()
+
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect.soft(state.api.startPasskeyRecovery).toHaveBeenCalledTimes(2)
+      expect.soft(state.api.startPasskeyRecovery.mock.calls[1]?.[0]).toEqual({
+        identifier: 'second@example.com',
+      })
+      expect.soft(submit.attributes('aria-busy')).toBe('true')
+      expect.soft(wrapper.find('#recovery-code').exists()).toBe(false)
+
+      secondStart.resolve({ success: true })
+      await flushPromises()
+
+      expect(wrapper.find('#recovery-code').exists()).toBe(true)
+      expect((email.element as HTMLInputElement).value).toBe('second@example.com')
+      expect(submit.attributes('aria-busy')).toBeUndefined()
+      await wrapper.get('#recovery-code').setValue('654321')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledExactlyOnceWith(
+        { identifier: 'second@example.com', verification_code: '654321' },
+        { signal: expect.any(AbortSignal) }
+      )
+    } finally {
+      firstStart.resolve({ success: true })
+      secondStart.resolve({ success: true })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it.each(['success', 'error'] as const)(
     'retries immediately after returning from verification and ignores its late %s',
     async (outcome) => {

@@ -87,7 +87,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'PasskeyRecoveryPage' })
 
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
@@ -109,6 +109,16 @@ const errorMessage = ref('')
 const successMessage = ref('')
 const requests = useAuthEntryAttempt()
 const isSubmitting = requests.busy
+
+watch(
+  email,
+  () => {
+    requests.cancel()
+    errorMessage.value = ''
+    successMessage.value = ''
+  },
+  { flush: 'sync' }
+)
 
 const pageTitle = computed(() =>
   step.value === 'start' ? t('auth.passkeyRecovery.title') : t('auth.passkeyRecovery.verifyTitle')
