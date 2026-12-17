@@ -7,9 +7,19 @@ interface CacheEntry<T> {
   ttl: number
 }
 
+export function isFreshRecord<T extends { cached_at: number }>(
+  record: T | undefined,
+  ttl: number
+): record is T {
+  if (record === undefined || !Number.isFinite(record.cached_at)) return false
+  const elapsed = Date.now() - record.cached_at
+  return elapsed >= 0 && elapsed < ttl
+}
+
 class MemoryCache {
   private cache = new Map<string, CacheEntry<unknown>>()
   private readonly pendingReads = new Map<string, Promise<unknown>>()
+  private invalidationVersion = 0
   private maxSize: number = CACHE_LIMITS.MEMORY_MAX_SIZE
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private readonly CLEANUP_INTERVAL = 60 * 1000
@@ -116,19 +126,23 @@ class MemoryCache {
     return entry.data
   }
 
+  getFresh<T extends { cached_at: number }>(key: string, ttl: number): T | undefined {
+    const record = this.get<T>(key)
+    return isFreshRecord(record, ttl) ? record : undefined
+  }
+
+  getInvalidationVersion(): number {
+    return this.invalidationVersion
+  }
+
   async getOrLoad<T extends { cached_at: number }>(
     key: string,
     ttl: number,
     memoryTtl: number,
     load: () => Promise<T | undefined>
   ): Promise<T | undefined> {
-    const isFresh = (record: T | undefined): record is T => {
-      if (record === undefined || !Number.isFinite(record.cached_at)) return false
-      const elapsed = Date.now() - record.cached_at
-      return elapsed >= 0 && elapsed < ttl
-    }
-    const cached = this.get<T>(key)
-    if (isFresh(cached)) return cached
+    const cached = this.getFresh<T>(key, ttl)
+    if (cached) return cached
 
     let pending = this.pendingReads.get(key) as Promise<T | undefined> | undefined
     if (!pending) {
@@ -136,7 +150,7 @@ class MemoryCache {
         .then((record) => {
           // A write or invalidation during the read takes precedence, even in the same millisecond.
           if (this.pendingReads.get(key) !== pending) return this.get<T>(key)
-          if (isFresh(record)) this.set(key, record, memoryTtl)
+          if (isFreshRecord(record, ttl)) this.set(key, record, memoryTtl)
           return record
         })
         .finally(() => {
@@ -146,7 +160,7 @@ class MemoryCache {
     }
 
     const record = await pending
-    return isFresh(record) ? record : undefined
+    return isFreshRecord(record, ttl) ? record : undefined
   }
 
   set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
@@ -162,12 +176,14 @@ class MemoryCache {
   }
 
   delete(key: string): void {
+    this.invalidationVersion++
     this.pendingReads.delete(key)
     this.cache.delete(key)
     cacheStats.recordDelete('MEMORY')
   }
 
   deleteByPrefix(prefix: string): void {
+    this.invalidationVersion++
     for (const key of this.pendingReads.keys()) {
       if (key.startsWith(prefix)) this.pendingReads.delete(key)
     }
@@ -179,6 +195,7 @@ class MemoryCache {
   }
 
   clear(): void {
+    this.invalidationVersion++
     this.pendingReads.clear()
     this.cache.clear()
   }
