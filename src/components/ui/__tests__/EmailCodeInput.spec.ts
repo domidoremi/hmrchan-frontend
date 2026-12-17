@@ -48,6 +48,74 @@ describe('EmailCodeInput', () => {
     expect(input.emitted('complete')).toBeUndefined()
   })
 
+  it.each([true, false])(
+    'waits for composition commit before updating, completing or advancing (isComposing=%s)',
+    async (isComposing) => {
+      const input = render('123456')
+      const digits = input.findAll('input')
+      const current = digits[0]!.element
+      current.focus()
+      await input.vm.$nextTick()
+
+      current.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      current.value = '9'
+      current.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          data: '9',
+          inputType: 'insertCompositionText',
+          isComposing,
+        })
+      )
+      await input.vm.$nextTick()
+
+      expect(input.emitted('complete')).toBeUndefined()
+      expect(input.emitted('update:modelValue')).toBeUndefined()
+      expect(document.activeElement).toBe(current)
+      expect(current.value).toBe('9')
+
+      current.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '9' }))
+      await input.vm.$nextTick()
+
+      expect(digits.map((digit) => digit.element.value)).toEqual(['9', '2', '3', '4', '5', '6'])
+      expect(input.emitted('update:modelValue')).toEqual([['923456']])
+      expect(input.emitted('complete')).toEqual([['923456']])
+      expect(document.activeElement).toBe(digits[1]!.element)
+    }
+  )
+
+  it.each([
+    { value: 'x', expected: ['', '2', '3', '4', '5', '6'], code: '23456', focusIndex: 0 },
+    { value: '98 76-54', expected: ['9', '8', '7', '6', '5', '4'], code: '987654', focusIndex: 5 },
+  ])('normalizes the committed composition value $value', async (options) => {
+    const input = render('123456')
+    const digits = input.findAll('input')
+    const current = digits[0]!.element
+    current.focus()
+    await input.vm.$nextTick()
+
+    current.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    current.value = options.value
+    current.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertCompositionText',
+        isComposing: true,
+      })
+    )
+    current.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: options.value })
+    )
+    await input.vm.$nextTick()
+
+    expect(digits.map((digit) => digit.element.value)).toEqual(options.expected)
+    expect(input.emitted('update:modelValue')).toEqual([[options.code]])
+    expect(input.emitted('complete') ?? []).toEqual(
+      options.code.length === 6 ? [[options.code]] : []
+    )
+    expect(document.activeElement).toBe(digits[options.focusIndex]!.element)
+  })
+
   it.each([
     { name: 'Alt+Left', key: 'ArrowLeft', altKey: true },
     { name: 'Alt+Right', key: 'ArrowRight', altKey: true },

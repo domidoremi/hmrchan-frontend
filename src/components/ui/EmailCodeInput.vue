@@ -15,7 +15,7 @@
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
       :aria-describedby="describedBy"
-      @input="handleInput(i)"
+      @input="handleInput($event, i)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
       @focus="handleFocus(i)"
@@ -61,7 +61,10 @@ function getCode(): string {
   return digits.value.join('')
 }
 
-function handleInput(index: number) {
+function handleInput(event: Event, index: number) {
+  const target = event.target as HTMLInputElement & { composing?: boolean }
+  if ((event as InputEvent).isComposing || target.composing) return
+
   clearResetTimer()
   const val = digits.value[index] ?? ''
   if (val.length > 1) {
