@@ -183,6 +183,73 @@ describe('account data download', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:account-export')
   })
 
+  it('does not verify or request an export after cancellation', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    vi.mocked(apiClient.post).mockResolvedValue(new Blob(['{}']))
+    const clickDownload = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+
+    await expect(userService.exportData({ signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+
+    expect(ensureVerificationToken).not.toHaveBeenCalled()
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(clickDownload).not.toHaveBeenCalled()
+  })
+
+  it('does not request an export when cancelled during verification', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    vi.mocked(apiClient.post).mockResolvedValue(new Blob(['{}']))
+    const clickDownload = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+    const exportResult = userService.exportData({ signal: controller.signal })
+
+    controller.abort()
+    verification.resolve('export-token')
+    await expect(exportResult).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(clickDownload).not.toHaveBeenCalled()
+  })
+
+  it('does not download a successful response after cancellation', async () => {
+    const controller = new AbortController()
+    const request = Promise.withResolvers<Blob>()
+    const requestStarted = Promise.withResolvers<void>()
+    vi.mocked(apiClient.post).mockImplementationOnce(() => {
+      requestStarted.resolve()
+      return request.promise
+    })
+    const clickDownload = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+    const exportResult = userService.exportData({ signal: controller.signal, skipErrorToast: true })
+    await requestStarted.promise
+
+    controller.abort()
+    request.resolve(new Blob(['{}'], { type: 'application/json' }))
+    await expect(exportResult).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/account/export-data', null, {
+      signal: controller.signal,
+      skipErrorToast: true,
+      headers: { 'X-Verification-Token': 'export-token' },
+      verificationAction: 'export_data',
+      responseType: 'blob',
+    })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(clickDownload).not.toHaveBeenCalled()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  })
+
   it('does not offer a file when the export request fails', async () => {
     vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))
     const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, 'click')

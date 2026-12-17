@@ -597,6 +597,7 @@ let deletionStatusController: AbortController | null = null
 let deletionStatusToken = 0
 let dataSummaryController: AbortController | null = null
 let dataSummaryToken = 0
+let exportController: AbortController | null = null
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -664,10 +665,12 @@ function cancelSettingsReads() {
   deletionStatusController?.abort()
   dataSummaryController?.abort()
   avatarUploadController?.abort()
+  exportController?.abort()
   profileFetchController = null
   deletionStatusController = null
   dataSummaryController = null
   avatarUploadController = null
+  exportController = null
 }
 
 function clearAccountSettingsState() {
@@ -920,9 +923,11 @@ async function exportAccountData() {
   const generation = captureGeneration()
   if (isExportingData.value || !isCurrentSettingsSession(userId, generation)) return
 
+  const controller = new AbortController()
+  exportController = controller
   isExportingData.value = true
   try {
-    await userService.exportData({ skipErrorToast: true })
+    await userService.exportData({ signal: controller.signal, skipErrorToast: true })
     if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
@@ -930,7 +935,10 @@ async function exportAccountData() {
     if (isVerificationCancelledError(err)) return
     showAccountOperationError(err)
   } finally {
-    if (isCurrentSettingsSession(userId, generation)) isExportingData.value = false
+    if (exportController === controller) {
+      exportController = null
+      if (isCurrentSettingsSession(userId, generation)) isExportingData.value = false
+    }
   }
 }
 

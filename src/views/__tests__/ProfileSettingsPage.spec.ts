@@ -1613,6 +1613,185 @@ describe('ProfileSettingsPage', () => {
     wrapper.unmount()
   })
 
+  describe('account data export lifecycle', () => {
+    const createDownloadUrl = vi.fn()
+    const revokeDownloadUrl = vi.fn()
+    const clickDownload = vi.fn()
+
+    beforeEach(() => {
+      authSessionScope.transitionAuthSessionScope('user-a')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      createDownloadUrl.mockReset().mockReturnValue('blob:account-export')
+      revokeDownloadUrl.mockReset()
+      clickDownload.mockReset()
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static override createObjectURL = createDownloadUrl
+          static override revokeObjectURL = revokeDownloadUrl
+        }
+      )
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(clickDownload)
+      profileMocks.exportData.mockImplementation(realUserService.exportData)
+      transport.post.mockReset()
+    })
+
+    afterEach(() => {
+      authSessionScope.transitionAuthSessionScope(null)
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('downloads the current export once and releases the busy state', async () => {
+      const pending = Promise.withResolvers<Blob>()
+      const exportedFile = new Blob(['{"username":"user-a"}'], { type: 'application/json' })
+      transport.post.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        await wrapper.get('#settings-tab-privacy').trigger('click')
+        const exportButton = wrapper.get('.account-actions button:first-child')
+        await exportButton.trigger('click')
+        await flushPromises()
+
+        expect(exportButton.attributes('data-loading')).toBe('true')
+        await exportButton.trigger('click')
+        expect.soft(transport.post).toHaveBeenCalledExactlyOnceWith('/account/export-data', null, {
+          signal: expect.any(AbortSignal),
+          skipErrorToast: true,
+          headers: { 'X-Verification-Token': 'verify-token' },
+          verificationAction: 'export_data',
+          responseType: 'blob',
+        })
+
+        pending.resolve(exportedFile)
+        await flushPromises()
+
+        expect(createDownloadUrl).toHaveBeenCalledExactlyOnceWith(exportedFile)
+        expect(clickDownload).toHaveBeenCalledTimes(1)
+        expect(document.querySelector('a[download="user_data.json"]')).toBeNull()
+        expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.exportDataSuccess')
+        expect(toastStoreState.error).not.toHaveBeenCalled()
+        expect(exportButton.attributes('data-loading')).toBe('false')
+
+        vi.advanceTimersByTime(1000)
+        expect(revokeDownloadUrl).toHaveBeenCalledExactlyOnceWith('blob:account-export')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['unmount', 'account switch', 'same-account epoch reset'] as const)(
+      'cancels an export after %s before a late file can download',
+      async (transition) => {
+        const pending = Promise.withResolvers<Blob>()
+        transport.post.mockReturnValueOnce(pending.promise)
+        const wrapper = createWrapper()
+        try {
+          await flushPromises()
+          await wrapper.get('#settings-tab-privacy').trigger('click')
+          await wrapper.get('.account-actions button:first-child').trigger('click')
+          await flushPromises()
+          expect(transport.post).toHaveBeenCalledTimes(1)
+          const signal = transport.post.mock.calls[0]?.[2]?.signal
+
+          if (transition === 'unmount') {
+            wrapper.unmount()
+          } else if (transition === 'account switch') {
+            authStoreState.user = { ...authStoreState.user, id: 'user-b' }
+          } else {
+            authSessionScope.transitionAuthSessionScope('user-a')
+          }
+          expect.soft(signal?.aborted).toBe(true)
+
+          pending.resolve(new Blob(['{"username":"user-a"}'], { type: 'application/json' }))
+          await flushPromises()
+
+          expect(createDownloadUrl).not.toHaveBeenCalled()
+          expect(clickDownload).not.toHaveBeenCalled()
+          expect(toastStoreState.success).not.toHaveBeenCalled()
+          expect(toastStoreState.error).not.toHaveBeenCalled()
+        } finally {
+          if (transition !== 'unmount') wrapper.unmount()
+        }
+      }
+    )
+
+    it('does not send an export when verification completes after unmount', async () => {
+      const verification = Promise.withResolvers<string>()
+      profileMocks.ensureVerificationToken.mockReturnValueOnce(verification.promise)
+      transport.post.mockResolvedValue(new Blob(['{}'], { type: 'application/json' }))
+      const wrapper = createWrapper()
+      await flushPromises()
+      await wrapper.get('#settings-tab-privacy').trigger('click')
+      await wrapper.get('.account-actions button:first-child').trigger('click')
+      await flushPromises()
+      expect(profileMocks.ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('export_data')
+      expect(transport.post).not.toHaveBeenCalled()
+
+      wrapper.unmount()
+      verification.resolve('verify-token')
+      await flushPromises()
+
+      expect(transport.post).not.toHaveBeenCalled()
+      expect(createDownloadUrl).not.toHaveBeenCalled()
+      expect(clickDownload).not.toHaveBeenCalled()
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(toastStoreState.error).not.toHaveBeenCalled()
+    })
+
+    it('keeps the new epoch export busy and cancellable after the old export settles', async () => {
+      const staleExport = Promise.withResolvers<Blob>()
+      const currentExport = Promise.withResolvers<Blob>()
+      transport.post
+        .mockReturnValueOnce(staleExport.promise)
+        .mockReturnValueOnce(currentExport.promise)
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        await wrapper.get('#settings-tab-privacy').trigger('click')
+        const exportButton = wrapper.get('.account-actions button:first-child')
+        await exportButton.trigger('click')
+        await flushPromises()
+        const staleSignal = transport.post.mock.calls[0]?.[2]?.signal
+
+        authSessionScope.transitionAuthSessionScope('user-a')
+        await flushPromises()
+        const currentExportButton = wrapper.get('.account-actions button:first-child')
+        await currentExportButton.trigger('click')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledTimes(2)
+        const currentSignal = transport.post.mock.calls[1]?.[2]?.signal
+        expect.soft(staleSignal?.aborted).toBe(true)
+        expect.soft(currentSignal?.aborted).toBe(false)
+
+        staleExport.resolve(new Blob(['{"username":"stale-user-a"}']))
+        await flushPromises()
+
+        expect(currentExportButton.attributes('data-loading')).toBe('true')
+        await currentExportButton.trigger('click')
+        expect(transport.post).toHaveBeenCalledTimes(2)
+        expect.soft(currentSignal?.aborted).toBe(false)
+
+        authSessionScope.transitionAuthSessionScope('user-a')
+        expect.soft(currentSignal?.aborted).toBe(true)
+        currentExport.resolve(new Blob(['{"username":"user-a"}']))
+        await flushPromises()
+
+        expect(wrapper.get('.account-actions button:first-child').attributes('data-loading')).toBe(
+          'false'
+        )
+        expect(createDownloadUrl).not.toHaveBeenCalled()
+        expect(clickDownload).not.toHaveBeenCalled()
+        expect(toastStoreState.success).not.toHaveBeenCalled()
+        expect(toastStoreState.error).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
   describe('account operation error feedback', () => {
     beforeEach(() => {
       profileMocks.updateProfile.mockImplementation(realUserService.updateProfile)
@@ -1680,7 +1859,7 @@ describe('ProfileSettingsPage', () => {
     )
   })
 
-  it('treats export and delete as accepted async account operations', async () => {
+  it('reports a completed export and an accepted account deletion without logging out', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)
 
@@ -1699,7 +1878,10 @@ describe('ProfileSettingsPage', () => {
     await exportButton!.trigger('click')
     await flushPromises()
 
-    expect(profileMocks.exportData).toHaveBeenCalledExactlyOnceWith({ skipErrorToast: true })
+    expect(profileMocks.exportData).toHaveBeenCalledExactlyOnceWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(toastStoreState.success).toHaveBeenCalledWith('profile.exportDataSuccess')
     expect(authStoreState.logout).not.toHaveBeenCalled()
 
