@@ -1263,6 +1263,86 @@ describe('PostDetailPage', () => {
     }
   })
 
+  it('clamps the selected media index when a cached refresh returns fewer media', async () => {
+    const cachedPost = {
+      ...basePost,
+      media_count: 3,
+      media_files: [
+        { id: 'media-1', file_type: 'image', width: 1280, height: 720 },
+        { id: 'media-2', file_type: 'image', width: 720, height: 1280 },
+        { id: 'media-3', file_type: 'image', width: 1280, height: 720 },
+      ],
+    }
+    const refreshedPost = {
+      ...cachedPost,
+      title: 'Updated gallery',
+      media_count: 2,
+      media_files: cachedPost.media_files.slice(0, 2),
+    }
+    const pendingRefresh = createDeferred<{ data: typeof refreshedPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValue(cachedPost)
+    mocks.loadCachedPostMock.mockReturnValue(pendingRefresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    const detail = wrapper.vm as unknown as { activeMediaIndex: number }
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="3"]').trigger('click')
+      expect(detail.activeMediaIndex).toBe(2)
+      await wrapper.get('.media-viewer-item').trigger('load')
+
+      pendingRefresh.resolve({ data: refreshedPost, fromCache: false })
+      await flushPromises()
+
+      expect(detail.activeMediaIndex).toBe(1)
+      expect(wrapper.get('.post-title').text()).toContain(refreshedPost.title)
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toContain('/media/media-2/')
+      expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+      await wrapper.get('.media-nav.prev').trigger('click')
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toContain('/media/media-1/')
+    } finally {
+      pendingRefresh.resolve({ data: refreshedPost, fromCache: false })
+      wrapper.unmount()
+      await flushPromises()
+    }
+  })
+
+  it('resets the selected media index when a cached refresh returns no media', async () => {
+    const cachedPost = {
+      ...basePost,
+      media_count: 3,
+      media_files: [
+        { id: 'media-1', file_type: 'image', width: 1280, height: 720 },
+        { id: 'media-2', file_type: 'image', width: 720, height: 1280 },
+        { id: 'media-3', file_type: 'image', width: 1280, height: 720 },
+      ],
+    }
+    const refreshedPost = { ...cachedPost, media_count: 0, media_files: [] }
+    const pendingRefresh = createDeferred<{ data: typeof refreshedPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValue(cachedPost)
+    mocks.loadCachedPostMock.mockReturnValue(pendingRefresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    const detail = wrapper.vm as unknown as { activeMediaIndex: number }
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="3"]').trigger('click')
+      expect(detail.activeMediaIndex).toBe(2)
+
+      pendingRefresh.resolve({ data: refreshedPost, fromCache: false })
+      await flushPromises()
+
+      expect(detail.activeMediaIndex).toBe(0)
+      expect(wrapper.find('.thumbnail-btn').exists()).toBe(false)
+    } finally {
+      pendingRefresh.resolve({ data: refreshedPost, fromCache: false })
+      wrapper.unmount()
+      await flushPromises()
+    }
+  })
+
   it('renders loaded image galleries and routes author/back actions', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
