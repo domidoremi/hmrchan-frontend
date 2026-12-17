@@ -1511,9 +1511,10 @@ describe('PostDetailPage', () => {
       if (!stage) throw new Error('The lightbox media stage did not render')
       stage.dispatchEvent(new MouseEvent('dblclick', { clientX: 120, clientY: 100, bubbles: true }))
       stage.dispatchEvent(
-        new MouseEvent('mousedown', { clientX: 120, clientY: 100, bubbles: true })
+        new MouseEvent('mousedown', { buttons: 1, clientX: 120, clientY: 100, bubbles: true })
       )
       const moving = new MouseEvent('mousemove', {
+        buttons: 1,
         clientX: 140,
         clientY: 120,
         cancelable: true,
@@ -1551,7 +1552,7 @@ describe('PostDetailPage', () => {
           )
         ).toBe(true)
       }
-      const movingAfterClose = new MouseEvent('mousemove', { cancelable: true })
+      const movingAfterClose = new MouseEvent('mousemove', { buttons: 1, cancelable: true })
       document.dispatchEvent(movingAfterClose)
       expect(movingAfterClose.defaultPrevented).toBe(false)
       const tabAfterClose = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
