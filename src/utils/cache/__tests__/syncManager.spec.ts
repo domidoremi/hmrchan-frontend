@@ -380,4 +380,19 @@ describe('syncManager', () => {
       result: { success: 0, failed: 0, errors: [] },
     })
   })
+
+  it('keeps background synchronization retryable when the queue cannot be read', async () => {
+    claimNext.mockResolvedValue(undefined)
+    queueStats.mockRejectedValueOnce(new Error('Storage unavailable'))
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+
+    await (handler as (event: MessageEvent) => Promise<void>)({
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(reply.postMessage).toHaveBeenCalledWith({ ok: false, error: 'Storage unavailable' })
+  })
 })

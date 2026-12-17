@@ -8,6 +8,9 @@ let dbPromise: Promise<IDBDatabase> | null = null
 let activeDb: IDBDatabase | null = null
 const warnedMessages = new Set<string>()
 type StoreFallback<T> = T | (() => T)
+interface IDBReadOptions {
+  throwOnError?: boolean
+}
 
 function resolveFallback<T>(fallback: StoreFallback<T>): T {
   return typeof fallback === 'function' ? (fallback as () => T)() : fallback
@@ -30,6 +33,7 @@ async function withStoreRecovery<T>(
   action: string,
   fallback: StoreFallback<T>,
   operation: (db: IDBDatabase) => Promise<T>,
+  options: IDBReadOptions = {},
   allowRecovery = true
 ): Promise<T> {
   try {
@@ -37,8 +41,9 @@ async function withStoreRecovery<T>(
   } catch (error) {
     if (allowRecovery && error instanceof DOMException && error.name === 'NotFoundError') {
       closeDatabase()
-      return withStoreRecovery(store, action, fallback, operation, false)
+      return withStoreRecovery(store, action, fallback, operation, options, false)
     }
+    if (options.throwOnError) throw error
     warnIdbOnce(`action:${action}`, `[IDB] ${action}:`, error)
     return resolveFallback(fallback)
   }
@@ -308,7 +313,7 @@ export async function idbDelete(store: StoreName, key: IDBValidKey): Promise<voi
   })
 }
 
-export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
+export async function idbGetAll<T>(store: StoreName, options: IDBReadOptions = {}): Promise<T[]> {
   return withStoreRecovery<T[]>(
     store,
     `Failed to get all from ${store}`,
@@ -317,10 +322,17 @@ export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
       return new Promise<T[]>((resolve, reject) => {
         const tx = db.transaction(store, 'readonly')
         const request = tx.objectStore(store).getAll()
-        request.onsuccess = () => resolve(request.result as T[])
+        request.onsuccess = () => {
+          if (!options.throwOnError) resolve(request.result as T[])
+        }
         request.onerror = () => reject(request.error)
+        tx.oncomplete = () => resolve(request.result as T[])
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
       })
-    }
+    },
+    options
   )
 }
 

@@ -212,7 +212,7 @@ export async function getQueueStats(ownerId?: string): Promise<{
   pending: number
   failed: number
 }> {
-  const allActions = await idbGetAll<OfflineAction>(QUEUE_STORE)
+  const allActions = await idbGetAll<OfflineAction>(QUEUE_STORE, { throwOnError: true })
   const actions =
     ownerId === undefined ? allActions : allActions.filter((action) => action.ownerId === ownerId)
 

@@ -78,7 +78,7 @@ import {
   removeAction,
   updateActionStatus,
 } from '../offlineQueue'
-import { idbAddDurable } from '../idb'
+import { idbAddDurable, idbGetAll } from '../idb'
 
 describe('offlineQueue', () => {
   beforeEach(() => {
@@ -251,6 +251,16 @@ describe('offlineQueue', () => {
     await expect(getQueueStats('user-b')).resolves.toEqual({ total: 1, pending: 1, failed: 0 })
     await expect(getQueueStats('user-c')).resolves.toEqual({ total: 0, pending: 0, failed: 0 })
     await expect(getQueueStats()).resolves.toEqual({ total: 2, pending: 1, failed: 0 })
+  })
+
+  it('requires a successful storage read before reporting an empty queue', async () => {
+    const failure = new Error('Storage unavailable')
+    vi.mocked(idbGetAll).mockImplementationOnce(async (_store, options) => {
+      if (options?.throwOnError) throw failure
+      return []
+    })
+
+    await expect(getQueueStats('user-a')).rejects.toBe(failure)
   })
 
   it('claims actions in timestamp order even when their primary keys sort differently', async () => {

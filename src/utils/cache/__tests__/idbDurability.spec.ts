@@ -83,6 +83,23 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     return { ...idb, ...database, write }
   }
 
+  async function beginRead(strict = true) {
+    const idb = installIndexedDB()
+    const { idbGetAll } = await import('../idb')
+    const database = makeDatabase()
+    const readRequest = makeRequest<Array<{ id: string }>>()
+    const getAll = vi.fn(() => readRequest)
+    Object.assign(database.store, { getAll })
+    const read = strict
+      ? idbGetAll<{ id: string }>(STORES.OFFLINE_QUEUE, { throwOnError: true })
+      : idbGetAll<{ id: string }>(STORES.OFFLINE_QUEUE)
+    const opening = idb.requests[0]!
+    opening.result = database.db
+    opening.onsuccess?.()
+    await vi.waitFor(() => expect(getAll).toHaveBeenCalledOnce())
+    return { ...idb, ...database, readRequest, read }
+  }
+
   async function beginPrune(indexed: number, hasIndex = true) {
     const { requests } = installIndexedDB()
     const { idbPruneByIndex } = await import('../idb')
@@ -113,6 +130,123 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     }
     return { tx, prune, index, keys, remove }
   }
+
+  it.each([true, false])(
+    'handles denied storage when reading the queue (strict: %s)',
+    async (strict) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { requests, deleteDatabase } = installIndexedDB()
+      const { idbGetAll } = await import('../idb')
+      const failure = new DOMException('Storage denied', 'SecurityError')
+      const read = strict
+        ? idbGetAll(STORES.OFFLINE_QUEUE, { throwOnError: true })
+        : idbGetAll(STORES.OFFLINE_QUEUE)
+      requests[0]!.error = failure
+      requests[0]!.onerror?.()
+      const result = await read.then(
+        (value) => ({ value, error: undefined }),
+        (error: unknown) => ({ value: undefined, error })
+      )
+      expect(result.value).toEqual(strict ? undefined : [])
+      expect(result.error).toBe(strict ? failure : undefined)
+      expect(deleteDatabase).not.toHaveBeenCalled()
+    }
+  )
+
+  it('propagates queue read request failures in strict mode', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { read, readRequest } = await beginRead()
+    const failure = new DOMException('Read failed', 'UnknownError')
+    readRequest.error = failure
+    readRequest.onerror?.()
+    await expect(read).rejects.toBe(failure)
+  })
+
+  it('waits for the read transaction to complete before confirming strict results', async () => {
+    const { db, read, readRequest, tx } = await beginRead()
+    const settled = vi.fn()
+    void read.then(settled, settled)
+    const rows = [{ id: 'queued-action' }]
+    readRequest.result = rows
+    readRequest.onsuccess?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).not.toHaveBeenCalled()
+    expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE, 'readonly')
+    tx.oncomplete?.()
+    await expect(read).resolves.toEqual(rows)
+    expect(settled).toHaveBeenCalledOnce()
+  })
+
+  it('keeps ordinary cache reads resolved at request success', async () => {
+    const { read, readRequest } = await beginRead(false)
+    const rows = [{ id: 'cached-action' }]
+    readRequest.result = rows
+    readRequest.onsuccess?.()
+    await expect(read).resolves.toEqual(rows)
+  })
+
+  it.each(['onerror', 'onabort'] as const)(
+    'rejects a strict read after request success when its transaction fires %s',
+    async (eventName) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { read, readRequest, tx } = await beginRead()
+      readRequest.result = [{ id: 'unconfirmed-action' }]
+      readRequest.onsuccess?.()
+      const failure = new DOMException('Read transaction failed', 'AbortError')
+      tx.error = failure
+      expect(tx[eventName]).toBeTypeOf('function')
+      tx[eventName]?.()
+      await expect(read).rejects.toBe(failure)
+    }
+  )
+
+  it('rejects an explicitly aborted strict read even when the transaction has no error', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { read, tx } = await beginRead()
+    expect(tx.error).toBeNull()
+    expect(tx.onabort).toBeTypeOf('function')
+    tx.onabort?.()
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'retries a missing queue store only once and preserves strict read semantics (%s)',
+    async (outcome) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { read, readRequest, db, open, requests, deleteDatabase } = await beginRead()
+      readRequest.error = new DOMException('Store is missing', 'NotFoundError')
+      readRequest.onerror?.()
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+      expect(db.close).toHaveBeenCalledOnce()
+
+      const recovered = makeDatabase()
+      const retryRequest = makeRequest<Array<{ id: string }>>()
+      const getAll = vi.fn(() => retryRequest)
+      Object.assign(recovered.store, { getAll })
+      requests[1]!.result = recovered.db
+      requests[1]!.onsuccess?.()
+      await vi.waitFor(() => expect(getAll).toHaveBeenCalledOnce())
+
+      const rows = [{ id: 'preserved-action' }]
+      const failure = new DOMException('Store is still missing', 'NotFoundError')
+      if (outcome === 'success') {
+        retryRequest.result = rows
+        retryRequest.onsuccess?.()
+        recovered.tx.oncomplete?.()
+      } else {
+        retryRequest.error = failure
+        retryRequest.onerror?.()
+      }
+      const result = await read.then(
+        (value) => ({ value, error: undefined }),
+        (error: unknown) => ({ value: undefined, error })
+      )
+      expect(result.value).toEqual(outcome === 'success' ? rows : undefined)
+      expect(result.error).toBe(outcome === 'failure' ? failure : undefined)
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(deleteDatabase).not.toHaveBeenCalled()
+    }
+  )
 
   it('keeps indexed cache entries at capacity even when the store contains view markers', async () => {
     const { tx, prune, index, remove } = await beginPrune(300)
