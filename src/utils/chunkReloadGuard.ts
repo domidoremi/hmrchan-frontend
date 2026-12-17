@@ -64,3 +64,17 @@ export function createChunkReloadGuard(target: Window) {
     },
   }
 }
+
+const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
+
+export function claimChunkReload(readStorage: () => Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  try {
+    const storage = readStorage()
+    if (storage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') return false
+    storage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
+    return true
+  } catch {
+    // Automatic recovery needs a persisted marker to stay bounded across documents.
+    return false
+  }
+}

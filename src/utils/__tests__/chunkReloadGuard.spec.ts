@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { createChunkReloadGuard } from '../chunkReloadGuard'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { claimChunkReload, createChunkReloadGuard } from '../chunkReloadGuard'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
 const elements: HTMLElement[] = []
@@ -117,5 +117,62 @@ describe('chunk reload navigation guard', () => {
     window.dispatchEvent(new Event('pagehide'))
 
     expect(guard.canReload()).toBe(true)
+  })
+})
+
+describe('chunk reload session marker', () => {
+  function createStorage() {
+    const values = new Map<string, string>()
+    return {
+      getItem: vi.fn((key: string) => values.get(key) ?? null),
+      setItem: vi.fn((key: string, value: string) => {
+        values.set(key, value)
+      }),
+    }
+  }
+
+  it('persists the first reload and prevents another document from claiming it again', () => {
+    const storage = createStorage()
+
+    expect(claimChunkReload(() => storage)).toBe(true)
+    expect(storage.getItem('__chunk_reload_once__')).toBe('1')
+    expect(claimChunkReload(() => storage)).toBe(false)
+    expect(storage.setItem).toHaveBeenCalledOnce()
+  })
+
+  it('preserves an existing marker without writing it again', () => {
+    const storage = createStorage()
+    storage.getItem.mockReturnValue('1')
+
+    expect(claimChunkReload(() => storage)).toBe(false)
+    expect(storage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('keeps automatic reload disabled when accessing session storage fails', () => {
+    expect(
+      claimChunkReload(() => {
+        throw new DOMException('Storage unavailable', 'SecurityError')
+      })
+    ).toBe(false)
+  })
+
+  it('keeps automatic reload disabled when reading the marker fails', () => {
+    const storage = createStorage()
+    storage.getItem.mockImplementation(() => {
+      throw new DOMException('Storage unavailable', 'SecurityError')
+    })
+
+    expect(claimChunkReload(() => storage)).toBe(false)
+    expect(storage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('keeps automatic reload disabled when persisting the marker fails', () => {
+    const storage = createStorage()
+    storage.setItem.mockImplementation(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    })
+
+    expect(claimChunkReload(() => storage)).toBe(false)
+    expect(storage.getItem('__chunk_reload_once__')).toBeNull()
   })
 })

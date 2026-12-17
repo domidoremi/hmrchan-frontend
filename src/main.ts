@@ -2,7 +2,7 @@ import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { optionalLocalStorage } from './utils/optionalStorage'
-import { createChunkReloadGuard } from './utils/chunkReloadGuard'
+import { claimChunkReload, createChunkReloadGuard } from './utils/chunkReloadGuard'
 
 import App from './App.vue'
 import router from './router'
@@ -201,7 +201,6 @@ app.directive('click-outside', vClickOutside)
 
 const CHUNK_ERROR_RE =
   /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
-const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
 const chunkReloadGuard = typeof window === 'undefined' ? null : createChunkReloadGuard(window)
 
 // One session-scoped reload recovers stale chunk URLs after deployment without a reload loop.
@@ -219,16 +218,11 @@ function reloadOnceForChunkError(reason: string): void {
   // Leaving a document can cancel imports; recovery must not replace that navigation.
   if (typeof window === 'undefined' || !chunkReloadGuard?.canReload()) return
 
-  try {
-    if (sessionStorage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') {
-      if (import.meta.env.DEV) {
-        console.warn('[Chunk Recovery] Skip repeated reload:', reason)
-      }
-      return
+  if (!claimChunkReload(() => window.sessionStorage)) {
+    if (import.meta.env.DEV) {
+      console.warn('[Chunk Recovery] Skip automatic reload:', reason)
     }
-    sessionStorage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
-  } catch {
-    // ignore storage errors and still try to reload
+    return
   }
 
   if (import.meta.env.DEV) {
