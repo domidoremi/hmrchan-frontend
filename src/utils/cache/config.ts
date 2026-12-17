@@ -104,7 +104,6 @@ export function generateCacheKey(prefix: string, params: object): string {
   const sorted = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== null)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('&')
-  return `${prefix}:${sorted || 'default'}`
+
+  return `${prefix}:v2:${JSON.stringify(sorted)}`
 }

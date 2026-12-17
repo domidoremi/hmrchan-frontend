@@ -31,6 +31,15 @@ describe('public snapshots', () => {
 
   afterAll(() => memoryCache.stopCleanupTimer())
 
+  it('keeps snapshots separate when a query contains parameter delimiters', async () => {
+    const literalQuery = { q: 'spring&sort=new' }
+    const separateParams = { q: 'spring', sort: 'new' }
+    await setPublicSnapshot('search', literalQuery, { items: ['literal query'] })
+    await setPublicSnapshot('search', separateParams, { items: ['sorted query'] })
+
+    expect(await getPublicSnapshot('search', literalQuery)).toEqual({ items: ['literal query'] })
+    expect(await getPublicSnapshot('search', separateParams)).toEqual({ items: ['sorted query'] })
+  })
   it('expires a snapshot at its original deadline after loading it into memory', async () => {
     vi.mocked(idbGet).mockResolvedValue({
       data: original,
