@@ -79,6 +79,54 @@ describe('post navigation cache', () => {
     expect(getPostNavigationSummary('2')?.title).toBe('Post 2')
   })
 
+  it.each([
+    ['context', getPostNavigationContext, 'post-navigation-context'],
+    ['summary', () => getPostNavigationSummary('first'), 'post-navigation-summaries'],
+  ] as const)('discards a stored %s after the clock moves backwards', (_, read, key) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(60_000)
+    storePostNavigationContext(posts, 'first')
+    clock.mockReturnValue(59_000)
+
+    expect(read()).toBeNull()
+    expect(sessionStorage.getItem(key)).toBeNull()
+
+    storePostNavigationContext(makePosts(1, 2), '1')
+    expect(getPostNavigationContext()?.ids).toEqual(['1', '2'])
+    expect(getPostNavigationSummary('1')?.title).toBe('Post 1')
+    expect(getPostNavigationSummary('first')).toBeNull()
+  })
+
+  it.each([undefined, '60000'])(
+    'discards a navigation context with an unusable timestamp (%s)',
+    (timestamp) => {
+      vi.spyOn(Date, 'now').mockReturnValue(60_000)
+      sessionStorage.setItem(
+        'post-navigation-context',
+        JSON.stringify({ ids: ['first'], index: 0, timestamp })
+      )
+
+      expect(getPostNavigationContext()).toBeNull()
+      expect(sessionStorage.getItem('post-navigation-context')).toBeNull()
+    }
+  )
+
+  it('keeps fresh summaries while ignoring entries from a later clock reading', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(60_000)
+    sessionStorage.setItem(
+      'post-navigation-summaries',
+      JSON.stringify({
+        timestamp: 60_000,
+        items: {
+          first: { ...posts[0], cachedAt: 61_000 },
+          second: { ...posts[1], cachedAt: 59_000 },
+        },
+      })
+    )
+
+    expect(getPostNavigationSummary('first')).toBeNull()
+    expect(getPostNavigationSummary('second')?.title).toBe('Second post')
+  })
+
   it('preserves the deadline of a legacy summary when navigating from favorites', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(20 * 60_000)
     sessionStorage.setItem(

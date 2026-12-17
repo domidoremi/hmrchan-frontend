@@ -23,6 +23,15 @@ const MAX_IDS = 200
 const MAX_SUMMARIES = MAX_IDS * 2
 const EXPIRY_MS = 30 * 60 * 1000
 
+function isFreshTimestamp(timestamp: unknown, now: number): timestamp is number {
+  return (
+    typeof timestamp === 'number' &&
+    Number.isFinite(timestamp) &&
+    timestamp <= now &&
+    now - timestamp <= EXPIRY_MS
+  )
+}
+
 function normalizeNavigationItems(items: PostIdSource[]): NavigationItem[] {
   const entries: NavigationItem[] = []
   for (const item of items) {
@@ -130,7 +139,7 @@ function readStoredPostNavigationSummaries(now: number): Map<string, CachedSumma
     sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return summaries
   }
-  if (typeof parsed?.timestamp !== 'number' || now - parsed.timestamp > EXPIRY_MS) {
+  if (!isFreshTimestamp(parsed?.timestamp, now)) {
     sessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return summaries
   }
@@ -139,7 +148,7 @@ function readStoredPostNavigationSummaries(now: number): Map<string, CachedSumma
     if (summary?.id !== id) continue
     // Older sessions stored only a timestamp for the whole list.
     const cachedAt = summary.cachedAt ?? parsed.timestamp
-    if (Number.isFinite(cachedAt) && now - cachedAt <= EXPIRY_MS) {
+    if (isFreshTimestamp(cachedAt, now)) {
       summaries.set(id, { ...summary, cachedAt })
     }
   }
@@ -223,8 +232,8 @@ export function getPostNavigationContext(): PostNavigationContext | null {
       return null
     }
 
-    const timestamp = parsed.timestamp ?? Date.now()
-    if (Date.now() - timestamp > EXPIRY_MS) {
+    const timestamp = parsed.timestamp
+    if (!isFreshTimestamp(timestamp, Date.now())) {
       sessionStorage.removeItem(STORAGE_KEY)
       return null
     }
