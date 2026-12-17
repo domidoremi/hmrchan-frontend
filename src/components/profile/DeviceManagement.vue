@@ -91,6 +91,17 @@ async function saveDeviceName(sessionId: Device['id']) {
     }
   } finally {
     savingSessionIds.value.delete(sessionId)
+    if (hadEditorFocus && document.activeElement === document.body) {
+      void nextTick(() => {
+        if (
+          requestVersion === editVersion &&
+          editingSessionId.value === sessionId &&
+          document.activeElement === document.body
+        ) {
+          nameInputs.value?.[0]?.focus()
+        }
+      })
+    }
   }
 }
 

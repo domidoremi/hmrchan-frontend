@@ -505,6 +505,34 @@ describe('DeviceManagement', () => {
     expect(wrapper.find('.device-name-input').exists()).toBe(false)
   })
 
+  it.each(['editor', 'other device', 'new editor'] as const)(
+    'restores a failed rename only when focus still belongs to the %s',
+    async (destination) => {
+      const pending = Promise.withResolvers<boolean>()
+      deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+      const wrapper = renderNameEditor(true)
+      await wrapper.get('.btn-edit').trigger('click')
+      const input = wrapper.get<HTMLInputElement>('.device-name-input')
+      await input.setValue('Draft name')
+      await input.trigger('keydown', { key: 'Enter' })
+      // Browsers may blur the active control when it becomes disabled.
+      input.element.blur()
+      const otherEdit = wrapper.get<HTMLButtonElement>('.btn-edit')
+      if (destination === 'other device') otherEdit.element.focus()
+      if (destination === 'new editor') await otherEdit.trigger('click')
+      const expectedFocus = destination === 'editor' ? input.element : document.activeElement
+
+      pending.resolve(false)
+      await flushPromises()
+      expect(document.activeElement).toBe(expectedFocus)
+      const currentInput = wrapper.get<HTMLInputElement>('.device-name-input')
+      expect(currentInput.element.disabled).toBe(false)
+      expect(currentInput.element.value).toBe(
+        destination === 'new editor' ? 'Second' : 'Draft name'
+      )
+    }
+  )
+
   it('preserves another device draft and focus while an earlier save refreshes the list', async () => {
     const pending = Promise.withResolvers<boolean>()
     deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
