@@ -449,6 +449,20 @@ function resetAdjustments() {
 }
 
 watch(
+  [
+    shape,
+    zoom,
+    rotation,
+    () => cropBox.value.x,
+    () => cropBox.value.y,
+    () => cropBox.value.size,
+    () => props.outputSize,
+  ],
+  invalidateCrop,
+  { flush: 'sync' }
+)
+
+watch(
   () => props.imageSrc,
   () => {
     clearImage()

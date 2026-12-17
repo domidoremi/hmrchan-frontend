@@ -99,6 +99,31 @@ async function loadImage(
   return image.element
 }
 
+const cropChanges = ['shape', 'zoom', 'rotation', 'reset', 'drag', 'resize', 'output size'] as const
+
+async function changeCrop(
+  wrapper: ReturnType<typeof createWrapper>,
+  change: (typeof cropChanges)[number]
+) {
+  if (change === 'shape') {
+    await wrapper.get('.shape-selector button:last-child').trigger('click')
+  } else if (change === 'zoom') {
+    await wrapper.get('input[aria-label="Zoom"]').setValue('2')
+  } else if (change === 'rotation') {
+    await wrapper.get('input[aria-label="Rotate"]').setValue('30')
+  } else if (change === 'reset') {
+    await wrapper.get('.control-actions button').trigger('click')
+  } else if (change === 'output size') {
+    await wrapper.setProps({ outputSize: 128 })
+  } else {
+    const target = change === 'drag' ? '.crop-overlay' : '.resize-handle.se'
+    await wrapper.get(target).trigger('mousedown', { clientX: 200, clientY: 150 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 220, clientY: 170 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await nextTick()
+  }
+}
+
 describe('ImageCropper', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -520,6 +545,124 @@ describe('ImageCropper', () => {
 
     expect(wrapper.emitted('crop')).toBeUndefined()
   })
+
+  it.each(cropChanges)(
+    'invalidates an encoded result after a %s change and accepts a new crop',
+    async (change) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      if (change === 'reset') {
+        await wrapper.get('input[aria-label="Zoom"]').setValue('2')
+        await wrapper.get('input[aria-label="Rotate"]').setValue('30')
+      }
+      await confirmButton(wrapper).trigger('click')
+      expect(confirmButton(wrapper).element.disabled).toBe(true)
+
+      await changeCrop(wrapper, change)
+
+      expect(confirmButton(wrapper).element.disabled).toBe(false)
+      pendingBlobs[0]?.(new Blob(['obsolete crop'], { type: 'image/png' }))
+      await nextTick()
+      expect(wrapper.emitted('crop')).toBeUndefined()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+      await confirmButton(wrapper).trigger('click')
+      expect(toBlob).toHaveBeenCalledTimes(2)
+      expect(confirmButton(wrapper).element.disabled).toBe(true)
+      const expectedOutputSize = change === 'output size' ? 128 : 256
+      expect(vi.mocked(HTMLCanvasElement.prototype.toBlob).mock.contexts[1]).toMatchObject({
+        width: expectedOutputSize,
+        height: expectedOutputSize,
+      })
+      const currentBlob = new Blob(['updated crop'], { type: 'image/png' })
+      pendingBlobs[1]?.(currentBlob)
+      await nextTick()
+
+      expect(wrapper.emitted('crop')).toEqual([[currentBlob]])
+      expect(confirmButton(wrapper).element.disabled).toBe(false)
+    }
+  )
+
+  it.each(['success', 'empty result'])(
+    'keeps a newer crop pending when the obsolete crop returns %s',
+    async (result) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await confirmButton(wrapper).trigger('click')
+      await changeCrop(wrapper, 'zoom')
+      await confirmButton(wrapper).trigger('click')
+      expect(toBlob).toHaveBeenCalledTimes(2)
+
+      pendingBlobs[0]?.(
+        result === 'success' ? new Blob(['obsolete crop'], { type: 'image/png' }) : null
+      )
+      await nextTick()
+
+      expect(wrapper.emitted('crop')).toBeUndefined()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(confirmButton(wrapper).element.disabled).toBe(true)
+      await confirmButton(wrapper).trigger('click')
+      expect(toBlob).toHaveBeenCalledTimes(2)
+
+      const currentBlob = new Blob(['current crop'], { type: 'image/png' })
+      pendingBlobs[1]?.(currentBlob)
+      await nextTick()
+
+      expect(wrapper.emitted('crop')).toEqual([[currentBlob]])
+      expect(confirmButton(wrapper).element.disabled).toBe(false)
+    }
+  )
+
+  it('invalidates the pending result in the same turn as a shape click before the DOM updates', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    await confirmButton(wrapper).trigger('click')
+
+    wrapper.get<HTMLButtonElement>('.shape-selector button:last-child').element.click()
+    pendingBlobs[0]?.(new Blob(['obsolete circular crop'], { type: 'image/png' }))
+    expect(wrapper.emitted('crop')).toBeUndefined()
+    await nextTick()
+
+    expect(wrapper.get('.crop-overlay').classes()).not.toContain('circular')
+    expect(confirmButton(wrapper).element.disabled).toBe(false)
+    await confirmButton(wrapper).trigger('click')
+    const currentBlob = new Blob(['square crop'], { type: 'image/png' })
+    pendingBlobs[1]?.(currentBlob)
+    await nextTick()
+    expect(wrapper.emitted('crop')).toEqual([[currentBlob]])
+  })
+
+  it.each(['shape', 'zoom', 'reset', 'resize'])(
+    'keeps the current encoding when a %s interaction changes no value',
+    async (change) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await confirmButton(wrapper).trigger('click')
+
+      if (change === 'shape') {
+        await wrapper.get('.shape-selector button:first-child').trigger('click')
+      } else if (change === 'zoom') {
+        await wrapper.get('input[aria-label="Zoom"]').setValue('1')
+      } else if (change === 'reset') {
+        await wrapper.get('.control-actions button').trigger('click')
+      } else {
+        await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 200, clientY: 150 })
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 150 }))
+        document.dispatchEvent(new MouseEvent('mouseup'))
+        await nextTick()
+      }
+
+      expect(confirmButton(wrapper).element.disabled).toBe(true)
+      await confirmButton(wrapper).trigger('click')
+      expect(toBlob).toHaveBeenCalledOnce()
+      const blob = new Blob(['unchanged crop'], { type: 'image/png' })
+      pendingBlobs[0]?.(blob)
+      await nextTick()
+
+      expect(wrapper.emitted('crop')).toEqual([[blob]])
+      expect(confirmButton(wrapper).element.disabled).toBe(false)
+    }
+  )
 
   it('starts only one encoding task while confirmation is pending', async () => {
     const wrapper = createWrapper()
