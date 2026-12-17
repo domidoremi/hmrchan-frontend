@@ -40,6 +40,7 @@ export function useInfiniteScroll(
   const isObserving = ref(false)
   let isActive = true
   let disposed = false
+  let observationVersion = 0
 
   function getSentinel() {
     return toValue(sentinelRef)
@@ -96,6 +97,7 @@ export function useInfiniteScroll(
       observer.unobserve(sentinel)
     }
 
+    observationVersion += 1
     observer.observe(sentinel)
     observerState.observedElement = sentinel
     observerState.lastIsIntersecting = false
@@ -122,7 +124,7 @@ export function useInfiniteScroll(
     if (!sentinel || observerState.observedElement !== sentinel) return
     if (!observerState.lastIsIntersecting) return
 
-    const observer = observerState.observer
+    const loadObservationVersion = observationVersion
     observerState.isTriggering = true
     try {
       const result = await loadMore()
@@ -139,7 +141,8 @@ export function useInfiniteScroll(
       return
     } finally {
       observerState.isTriggering = false
-      if (observerState.observer !== observer || observerState.observedElement !== sentinel) {
+      // A resumed observation may have delivered its first notification while this load held the lock.
+      if (observationVersion !== loadObservationVersion) {
         rearmObservedSentinel()
       }
     }

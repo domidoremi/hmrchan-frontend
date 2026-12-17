@@ -333,6 +333,41 @@ describe('useInfiniteScroll', () => {
     wrapper.unmount()
   })
 
+  it.each(['success', 'no-more', 'failure'] as const)(
+    'rearms a resumed visible sentinel after an earlier load ends with %s',
+    async (outcome) => {
+      const pending = Promise.withResolvers<boolean>()
+      const loadMore = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(false)
+      const enabled = ref(true)
+      const wrapper = mountHost(loadMore, enabled)
+      await nextTick()
+      const observer = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      observer.trigger({ target: sentinel, isIntersecting: true })
+
+      enabled.value = false
+      await nextTick()
+      enabled.value = true
+      await nextTick()
+      observer.trigger({ target: sentinel, isIntersecting: true })
+      expect(loadMore).toHaveBeenCalledOnce()
+      expect(observer.observe).toHaveBeenCalledTimes(2)
+
+      if (outcome === 'failure') pending.reject(new Error('Previous load failed'))
+      else pending.resolve(outcome === 'success')
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(observer.observe).toHaveBeenCalledTimes(3)
+      expect(observer.observe).toHaveBeenLastCalledWith(sentinel)
+      observer.trigger({ target: sentinel, isIntersecting: true })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledTimes(2)
+      expect(observer.observe).toHaveBeenCalledTimes(3)
+      wrapper.unmount()
+    }
+  )
+
   it('disabled observer is disconnected when its scope unmounts', async () => {
     const enabled = ref(true)
     const wrapper = mountHost(vi.fn(), enabled)
