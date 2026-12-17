@@ -21,6 +21,8 @@
       :style="{ filter: videoFilter }"
       :defaultPlaybackRate="playbackRate"
       :playbackRate="playbackRate"
+      :volume="volume"
+      :muted="isMuted"
       :src="src"
       :poster="poster"
       :playsinline="playsinline"
@@ -1294,11 +1296,6 @@ const handleFullscreenChange = () => {
 onMounted(() => {
   startHintTimer()
   document.addEventListener('fullscreenchange', handleFullscreenChange)
-
-  if (videoRef.value) {
-    videoRef.value.volume = videoSettings.value.volume
-    videoRef.value.muted = videoSettings.value.muted
-  }
 })
 
 onActivated(() => {

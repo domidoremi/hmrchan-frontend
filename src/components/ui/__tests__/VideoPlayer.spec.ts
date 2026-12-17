@@ -202,6 +202,7 @@ describe('VideoPlayer', () => {
       const { settings, setVolume, setMuted } = useVideoSettings()
       const { volume, muted } = settings.value
       setVolume(0.5)
+      setMuted(false)
       return () => {
         setVolume(volume)
         setMuted(muted)
@@ -227,6 +228,39 @@ describe('VideoPlayer', () => {
         expect(wrapper.get('.vp__indicator-val').text()).toBe('50%')
       } finally {
         wrapper.unmount()
+      }
+    })
+
+    it('keeps the suspended inline media aligned with volume and mute changes in another player', async () => {
+      const inline = createWrapper({ src: '/inline.mp4' }, document.body)
+      const expanded = createWrapper({ src: '/expanded.mp4' }, document.body)
+      const inlineVideo = inline.get<HTMLVideoElement>('video')
+      const expandedVideo = expanded.get<HTMLVideoElement>('video')
+
+      try {
+        await flushPromises()
+        await inline.setProps({ suspended: true })
+        await expanded.get<HTMLInputElement>('.vp__volume-track input').setValue('20')
+        await expanded.get('button[aria-label="Mute"]').trigger('click')
+        await expandedVideo.trigger('volumechange')
+        await flushPromises()
+        expect(expandedVideo.element.volume).toBeCloseTo(0.2)
+        expect(expandedVideo.element.muted).toBe(true)
+
+        expanded.unmount()
+        await inline.setProps({ suspended: false })
+        expect(inline.get('video').element).toBe(inlineVideo.element)
+        expect(inline.get<HTMLInputElement>('.vp__volume-track input').element.value).toBe('20')
+        expect(inline.find('button[aria-label="Unmute"]').exists()).toBe(true)
+        expect(inlineVideo.element.volume).toBeCloseTo(0.2)
+        expect(inlineVideo.element.muted).toBe(true)
+
+        await inlineVideo.trigger('volumechange')
+        expect(inline.get<HTMLInputElement>('.vp__volume-track input').element.value).toBe('20')
+        expect(inline.find('button[aria-label="Unmute"]').exists()).toBe(true)
+      } finally {
+        expanded.unmount()
+        inline.unmount()
       }
     })
 
