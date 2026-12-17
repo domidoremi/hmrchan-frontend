@@ -14,9 +14,13 @@ export const THUMBNAIL_SIZES: Record<
   original: { width: 0, height: 0, usage: 'Lightbox 全屏、下载' },
 }
 
+function getMediaApiBaseUrl(): string {
+  const endpoint = import.meta.env.VITE_API_ENDPOINT?.trim()
+  const base = import.meta.env.VITE_API_URL?.trim() || '/api'
+  return (endpoint || `${base.replace(/\/+$/, '')}/v1`).replace(/\/+$/, '')
+}
 export function getMediaStreamUrl(mediaId: string): string {
-  const apiBaseUrl =
-    import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
+  const apiBaseUrl = getMediaApiBaseUrl()
   return `${apiBaseUrl}/media/${mediaId}/stream`
 }
 
@@ -45,8 +49,7 @@ export function supportsWebP(): boolean {
 }
 
 export function getMediaThumbnailUrl(mediaId: string, size: MediaThumbnailSize = 'medium'): string {
-  const apiBaseUrl =
-    import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
+  const apiBaseUrl = getMediaApiBaseUrl()
   const baseUrl = `${apiBaseUrl}/media/${mediaId}/thumbnail?size=${size}`
 
   // An explicit format avoids unstable upstream defaults while retaining JPEG fallback.

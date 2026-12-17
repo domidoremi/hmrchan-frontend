@@ -1,6 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { getMediaThumbnailSrcset, getThumbnailSrcset, isMediaThumbnailUrl } from '../mediaOptimizer'
+import {
+  getMediaStreamUrl,
+  getMediaThumbnailUrl,
+  getMediaThumbnailSrcset,
+  getThumbnailSrcset,
+  isMediaThumbnailUrl,
+} from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
   beforeAll(() => {
@@ -35,5 +41,24 @@ describe('mediaOptimizer srcset helpers', () => {
     expect(isMediaThumbnailUrl('/api/v1/media/media-123/thumbnail?size=medium')).toBe(true)
     expect(isMediaThumbnailUrl('https://momichan.com/api/v1/media/media-123/stream')).toBe(false)
     expect(isMediaThumbnailUrl('/api/v1/posts')).toBe(false)
+  })
+})
+
+describe('media API base URLs', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['/api/v1/', '/ignored', '/api/v1'],
+    ['  https://api.example.com/api/v1///  ', '/ignored', 'https://api.example.com/api/v1'],
+    ['', '/api/', '/api/v1'],
+    ['   ', '  /backend///  ', '/backend/v1'],
+    ['', '   ', '/api/v1'],
+  ])('normalizes endpoint %j and base URL %j', (endpoint, base, expected) => {
+    vi.stubEnv('VITE_API_ENDPOINT', endpoint)
+    vi.stubEnv('VITE_API_URL', base)
+    expect(getMediaStreamUrl('media-id')).toBe(`${expected}/media/media-id/stream`)
+    expect(getMediaThumbnailUrl('media-id')).toMatch(
+      new RegExp(`^${expected}/media/media-id/thumbnail\\?size=medium&format=(webp|jpeg)&v=2$`)
+    )
   })
 })
