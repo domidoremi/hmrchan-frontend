@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
+    toastErrorSpy: vi.fn(),
     loadCachedPostMock: vi.fn<MockPostLoader>(),
     applyPageMetaMock: vi.fn(),
     reportClientErrorMock: vi.fn(),
@@ -117,6 +118,7 @@ const auth = { isAuthenticated: ref(true), isInitialized: ref(true) }
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
+  useToastStore: () => ({ error: mocks.toastErrorSpy }),
   useSettingsStore: () => ({
     settings: mocks.settingsRef,
   }),
@@ -1235,6 +1237,40 @@ describe('PostDetailPage', () => {
     expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
   })
 
+  it('reports failed author navigation', async () => {
+    const pending = createDeferred<never>()
+    void pending.promise.catch(() => {})
+    mocks.pushSpy.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDetailPage({ errorHandler: vi.fn() })
+    await flushPromises()
+    await wrapper.get('.author-link').trigger('click')
+    pending.reject(new Error('Route unavailable'))
+    await flushPromises()
+    expect(mocks.toastErrorSpy).toHaveBeenCalledExactlyOnceWith('toast.actionFailed', undefined, {
+      title: 'alice',
+    })
+  })
+
+  it.each(['post', 'route', 'unmount', 'newer navigation'])(
+    'ignores failed author navigation after %s changes',
+    async (change) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const pending = createDeferred<never>()
+      void pending.promise.catch(() => {})
+      mocks.pushSpy.mockReturnValueOnce(pending.promise)
+      const wrapper = mountDetailPage({ errorHandler: vi.fn() })
+      await flushPromises()
+      await wrapper.get('.author-link').trigger('click')
+      if (change === 'post') mocks.mockedRoute.params.id = nextPostId
+      else if (change === 'route') mocks.mockedRoute.name = 'explore'
+      else if (change === 'unmount') wrapper.unmount()
+      else await wrapper.get('.author-link').trigger('click')
+      await flushPromises()
+      pending.reject(new Error('Old route unavailable'))
+      await flushPromises()
+      expect(mocks.toastErrorSpy).not.toHaveBeenCalled()
+    }
+  )
   it('renders loaded image galleries and routes author/back actions', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {

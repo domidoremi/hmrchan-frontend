@@ -403,6 +403,7 @@ import {
 import { useAuthStore, useSettingsStore } from '@/stores'
 import { useI18n } from 'vue-i18n'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { postService, type PostDetailResponse, ApiError } from '@/api'
 import {
   getMediaStreamUrl,
@@ -1070,8 +1071,13 @@ function goBack() {
   router.back()
 }
 
+const navigateToAuthor = useNavigationFeedback(
+  () => post.value?.author_name ?? '',
+  [postId, () => post.value?.author_id]
+)
+
 function goToAuthor(authorId: string) {
-  router.push(`/author/${authorId}`)
+  void navigateToAuthor(`/author/${authorId}`)
 }
 
 function openLightbox(index?: number) {
