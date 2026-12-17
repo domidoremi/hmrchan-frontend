@@ -1,6 +1,6 @@
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
@@ -9,6 +9,8 @@ import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 
 import SchedulePage from '../SchedulePage.vue'
+
+enableAutoUnmount(afterEach)
 
 const scheduleApi = vi.hoisted(() => ({
   calendar: vi.fn(),
@@ -201,6 +203,68 @@ describe('SchedulePage', () => {
     expect(wrapper.findAll('.agenda-spotlight')).toHaveLength(3)
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
   })
+
+  it.each(['month', 'week'])(
+    'refreshes today and upcoming events across midnight in the %s view',
+    async (view) => {
+      vi.useFakeTimers({
+        toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      })
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 30))
+      scheduleApi.calendar.mockResolvedValue([
+        {
+          id: 'year-end',
+          title: 'Year end live',
+          start: new Date(2026, 11, 31, 23, 59, 45).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+        {
+          id: 'new-year',
+          title: 'New year live',
+          start: new Date(2027, 0, 1, 0, 10).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+      ])
+      let wrapper: VueWrapper | undefined
+
+      try {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=2026-12&date=2026-12-31`,
+          { PageToolbar: false }
+        )
+        wrapper = mounted.wrapper
+        const todaySelector =
+          view === 'month'
+            ? '.calendar-cell--today .day-number'
+            : '.planner-week-day.is-today .planner-week-day__date'
+        const todayTitle = '.agenda-spotlight--primary .agenda-spotlight__value'
+        expect(wrapper.get(todaySelector).text()).toBe('31')
+        expect(wrapper.get(todayTitle).text()).toBe('Year end live')
+        expect(wrapper.findAll('.agenda-events-list .event-card')).toHaveLength(2)
+        expect(wrapper.find('.today-btn').exists()).toBe(false)
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await flushPromises()
+
+        expect(wrapper.get(todaySelector).text()).toBe('1')
+        expect(wrapper.get(todayTitle).text()).toBe('New year live')
+        expect(
+          wrapper.findAll('.agenda-events-list .event-title').map((title) => title.text())
+        ).toEqual(['New year live'])
+        expect(wrapper.find('.today-btn').exists()).toBe(true)
+        expect(mounted.router.currentRoute.value.query['month']).toBe('2026-12')
+        expect(mounted.router.currentRoute.value.query['date']).toBe('2026-12-31')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(1)
+        wrapper.unmount()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        wrapper?.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('shows the same all-day date in the next action and the month grid', async () => {
     vi.setSystemTime(new Date(2026, 5, 30, 20))

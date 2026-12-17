@@ -789,6 +789,7 @@ import {
 } from './schedule/schedulePageModel'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './schedule/scheduleDetailDates'
 import { useScheduleCalendarRequest } from './schedule/useScheduleCalendarRequest'
+import { useScheduleClock } from './schedule/useScheduleClock'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
 import { categories, plannerViews } from './schedule/schedulePageOptions'
 
@@ -797,6 +798,7 @@ const route = useRoute()
 const router = useRouter()
 const scheduleStore = useScheduleStore()
 const toastStore = useToastStore()
+const { now: currentTime, today } = useScheduleClock()
 
 const events = ref<ScheduleCalendarItem[]>([])
 const isLoading = ref(false)
@@ -851,7 +853,7 @@ const monthLabel = computed(() => {
 const monthKey = computed(() => `${currentYear.value}-${currentMonth.value}`)
 
 const isCurrentMonth = computed(() => {
-  const now = new Date()
+  const now = today.value
   return currentYear.value === now.getFullYear() && currentMonth.value === now.getMonth()
 })
 
@@ -866,6 +868,7 @@ const calendarDays = computed<CalendarDay[]>(() => {
     year: currentYear.value,
     month: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: today.value,
   })
 })
 
@@ -882,13 +885,14 @@ const selectedDayLabel = computed(() => {
   )
 })
 
-const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? new Date())
+const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? today.value)
 
 function buildCalendarDay(date: Date): CalendarDay {
   return buildScheduleCalendarDay({
     date,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: today.value,
   })
 }
 
@@ -897,6 +901,7 @@ const weekDays = computed(() => {
     anchor: plannerAnchorDate.value,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: today.value,
   })
 })
 
@@ -920,11 +925,11 @@ const dateJumpValue = computed(() => {
 })
 
 const upcomingEvents = computed(() => {
-  return getUpcomingScheduleEvents(filteredEvents.value)
+  return getUpcomingScheduleEvents(filteredEvents.value, currentTime.value)
 })
 
 const todayEvents = computed(() => {
-  return getTodayScheduleEvents(filteredEvents.value)
+  return getTodayScheduleEvents(filteredEvents.value, today.value)
 })
 
 const agendaSummaryLabel = computed(() => {
