@@ -75,12 +75,13 @@ const navigate = useNavigationFeedback(() => t('nav.home'), [() => route.fullPat
 const errorMessage = ref('')
 const errorDetails = ref('')
 const timestamp = ref('')
-const copyLabel = ref(t('error.copyReport'))
+const copyLabelKey = ref('error.copyReport')
+const copyLabel = computed(() => t(copyLabelKey.value))
 let copyRequest = 0
 
 function invalidateCopy() {
   copyRequest++
-  copyLabel.value = t('error.copyReport')
+  copyLabelKey.value = 'error.copyReport'
 }
 
 onScopeDispose(invalidateCopy)
@@ -129,7 +130,7 @@ async function copyReport() {
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
   const copied = await copyToClipboard(report)
   if (request !== copyRequest) return
-  copyLabel.value = t(copied ? 'error.copySuccess' : 'error.copyFailed')
+  copyLabelKey.value = copied ? 'error.copySuccess' : 'error.copyFailed'
 }
 </script>
 

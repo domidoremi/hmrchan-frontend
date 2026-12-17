@@ -68,6 +68,17 @@ async function mountBoundary() {
                 nav: { home: 'Home' },
                 toast: { actionFailed: 'Action failed' },
               },
+              'zh-CN': {
+                error: {
+                  componentError: '页面出错',
+                  copyReport: '复制报告',
+                  copySuccess: '已复制',
+                  copyFailed: '复制失败',
+                  technicalDetails: '详细信息',
+                },
+                common: { retry: '重试' },
+                nav: { home: '首页' },
+              },
             },
           }),
         ],
@@ -229,6 +240,29 @@ describe('ErrorBoundary navigation recovery', () => {
       copied ? 'Copied report' : 'Copy failed'
     )
   })
+
+  it.each([
+    { copied: undefined, expected: '复制报告' },
+    { copied: true, expected: '已复制' },
+    { copied: false, expected: '复制失败' },
+  ])(
+    'updates the copy label after a locale change (copied=$copied)',
+    async ({ copied, expected }) => {
+      const { view } = await mountBoundary()
+      const copy = view.get('.error-actions button:nth-child(2)')
+      if (copied !== undefined) {
+        vi.mocked(copyToClipboard).mockResolvedValueOnce(copied)
+        await copy.trigger('click')
+        await flushPromises()
+      }
+
+      view.vm.$i18n.locale = 'zh-CN'
+      await flushPromises()
+
+      expect(view.get('.error-actions button:first-child').text()).toBe('重试')
+      expect(copy.text()).toBe(expected)
+    }
+  )
 
   it('continues to emit an explicit retry and remount the current page', async () => {
     const { view, attempt, recover } = await mountBoundary()
