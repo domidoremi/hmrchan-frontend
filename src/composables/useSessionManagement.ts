@@ -59,6 +59,7 @@ export function useSessionManagement() {
   const trustingSessionIds = ref(new Set<Device['id']>())
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
+  let sessionsRefresh: Promise<void> | null = null
   let isDisposed = false
 
   const otherSessionsCount = computed(() => sessions.value.filter((s) => !s.is_current).length)
@@ -69,6 +70,19 @@ export function useSessionManagement() {
   }
 
   async function fetchSessions() {
+    if (isDisposed) return
+    let refresh = loadSessions()
+    sessionsRefresh = refresh
+    // Callers must keep their operation pending while a newer read replaces this one.
+    while (true) {
+      await refresh
+      const latestRefresh = sessionsRefresh
+      if (isDisposed || !latestRefresh || latestRefresh === refresh) return
+      refresh = latestRefresh
+    }
+  }
+
+  async function loadSessions() {
     if (isDisposed) return
 
     abortFetchSessions()

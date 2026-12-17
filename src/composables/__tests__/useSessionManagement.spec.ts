@@ -372,6 +372,40 @@ describe('useSessionManagement request lifecycle', () => {
     }
   )
 
+  it.each([false, true])(
+    'keeps the trust lock through replacement refreshes (latest fails: %s)',
+    async (fails) => {
+      mocks.trustDevice.mockResolvedValue({ success: true })
+      mocks.getDevices.mockImplementationOnce(
+        (config) =>
+          new Promise((_, reject) => {
+            config?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            )
+          })
+      )
+      const latest = Promise.withResolvers<DeviceListResponse>()
+      mocks.getDevices.mockReturnValueOnce(latest.promise)
+      state.sessions.value = [currentDevice]
+      const mutation = state.toggleTrust(currentDevice)
+      await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+      const replacement = state.fetchSessions()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(state.isLoading.value).toBe(true)
+      expect(state.trustingSessionIds.value.has(currentDevice.id)).toBe(true)
+      await state.toggleTrust(currentDevice)
+      expect(mocks.trustDevice).toHaveBeenCalledOnce()
+
+      if (fails) latest.reject(new Error('Refresh unavailable'))
+      else latest.resolve({ items: [{ ...currentDevice, is_trusted: true }] })
+      await Promise.all([replacement, mutation])
+      expect(state.trustingSessionIds.value.size).toBe(0)
+      expect(state.isLoading.value).toBe(false)
+      expect(state.sessions.value[0]?.is_trusted).toBe(!fails)
+    }
+  )
+
   it('allows a trust change to be retried after failure', async () => {
     mocks.trustDevice.mockRejectedValueOnce(new Error('Request failed'))
     mocks.trustDevice.mockResolvedValueOnce({ success: true })
