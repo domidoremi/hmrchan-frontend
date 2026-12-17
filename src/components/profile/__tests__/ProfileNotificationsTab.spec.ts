@@ -87,7 +87,7 @@ async function renderTab(
   return { wrapper, store, router, toastStore }
 }
 
-async function renderStreamingTab() {
+async function renderStreamingTab(firstPage?: InboxListResponse) {
   const count = { count: 0, is_capped: false }
   vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce({
     total: count,
@@ -101,7 +101,7 @@ async function renderStreamingTab() {
         signal?.addEventListener('abort', () => resolve(), { once: true })
       )
   )
-  const rendered = await renderTab(undefined, true)
+  const rendered = await renderTab(firstPage, true)
   const stream = consume.mock.lastCall?.[1]
   if (!stream) throw new Error('Expected the inbox stream to start')
   return { ...rendered, emitStreamEvent: stream.onEvent }
@@ -725,6 +725,86 @@ describe('ProfileNotificationsTab action feedback', () => {
       await flushPromises()
       expect(performAction).toHaveBeenCalledTimes(3)
       expect(performAction.mock.calls.map(([id]) => id)).toEqual(['first', 'second', 'second'])
+    }
+  )
+
+  it.each(['acknowledgement', 'summary'] as const)(
+    'allows a newer aggregation to be read while the previous %s is pending',
+    async (pendingStage) => {
+      const original = { ...message('aggregate'), is_read: false }
+      const newer = { ...original, aggregate_count: 2 }
+      const originalRead = { ...original, is_read: true }
+      const newerRead = { ...newer, is_read: true }
+      const first = Promise.withResolvers<InboxMessageActionResponse>()
+      const second = Promise.withResolvers<InboxMessageActionResponse>()
+      const firstSummary = Promise.withResolvers<InboxSummary>()
+      const { wrapper, store, toastStore, emitStreamEvent } = await renderStreamingTab({
+        items: [original],
+        has_more: false,
+      })
+      const markAsRead = vi.spyOn(store, 'markAsRead')
+      const performAction = vi.mocked(inboxService.markInboxRead)
+      performAction.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getSummary.mockReturnValueOnce(firstSummary.promise)
+      const showFailure = vi.spyOn(toastStore, 'error')
+      function readButton() {
+        const button = wrapper
+          .findAll<HTMLButtonElement>('.notification-item__actions button')
+          .find((button) => button.text() === en.profile.markAsRead)
+        if (!button) throw new Error('Missing mark-as-read action button')
+        return button
+      }
+
+      try {
+        const initialButton = readButton()
+        initialButton.element.click()
+        initialButton.element.click()
+        await flushPromises()
+        expect(markAsRead).toHaveBeenCalledTimes(1)
+        expect(performAction).toHaveBeenCalledTimes(1)
+        expect(initialButton.element.disabled).toBe(true)
+        if (pendingStage === 'summary') {
+          first.resolve({ message: originalRead, summary: emptySummary })
+          await flushPromises()
+        }
+        expect(store.items).toEqual([pendingStage === 'summary' ? originalRead : original])
+
+        await emitStreamEvent({ event: 'message.updated', data: newer })
+        const currentButton = readButton()
+        expect(currentButton.element.disabled).toBe(false)
+        currentButton.element.click()
+        currentButton.element.click()
+        await flushPromises()
+        expect(markAsRead).toHaveBeenCalledTimes(2)
+        expect(performAction.mock.calls.map(([id]) => id)).toEqual(['aggregate', 'aggregate'])
+        expect(currentButton.element.disabled).toBe(true)
+
+        first.resolve({ message: originalRead, summary: emptySummary })
+        await flushPromises()
+        expect(getSummary).toHaveBeenCalledTimes(2)
+        expect(getSummary.mock.lastCall?.[0]?.signal?.aborted).toBe(false)
+        firstSummary.resolve(emptySummary)
+        await flushPromises()
+        expect(store.items).toEqual([newer])
+        expect(currentButton.element.disabled).toBe(true)
+        currentButton.element.click()
+        await flushPromises()
+        expect(markAsRead).toHaveBeenCalledTimes(2)
+        expect(performAction).toHaveBeenCalledTimes(2)
+
+        second.resolve({ message: newerRead, summary: emptySummary })
+        await flushPromises()
+        expect(store.items).toEqual([newerRead])
+        expect(wrapper.findAll('.notification-item__actions button')).toHaveLength(1)
+        expect(showFailure).not.toHaveBeenCalled()
+      } finally {
+        first.resolve({ message: originalRead, summary: emptySummary })
+        firstSummary.resolve(emptySummary)
+        second.resolve({ message: newerRead, summary: emptySummary })
+        store.stopStream()
+        await flushPromises()
+      }
     }
   )
 

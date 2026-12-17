@@ -122,8 +122,8 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadIds.has(message.id)"
-              @click.stop="handleMarkAsRead(message.id, $event)"
+              :loading="pendingReads.get(message.id)?.count === message.aggregate_count"
+              @click.stop="handleMarkAsRead(message, $event)"
             >
               {{ t('profile.markAsRead') }}
             </Button>
@@ -240,7 +240,7 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadIds = shallowReactive(new Set<string>())
+const pendingReads = shallowReactive(new Map<string, { count: number }>())
 const pendingArchiveIds = shallowReactive(new Set<string>())
 const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
 type ActionFocus = {
@@ -405,19 +405,22 @@ function clearFinishedActionFocus(source: ActionFocus | null) {
   pendingActionFocus = null
 }
 
-async function handleMarkAsRead(messageId: string, event: MouseEvent) {
-  if (pendingReadIds.has(messageId)) return
+async function handleMarkAsRead(message: InboxMessage, event: MouseEvent) {
+  const messageId = message.id
+  const count = message.aggregate_count
+  if (pendingReads.get(messageId)?.count === count) return
 
   const session = captureAuthSessionSnapshot()
   const source = captureActionFocus(messageId, event, session)
-  pendingReadIds.add(messageId)
+  const request = { count }
+  pendingReads.set(messageId, request)
   try {
     const ok = await notifStore.markAsRead(messageId)
     if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
       toastStore.error(t('notification.error.fetchFailed'))
     }
   } finally {
-    pendingReadIds.delete(messageId)
+    if (pendingReads.get(messageId) === request) pendingReads.delete(messageId)
     clearFinishedActionFocus(source)
   }
 }
