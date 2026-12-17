@@ -25,6 +25,7 @@
           <button
             class="icon-button journal-month-prev"
             :aria-label="t('schedule.prevMonth')"
+            :disabled="!previousMonth"
             @click="stepMonth(-1)"
           >
             <JournalIcon name="arrow-left" /></button
@@ -32,6 +33,7 @@
           ><button
             class="icon-button journal-month-next"
             :aria-label="t('schedule.nextMonth')"
+            :disabled="!nextMonth"
             @click="stepMonth(1)"
           >
             <JournalIcon name="arrow" />
@@ -145,6 +147,8 @@ const {
   weekday,
   countsAvailable,
   dayLabel,
+  previousMonth,
+  nextMonth,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
 </script>

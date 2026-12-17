@@ -16,8 +16,14 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const { locale, t } = useI18n({ useScope: 'global' })
   const year = computed(() => Number(props.month.slice(0, 4)))
   const number = computed(() => Number(props.month.slice(5)))
-  const days = computed(() => new Date(year.value, number.value, 0).getDate())
-  const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
+  const date = (day: number, month = number.value) => {
+    const calendar = new Date(0)
+    calendar.setUTCHours(4)
+    calendar.setUTCFullYear(year.value, month - 1, day)
+    return calendar
+  }
+  const days = computed(() => date(0, number.value + 1).getUTCDate())
+  const offset = computed(() => (date(1).getUTCDay() + 6) % 7)
   const currentEvents = computed(() =>
     props.savedOnly ? props.events.filter((item) => props.reminders.has(item.id)) : props.events
   )
@@ -45,7 +51,6 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
       .sort(([a], [b]) => a - b)
       .map(([day, events]) => ({ day, events }))
   })
-  const date = (day: number) => new Date(Date.UTC(year.value, number.value - 1, day, 4))
   const monthName = computed(() =>
     new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
       date(1)
@@ -116,9 +121,16 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
       ? t('journal.calendar.dayLabel', { date: label, count: dayEvents(day).length })
       : label
   }
+  function monthAfter(delta: number) {
+    const next = date(1, number.value + delta)
+    if (next.getUTCFullYear() < 0 || next.getUTCFullYear() > 9999) return null
+    return next.toISOString().slice(0, 7)
+  }
+  const previousMonth = computed(() => monthAfter(-1))
+  const nextMonth = computed(() => monthAfter(1))
   function stepMonth(delta: number) {
-    const next = new Date(year.value, number.value - 1 + delta, 1)
-    change('month', next.getFullYear() + '-' + String(next.getMonth() + 1).padStart(2, '0'))
+    const next = monthAfter(delta)
+    if (next !== null) change('month', next)
   }
   return {
     year,
@@ -134,6 +146,8 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     weekdays,
     countsAvailable,
     dayLabel,
+    previousMonth,
+    nextMonth,
     stepMonth,
   }
 }

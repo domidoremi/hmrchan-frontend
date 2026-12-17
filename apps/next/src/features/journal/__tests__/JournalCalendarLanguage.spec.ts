@@ -167,6 +167,82 @@ describe.each([
     expect(wrapper.findAll('.calendar-weekdays span').map((node) => node.text())).toEqual(weekdays)
   })
 
+  it.each([
+    ['0000-02', 29, 1, 'Tue'],
+    ['0099-01', 31, 3, 'Thu'],
+    ['0100-02', 28, 0, 'Mon'],
+  ] as const)(
+    'renders the days and weekdays of four-digit month %s',
+    (month, count, offset, weekday) => {
+      const wrapper = mount(component, {
+        props: { ...props, month, events: [], selectedDay: 'all' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      wrappers.push(wrapper)
+      expect(wrapper.findAll('[data-day]')).toHaveLength(count)
+      const calendar =
+        component === ArchiveSchedule
+          ? {
+              offset: wrapper.findAll('.month-blank').length,
+              weekdays: wrapper.findAll('.calendar-weekdays span').map((node) => node.text()),
+            }
+          : { weekday: wrapper.get('[data-day="1"] small').text() }
+      const expected =
+        component === ArchiveSchedule
+          ? { offset, weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] }
+          : { weekday }
+      expect(calendar).toEqual(expected)
+    }
+  )
+
+  it.each([
+    ['0099-01', '0098-12', '0099-02'],
+    ['0099-12', '0099-11', '0100-01'],
+    ['0100-01', '0099-12', '0100-02'],
+  ])('preserves four-digit years when navigating from %s', async (month, previous, next) => {
+    const wrapper = mount(component, {
+      props: { ...props, month, events: [], selectedDay: 'all' },
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    await wrapper.get('.journal-month-prev').trigger('click')
+    await wrapper.get('.journal-month-next').trigger('click')
+    expect(wrapper.emitted('change')).toEqual([
+      ['month', previous],
+      ['month', next],
+    ])
+  })
+
+  it.each([
+    ['0000-01', '.journal-month-prev', '.journal-month-next', '0000-02'],
+    ['9999-12', '.journal-month-next', '.journal-month-prev', '9999-11'],
+  ])(
+    'keeps month navigation within four-digit years at %s',
+    async (month, blocked, allowed, adjacent) => {
+      const wrapper = mount(component, {
+        props: { ...props, month, events: [], selectedDay: 'all' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      wrappers.push(wrapper)
+      const blockedButton = wrapper.get<HTMLButtonElement>(blocked)
+      expect(blockedButton.element.disabled).toBe(true)
+      expect(wrapper.get<HTMLButtonElement>(allowed).element.disabled).toBe(false)
+      blockedButton.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(wrapper.emitted('change')).toBeUndefined()
+      await wrapper.get(allowed).trigger('click')
+      expect(wrapper.emitted('change')).toEqual([['month', adjacent]])
+
+      await wrapper.setProps({ month: adjacent })
+      expect(wrapper.get<HTMLButtonElement>(blocked).element.disabled).toBe(false)
+      expect(wrapper.get<HTMLButtonElement>(allowed).element.disabled).toBe(false)
+      await wrapper.get(blocked).trigger('click')
+      expect(wrapper.emitted('change')).toEqual([
+        ['month', adjacent],
+        ['month', month],
+      ])
+    }
+  )
+
   it('updates today at Taipei midnight without changing the selected date or month', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-14T15:59:59.000Z'))
