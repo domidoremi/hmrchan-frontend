@@ -58,7 +58,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       void notifications()
       return
     }
-    reminders.value = readReminders() ?? new Set<string>()
+    reminders.value = readReminders() ?? reminders.value
     refreshLocalizedControls()
   }
   function trimRecentEvents() {
@@ -115,7 +115,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function openEvent(id: string) {
     const item = findEvent(id)
     if (!item) return
-    reminders.value = readReminders() ?? new Set<string>()
+    reminders.value = readReminders() ?? reminders.value
     const esc = ui().escape,
       saved = reminders.value.has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
@@ -165,7 +165,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     )
   }
   async function notifications() {
-    reminders.value = readReminders() ?? new Set<string>()
+    reminders.value = readReminders() ?? reminders.value
     const owner = key.value
     const missing = [...reminders.value].filter((id) => !findEvent(id))
     renderNotifications(missing.length > 0)

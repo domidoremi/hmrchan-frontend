@@ -556,6 +556,55 @@ describe('event dialog language', () => {
     }
   )
 
+  it.each(['event dialog', 'saved events', 'storage event'])(
+    'keeps loaded reminders when storage cannot be read during %s',
+    async (action) => {
+      const stored = JSON.stringify([id])
+      values = stored
+      events.remember([item()])
+      storageChanged()
+      const selected = events.reminders.value
+      vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+        throw new Error('read unavailable')
+      })
+
+      if (action === 'event dialog') pressEventButton(id)
+      else if (action === 'saved events') document.dispatchEvent(new Event('journalnotifications'))
+      else storageChanged()
+      await flushPromises()
+
+      expect(events.reminders.value).toBe(selected)
+      expect(document.querySelector('.event-dialog-remind')?.getAttribute('aria-pressed')).toBe(
+        action === 'event dialog' ? 'true' : undefined
+      )
+      expect(document.querySelector('.search-result')?.textContent?.includes(item().title)).toBe(
+        action === 'saved events' ? true : undefined
+      )
+      expect(values).toBe(stored)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+
+      values = '[]'
+      storageChanged()
+      expect(events.reminders.value.size).toBe(0)
+    }
+  )
+
+  it('does not carry loaded reminders into another account when its storage is unavailable', () => {
+    values = JSON.stringify([id])
+    openEvent()
+    vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+      throw new Error('read unavailable')
+    })
+
+    mocks.auth.user.id = 'another-owner'
+
+    expect(events.reminders.value.size).toBe(0)
+    expect(document.querySelector('.event-dialog-remind')?.getAttribute('aria-pressed')).toBe(
+      'false'
+    )
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {
     openEvent()
     i18n.global.locale.value = 'ja'
