@@ -1,3 +1,5 @@
+import { parseServerDate } from '@/utils/date'
+
 export type PasswordStrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
 
 export type PasswordStrengthTextKey =
@@ -193,7 +195,7 @@ export function buildRestoreAccountRouteQuery(options: {
 
 export function formatOptionalDateTime(value?: string | null, fallback = ''): string {
   if (!value) return fallback
-  const date = new Date(value)
+  const date = parseServerDate(value)
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : fallback
 }
 
@@ -213,7 +215,7 @@ export function formatOptionalIntlDateTime(
       dateStyle: 'medium',
       timeStyle: 'short',
       ...formatOptions,
-    }).format(new Date(value))
+    }).format(parseServerDate(value))
   } catch {
     return value
   }

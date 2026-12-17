@@ -167,6 +167,22 @@ describe('profileSettingsModel', () => {
     ).toBe('not-a-date')
   })
 
+  it.each([
+    ['2026-04-14T08:30:00', '2026-04-14T08:30:00Z'],
+    ['2026-04-14 08:30:00', '2026-04-14T08:30:00Z'],
+    ['2026-04-14T08:30:00+0800', '2026-04-14T00:30:00Z'],
+  ])('formats server timestamp %s at the same instant as %s', (value, utc) => {
+    expect(formatOptionalDateTime(value, 'empty')).toBe(formatOptionalDateTime(utc, 'empty'))
+    const options = {
+      fallback: 'empty',
+      locale: 'en',
+      formatOptions: { timeZone: 'UTC' },
+    }
+    expect(formatOptionalIntlDateTime(value, options)).toBe(
+      formatOptionalIntlDateTime(utc, options)
+    )
+  })
+
   it('builds password toggle labels from the provided copy', () => {
     expect(
       buildPasswordToggleLabel({
