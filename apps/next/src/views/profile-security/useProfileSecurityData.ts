@@ -2,6 +2,7 @@ import { onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, auditService, userService, type SecuritySummary, type UserProfile } from '@/api'
 import { useSessionManagement } from '@/composables/useSessionManagement'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useAuthStore } from '@/stores'
 import {
   buildSecurityRefreshTasks,
@@ -156,6 +157,13 @@ export function useProfileSecurityData() {
     sessionManagement.resetSessionState()
   }
 
+  const unsubscribeSession = subscribeAuthSessionScope((session) => {
+    clearSecuritySessionState()
+    if (authStore.user?.id === session.principalId && !authStore.isLoggingOut) {
+      void refreshSecurityCenter()
+    }
+  })
+
   watch(
     [() => authStore.user?.id, () => authStore.isLoggingOut],
     ([userId]) => {
@@ -167,6 +175,7 @@ export function useProfileSecurityData() {
 
   onScopeDispose(() => {
     securityPageDisposed = true
+    unsubscribeSession()
     clearSecuritySessionState()
   })
 
