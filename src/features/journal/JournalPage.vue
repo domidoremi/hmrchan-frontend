@@ -19,7 +19,11 @@
       :platform="platform"
       :sort="sort"
       :month="month"
-      v-bind="designEdition === 'archive' ? { query, layout, hasMore, retry: retryBrowse } : {}"
+      v-bind="
+        designEdition === 'archive'
+          ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
+          : {}
+      "
       v-on="designEdition === 'archive' ? { change, reset: resetFilters } : {}"
       @save="save"
       @open="dialogs.openPost($event)"
@@ -196,12 +200,14 @@ async function loadBrowseMore() {
   const query = route.query
   const isFavorites = page.value === 'favorites'
   const account = isFavorites ? auth.user?.id : undefined
+  const homeMonth = page.value === 'home' ? month.value : undefined
   browseContinuationStarted.value = true
   await load(true)
   return (
     route.path === path &&
     route.query === query &&
     (!isFavorites || auth.user?.id === account) &&
+    (homeMonth === undefined || month.value === homeMonth) &&
     browseState.value === 'ready'
   )
 }

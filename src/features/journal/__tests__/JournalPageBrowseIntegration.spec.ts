@@ -18,6 +18,8 @@ import {
   type ScheduleListResponse,
   type ScheduleResponse,
 } from '@/api/scheduleService'
+import type { PostListItem } from '@/api/postService'
+import { searchService } from '@/api/searchService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
@@ -54,6 +56,7 @@ const mocks = vi.hoisted(() => ({
     query: {} as Record<string, string>,
   },
   data: null as ControlledData | null,
+  useRealData: false,
   usedPages: [] as string[],
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
@@ -111,7 +114,7 @@ vi.mock('../useJournalData', async (importOriginal) => {
   return {
     useJournalData: (page: Ref<string>) => {
       mocks.usedPages.push(page.value)
-      if (page.value === 'community' || page.value === 'schedule')
+      if (mocks.useRealData || page.value === 'community' || page.value === 'schedule')
         return actual.useJournalData(page)
       if (!mocks.data) throw new Error('Controlled journal data was not prepared')
       return mocks.data
@@ -309,6 +312,7 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 
 beforeEach(() => {
   mocks.data = null
+  mocks.useRealData = false
   mocks.usedPages.length = 0
   mocks.route = reactive({ path: '/explore', hash: '', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
@@ -323,6 +327,151 @@ beforeEach(() => {
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+})
+
+describe('JournalPage → archive Home search pagination', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const cursor = 'home-search-next+/='
+  function searchPage(ids: string[], next: string | null = null) {
+    return {
+      items: ids.map((id): PostListItem => ({
+        id,
+        platform: 'official',
+        title: `Original title ${id}`,
+        content: `Original body ${id}`,
+        author_name: 'Original author',
+        published_at: '2026-11-30T00:00:00Z',
+        view_count: 0,
+        like_count: 0,
+        comment_count: 0,
+        media_count: 0,
+      })),
+      has_more: next !== null,
+      next_cursor: next,
+    }
+  }
+
+  it.each([
+    { name: 'new results', addsResult: true },
+    { name: 'only duplicate results', addsResult: false },
+  ])('retries a failed search continuation and completes with $name', async ({ addsResult }) => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const failure = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const recovery = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockReturnValueOnce(failure.promise)
+      .mockReturnValueOnce(recovery.promise)
+    const { wrapper, i18n } = await renderPage('archive', '/', null)
+    const firstRow = wrapper.get('.next-gallery-card[data-post="first"]').element
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    expect.soft(button.text()).toContain(i18n.global.t('common.loadingMore'))
+    expect.soft(button.attributes('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+
+    failure.reject(new Error('Search continuation unavailable'))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['first']
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+    expect(wrapper.get('.load-more button').element).toBe(button.element)
+    expect(document.activeElement).toBe(button.element)
+    expect.soft(button.text()).toContain(i18n.global.t('common.retry'))
+    await button.trigger('click')
+    expect(search.mock.calls.map(([params]) => params)).toEqual([
+      { q: 'Original', limit: 24, cursor: null },
+      { q: 'Original', limit: 24, cursor },
+      { q: 'Original', limit: 24, cursor },
+    ])
+
+    recovery.resolve(searchPage(addsResult ? ['first', 'second', 'second'] : ['first', 'first']))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      addsResult ? ['first', 'second'] : ['first']
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    const status = wrapper.find('.browse-pagination-status')
+    expect
+      .soft(status.exists() ? status.text() : undefined)
+      .toBe(i18n.global.t('common.noMoreItems'))
+    expect(
+      document.activeElement?.matches(
+        addsResult ? '[data-open="second"]' : '.browse-pagination-status'
+      )
+    ).toBe(true)
+  })
+
+  it('leaves the new home feed alone when a continuation settles after the default month changes', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:00Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original' }
+    vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+      calendar_month: params?.month ?? '',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    }))
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const oldPage = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValueOnce(searchPage(['fresh']))
+    const { wrapper } = await renderPage('archive', '/', null)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    const signal = search.mock.calls[1]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(new Date('2026-12-31T16:00:00Z').getTime() - Date.now())
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(search.mock.calls.map(([params]) => params)).toEqual([
+      { q: 'Original', limit: 24, cursor: null },
+      { q: 'Original', limit: 24, cursor },
+      { q: 'Original', limit: 24, cursor: null },
+    ])
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['fresh']
+    )
+
+    oldPage.resolve(searchPage(['stale']))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['fresh']
+    )
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(false)
+    expect(document.activeElement?.getAttribute('data-open')).not.toBe('fresh')
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', (edition) => {

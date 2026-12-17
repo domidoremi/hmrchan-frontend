@@ -15,7 +15,10 @@
         :has-more="!showFeature && hasMore"
         :state="states.posts"
         :heading="t('journal.home.latest')"
-        v-bind="retry ? { retry } : {}"
+        v-bind="{
+          ...(retry ? { retry } : {}),
+          ...(!showFeature && loadMore ? { loadMore } : {}),
+        }"
         @change="change"
         @reset="resetFilters"
         @retry="$emit('retry')"
@@ -164,6 +167,7 @@ const props = withDefaults(
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
   }>(),
   { query: '', layout: 'grid', hasMore: false }
 )
