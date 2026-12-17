@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { matchAll } = vi.hoisted(() => ({ matchAll: vi.fn() }))
 
@@ -11,8 +11,16 @@ vi.mock('../types', () => ({
 import { triggerClientSync } from '../sync'
 
 class MockMessageChannel {
-  port1: { onmessage: ((event: MessageEvent) => void) | null } = { onmessage: null }
+  static instances: MockMessageChannel[] = []
+  constructor() {
+    MockMessageChannel.instances.push(this)
+  }
+  port1: { onmessage: ((event: MessageEvent) => void) | null; close: () => void } = {
+    onmessage: null,
+    close: vi.fn(),
+  }
   port2 = {
+    close: vi.fn(),
     reply: (data: unknown) => {
       this.port1.onmessage?.({ data } as MessageEvent)
     },
@@ -22,7 +30,50 @@ class MockMessageChannel {
 describe('triggerClientSync', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    MockMessageChannel.instances = []
+    vi.useFakeTimers()
     vi.stubGlobal('MessageChannel', MockMessageChannel)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps successful acknowledgements when another window rejects message delivery', async () => {
+    matchAll.mockResolvedValue([
+      {
+        postMessage: () => {
+          throw new DOMException('Window closed', 'InvalidStateError')
+        },
+      },
+      {
+        postMessage: (_message: unknown, ports: Array<MockMessageChannel['port2']>) => {
+          ports[0]?.reply({ ok: true })
+        },
+      },
+    ])
+
+    await expect(triggerClientSync()).resolves.toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+    for (const channel of MockMessageChannel.instances) {
+      expect(channel.port1.onmessage).toBeNull()
+      expect(channel.port1.close).toHaveBeenCalledOnce()
+      expect(channel.port2.close).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('closes timed-out message channels and releases their handlers', async () => {
+    matchAll.mockResolvedValue([{ postMessage: vi.fn() }])
+    const sync = triggerClientSync().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(await sync).toMatchObject({ message: expect.stringContaining('timeout') })
+
+    expect(vi.getTimerCount()).toBe(0)
+    const channel = MockMessageChannel.instances[0]!
+    expect(channel.port1.onmessage).toBeNull()
+    expect(channel.port1.close).toHaveBeenCalledOnce()
+    expect(channel.port2.close).toHaveBeenCalledOnce()
   })
 
   it('rejects when no controlled window can perform authenticated synchronization', async () => {

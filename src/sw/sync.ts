@@ -10,23 +10,36 @@ export async function triggerClientSync(): Promise<void> {
     clients.map((client) => {
       return new Promise<{ ok: boolean; error?: string }>((resolve) => {
         const channel = new MessageChannel()
-        const timeout = setTimeout(() => resolve({ ok: false, error: 'timeout' }), 15000)
+        const finish = (result: { ok: boolean; error?: string }) => {
+          clearTimeout(timeout)
+          channel.port1.onmessage = null
+          channel.port1.close()
+          channel.port2.close()
+          resolve(result)
+        }
+        const timeout = setTimeout(() => finish({ ok: false, error: 'timeout' }), 15000)
 
         channel.port1.onmessage = (event) => {
-          clearTimeout(timeout)
           const data: unknown = event.data
           if (data && typeof data === 'object' && 'ok' in data && data.ok === true) {
-            resolve({ ok: true })
+            finish({ ok: true })
           } else {
             const error =
               data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
                 ? data.error
                 : 'invalid synchronization acknowledgement'
-            resolve({ ok: false, error })
+            finish({ ok: false, error })
           }
         }
 
-        client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
+        try {
+          client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
+        } catch (error) {
+          finish({
+            ok: false,
+            error: error instanceof Error ? error.message : 'client message delivery failed',
+          })
+        }
       })
     })
   )
