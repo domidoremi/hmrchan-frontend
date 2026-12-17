@@ -184,6 +184,103 @@ async function renderFilm(chapter?: ChapterContext) {
   return wrapper
 }
 
+describe.each([false, true])('EditorialFilm pointer gestures (chapter %s)', (chapterEnabled) => {
+  async function renderPointerFilm() {
+    const chapter: ChapterContext = {
+      enabled: ref(chapterEnabled),
+      height: ref(700),
+      progress: ref(0),
+      travel: ref(0),
+      seek: vi.fn(),
+    }
+    const film = await renderFilm(chapter)
+    const track = film.get<HTMLElement>('.film-track').element
+    const captured = new Set<number>()
+    const capture = vi.fn((id: number) => captured.add(id))
+    const release = vi.fn((id: number) => captured.delete(id))
+    Object.defineProperties(track, {
+      setPointerCapture: { configurable: true, value: capture },
+      hasPointerCapture: { configurable: true, value: (id: number) => captured.has(id) },
+      releasePointerCapture: { configurable: true, value: release },
+    })
+    track.scrollLeft = 160
+    return { track, chapter, capture, release }
+  }
+
+  function pointer(target: EventTarget, type: string, options: PointerEventInit = {}) {
+    const event = new PointerEvent(type, {
+      bubbles: type !== 'pointerleave',
+      cancelable: type !== 'pointerleave',
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      buttons: 1,
+      clientX: 300,
+      clientY: 100,
+      ...options,
+    })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  it('discards a pending press after leaving before a later outside press returns', async () => {
+    const { track, chapter, capture } = await renderPointerFilm()
+    pointer(track, 'pointerdown')
+    pointer(track, 'pointermove', { clientX: 305 })
+    expect(track.scrollLeft).toBe(160)
+    expect(capture).not.toHaveBeenCalled()
+
+    pointer(track, 'pointerleave', { clientX: 306 })
+    pointer(document.body, 'pointerup', { clientX: 340, buttons: 0 })
+    pointer(document.body, 'pointerdown', { clientX: 340 })
+    const move = pointer(track, 'pointermove', { clientX: 250 })
+    await nextTick()
+
+    expect.soft(track.scrollLeft).toBe(160)
+    expect.soft(track.classList.contains('is-dragging')).toBe(false)
+    expect.soft(capture).not.toHaveBeenCalled()
+    expect.soft(chapter.seek).not.toHaveBeenCalled()
+    expect.soft(move.defaultPrevented).toBe(false)
+
+    pointer(track, 'pointerdown')
+    pointer(track, 'pointermove', { clientX: 270 })
+    await nextTick()
+    expect(track.scrollLeft).toBe(190)
+    expect(track.classList.contains('is-dragging')).toBe(true)
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1)
+  })
+
+  it('retains an ordinary captured drag while its pointer leaves the track', async () => {
+    const { track, chapter, capture, release } = await renderPointerFilm()
+    pointer(track, 'pointerdown')
+    pointer(track, 'pointerleave', { pointerId: 2 })
+    pointer(track, 'pointermove', { clientX: 260 })
+    await nextTick()
+    expect(track.scrollLeft).toBe(200)
+    expect(track.classList.contains('is-dragging')).toBe(true)
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1)
+
+    pointer(track, 'pointerleave', { clientX: 240 })
+    expect(release).not.toHaveBeenCalled()
+    const move = pointer(track, 'pointermove', { clientX: 200 })
+    await nextTick()
+    expect(track.scrollLeft).toBe(260)
+    expect(track.classList.contains('is-dragging')).toBe(true)
+    expect(move.defaultPrevented).toBe(true)
+    expect(vi.mocked(chapter.seek).mock.calls).toEqual(
+      chapterEnabled ? [[200 / 472], [260 / 472]] : []
+    )
+
+    pointer(track, 'pointerup', { clientX: 200, buttons: 0 })
+    await nextTick()
+    expect(track.classList.contains('is-dragging')).toBe(false)
+    expect(release).toHaveBeenCalledExactlyOnceWith(1)
+    const endedLeft = track.scrollLeft
+    pointer(track, 'pointermove', { clientX: 150 })
+    expect(track.scrollLeft).toBe(endedLeft)
+  })
+})
+
 describe('EditorialFilm without visibility or animation-frame notifications', () => {
   it('follows the chapter timeline without consuming wheel gestures and retains keyboard navigation', async () => {
     const progress = ref(0)

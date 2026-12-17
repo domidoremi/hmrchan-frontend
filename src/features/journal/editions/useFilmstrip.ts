@@ -154,6 +154,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
       chapter.seek(element.scrollLeft / Math.max(1, element.scrollWidth - element.clientWidth))
     schedule()
   }
+  function pointerleave(event: PointerEvent) {
+    if (!dragging.value) pointerend(event)
+  }
   function pointerend(event: PointerEvent) {
     if (!pointer || pointer.id !== event.pointerId) return
     pointer = undefined
@@ -257,6 +260,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     keydown,
     pointerdown,
     pointermove,
+    pointerleave,
     pointerend,
     click,
   }
