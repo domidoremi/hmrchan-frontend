@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
 import { handleErrorResponse } from '@/api/client/error-mapping'
 import { userService as realUserService } from '@/api/userService'
+import * as authSessionScope from '@/services/authSessionScope'
 import type { UploadQueueItem } from '@/types'
 
 const transport = vi.hoisted(() => ({
@@ -778,6 +779,244 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  describe('auth session scope lifecycle', () => {
+    beforeEach(() => {
+      authSessionScope.transitionAuthSessionScope('user-a')
+    })
+
+    afterEach(() => {
+      authSessionScope.transitionAuthSessionScope(null)
+      vi.restoreAllMocks()
+    })
+
+    it('synchronously cancels and reloads all reads for a new epoch and ignores old results', async () => {
+      const staleProfile = Promise.withResolvers<typeof baseProfile>()
+      const currentProfile = Promise.withResolvers<typeof baseProfile>()
+      const staleDeletion = Promise.withResolvers<typeof baseDeletionStatus>()
+      const currentDeletion = Promise.withResolvers<typeof baseDeletionStatus>()
+      const staleSummary = Promise.withResolvers<typeof baseDataSummary>()
+      const currentSummary = Promise.withResolvers<typeof baseDataSummary>()
+      profileMocks.getProfile
+        .mockReturnValueOnce(staleProfile.promise)
+        .mockReturnValueOnce(currentProfile.promise)
+      profileMocks.getDeletionStatus
+        .mockReturnValueOnce(staleDeletion.promise)
+        .mockReturnValueOnce(currentDeletion.promise)
+      profileMocks.getDataSummary
+        .mockReturnValueOnce(staleSummary.promise)
+        .mockReturnValueOnce(currentSummary.promise)
+
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        const staleSignals = [
+          profileMocks.getProfile.mock.calls[0]?.[0]?.signal,
+          profileMocks.getDeletionStatus.mock.calls[0]?.[0]?.signal,
+          profileMocks.getDataSummary.mock.calls[0]?.[0]?.signal,
+        ]
+
+        authSessionScope.transitionAuthSessionScope('user-a')
+
+        for (const signal of staleSignals) expect.soft(signal?.aborted).toBe(true)
+        for (const read of [
+          profileMocks.getProfile,
+          profileMocks.getDeletionStatus,
+          profileMocks.getDataSummary,
+        ]) {
+          expect.soft(read).toHaveBeenCalledTimes(2)
+          expect.soft(read.mock.calls[1]?.[0]?.signal?.aborted).toBe(false)
+        }
+
+        currentProfile.resolve({
+          ...baseProfile,
+          full_name: 'Current User A',
+          avatar_url: '/avatars/current-user-a.png',
+        })
+        currentDeletion.resolve({ ...baseDeletionStatus, is_deleted: true, can_restore: true })
+        currentSummary.resolve({
+          ...baseDataSummary,
+          username: 'current-user-a',
+          data_counts: { favorites: 8, comments: 13 },
+        })
+        await flushPromises()
+
+        staleProfile.resolve({
+          ...baseProfile,
+          full_name: 'Stale User A',
+          avatar_url: '/avatars/stale-user-a.png',
+        })
+        staleDeletion.resolve({ ...baseDeletionStatus })
+        staleSummary.resolve({ ...baseDataSummary, username: 'stale-user-a' })
+        await flushPromises()
+
+        expect.soft(wrapper.text()).toContain('Current User A')
+        expect.soft(wrapper.text()).not.toContain('Stale User A')
+        expect
+          .soft(wrapper.get('.settings-overview__meta').text())
+          .toContain('profile.accountDeletionPending')
+        expect.soft(wrapper.get('.account-summary-card').text()).toContain('@current-user-a')
+        expect.soft(wrapper.get('.account-summary-card').text()).not.toContain('@stale-user-a')
+        expect
+          .soft(wrapper.findAll('.account-count-value').map((item) => item.text()))
+          .toEqual(['8', '13'])
+        expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/current-user-a.png')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each([
+      { name: 'another principal', principalId: 'user-b' },
+      { name: 'no principal', principalId: null },
+    ])('waits for the store after the scope changes to $name', async ({ principalId }) => {
+      const staleProfile = Promise.withResolvers<typeof baseProfile>()
+      const staleDeletion = Promise.withResolvers<typeof baseDeletionStatus>()
+      const staleSummary = Promise.withResolvers<typeof baseDataSummary>()
+      profileMocks.getProfile.mockReturnValueOnce(staleProfile.promise).mockResolvedValue({
+        ...baseProfile,
+        username: 'user-b',
+        full_name: 'User B',
+        email: 'user-b@example.com',
+      })
+      profileMocks.getDeletionStatus.mockReturnValueOnce(staleDeletion.promise)
+      profileMocks.getDataSummary.mockReturnValueOnce(staleSummary.promise).mockResolvedValue({
+        ...baseDataSummary,
+        username: 'user-b',
+        email: 'user-b@example.com',
+      })
+
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        const reads = [
+          profileMocks.getProfile,
+          profileMocks.getDeletionStatus,
+          profileMocks.getDataSummary,
+        ]
+        const staleSignals = reads.map((read) => read.mock.calls[0]?.[0]?.signal)
+
+        authSessionScope.transitionAuthSessionScope(principalId)
+
+        for (const signal of staleSignals) expect.soft(signal?.aborted).toBe(true)
+        for (const read of reads) expect(read).toHaveBeenCalledTimes(1)
+
+        staleProfile.resolve({ ...baseProfile, full_name: 'Stale User A' })
+        staleDeletion.resolve({ ...baseDeletionStatus, is_deleted: true, can_restore: true })
+        staleSummary.resolve({ ...baseDataSummary, username: 'stale-user-a' })
+        await flushPromises()
+
+        expect.soft(wrapper.text()).not.toContain('Stale User A')
+        expect.soft(wrapper.text()).not.toContain('@stale-user-a')
+        expect.soft(wrapper.text()).not.toContain('profile.accountDeletionPending')
+        for (const read of reads) expect(read).toHaveBeenCalledTimes(1)
+
+        if (principalId === null) {
+          authSessionScope.transitionAuthSessionScope('user-b')
+        }
+        for (const read of reads) expect(read).toHaveBeenCalledTimes(1)
+        authStoreState.user = {
+          id: 'user-b',
+          identity_provider: 'local',
+          avatar_url: '',
+        }
+        await flushPromises()
+
+        for (const read of reads) expect(read).toHaveBeenCalledTimes(2)
+        expect(wrapper.text()).toContain('User B')
+        expect(wrapper.get('.account-summary-card').text()).toContain('@user-b')
+        expect(wrapper.text()).not.toContain('Stale User A')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('unsubscribes from scope changes when the settings page unmounts', async () => {
+      const subscribe = authSessionScope.subscribeAuthSessionScope
+      const unsubscribe = vi.fn()
+      const subscription = vi
+        .spyOn(authSessionScope, 'subscribeAuthSessionScope')
+        .mockImplementation((listener) => {
+          const stop = subscribe(listener)
+          return () => {
+            unsubscribe()
+            stop()
+          }
+        })
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+      } finally {
+        wrapper.unmount()
+      }
+
+      expect.soft(subscription).toHaveBeenCalledTimes(1)
+      expect.soft(unsubscribe).toHaveBeenCalledTimes(1)
+      authSessionScope.transitionAuthSessionScope('user-a')
+      await flushPromises()
+
+      expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+      expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
+      expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the current avatar upload busy when an old upload finishes after a new epoch', async () => {
+      const oldUpload = Promise.withResolvers<{ url: string }>()
+      const currentUpload = Promise.withResolvers<{ url: string }>()
+      profileMocks.uploadAvatar
+        .mockReturnValueOnce(oldUpload.promise)
+        .mockReturnValueOnce(currentUpload.promise)
+      authStoreState.fetchCurrentUser.mockResolvedValue(undefined)
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        const oldCropper = await readAvatarForCrop(wrapper, 'old-epoch.png')
+        const croppedImage = new Blob(['cropped avatar'], { type: 'image/png' })
+        oldCropper.vm.$emit('crop', croppedImage)
+        await flushPromises()
+        const oldSignal = profileMocks.uploadAvatar.mock.calls[0]?.[1]?.signal
+        expect(oldSignal?.aborted).toBe(false)
+        profileMocks.getProfile.mockResolvedValue({
+          ...baseProfile,
+          avatar_url: '/avatars/current-epoch.png',
+        })
+        authStoreState.user.avatar_url = '/avatars/current-epoch.png'
+
+        authSessionScope.transitionAuthSessionScope('user-a')
+
+        expect.soft(oldSignal?.aborted).toBe(true)
+        await flushPromises()
+        expectAvatarUploaderBusy(wrapper, false)
+        const currentCropper = await readAvatarForCrop(wrapper, 'current-epoch.png')
+        currentCropper.vm.$emit('crop', croppedImage)
+        await flushPromises()
+        expectAvatarUploaderBusy(wrapper, true)
+
+        oldUpload.resolve({ url: '/avatars/stale-epoch.png' })
+        await flushPromises()
+
+        expectAvatarUploaderBusy(wrapper, true)
+        expect(authStoreState.user.avatar_url).toBe('/avatars/current-epoch.png')
+        expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/current-epoch.png')
+        expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+        expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+        expect(toastStoreState.success).not.toHaveBeenCalled()
+        expect(toastStoreState.error).not.toHaveBeenCalled()
+
+        currentUpload.resolve({ url: '/avatars/completed-epoch.png' })
+        await flushPromises()
+
+        expectAvatarUploaderBusy(wrapper, false)
+        expect(authStoreState.user.avatar_url).toBe('/avatars/completed-epoch.png')
+        expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+      } finally {
+        wrapper.unmount()
+        oldUpload.resolve({ url: '/avatars/stale-epoch.png' })
+        currentUpload.resolve({ url: '/avatars/completed-epoch.png' })
+        await flushPromises()
+      }
+    })
   })
 
   it('cancels the previous avatar read and keeps the latest selection when reads finish out of order', async () => {

@@ -543,6 +543,7 @@ import { useAuthStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -1069,13 +1070,24 @@ async function handleCroppedImage(blob: Blob) {
   }
 }
 
+function resetSettingsSession() {
+  settingsSessionGeneration += 1
+  cancelSettingsReads()
+  clearAccountSettingsState()
+}
+
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  resetSettingsSession()
+  if (authStore.user?.id === session.principalId && !authStore.isLoggingOut) {
+    void refreshSettingsData()
+  }
+})
+
 watch(
   () => authStore.user?.id,
   (userId, previousUserId) => {
     if (userId === previousUserId) return
-    settingsSessionGeneration += 1
-    cancelSettingsReads()
-    clearAccountSettingsState()
+    resetSettingsSession()
     if (userId) void refreshSettingsData()
   },
   { flush: 'sync' }
@@ -1087,9 +1099,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   settingsPageDisposed = true
-  settingsSessionGeneration += 1
-  cancelSettingsReads()
-  clearAccountSettingsState()
+  unsubscribeSession()
+  resetSettingsSession()
 })
 </script>
 
