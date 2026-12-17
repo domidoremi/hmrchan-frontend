@@ -1,6 +1,8 @@
 <template>
   <img
     v-if="shouldRenderImage"
+    ref="imageRef"
+    :key="resolvedSrc"
     v-bind="attrs"
     :src="resolvedSrc"
     :srcset="resolvedSrcset"
@@ -20,7 +22,7 @@ defineOptions({
   inheritAttrs: false,
 })
 
-import { computed, ref, useAttrs, watch } from 'vue'
+import { computed, ref, useAttrs, useTemplateRef, watch } from 'vue'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 
@@ -47,6 +49,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const attrs = useAttrs()
 const failedSrc = ref<string | null>(null)
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 
 const resolvedSrc = computed(() => resolveThumbnailSrc(props.src, props.size))
 const resolvedSrcset = computed(() =>
@@ -63,7 +66,8 @@ watch(resolvedSrc, (nextSrc) => {
   }
 })
 
-function handleImageError() {
+function handleImageError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   failedSrc.value = resolvedSrc.value ?? null
 }
 </script>

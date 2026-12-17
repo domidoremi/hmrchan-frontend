@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import ThumbnailImage from '../ThumbnailImage.vue'
 
 describe('ThumbnailImage', () => {
@@ -55,6 +56,36 @@ describe('ThumbnailImage', () => {
     })
 
     await wrapper.get('img').trigger('error')
+
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+  })
+
+  it.each([
+    ['a replacement source', false, '/images/thumbnail-b.jpg'],
+    ['a source after clearing', true, '/images/thumbnail-b.jpg'],
+    ['the original source after clearing', true, '/images/thumbnail-a.jpg'],
+  ])('ignores a removed image error for %s', async (_name, clearSource, nextSource) => {
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/images/thumbnail-a.jpg' },
+      slots: { fallback: '<div class="thumb-fallback">fallback</div>' },
+    })
+    const previousImage = wrapper.get<HTMLImageElement>('img').element
+
+    if (clearSource) await wrapper.setProps({ src: null })
+    await wrapper.setProps({ src: nextSource })
+    const currentImage = wrapper.get<HTMLImageElement>('img').element
+
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(wrapper.find('img').exists()).toBe(true)
+    expect(wrapper.find('img').element).toBe(currentImage)
+    expect(currentImage.getAttribute('src')).toBe(nextSource)
+    expect(wrapper.find('.thumb-fallback').exists()).toBe(false)
+
+    currentImage.dispatchEvent(new Event('error'))
+    await nextTick()
 
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
