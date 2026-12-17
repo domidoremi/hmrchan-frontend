@@ -921,6 +921,49 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     })
   })
 
+  it.runIf(edition === 'archive')(
+    'cancels a pending home search when filters are cleared without an active query',
+    async () => {
+      mocks.route.query = { platform: 'official' }
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.posts.value = [post('summer'), post('winter')]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const input = wrapper.get<HTMLInputElement>('input[type="search"]')
+      vi.useFakeTimers()
+
+      try {
+        await input.setValue('summer')
+        expect(mocks.router.replace).not.toHaveBeenCalled()
+        const clear = wrapper.get('.next-filter-selects .text-button')
+        expect(clear.text()).toContain(i18n.global.t('common.clear'))
+        await clear.trigger('click')
+
+        expect.soft(input.element.value).toBe('')
+        expect(mocks.route.query).toEqual({})
+        expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+
+        await vi.advanceTimersByTimeAsync(300)
+        expect.soft(mocks.route.query).toEqual({})
+        expect.soft(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+
+        await input.setValue('winter')
+        await vi.advanceTimersByTimeAsync(300)
+        expect(mocks.route.query).toEqual({ q: 'winter' })
+        expect(mocks.router.replace).toHaveBeenLastCalledWith({
+          path: '/',
+          query: { q: 'winter' },
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
       mocks.route.query = location.query

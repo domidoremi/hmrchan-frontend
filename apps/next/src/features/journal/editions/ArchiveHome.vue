@@ -225,6 +225,8 @@ function change(key: string, value: string, event?: MouseEvent) {
 }
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
+  clearTimeout(timer)
+  search.value = ''
   emit('reset')
 }
 watch(
