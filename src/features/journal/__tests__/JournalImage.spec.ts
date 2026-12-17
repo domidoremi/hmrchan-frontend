@@ -147,6 +147,26 @@ describe('journal images', () => {
     expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
     wrapper.unmount()
   })
+  it('reevaluates resolution when cropping changes without resizing the image', async () => {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/thumbnail.webp', originalSrc: '/photo.jpg', alt: 'Photo', fit: 'contain' },
+    })
+    try {
+      loaded(wrapper.get('img').element, 200, 600)
+      await wrapper.get('img').trigger('load')
+      expect(wrapper.get('img').attributes('src')).toBe('/thumbnail.webp')
+
+      await wrapper.setProps({ fit: 'cover' })
+      expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
+
+      await wrapper.setProps({ fit: 'contain' })
+      expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('defers a background cover original until that cover becomes selected', async () => {
     vi.stubGlobal('devicePixelRatio', 2)
     const wrapper = shallowMount(JournalImage, {
