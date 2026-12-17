@@ -157,6 +157,23 @@ describe('EmailVerifyDialog code state', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('allows resending after sixty elapsed seconds when the system clock rolls back', async () => {
+    const dialog = await renderCodeStep()
+    const resend = dialog.get<HTMLButtonElement>('.resend-btn')
+    await vi.advanceTimersByTimeAsync(10_000)
+    vi.setSystemTime(Date.now() - 3_600_000)
+
+    await vi.advanceTimersByTimeAsync(49_000)
+    expect(resend.element.disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(resend.element.disabled).toBe(false)
+    // Native clicks avoid VTU's synthetic timestamp from the rolled-back clock.
+    resend.element.click()
+    await flushPromises()
+    expect(mocks.sendEmailCode).toHaveBeenCalledTimes(2)
+    expect(resend.element.disabled).toBe(true)
+  })
+
   it('blocks resending while a verification request is pending even after the cooldown', async () => {
     const pending = Promise.withResolvers<{ message: string }>()
     mocks.verifyEmailCode.mockReturnValue(pending.promise)
