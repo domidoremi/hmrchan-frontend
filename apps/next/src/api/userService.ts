@@ -74,8 +74,11 @@ export const userService = {
     return apiClient.get<UserProfile>('/users/me/profile', config)
   },
 
-  async updateProfile(data: UpdateProfileRequest): Promise<UserProfile> {
-    return apiClient.patch<UserProfile>('/users/me/profile', data)
+  async updateProfile(
+    data: UpdateProfileRequest,
+    options: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<UserProfile> {
+    return apiClient.patch<UserProfile>('/users/me/profile', data, options)
   },
 
   async changePassword(data: ChangePasswordRequest): Promise<void> {
@@ -84,7 +87,10 @@ export const userService = {
     })
   },
 
-  async deleteAccount(reason?: string): Promise<void> {
+  async deleteAccount(
+    reason?: string,
+    options: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<void> {
     const verificationToken = await ensureVerificationToken('delete_account')
     await apiClient.post(
       '/account/delete',
@@ -93,6 +99,7 @@ export const userService = {
         ...(reason ? { reason } : {}),
       },
       {
+        ...options,
         headers: {
           'X-Verification-Token': verificationToken,
         },
@@ -122,9 +129,10 @@ export const userService = {
     return apiClient.get('/account/data-summary', config)
   },
 
-  async exportData(): Promise<void> {
+  async exportData(options: Pick<RequestConfig, 'skipErrorToast'> = {}): Promise<void> {
     const verificationToken = await ensureVerificationToken('export_data')
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
+      ...options,
       headers: {
         'X-Verification-Token': verificationToken,
       },

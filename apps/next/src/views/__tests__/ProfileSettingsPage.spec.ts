@@ -1,7 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, type ComponentPublicInstance } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+import { handleErrorResponse } from '@/api/client/error-mapping'
+import { userService as realUserService } from '@/api/userService'
 import type { UploadQueueItem } from '@/types'
+
+const transport = vi.hoisted(() => ({
+  patch: vi.fn<(endpoint: string, data?: unknown, config?: RequestConfig) => Promise<unknown>>(),
+  post: vi.fn<(endpoint: string, data?: unknown, config?: RequestConfig) => Promise<unknown>>(),
+}))
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -85,18 +93,15 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   }),
 }))
 
-vi.mock('@/api', () => {
-  class MockApiError extends Error {
-    status: number
+vi.mock('@/api/client', () => ({ apiClient: transport }))
 
-    constructor(status: number, message: string) {
-      super(message)
-      this.status = status
-    }
-  }
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 
+vi.mock('@/stores/toast', () => ({ useToastStore: () => toastStoreState }))
+
+vi.mock('@/api', async () => {
   return {
-    ApiError: MockApiError,
+    ApiError: (await import('@/api/client/error-mapping')).ApiError,
     normalizeAvatarUrl: (url: string) => url,
     userService: {
       getProfile: profileMocks.getProfile,
@@ -1188,11 +1193,14 @@ describe('ProfileSettingsPage', () => {
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
 
-    expect(profileMocks.updateProfile).toHaveBeenCalledWith({
-      username: undefined,
-      full_name: 'Updated Domi',
-      bio: 'Updated bio',
-    })
+    expect(profileMocks.updateProfile).toHaveBeenCalledWith(
+      {
+        username: undefined,
+        full_name: 'Updated Domi',
+        bio: 'Updated bio',
+      },
+      { skipErrorToast: true }
+    )
     expect(toastStoreState.success).toHaveBeenCalledWith('profile.updateSuccess')
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
@@ -1208,11 +1216,14 @@ describe('ProfileSettingsPage', () => {
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
 
-    expect(profileMocks.updateProfile).toHaveBeenCalledWith({
-      username: undefined,
-      full_name: '',
-      bio: '',
-    })
+    expect(profileMocks.updateProfile).toHaveBeenCalledWith(
+      {
+        username: undefined,
+        full_name: '',
+        bio: '',
+      },
+      { skipErrorToast: true }
+    )
     wrapper.unmount()
   })
 
@@ -1293,6 +1304,73 @@ describe('ProfileSettingsPage', () => {
     wrapper.unmount()
   })
 
+  describe('account operation error feedback', () => {
+    beforeEach(() => {
+      profileMocks.updateProfile.mockImplementation(realUserService.updateProfile)
+      profileMocks.exportData.mockImplementation(realUserService.exportData)
+      profileMocks.deleteAccount.mockImplementation(realUserService.deleteAccount)
+      transport.patch.mockReset()
+      transport.post.mockReset()
+    })
+
+    it.each(
+      (['save', 'export', 'delete'] as const).flatMap((action) =>
+        (['current', 'account switch', 'unmount'] as const).map((transition) => ({
+          action,
+          transition,
+        }))
+      )
+    )(
+      'reports a $action failure only for the current view after $transition',
+      async ({ action, transition }) => {
+        const pending = Promise.withResolvers<Response>()
+        const request = action === 'save' ? transport.patch : transport.post
+        request.mockImplementation((_endpoint, _data, config) =>
+          pending.promise.then((response) => handleErrorResponse(response, config?.skipErrorToast))
+        )
+        const wrapper = createWrapper()
+        await flushPromises()
+
+        if (action === 'save') {
+          await wrapper.get('#full_name').setValue('Updated name')
+          await wrapper.get('form.settings-form').trigger('submit')
+        } else {
+          await wrapper.get('#settings-tab-privacy').trigger('click')
+          if (action === 'export') {
+            await wrapper.get('.account-actions button:first-child').trigger('click')
+          } else {
+            await wrapper.get('.account-actions button:last-child').trigger('click')
+            await wrapper.get('[data-testid="dialog"] button:last-child').trigger('click')
+          }
+        }
+        await flushPromises()
+        expect(request).toHaveBeenCalledTimes(1)
+
+        if (transition === 'account switch') {
+          authStoreState.user = { ...authStoreState.user, id: 'user-b' }
+          await flushPromises()
+        } else if (transition === 'unmount') {
+          wrapper.unmount()
+        }
+
+        pending.resolve(
+          new Response(JSON.stringify({ message: 'Temporary account operation failure' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+        await flushPromises()
+
+        expect(toastStoreState.error.mock.calls.map(([message]) => message)).toEqual(
+          transition === 'current' ? ['error.serverError'] : []
+        )
+        expect(toastStoreState.success).not.toHaveBeenCalled()
+        expect(authStoreState.logout).not.toHaveBeenCalled()
+        if (transition !== 'unmount') wrapper.unmount()
+      }
+    )
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)
@@ -1312,7 +1390,7 @@ describe('ProfileSettingsPage', () => {
     await exportButton!.trigger('click')
     await flushPromises()
 
-    expect(profileMocks.exportData).toHaveBeenCalledTimes(1)
+    expect(profileMocks.exportData).toHaveBeenCalledExactlyOnceWith({ skipErrorToast: true })
     expect(toastStoreState.success).toHaveBeenCalledWith('profile.exportDataSuccess')
     expect(authStoreState.logout).not.toHaveBeenCalled()
 
@@ -1331,7 +1409,7 @@ describe('ProfileSettingsPage', () => {
     await dialogButtons.at(-1)!.trigger('click')
     await flushPromises()
 
-    expect(profileMocks.deleteAccount).toHaveBeenCalledWith('cleanup')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledWith('cleanup', { skipErrorToast: true })
     expect(authStoreState.logout).not.toHaveBeenCalled()
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)

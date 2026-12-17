@@ -871,11 +871,14 @@ async function saveProfile() {
   isSaving.value = true
 
   try {
-    const updated = await userService.updateProfile({
-      username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-      full_name: form.value.full_name,
-      bio: form.value.bio,
-    })
+    const updated = await userService.updateProfile(
+      {
+        username: form.value.username !== profile.value?.username ? form.value.username : undefined,
+        full_name: form.value.full_name,
+        bio: form.value.bio,
+      },
+      { skipErrorToast: true }
+    )
     if (!isCurrentSettingsSession(userId, generation)) return
     applyProfileResponse(updated, avatarAtStart)
     toastStore.success(t('profile.updateSuccess'))
@@ -920,7 +923,7 @@ async function exportAccountData() {
 
   isExportingData.value = true
   try {
-    await userService.exportData()
+    await userService.exportData({ skipErrorToast: true })
     if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
@@ -943,7 +946,9 @@ async function confirmDeleteAccount() {
 
   isDeletingAccount.value = true
   try {
-    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined)
+    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined, {
+      skipErrorToast: true,
+    })
     if (!isCurrentSettingsSession(userId, generation)) return
     showDeleteAccountDialog.value = false
     deleteAccountReason.value = ''

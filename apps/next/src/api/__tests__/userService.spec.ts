@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../client', () => ({
   apiClient: {
     get: vi.fn(),
+    patch: vi.fn(),
     post: vi.fn(),
   },
 }))
@@ -48,26 +49,47 @@ describe('normalizeAvatarUrl', () => {
     )
   })
 
-  it('sends delete-account verification tokens in the verification header', async () => {
-    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('delete-token')
+  it('preserves default profile-update request policies', async () => {
+    const data = { full_name: 'Updated fixture' }
 
-    await userService.deleteAccount('cleanup')
+    await userService.updateProfile(data)
 
-    expect(ensureVerificationToken).toHaveBeenCalledWith('delete_account')
-    expect(apiClient.post).toHaveBeenCalledWith(
-      '/account/delete',
-      {
-        confirm: true,
-        reason: 'cleanup',
-      },
-      {
-        headers: {
-          'X-Verification-Token': 'delete-token',
-        },
-        verificationAction: 'delete_account',
-      }
-    )
+    expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith('/users/me/profile', data, {})
   })
+
+  it('forwards caller-owned feedback for profile updates', async () => {
+    const data = { full_name: 'Updated fixture' }
+    const options = { skipErrorToast: true }
+
+    await userService.updateProfile(data, options)
+
+    expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith('/users/me/profile', data, options)
+  })
+
+  it.each([undefined, { skipErrorToast: true }])(
+    'sends delete-account verification tokens with feedback options %o',
+    async (options) => {
+      vi.mocked(ensureVerificationToken).mockResolvedValueOnce('delete-token')
+
+      await userService.deleteAccount('cleanup', options)
+
+      expect(ensureVerificationToken).toHaveBeenCalledWith('delete_account')
+      expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+        '/account/delete',
+        {
+          confirm: true,
+          reason: 'cleanup',
+        },
+        {
+          ...options,
+          headers: {
+            'X-Verification-Token': 'delete-token',
+          },
+          verificationAction: 'delete_account',
+        }
+      )
+    }
+  )
 
   it('preserves default account-restoration request policies', async () => {
     const data = { identifier: 'fixture', password: 'fixture-password' }
@@ -99,21 +121,25 @@ describe('normalizeAvatarUrl', () => {
     expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(path, config)
   })
 
-  it('requests the account export as a file with a verification header', async () => {
-    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('export-token')
-    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))
+  it.each([undefined, { skipErrorToast: true }])(
+    'requests the account export as a verified file with feedback options %o',
+    async (options) => {
+      vi.mocked(ensureVerificationToken).mockResolvedValueOnce('export-token')
+      vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))
 
-    await expect(userService.exportData()).rejects.toThrow('export unavailable')
+      await expect(userService.exportData(options)).rejects.toThrow('export unavailable')
 
-    expect(ensureVerificationToken).toHaveBeenCalledWith('export_data')
-    expect(apiClient.post).toHaveBeenCalledWith('/account/export-data', null, {
-      headers: {
-        'X-Verification-Token': 'export-token',
-      },
-      verificationAction: 'export_data',
-      responseType: 'blob',
-    })
-  })
+      expect(ensureVerificationToken).toHaveBeenCalledWith('export_data')
+      expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/account/export-data', null, {
+        ...options,
+        headers: {
+          'X-Verification-Token': 'export-token',
+        },
+        verificationAction: 'export_data',
+        responseType: 'blob',
+      })
+    }
+  )
 })
 
 describe('account data download', () => {
