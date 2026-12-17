@@ -4,6 +4,7 @@
       v-if="current"
       ref="region"
       class="toast-viewport"
+      data-toast-focus-branch
       :class="{ 'toast-viewport--bottom': dock === 'bottom' }"
       :style="{ '--toast-shift': placementShift + 'px' }"
       :data-edition="designEdition"
@@ -94,6 +95,7 @@ import { Check, Info, TriangleAlert, CircleAlert, X, Minus, ChevronDown } from '
 import { designEdition } from '@/config/designEdition'
 import { useToastStore, useThemeStore, useSettingsStore } from '@/stores'
 import { createResizeObserver } from '@/utils/modernAPIs'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 import { useToastPortal } from './useToastPortal'
 import { findToastShift } from './toastPlacement'
 import './toast.css'
@@ -207,17 +209,27 @@ function toggleCollapsed() {
   else toastStore.resumeTimer(toast.id, 'collapsed')
 }
 function restoreFocus(preferred: HTMLElement | null = returnTarget) {
-  const modal =
+  const nativeModal =
     portalTarget.value instanceof HTMLDialogElement && portalTarget.value.open
       ? portalTarget.value
       : null
-  const target =
+  const currentTrap = getTopFocusTrap()
+  const trap = currentTrap?.container.closest('dialog[open]') === nativeModal ? currentTrap : null
+  const modal = trap?.container ?? nativeModal
+  if (
     preferred?.isConnected &&
     preferred.getClientRects().length &&
+    !preferred.matches(':disabled') &&
     (!modal || modal.contains(preferred))
-      ? preferred
-      : (modal ?? document.querySelector<HTMLElement>('#main-content'))
-  target?.focus({ preventScroll: true })
+  ) {
+    preferred.focus({ preventScroll: true })
+  } else if (trap) {
+    trap.focusFirst()
+  } else {
+    ;(nativeModal ?? document.querySelector<HTMLElement>('#main-content'))?.focus({
+      preventScroll: true,
+    })
+  }
 }
 function dismiss() {
   if (!current.value || acting.value) return

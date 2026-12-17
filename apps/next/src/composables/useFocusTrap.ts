@@ -28,6 +28,26 @@ const activeFocusTraps: ActiveFocusTrap[] = []
 let focusOwnerVersion = 0
 let pendingRestoreTrap: ActiveFocusTrap | null = null
 
+export function getTopFocusTrap(): Readonly<
+  Pick<ActiveFocusTrap, 'container' | 'focusFirst'>
+> | null {
+  const trap = activeFocusTraps.at(-1)
+  return trap?.container.isConnected
+    ? { container: trap.container, focusFirst: trap.focusFirst }
+    : null
+}
+
+function findFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) => {
+    return (
+      (!el.hasAttribute('tabindex') || el.tabIndex >= 0) &&
+      !el.matches(':disabled') &&
+      el.offsetParent !== null &&
+      getComputedStyle(el).visibility !== 'hidden'
+    )
+  })
+}
+
 export interface UseFocusTrapOptions {
   autoFocus?: boolean
 
@@ -81,17 +101,38 @@ export function useFocusTrap(
     return activeTrap !== null && activeFocusTraps.at(-1) === activeTrap
   }
 
+  function getToastBranch() {
+    const container = getContainer()
+    const branch = document.querySelector<HTMLElement>('[data-toast-focus-branch]')
+    if (
+      !container ||
+      !isTopMost() ||
+      branch?.closest('dialog[open]') !== container.closest('dialog[open]')
+    )
+      return null
+    return branch
+  }
+
+  function belongsToAnotherNativeDialog(target: EventTarget | null) {
+    const dialog = target instanceof Element ? target.closest('dialog[open]') : null
+    return dialog !== null && dialog !== getContainer()?.closest('dialog[open]')
+  }
+
+  function containsFocusTarget(target: EventTarget | null) {
+    return (
+      target instanceof Node &&
+      (getContainer()?.contains(target) || getToastBranch()?.contains(target))
+    )
+  }
+
   function getFocusableElements(): HTMLElement[] {
     const container = getContainer()
     if (!container) return []
-    return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) => {
-      return (
-        (!el.hasAttribute('tabindex') || el.tabIndex >= 0) &&
-        !el.matches(':disabled') &&
-        el.offsetParent !== null &&
-        getComputedStyle(el).visibility !== 'hidden'
-      )
-    })
+    const elements = findFocusableElements(container)
+    const branch = getToastBranch()
+    return branch && !container.contains(branch)
+      ? [...elements, ...findFocusableElements(branch)]
+      : elements
   }
 
   function focusFirst() {
@@ -130,9 +171,11 @@ export function useFocusTrap(
   function handleKeyDown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return
     const container = getContainer()
-    if (!isTopMost() || !container) return
+    if (!isTopMost() || !container || belongsToAnotherNativeDialog(event.target)) return
+    const branch = getToastBranch()
 
     if (event.key === 'Escape' && trapOptions.escapeDeactivates) {
+      if (event.target instanceof Node && branch?.contains(event.target)) return
       event.preventDefault()
       event.stopImmediatePropagation()
       trapOptions.onEscape?.()
@@ -153,6 +196,19 @@ export function useFocusTrap(
 
     if (!firstElement || !lastElement) return
 
+    if (branch) {
+      event.preventDefault()
+      const index = elements.indexOf(activeElement)
+      const nextIndex =
+        index < 0
+          ? event.shiftKey
+            ? elements.length - 1
+            : 0
+          : (index + (event.shiftKey ? -1 : 1) + elements.length) % elements.length
+      elements[nextIndex]?.focus()
+      return
+    }
+
     if (event.shiftKey && activeElement === firstElement) {
       event.preventDefault()
       lastElement.focus()
@@ -172,19 +228,26 @@ export function useFocusTrap(
   }
 
   function handleFocusOut(event: FocusEvent) {
-    const container = getContainer()
-    if (!isTopMost() || !container) return
+    if (!isTopMost() || !containsFocusTarget(event.target)) return
 
     const relatedTarget = event.relatedTarget as HTMLElement | null
 
-    if (relatedTarget && !container.contains(relatedTarget)) {
+    if (
+      relatedTarget &&
+      !containsFocusTarget(relatedTarget) &&
+      !belongsToAnotherNativeDialog(relatedTarget)
+    ) {
       if (focusOutRaf !== null) {
         cancelAnimationFrame(focusOutRaf)
       }
       focusOutRaf = requestAnimationFrame(() => {
         focusOutRaf = null
 
-        if (isTopMost() && !getContainer()?.contains(document.activeElement)) {
+        if (
+          isTopMost() &&
+          !containsFocusTarget(document.activeElement) &&
+          !belongsToAnotherNativeDialog(document.activeElement)
+        ) {
           focusFirst()
         }
       })
@@ -208,7 +271,7 @@ export function useFocusTrap(
     focusOwnerVersion += 1
 
     document.addEventListener('keydown', handleKeyDown, true)
-    container.addEventListener('focusout', handleFocusOut)
+    document.addEventListener('focusout', handleFocusOut, true)
 
     if (trapOptions.autoFocus) {
       autoFocusRaf = requestAnimationFrame(() => {
@@ -227,7 +290,7 @@ export function useFocusTrap(
     clearAllRafs()
 
     document.removeEventListener('keydown', handleKeyDown, true)
-    trap.container.removeEventListener('focusout', handleFocusOut)
+    document.removeEventListener('focusout', handleFocusOut, true)
     activeFocusTraps.splice(activeFocusTraps.indexOf(trap), 1)
     for (const remainingTrap of activeFocusTraps) {
       if (trap.container.contains(remainingTrap.returnFocusTarget)) {
