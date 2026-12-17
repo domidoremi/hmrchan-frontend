@@ -118,11 +118,20 @@ const toastStore = useToastStore()
 const errorId = useId()
 
 type Step = 'send' | 'code'
+type VerificationErrorKey =
+  | 'emailCode.invalidCode'
+  | 'emailCode.codeExpired'
+  | 'emailCode.tooManyAttempts'
+  | 'emailCode.verifyFailed'
 const step = ref<Step>('send')
 const isSending = ref(false)
 const isVerifying = ref(false)
 const codeError = ref(false)
-const errorMessage = ref('')
+const verificationError = ref<{ key: VerificationErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = verificationError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 const currentCode = ref('')
 const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
 let sendCodeController: AbortController | null = null
@@ -166,7 +175,7 @@ function resetState() {
   isSending.value = false
   isVerifying.value = false
   codeError.value = false
-  errorMessage.value = ''
+  verificationError.value = null
   currentCode.value = ''
   stopCooldown()
 }
@@ -180,7 +189,7 @@ async function sendCode() {
   const requestToken = ++sendCodeRequestToken
 
   isSending.value = true
-  errorMessage.value = ''
+  verificationError.value = null
 
   try {
     const payload: SendEmailCodeRequest = { action: props.action }
@@ -231,7 +240,7 @@ async function verifyCode() {
   const requestToken = ++verifyCodeRequestToken
 
   isVerifying.value = true
-  errorMessage.value = ''
+  verificationError.value = null
   codeError.value = false
 
   try {
@@ -253,16 +262,16 @@ async function verifyCode() {
     codeError.value = true
     if (err instanceof ApiError) {
       if (err.status === 400 || err.code === 'INVALID_CODE') {
-        errorMessage.value = t('emailCode.invalidCode')
+        verificationError.value = { key: 'emailCode.invalidCode' }
       } else if (err.status === 410 || err.code === 'CODE_EXPIRED') {
-        errorMessage.value = t('emailCode.codeExpired')
+        verificationError.value = { key: 'emailCode.codeExpired' }
       } else if (err.status === 429) {
-        errorMessage.value = t('emailCode.tooManyAttempts')
+        verificationError.value = { key: 'emailCode.tooManyAttempts' }
       } else {
-        errorMessage.value = err.message
+        verificationError.value = { message: err.message }
       }
     } else {
-      errorMessage.value = t('emailCode.verifyFailed')
+      verificationError.value = { key: 'emailCode.verifyFailed' }
     }
   } finally {
     if (requestToken === verifyCodeRequestToken) {
