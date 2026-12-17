@@ -160,6 +160,114 @@ async function withGestureHost(
   }
 }
 
+describe('touch 回退的兼容鼠标事件', () => {
+  function sendMouseSequence(host: ReturnType<typeof mountGestureHost>, includeMove: boolean) {
+    function send(type: string, clientX = 200) {
+      host.video.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: type === 'mouseup' ? 0 : 1,
+          clientX,
+          clientY: 120,
+        })
+      )
+    }
+
+    send('mousedown')
+    if (includeMove) send('mousemove', 260)
+    send('mouseup', includeMove ? 260 : 200)
+  }
+
+  it.each([false, true])(
+    '一次触摸后的兼容鼠标事件不触发全屏或拖动且只结算一次单击（move=%s）',
+    async (includeMove) => {
+      await withGestureHost('touch', (host) => {
+        host.send('start')
+        vi.advanceTimersByTime(20)
+        host.send('end')
+        sendMouseSequence(host, includeMove)
+
+        expect.soft(host.onTogglePlay).not.toHaveBeenCalled()
+        expect.soft(host.onDoubleTap).not.toHaveBeenCalled()
+        expect.soft(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+        vi.advanceTimersByTime(350)
+
+        expect.soft(host.onTogglePlay).toHaveBeenCalledOnce()
+        expect.soft(host.onDoubleTap).not.toHaveBeenCalled()
+        expect.soft(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+        vi.advanceTimersByTime(350)
+        expect.soft(host.onTogglePlay).toHaveBeenCalledOnce()
+      })
+    }
+  )
+
+  it.each([false, true])(
+    '两次真实触摸夹兼容鼠标事件仍只触发一次双击（move=%s）',
+    async (includeMove) => {
+      await withGestureHost('touch', (host) => {
+        for (let tap = 0; tap < 2; tap++) {
+          host.send('start')
+          vi.advanceTimersByTime(20)
+          host.send('end')
+          sendMouseSequence(host, includeMove)
+          if (tap === 0) vi.advanceTimersByTime(80)
+        }
+        vi.advanceTimersByTime(350)
+
+        expect.soft(host.onDoubleTap).toHaveBeenCalledOnce()
+        expect.soft(host.onTogglePlay).not.toHaveBeenCalled()
+        expect.soft(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+      })
+    }
+  )
+
+  it.each([false, true])(
+    '长触摸拖动释放后的兼容鼠标事件不追加播放、全屏或跳转（move=%s）',
+    async (includeMove) => {
+      await withGestureHost('touch', (host) => {
+        host.send('start', { x: 160, y: 120 })
+        host.send('move', { x: 200, y: 120 })
+        expect(host.onSeek).toHaveBeenCalledExactlyOnceWith(34.8)
+        const adjustments = host.readAdjustments()
+        vi.advanceTimersByTime(1200)
+        host.send('end', { x: 200, y: 120 })
+        sendMouseSequence(host, includeMove)
+        vi.advanceTimersByTime(350)
+
+        expect.soft(host.onTogglePlay).not.toHaveBeenCalled()
+        expect.soft(host.onDoubleTap).not.toHaveBeenCalled()
+        expect.soft(host.readAdjustments()).toEqual(adjustments)
+      })
+    }
+  )
+
+  it.each([false, true])(
+    '触摸结束充分间隔后真实鼠标仍可单击或拖动（move=%s）',
+    async (includeMove) => {
+      await withGestureHost('touch', (host) => {
+        host.send('start')
+        vi.advanceTimersByTime(20)
+        host.send('end')
+        vi.advanceTimersByTime(2000)
+        expect(host.onTogglePlay).toHaveBeenCalledOnce()
+
+        sendMouseSequence(host, includeMove)
+        vi.advanceTimersByTime(350)
+
+        expect(host.onTogglePlay).toHaveBeenCalledTimes(includeMove ? 1 : 2)
+        expect(host.onDoubleTap).not.toHaveBeenCalled()
+        expect(host.readAdjustments()).toEqual({
+          volume: [],
+          brightness: [],
+          seek: includeMove ? [37.2] : [],
+        })
+      })
+    }
+  )
+})
+
 describe.each(['pointer', 'mouse'] as const)('视频手势的 %s 鼠标按钮', (input) => {
   it.each(['leave', 'released', 'secondary'])('主键中断后不继续拖动或播放（%s）', async (cause) => {
     await withGestureHost(input === 'pointer' ? 'pointer' : 'touch', (host) => {

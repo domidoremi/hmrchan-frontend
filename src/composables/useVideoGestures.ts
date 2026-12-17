@@ -43,6 +43,7 @@ interface CompletedTap {
 
 const SWIPE_THRESHOLD = 10
 const DOUBLE_TAP_DELAY = 300
+const COMPAT_MOUSE_DELAY = 800
 const BRIGHTNESS_STEP = 0.006
 const VOLUME_STEP = 0.006
 const SEEK_STEP = 0.12
@@ -63,6 +64,7 @@ export function useVideoGestures(options: GestureOptions) {
   const singleTapTimers = new Set<ReturnType<typeof setTimeout>>()
   let lastCompletedTap: CompletedTap | null = null
   let doubleTapCandidate: CompletedTap | null = null
+  let ignoreMouseUntil = 0
 
   const touchState = ref<TouchState>({
     startX: 0,
@@ -133,6 +135,11 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('touches' in event) {
+      ignoreMouseUntil = Date.now() + COMPAT_MOUSE_DELAY
+    } else if (!('pointerId' in event) && Date.now() < ignoreMouseUntil) {
+      return
+    }
     const container = getContainerElement()
     if (!container) return
     if (
@@ -193,10 +200,12 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function cancelActiveContact(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('touches' in event) ignoreMouseUntil = Date.now() + COMPAT_MOUSE_DELAY
     if (touchState.value.contact === contactId(event)) handleCancel()
   }
 
   function handleEnd(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('touches' in event) ignoreMouseUntil = Date.now() + COMPAT_MOUSE_DELAY
     if (touchState.value.contact !== contactId(event)) return
     if ('button' in event && event.button !== 0) return
     const wasDragging = touchState.value.isDragging
