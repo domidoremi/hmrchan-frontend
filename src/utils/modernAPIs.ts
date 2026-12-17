@@ -56,6 +56,7 @@ export function scheduleTask<T>(
   options: { priority?: TaskPriority; delay?: number } = {}
 ): Promise<T> {
   const { priority = 'user-visible', delay = 0 } = options
+  const execute = () => new Promise<T>((resolve) => resolve(callback()))
 
   const runWithDelay = (runner: () => Promise<T>): Promise<T> => {
     if (delay <= 0) return runner()
@@ -74,14 +75,14 @@ export function scheduleTask<T>(
   if (priority === 'background' && 'requestIdleCallback' in window) {
     return runWithDelay(
       () =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           const ric = window as unknown as {
             requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number
           }
           const timeoutMs = 5000
           ric.requestIdleCallback(
             () => {
-              resolve(callback() as T)
+              execute().then(resolve, reject)
             },
             { timeout: timeoutMs }
           )
@@ -89,7 +90,7 @@ export function scheduleTask<T>(
     )
   }
 
-  return runWithDelay(() => Promise.resolve(callback() as T))
+  return runWithDelay(execute)
 }
 
 export function yieldToMain(): Promise<void> {

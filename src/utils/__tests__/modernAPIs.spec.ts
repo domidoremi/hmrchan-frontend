@@ -255,3 +255,46 @@ describe('modernAPIs', () => {
     expect(document.querySelector('textarea')).toBeNull()
   })
 })
+
+describe('scheduled task failures without scheduler.postTask', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('scheduler', undefined)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['user-visible', 0],
+    ['user-visible', 25],
+    ['background', 0],
+    ['background', 25],
+  ] as const)('rejects synchronous %s callback failures after %i ms', async (priority, delay) => {
+    let idle: (() => void) | undefined
+    vi.stubGlobal('requestIdleCallback', (callback: () => void) => {
+      idle = callback
+      return 1
+    })
+    const { scheduleTask } = await loadModernApis()
+    const failure = new Error('Task failed')
+    let task!: Promise<never>
+    expect(() => {
+      task = scheduleTask(
+        () => {
+          throw failure
+        },
+        { priority, delay }
+      )
+    }).not.toThrow()
+    const result = task.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    )
+    expect(() => vi.advanceTimersByTime(delay)).not.toThrow()
+    expect(typeof idle).toBe(priority === 'background' ? 'function' : 'undefined')
+    expect(() => idle?.()).not.toThrow()
+    await expect(result).resolves.toEqual({ error: failure })
+  })
+})
