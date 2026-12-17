@@ -294,12 +294,12 @@ async function uploadCommentImage(
   file: File,
   signal: AbortSignal
 ): Promise<CommentImageUploadResponse> {
-  return commentService.uploadImage(file, { signal })
+  return commentService.uploadImage(file, { signal, skipErrorToast: true })
 }
 
 async function deleteCommentImage(item: UploadQueueItem) {
   if (!item.remoteId) return
-  await commentService.deleteImage(item.remoteId)
+  await commentService.deleteImage(item.remoteId, { skipErrorToast: true })
 }
 
 function handleUploadError(message: string) {

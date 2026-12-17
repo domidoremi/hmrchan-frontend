@@ -126,8 +126,9 @@ export const commentService = {
     return apiClient.get<CommentImage>(`/comment-images/${imageId}`)
   },
 
-  async deleteImage(imageId: string): Promise<void> {
+  async deleteImage(imageId: string, config?: RequestConfig): Promise<void> {
     return apiClient.delete(`/comment-images/${imageId}`, {
+      ...config,
       verificationAction: 'delete_content',
     })
   },

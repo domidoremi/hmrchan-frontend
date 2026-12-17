@@ -353,10 +353,15 @@ describe('CommentForm', () => {
 
     const { signal } = new AbortController()
     await uploadFn(file, signal)
-    expect(state.commentService.uploadImage).toHaveBeenCalledWith(file, { signal })
+    expect(state.commentService.uploadImage).toHaveBeenCalledWith(file, {
+      signal,
+      skipErrorToast: true,
+    })
 
     await deleteFn({ remoteId: 'image-1' })
-    expect(state.commentService.deleteImage).toHaveBeenCalledWith('image-1')
+    expect(state.commentService.deleteImage).toHaveBeenCalledWith('image-1', {
+      skipErrorToast: true,
+    })
 
     await deleteFn({})
     expect(state.commentService.deleteImage).toHaveBeenCalledTimes(1)

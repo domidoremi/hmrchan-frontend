@@ -174,4 +174,54 @@ describe('commentService', () => {
       { idempotencyKey: 'offline-comment-1' }
     )
   })
+
+  it('keeps content verification when deleting an image without request config', async () => {
+    clientMocks.delete.mockResolvedValueOnce(undefined)
+
+    await commentService.deleteImage('image-1')
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/comment-images/image-1', {
+      verificationAction: 'delete_content',
+    })
+  })
+
+  it.each([undefined, 'existing_action'])(
+    'forwards image deletion config while retaining content verification with %s',
+    async (verificationAction) => {
+      clientMocks.delete.mockResolvedValueOnce(undefined)
+      const controller = new AbortController()
+      const config = {
+        signal: controller.signal,
+        skipErrorToast: true,
+        ...(verificationAction === undefined ? {} : { verificationAction }),
+      }
+
+      await commentService.deleteImage('image-2', config)
+
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/comment-images/image-2', {
+        signal: controller.signal,
+        skipErrorToast: true,
+        verificationAction: 'delete_content',
+      })
+      expect(config.verificationAction).toBe(verificationAction)
+    }
+  )
+
+  it('forwards image upload cancellation and feedback config', async () => {
+    const image = { id: 'image-3', url: '/images/image.png' }
+    clientMocks.post.mockResolvedValueOnce({ images: [image] })
+    const file = new File(['image'], 'image.png', { type: 'image/png' })
+    const controller = new AbortController()
+
+    await expect(
+      commentService.uploadImage(file, { signal: controller.signal, skipErrorToast: true })
+    ).resolves.toEqual(image)
+
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/comment-images',
+      expect.any(FormData),
+      { signal: controller.signal, skipErrorToast: true, headers: {} }
+    )
+    expect((clientMocks.post.mock.calls[0]?.[1] as FormData).getAll('files')).toEqual([file])
+  })
 })
