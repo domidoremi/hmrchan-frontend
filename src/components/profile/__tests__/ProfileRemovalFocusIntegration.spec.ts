@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import ProfileLikesTab from '../ProfileLikesTab.vue'
 import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
+import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 
 const state = vi.hoisted(() => ({
   auth: { user: null as { id: string } | null },
@@ -23,10 +24,15 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api', () => ({
   ApiError: class extends Error {},
-  commentService: { unlikeComment: state.remove, unfavoriteComment: state.remove },
+  commentService: {
+    unlikeComment: state.remove,
+    unfavoriteComment: state.remove,
+    deleteComment: state.remove,
+  },
   historyService: {
     getMyLikes: state.list,
     getMyCommentFavorites: state.list,
+    getMyComments: state.list,
     getSummary: state.summary,
     getStats: state.summary,
   },
@@ -78,6 +84,7 @@ afterEach(async () => {
 describe.each([
   ['likes', ProfileLikesTab, '.unlike-btn'],
   ['comment favorites', ProfileCommentFavoritesTab, '.unfav-btn'],
+  ['comments', ProfileCommentsTab, '.delete-btn'],
 ] as const)('Profile %s removal focus', (_name, component, selector) => {
   async function render(count = 2, hasMore = false) {
     state.list.mockResolvedValue({
@@ -86,6 +93,7 @@ describe.each([
         comment_id: String(index + 1),
         content: 'Comment ' + (index + 1),
         post_uuid: 'source-' + (index + 1),
+        post_id: 'source-' + (index + 1),
         post_title: 'Source ' + (index + 1),
         created_at: '2026-12-18T00:00:00Z',
         favorited_at: '2026-12-18T00:00:00Z',
@@ -93,10 +101,10 @@ describe.each([
       has_more: hasMore,
       next_cursor: hasMore ? 'next-page' : null,
     })
-    state.summary.mockResolvedValue({ likes: count, commentFavorites: count })
+    state.summary.mockResolvedValue({ likes: count, commentFavorites: count, comments: count })
     const wrapper = mount(component, {
       attachTo: document.body,
-      props: { showHeader: false },
+      props: component === ProfileCommentsTab ? {} : { showHeader: false },
       global: {
         mocks: { $t: (key: string) => key },
         stubs: { AnimatedIcon: true, Skeleton: true },
@@ -219,7 +227,7 @@ describe.each([
     expect(document.activeElement === target.element).toBe(true)
   })
 
-  it.runIf(component === ProfileCommentFavoritesTab)(
+  it.runIf(component !== ProfileLikesTab)(
     'leaves the next confirmation in control when the first removal completes',
     async () => {
       const pending = Promise.withResolvers<void>()
@@ -240,6 +248,52 @@ describe.each([
       expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
       expect(document.querySelector('[role="alertdialog"]')).toBe(dialog)
       expect(document.activeElement === focused).toBe(true)
+    }
+  )
+
+  it.runIf(component === ProfileCommentsTab)(
+    'keeps the nearest next row when an earlier comment is also being deleted',
+    async () => {
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const wrapper = await render(4)
+      await confirm(wrapper, 0)
+      await flushFrame()
+      await confirm(wrapper, 1)
+      await flushFrame()
+      expect(state.remove.mock.calls.map(([id]) => id)).toEqual(['1', '2'])
+
+      second.resolve()
+      await flushPromises()
+      const next = wrapper.findAll<HTMLButtonElement>(selector)[1]!
+      expect(wrapper.findAll('.timeline-item')[1]!.text()).toContain('Comment 3')
+      expect(document.activeElement === next.element).toBe(true)
+      first.resolve()
+      await flushPromises()
+      expect(document.activeElement === next.element).toBe(true)
+    }
+  )
+
+  it.runIf(component === ProfileCommentsTab)(
+    'keeps the nearest next row when two deletions finish before the DOM updates',
+    async () => {
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const wrapper = await render(4)
+      await confirm(wrapper, 0)
+      await flushFrame()
+      await confirm(wrapper, 1)
+      await flushFrame()
+
+      second.resolve()
+      first.resolve()
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(wrapper.get('.timeline-item').text()).toContain('Comment 3')
+      expect(document.activeElement === wrapper.get(selector).element).toBe(true)
     }
   )
 })

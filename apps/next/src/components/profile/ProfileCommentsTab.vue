@@ -1,6 +1,12 @@
 <template>
-  <div class="comments-tab" data-testid="profile-comments-tab">
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchComments" />
+  <div ref="root" class="comments-tab" data-testid="profile-comments-tab" tabindex="-1">
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchComments"
+    />
 
     <div v-else-if="isLoading && comments.length === 0" class="skeleton-timeline">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -14,7 +20,12 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noComments')" />
+      <StateIndicator
+        v-if="isEmpty"
+        variant="empty"
+        :description="$t('profile.noComments')"
+        tabindex="-1"
+      />
 
       <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
@@ -42,9 +53,9 @@
                 <button
                   type="button"
                   class="delete-btn"
-                  :disabled="deletingIds.has(comment.id)"
+                  :aria-disabled="deletingIds.has(comment.id) || undefined"
                   :aria-label="$t('common.delete')"
-                  @click.stop="handleDelete(comment.id)"
+                  @click.stop="handleDelete(comment.id, $event)"
                 >
                   <Trash2 :size="14" />
                 </button>
@@ -95,7 +106,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, Trash2, ExternalLink } from '@lucide/vue'
@@ -112,6 +123,7 @@ import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -131,6 +143,8 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.delete-btn')
 
 const comments = ref<UserComment[]>([])
 const showConfirmDialog = ref(false)
@@ -338,9 +352,10 @@ function goToPost(postId: string) {
   router.push(`/post/${postId}`)
 }
 
-function handleDelete(commentId: string) {
+function handleDelete(commentId: string, event?: MouseEvent) {
   const isCurrent = activeCommentsScope
   if (!isCurrent?.() || deletingIds.value.has(commentId)) return
+  removalFocus.remember(event)
   pendingDeleteScope = isCurrent
   pendingDeleteId.value = commentId
   showConfirmDialog.value = true
@@ -351,6 +366,7 @@ async function confirmDelete() {
   if (!pendingDeleteId.value || !isCurrent?.()) return
   const commentId = pendingDeleteId.value
   if (deleteControllers.has(commentId)) return
+  const restoreFocus = removalFocus.prepareRemoval()
   const controller = new AbortController()
   deleteControllers.set(commentId, controller)
   deletingIds.value.add(commentId)
@@ -362,7 +378,9 @@ async function confirmDelete() {
     })
     if (!isCurrent() || controller.signal.aborted) return
     pendingCommentRemovals?.add(commentId)
+    const index = comments.value.findIndex((c) => c.id === commentId)
     comments.value = comments.value.filter((c) => c.id !== commentId)
+    void restoreFocus(index, () => isCurrent() && !controller.signal.aborted)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
@@ -615,18 +633,19 @@ onUnmounted(() => {
     transform var(--duration-fast) var(--ease-bounce-soft);
 }
 
-.timeline-card:hover .delete-btn {
+.timeline-card:hover .delete-btn,
+.delete-btn:focus-visible {
   opacity: 1;
 }
 
-.delete-btn:hover:not(:disabled) {
+.delete-btn:hover:not([aria-disabled='true']) {
   color: var(--color-error);
   background: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.2);
   transform: none;
 }
 
-.delete-btn:disabled {
+.delete-btn[aria-disabled='true'] {
   opacity: 0.3;
   cursor: not-allowed;
 }

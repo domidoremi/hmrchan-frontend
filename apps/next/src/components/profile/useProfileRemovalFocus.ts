@@ -31,13 +31,19 @@ export function useProfileRemovalFocus(root: Readonly<Ref<HTMLElement | null>>, 
     return async (index: number, isCurrent: () => boolean) => {
       if (!source || !container?.contains(source) || index < 0 || !isCurrent() || !ownsFocus())
         return
+      const buttons = Array.from(container.querySelectorAll<HTMLElement>(selector))
+      const sourceIndex = buttons.indexOf(source)
+      const candidates = [
+        ...buttons.slice(sourceIndex + 1),
+        ...buttons.slice(0, sourceIndex).reverse(),
+      ]
       await nextTick()
       if (!isCurrent() || !container.isConnected || getTopFocusTrap() || !ownsFocus()) return
-      const buttons = container.querySelectorAll<HTMLElement>(
-        selector + ':not(:disabled):not([aria-disabled="true"])'
-      )
       const target =
-        buttons[Math.min(index, buttons.length - 1)] ??
+        candidates.find(
+          (button) =>
+            container.contains(button) && !button.matches(':disabled, [aria-disabled="true"]')
+        ) ??
         container.querySelector<HTMLElement>(
           '.state-indicator[tabindex], .load-more-btn:not(:disabled)'
         ) ??

@@ -404,23 +404,24 @@ describe('ProfileCommentsTab', () => {
       const row = wrapper.get('.timeline-item')
       const deleteButton = row.get('.delete-btn')
 
-      expect(deleteButton.attributes('disabled')).toBeUndefined()
+      expect(deleteButton.attributes('aria-disabled')).toBeUndefined()
       expect(row.classes()).not.toContain('timeline-item--deleting')
 
       await deleteButton.trigger('click')
       const operation = invokeSetupMethod(wrapper, 'confirmDelete')
       await flushPromises()
 
-      expect(deleteButton.attributes('disabled')).toBe('')
+      expect(deleteButton.attributes('aria-disabled')).toBe('true')
+      expect(deleteButton.attributes('disabled')).toBeUndefined()
       expect(row.classes()).toContain('timeline-item--deleting')
-      expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(1)
+      expect(wrapper.findAll('.delete-btn[aria-disabled="true"]')).toHaveLength(1)
 
       pending.reject(new Error('Delete failed'))
       await operation
       await flushPromises()
 
       expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
-      expect(deleteButton.attributes('disabled')).toBeUndefined()
+      expect(deleteButton.attributes('aria-disabled')).toBeUndefined()
       expect(row.classes()).not.toContain('timeline-item--deleting')
     })
 
@@ -480,7 +481,7 @@ describe('ProfileCommentsTab', () => {
           false,
           false,
         ])
-        expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(2)
+        expect(wrapper.findAll('.delete-btn[aria-disabled="true"]')).toHaveLength(2)
         await invokeSetupMethod(wrapper, 'confirmDelete')
         expect(state.apiDelete).toHaveBeenCalledTimes(2)
 
@@ -496,7 +497,9 @@ describe('ProfileCommentsTab', () => {
           await flushPromises()
 
           expect(wrapper.findAll('.timeline-item')).toHaveLength(remaining)
-          expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(position === 0 ? 1 : 0)
+          expect(wrapper.findAll('.delete-btn[aria-disabled="true"]')).toHaveLength(
+            position === 0 ? 1 : 0
+          )
           expect(Reflect.get(wrapper.vm, 'total')).toBe(remaining)
         }
 
@@ -563,14 +566,14 @@ describe('ProfileCommentsTab', () => {
         expect(state.toastStore.success).not.toHaveBeenCalled()
         expect(state.toastStore.error).not.toHaveBeenCalled()
         if (!currentOperation) return
-        expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(1)
+        expect(wrapper.findAll('.delete-btn[aria-disabled="true"]')).toHaveLength(1)
         expect(wrapper.get('.timeline-item').classes()).toContain('timeline-item--deleting')
         current.resolve()
         await currentOperation
         await flushPromises()
         expect(wrapper.text()).not.toContain('First comment')
         expect(wrapper.text()).toContain('Second comment')
-        expect(wrapper.findAll('.delete-btn:disabled')).toHaveLength(0)
+        expect(wrapper.findAll('.delete-btn[aria-disabled="true"]')).toHaveLength(0)
         expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
       }
     )
