@@ -3,6 +3,7 @@ import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContactMessageResponse } from '@/api/contactService'
+import englishMessages from '@/i18n/locales/en.json'
 import messages from '@/i18n/locales/zh-CN.json'
 import ContactPage from '../ContactPage.vue'
 
@@ -10,13 +11,19 @@ enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
 vi.mock('@/api/contactService', () => ({ contactService: { sendMessage: mocks.sendMessage } }))
-const globalOptions = () => ({
-  plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } })],
+const createTestI18n = () =>
+  createI18n({
+    legacy: false,
+    locale: 'zh-CN',
+    messages: { 'zh-CN': messages, en: englishMessages },
+  })
+const globalOptions = (i18n = createTestI18n()) => ({
+  plugins: [i18n],
   stubs: { RouterLink: RouterLinkStub },
 })
-const setup = () =>
+const setup = (i18n = createTestI18n()) =>
   mount(ContactPage, {
-    global: globalOptions(),
+    global: globalOptions(i18n),
   })
 function setupCached() {
   const visible = ref(true)
@@ -91,6 +98,43 @@ describe('ContactPage', () => {
     )
     wrapper.unmount()
   })
+  it.each(['rejected request', 'declined response'] as const)(
+    'updates the existing error after a locale change for a %s without resubmitting',
+    async (outcome) => {
+      if (outcome === 'rejected request') {
+        mocks.sendMessage.mockRejectedValue(new Error('unavailable'))
+      } else {
+        mocks.sendMessage.mockResolvedValue({ success: false })
+      }
+      const i18n = createTestI18n()
+      const wrapper = setup(i18n)
+      await fill(wrapper)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      const alert = wrapper.get('[role="alert"]')
+      expect(alert.text()).toBe(messages.contact.error)
+
+      i18n.global.locale.value = 'en'
+      await nextTick()
+
+      expect(wrapper.get('[role="alert"]').element).toBe(alert.element)
+      expect(wrapper.get('[role="alert"]').text()).toBe(englishMessages.contact.error)
+      expect(wrapper.get('#contact-name').element).toHaveProperty('value', 'Test reader')
+      expect(wrapper.get('#contact-email').element).toHaveProperty(
+        'value',
+        'reader@example.invalid'
+      )
+      expect(wrapper.get('#contact-subject').element).toHaveProperty('value', 'Image display')
+      expect(wrapper.get('#contact-message').element).toHaveProperty(
+        'value',
+        'A photo does not load.'
+      )
+      expect(wrapper.get('input[value="bug"]').element).toHaveProperty('checked', true)
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+    }
+  )
   it('prevents duplicate requests while a submission is pending', async () => {
     let finish: ((value: { success: boolean }) => void) | undefined
     mocks.sendMessage.mockImplementation(

@@ -63,7 +63,9 @@
             required
           />
         </div>
-        <p v-if="error" class="contact-result contact-result--error" role="alert">{{ error }}</p>
+        <p v-if="hasError" class="contact-result contact-result--error" role="alert">
+          {{ $t('contact.error') }}
+        </p>
         <p v-else-if="submitted" class="contact-result" role="status">
           {{ $t('contact.success') }}
         </p>
@@ -103,7 +105,7 @@ const topics = computed(() => [
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
-  error = ref('')
+  hasError = ref(false)
 let submissionController: AbortController | null = null
 function cancelSubmission() {
   submissionController?.abort()
@@ -119,7 +121,7 @@ async function handleSubmit() {
   submissionController = controller
   isSubmitting.value = true
   submitted.value = false
-  error.value = ''
+  hasError.value = false
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
     const response = await contactService.sendMessage(
@@ -135,7 +137,7 @@ async function handleSubmit() {
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
     if (controller.signal.aborted) return
-    error.value = t('contact.error')
+    hasError.value = true
   } finally {
     if (submissionController === controller) {
       submissionController = null
