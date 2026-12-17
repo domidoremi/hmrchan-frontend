@@ -20,6 +20,12 @@ describe('avatarPresentation', () => {
     expect(resolveAvatarSrc('')).toBeUndefined()
   })
 
+  it('preserves supplementary Unicode characters in fallback labels', () => {
+    expect(getAvatarFallbackLabel('  𠮷野家')).toBe('𠮷')
+    expect(getAvatarFallbackLabel(null, '  ', '😀user')).toBe('😀')
+    expect(getAvatarFallbackLabel('𐐨user')).toBe('𐐀')
+  })
+
   it('builds a fallback label from the first non-empty candidate', () => {
     expect(getAvatarFallbackLabel(null, '  ', 'momi')).toBe('M')
     expect(getAvatarFallbackLabel(undefined, 'Alice', 'bob')).toBe('A')

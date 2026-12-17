@@ -8,7 +8,8 @@ export function getAvatarFallbackLabel(...candidates: Array<string | null | unde
   for (const candidate of candidates) {
     const normalized = candidate?.trim()
     if (normalized) {
-      return normalized.slice(0, 1).toUpperCase()
+      const [firstCharacter] = normalized
+      return firstCharacter?.toUpperCase() ?? '?'
     }
   }
 
