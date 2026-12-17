@@ -1172,25 +1172,33 @@ async function fetchPost() {
 
 onMounted(() => {
   pageActive = true
+  syncPostAccessTracking()
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
 })
 
-const accessStartTime = Date.now()
+let activePostAccess: { postId: string; startedAt: number } | null = null
 
-onUnmounted(() => {
-  const timeSpent = Date.now() - accessStartTime
-  if (postId.value) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', postId.value, timeSpent).catch(() => {
-        // ignore non-critical cache telemetry failures
-      })
+function syncPostAccessTracking() {
+  const currentPostId = pageActive ? postId.value : ''
+  if (currentPostId === (activePostAccess?.postId ?? '')) return
+
+  const previous = activePostAccess
+  const now = Date.now()
+  activePostAccess = currentPostId ? { postId: currentPostId, startedAt: now } : null
+  if (!previous) return
+
+  const timeSpent = now - previous.startedAt
+  void import('@/utils/cache/smartPrefetch')
+    .then(({ recordAccess }) => recordAccess('post', previous.postId, timeSpent))
+    .catch(() => {
+      // Ignore non-critical cache telemetry failures.
     })
-  }
-})
+}
 
 watch(postId, (nextId, prevId) => {
+  syncPostAccessTracking()
   isLightboxOpen.value = false
   closeTextModal()
   if (nextId && nextId !== post.value?.id) {
@@ -1330,6 +1338,7 @@ function scheduleStageListeners() {
 
 onActivated(() => {
   pageActive = true
+  syncPostAccessTracking()
   if (loadPostOnActivation) {
     loadPostOnActivation = false
     void fetchPost()
@@ -1343,6 +1352,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   pageActive = false
+  syncPostAccessTracking()
   loadPostOnActivation = postController !== null
   cancelPostRequest()
   isLoading.value = false
@@ -1358,6 +1368,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   pageActive = false
+  syncPostAccessTracking()
   cancelPostRequest()
   isLoading.value = false
   cancelPostDetailIdleWork()

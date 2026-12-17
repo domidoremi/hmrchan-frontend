@@ -6,6 +6,7 @@ import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { runWhenIdle } from '@/utils/performance'
 import { trackPostView } from '@/composables/useViewTracking'
+import { recordAccess } from '@/utils/cache/smartPrefetch'
 import PostDetailPage from '../PostDetailPage.vue'
 
 const mocks = vi.hoisted(() => {
@@ -462,6 +463,7 @@ describe('PostDetailPage', () => {
     mocks.authUserRef.value = { id: 'viewer-a' }
     vi.mocked(runWhenIdle).mockImplementation(() => () => {})
     vi.mocked(trackPostView).mockReset()
+    vi.mocked(recordAccess).mockReset().mockResolvedValue(undefined)
     mocks.mockedRoute = {
       ...mocks.mockedRoute,
       name: 'post-detail',
@@ -516,6 +518,109 @@ describe('PostDetailPage', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+  })
+
+  it('records cache access for each post when the detail route is reused', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const secondId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    mocks.loadCachedPostMock.mockImplementation(async (id) => ({
+      data: { ...basePost, id },
+      fromCache: false,
+    }))
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      expect(recordAccess).not.toHaveBeenCalled()
+
+      clock.mockReturnValue(1300)
+      mocks.mockedRoute.params.id = secondId
+      mocks.mockedRoute.path = '/post/' + secondId
+      await flushPromises()
+      expect(recordAccess).toHaveBeenCalledExactlyOnceWith('post', basePost.id, 300)
+
+      clock.mockReturnValue(2000)
+      wrapper.unmount()
+      await flushPromises()
+      expect(vi.mocked(recordAccess).mock.calls).toEqual([
+        ['post', basePost.id, 300],
+        ['post', secondId, 700],
+      ])
+    } finally {
+      wrapper.unmount()
+      await flushPromises()
+      clock.mockRestore()
+    }
+  })
+
+  it.each([false, true])(
+    'records cache access without time spent in KeepAlive (post changed: %s)',
+    async (changePost) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const nextId = changePost ? '0195fe30-6f9d-7f31-9e6f-c9a5c478a337' : basePost.id
+      mocks.loadCachedPostMock.mockImplementation(async (id) => ({
+        data: { ...basePost, id },
+        fromCache: false,
+      }))
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      const active = ref(true)
+      const wrapper = mountDetailPage({ active })
+      try {
+        await flushPromises()
+        expect(recordAccess).not.toHaveBeenCalled()
+
+        clock.mockReturnValue(1400)
+        mocks.mockedRoute.name = 'explore'
+        active.value = false
+        await flushPromises()
+        expect(recordAccess).toHaveBeenCalledExactlyOnceWith('post', basePost.id, 400)
+
+        clock.mockReturnValue(10000)
+        mocks.mockedRoute.params.id = nextId
+        await flushPromises()
+        expect(recordAccess).toHaveBeenCalledOnce()
+        mocks.mockedRoute.name = 'post-detail'
+        active.value = true
+        await flushPromises()
+        expect(recordAccess).toHaveBeenCalledOnce()
+
+        clock.mockReturnValue(10600)
+        mocks.mockedRoute.name = 'explore'
+        active.value = false
+        await flushPromises()
+        expect(vi.mocked(recordAccess).mock.calls).toEqual([
+          ['post', basePost.id, 400],
+          ['post', nextId, 600],
+        ])
+
+        clock.mockReturnValue(20000)
+        wrapper.unmount()
+        await flushPromises()
+        expect(recordAccess).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        await flushPromises()
+        clock.mockRestore()
+      }
+    }
+  )
+
+  it('records cache access with the captured post when the route changes after unmount', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      clock.mockReturnValue(1500)
+      wrapper.unmount()
+      mocks.mockedRoute.name = 'explore'
+      await flushPromises()
+      expect(recordAccess).toHaveBeenCalledExactlyOnceWith('post', basePost.id, 500)
+    } finally {
+      wrapper.unmount()
+      await flushPromises()
+      clock.mockRestore()
+    }
   })
 
   it('records the loaded post when login is restored and when the authenticated user changes', async () => {
