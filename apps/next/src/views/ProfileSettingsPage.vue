@@ -880,6 +880,10 @@ async function saveProfile() {
     )
     if (!isCurrentSettingsSession(userId, generation)) return
     applyProfileResponse(updated, avatarAtStart)
+    if (authStore.user) {
+      authStore.user.full_name = updated.full_name ?? ''
+      authStore.user.bio = updated.bio ?? ''
+    }
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return

@@ -1446,6 +1446,76 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { name: 'canonical values', fullName: 'Saved display name', bio: 'Saved biography' },
+    { name: 'cleared values', fullName: null, bio: null },
+  ])('syncs the saved $name to the current account snapshot', async ({ fullName, bio }) => {
+    Object.assign(authStoreState.user, {
+      full_name: 'Original display name',
+      bio: 'Original biography',
+      avatar_url: '/avatars/current.png',
+    })
+    profileMocks.updateProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: fullName,
+      bio,
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    await wrapper.get('#full_name').setValue(fullName ? 'Unsaved input name' : '')
+    await wrapper.find('textarea').setValue(bio ? 'Unsaved input biography' : '')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+
+    expect(authStoreState.user).toMatchObject({
+      id: 'user-a',
+      identity_provider: 'local',
+      avatar_url: '/avatars/current.png',
+      full_name: fullName ?? '',
+      bio: bio ?? '',
+    })
+    expect(toastStoreState.success).toHaveBeenCalledWith('profile.updateSuccess')
+    wrapper.unmount()
+  })
+
+  it.each(['account switch', 'unmount'] as const)(
+    'ignores the old profile snapshot when a save finishes after $0',
+    async (action) => {
+      Object.assign(authStoreState.user, {
+        full_name: 'Original display name',
+        bio: 'Original biography',
+      })
+      const response = Promise.withResolvers<typeof baseProfile>()
+      profileMocks.updateProfile.mockReturnValueOnce(response.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+
+      await wrapper.get('#full_name').setValue('Pending display name')
+      await wrapper.get('form.settings-form').trigger('submit')
+      expect(profileMocks.updateProfile).toHaveBeenCalledOnce()
+
+      if (action === 'account switch') {
+        authStoreState.user = { ...authStoreState.user, id: 'user-b' }
+        Object.assign(authStoreState.user, {
+          full_name: 'Other account name',
+          bio: 'Other account biography',
+        })
+      } else wrapper.unmount()
+
+      response.resolve({ ...baseProfile, full_name: 'Stale name', bio: 'Stale biography' })
+      await flushPromises()
+
+      expect(authStoreState.user).toMatchObject(
+        action === 'account switch'
+          ? { id: 'user-b', full_name: 'Other account name', bio: 'Other account biography' }
+          : { id: 'user-a', full_name: 'Original display name', bio: 'Original biography' }
+      )
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      if (action === 'account switch') wrapper.unmount()
+    }
+  )
+
   it('sends empty profile fields when clearing the display name and bio', async () => {
     const wrapper = createWrapper()
     await flushPromises()
