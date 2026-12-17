@@ -1,4 +1,4 @@
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authorService } from '@/api/authorService'
 import type { AuthorResponse } from '@/api/authorService'
@@ -39,6 +39,36 @@ describe('PublicAuthorAvatar', () => {
 
     expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
   })
+
+  it.each([false, true])(
+    'ignores a removed portrait error after replacing the source (restore: %s)',
+    async (restore) => {
+      const portrait = 'https://pbs.twimg.com/profile_images/123/profile.jpg'
+      const replacement = 'https://pbs.twimg.com/profile_images/456/profile.jpg'
+      const props = reactive({ src: portrait })
+      const host = renderPortrait(props)
+      const previousImage = host.querySelector('img')!
+
+      props.src = replacement
+      await nextTick()
+      if (restore) {
+        props.src = portrait
+        await nextTick()
+      }
+      const currentImage = host.querySelector('img')!
+
+      previousImage.dispatchEvent(new Event('error'))
+      await nextTick()
+
+      expect(host.querySelector('img')).toBe(currentImage)
+      expect(currentImage.getAttribute('src')).toBe(restore ? portrait : replacement)
+      expect(currentImage.dataset['avatarState']).toBe('resolved')
+
+      currentImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    }
+  )
 
   it('uses the mascot only when no usable portrait is supplied', () => {
     expect(renderPortrait().querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')

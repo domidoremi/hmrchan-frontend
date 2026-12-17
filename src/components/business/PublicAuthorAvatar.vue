@@ -1,5 +1,6 @@
 <template>
   <img
+    ref="imageRef"
     :key="activeSource"
     class="public-author-avatar"
     :src="activeSource"
@@ -18,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -39,6 +40,7 @@ const source = computed(() => publicAuthorAvatar(props.src))
 const verified = ref<string>()
 const failed = ref<string>()
 const pendingLookup = ref(false)
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const candidate = computed(() => source.value ?? verified.value)
 const activeSource = computed(() =>
   candidate.value && candidate.value !== failed.value
@@ -68,6 +70,7 @@ watch(
 )
 
 function onError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   const image = event.currentTarget as HTMLImageElement
   if (image.getAttribute('src') === candidate.value) failed.value = candidate.value
 }

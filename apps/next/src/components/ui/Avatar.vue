@@ -2,6 +2,8 @@
   <span :class="avatarClass" :style="avatarStyle">
     <img
       v-if="src && !hasError"
+      ref="imageRef"
+      :key="src"
       :src="src"
       :alt="alt"
       :loading="loading"
@@ -34,7 +36,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 
 defineOptions({ name: 'UiAvatar' })
 
@@ -62,6 +64,7 @@ defineSlots<{
 }>()
 
 const hasError = ref(false)
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 
 watch(
   () => props.src,
@@ -91,7 +94,8 @@ const avatarStyle = computed(() => {
   }
 })
 
-function handleError() {
+function handleError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   hasError.value = true
 }
 </script>

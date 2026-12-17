@@ -90,6 +90,39 @@ describe('UiAvatar', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe('https://example.com/avatar-b.jpg')
   })
 
+  it.each([
+    ['a replacement source', false, 'https://example.com/avatar-b.jpg'],
+    ['a source after clearing', true, 'https://example.com/avatar-b.jpg'],
+    ['the original source after clearing', true, 'https://example.com/avatar-a.jpg'],
+  ])('ignores a removed image error for %s', async (_name, clearSource, nextSource) => {
+    const props = reactive<Record<string, unknown>>({
+      src: 'https://example.com/avatar-a.jpg',
+      fallback: 'A',
+    })
+    const host = mountAvatar(props)
+    const previousImage = host.querySelector('img')!
+
+    if (clearSource) {
+      props['src'] = null
+      await nextTick()
+    }
+    props['src'] = nextSource
+    await nextTick()
+    const currentImage = host.querySelector('img')!
+
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(host.querySelector('img')).toBe(currentImage)
+    expect(currentImage.getAttribute('src')).toBe(nextSource)
+    expect(host.querySelector('.ui-avatar__fallback')).toBeNull()
+
+    currentImage.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('.ui-avatar__fallback')?.textContent?.trim()).toBe('A')
+  })
+
   it('skips inline sizing when custom size is requested', () => {
     const host = mountAvatar({
       fallback: 'A',
