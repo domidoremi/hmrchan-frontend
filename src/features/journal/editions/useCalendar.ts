@@ -1,40 +1,14 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
+import { useTaipeiToday } from '../useTaipeiToday'
 
-const taipeiDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' })
-const taipeiOffsetMs = 8 * 60 * 60 * 1000
-const dayMs = 24 * 60 * 60 * 1000
 const dayKeyOffsets: Readonly<Record<string, number>> = {
   ArrowLeft: -1,
   ArrowRight: 1,
   ArrowUp: -7,
   ArrowDown: 7,
-}
-
-function useTaipeiToday() {
-  const today = ref(taipeiDay.format(Date.now()))
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  function refresh() {
-    clearTimeout(timer)
-    if (document.hidden) return
-    const now = Date.now()
-    today.value = taipeiDay.format(now)
-    const elapsed = (now + taipeiOffsetMs) % dayMs
-    timer = setTimeout(refresh, dayMs - elapsed)
-  }
-
-  onMounted(() => {
-    refresh()
-    document.addEventListener('visibilitychange', refresh)
-  })
-  onBeforeUnmount(() => {
-    clearTimeout(timer)
-    document.removeEventListener('visibilitychange', refresh)
-  })
-  return today
 }
 
 export interface CalendarProps {

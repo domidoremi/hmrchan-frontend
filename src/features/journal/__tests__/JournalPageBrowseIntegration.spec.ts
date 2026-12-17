@@ -604,6 +604,42 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.findAll(rows)[1]?.element.contains(document.activeElement)).toBe(true)
   })
 
+  it('preserves completion and focus when a discussion continuation crosses the Taipei month boundary', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:00Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const response = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockReturnValueOnce(response.promise)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    const firstRow = wrapper.get(rows).element
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20 },
+      { limit: 20, cursor },
+    ])
+
+    await vi.advanceTimersByTimeAsync(new Date('2026-12-31T16:00:00Z').getTime() - Date.now())
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+    expect(document.activeElement).toBe(button.element)
+
+    response.resolve(discussionPage('second'))
+    await flushPromises()
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(wrapper.get(rows).element).toBe(firstRow)
+    expect(wrapper.findAll(rows)[1]?.text()).toContain('Discussion second')
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect
+      .soft(wrapper.get('.community-pagination-status').text())
+      .toBe(i18n.global.t('common.noMoreItems'))
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="second"]').element)
+  })
+
   it('focuses the first new discussion and keeps the next page available', async () => {
     const nextPage = discussionPage('second', 'last-page')
     nextPage.items.push(...discussionPage('third').items)
@@ -740,6 +776,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
 
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')

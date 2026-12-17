@@ -207,14 +207,8 @@ async function loadBrowseMore() {
 }
 async function loadCommunityMore() {
   const knownIds = new Set(discussions.value.map(({ id }) => id))
-  const requestedMonth = month.value
   await load(true)
-  if (
-    page.value !== 'community' ||
-    month.value !== requestedMonth ||
-    resourceStates.value.discussions !== 'ready'
-  )
-    return
+  if (page.value !== 'community' || resourceStates.value.discussions !== 'ready') return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
 const queryDefaults: Readonly<Record<string, string>> = {

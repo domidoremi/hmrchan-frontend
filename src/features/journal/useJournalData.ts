@@ -7,6 +7,7 @@ import { scheduleService, type ScheduleListResponse } from '@/api/scheduleServic
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
+import { useTaipeiToday } from './useTaipeiToday'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
   postModel,
@@ -70,16 +71,11 @@ export function useJournalData(page: Ref<string>) {
     liveFavorites.value ? favorites.hasMore : feedCursor.value !== null
   )
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const today = useTaipeiToday()
   const month = computed(() => {
     const value = route.query['month']
     if (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return value
-    return fixture.value
-      ? '2026-11'
-      : new Intl.DateTimeFormat('sv-SE', {
-          timeZone: 'Asia/Taipei',
-          year: 'numeric',
-          month: '2-digit',
-        }).format(new Date())
+    return fixture.value ? '2026-11' : today.value.slice(0, 7)
   })
   function applyFeedCursor(next: string | null) {
     if (next) feedCursors.add(next)
@@ -256,7 +252,7 @@ export function useJournalData(page: Ref<string>) {
     [
       page,
       () => (['home', 'explore'].includes(page.value) ? query.value : ''),
-      month,
+      () => (['home', 'schedule'].includes(page.value) ? month.value : ''),
       fixture,
       () => (page.value === 'favorites' ? auth.user?.id : undefined),
     ],
