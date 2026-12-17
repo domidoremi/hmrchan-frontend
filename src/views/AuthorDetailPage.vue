@@ -126,6 +126,7 @@ const error = ref<string | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 let authorController: AbortController | null = null
+let loadedAuthorId: string | null = null
 const AUTHOR_DETAIL_SNAPSHOT_SCOPE = 'author/detail'
 
 function isAbortError(err: unknown): boolean {
@@ -208,6 +209,11 @@ async function fetchAuthor() {
   const targetAuthorId = authorId.value
   abortAuthorRequest()
   if (!targetAuthorId) return
+  if (loadedAuthorId === targetAuthorId) {
+    syncAuthorMeta(author.value)
+    return
+  }
+  loadedAuthorId = null
   const controller = new AbortController()
   authorController = controller
 
@@ -258,6 +264,7 @@ async function fetchAuthor() {
         posts: firstPosts,
       }
     )
+    if (authorController === controller) loadedAuthorId = targetAuthorId
   } catch (err) {
     if (authorController !== controller) return
     controller.abort()

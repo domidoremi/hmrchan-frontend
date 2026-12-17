@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, reactive, type Component } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
@@ -47,8 +47,8 @@ vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
 vi.mock('@/stores', () => ({ useToastStore: () => ({ error: mocks.toastError }) }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: mocks.storeNavigation }))
 vi.mock('@/utils/thumbnailPresentation', () => ({ cachePostThumbnailPreview: mocks.cachePreview }))
-const setup = () =>
-  mount(AuthorDetailPage, {
+const setup = (component: Component = AuthorDetailPage) =>
+  mount(component, {
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
@@ -375,6 +375,83 @@ describe('author detail pagination', () => {
       expect(signal?.aborted).toBe(true)
     } finally {
       pending.resolve({ items: [], has_more: false })
+      wrapper.unmount()
+    }
+  })
+
+  it('preserves paginated posts when returning to the same cached author', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-two', title: 'Second item' }],
+        next_cursor: 'cursor-three',
+        has_more: true,
+      })
+      .mockResolvedValue({
+        items: [{ id: 'post-one', title: 'First item' }],
+        next_cursor: 'cursor-two',
+        has_more: true,
+      })
+    const postDetail = defineComponent({ render: () => h('div', 'Post detail') })
+    const routeView = defineComponent({
+      setup: () => () =>
+        h(
+          KeepAlive,
+          { max: 10 },
+          {
+            default: () =>
+              route.name === 'author-detail'
+                ? h(AuthorDetailPage, { key: '/author/:id' })
+                : h(postDetail, { key: '/post/:id' }),
+          }
+        ),
+    })
+    const wrapper = setup(routeView)
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      const secondPost = wrapper.findAll('.test-post')[1]?.element
+      expect(secondPost?.textContent).toBe('Second item')
+
+      route.name = 'post-detail'
+      route.params.id = 'post-two'
+      route.path = '/post/post-two'
+      await flushPromises()
+      expect(wrapper.text()).toBe('Post detail')
+      vi.mocked(applyPageMeta).mockClear()
+
+      route.name = 'author-detail'
+      route.params.id = 'author-one'
+      route.path = '/author/author-one'
+      await nextTick()
+      expect.soft(wrapper.find('skeleton-stub').exists()).toBe(false)
+      expect.soft(wrapper.findAll('.test-post')[1]?.element).toBe(secondPost)
+      expect(applyPageMeta).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: 'Author', canonicalPath: '/author/author-one' })
+      )
+      await flushPromises()
+      expect.soft(mocks.author).toHaveBeenCalledTimes(1)
+      expect.soft(mocks.posts).toHaveBeenCalledTimes(2)
+      expect.soft(wrapper.findAll('.test-post')[1]?.element).toBe(secondPost)
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'post-three', title: 'Third item' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'cursor-three', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+        'Third item',
+      ])
+    } finally {
       wrapper.unmount()
     }
   })
