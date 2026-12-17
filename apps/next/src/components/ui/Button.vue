@@ -211,7 +211,7 @@ function handleMouseLeave() {
   pointer-events: none;
 }
 
-.btn-ripple-container .btn-ripple {
+.btn-ripple-container :deep(.btn-ripple) {
   position: absolute;
   border-radius: 50%;
   background: currentColor;
