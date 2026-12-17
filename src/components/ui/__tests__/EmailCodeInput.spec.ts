@@ -211,6 +211,41 @@ describe('EmailCodeInput', () => {
     expect(input.emitted('update:modelValue')?.at(-1)).toEqual([''])
   })
 
+  it.each(['before reset', 'before the focus tick'])(
+    'preserves focus moved outside %s',
+    async (timing) => {
+      vi.useFakeTimers()
+      const input = render('123456')
+      const outside = document.createElement('input')
+      document.body.append(outside)
+      try {
+        input.findAll('input')[5]!.element.focus()
+        await input.setProps({ error: true })
+        if (timing === 'before reset') outside.focus()
+        vi.advanceTimersByTime(600)
+        if (timing === 'before the focus tick') outside.focus()
+        await input.vm.$nextTick()
+
+        expect(input.findAll('input').every((digit) => digit.element.value === '')).toBe(true)
+        expect(input.emitted('update:modelValue')?.at(-1)).toEqual([''])
+        expect(document.activeElement).toBe(outside)
+      } finally {
+        outside.remove()
+      }
+    }
+  )
+
+  it('returns to the first digit after an error while focus remains in the code', async () => {
+    vi.useFakeTimers()
+    const input = render('123456')
+    input.findAll('input')[5]!.element.focus()
+    await input.setProps({ error: true })
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(document.activeElement).toBe(input.get('input').element)
+    expect(input.findAll('input').every((digit) => digit.element.value === '')).toBe(true)
+  })
+
   it('removes a pending error reset on unmount', async () => {
     vi.useFakeTimers()
     const input = render('123456')
