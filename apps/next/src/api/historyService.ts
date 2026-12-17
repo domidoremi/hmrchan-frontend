@@ -154,7 +154,7 @@ async function clearViewHistory(endpoint: string, config?: RequestConfig): Promi
     }
   }
   if (principalId) {
-    await withHistoryViewClear(principalId, clear)
+    await withHistoryViewClear(principalId, clear, config?.signal)
   } else {
     await clear()
   }
