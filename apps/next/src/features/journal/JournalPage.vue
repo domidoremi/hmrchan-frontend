@@ -324,18 +324,34 @@ watch(
   },
   { immediate: true }
 )
+let pendingFilterQuery: LocationQueryRaw | undefined
+watch(
+  () => route.fullPath,
+  () => {
+    pendingFilterQuery = undefined
+  },
+  { flush: 'sync' }
+)
+async function replaceFilters(query: LocationQueryRaw) {
+  pendingFilterQuery = query
+  try {
+    await router.replace({ path: route.path, query })
+  } finally {
+    if (pendingFilterQuery === query) pendingFilterQuery = undefined
+  }
+}
 function change(key: string, input: string) {
-  const next: LocationQueryRaw = { ...route.query }
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
   const value = key === 'q' ? input.trim() : input
   if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...route.query }
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 async function requireAccount() {
   const user = auth.user?.id
