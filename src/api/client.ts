@@ -441,6 +441,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       ...requestInit,
       signal: requestTimeout.signal,
     })
+    requestTimeout.signal.throwIfAborted()
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
       const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
@@ -452,6 +453,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     const errorMeta = response.ok ? null : await readErrorMeta(response, requestTimeout.signal)
+    requestTimeout.signal.throwIfAborted()
     // Error bodies are buffered before interactive verification or a separate retry starts.
     if (!response.ok) requestTimeout.dispose()
 
@@ -474,6 +476,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         },
         !skipClientReinitRetry
       )
+      requestInit.signal?.throwIfAborted()
 
       if (retried !== null) {
         return retried

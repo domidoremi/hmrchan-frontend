@@ -494,6 +494,109 @@ describe('apiClient', () => {
       )
     })
 
+    it.each([
+      { status: 401, body: { detail: 'Unauthorized' } },
+      {
+        status: 403,
+        body: { error: { code: 'PERMISSION_VERSION_STALE', message: 'Permission version stale' } },
+      },
+    ])(
+      'keeps the session when a $status error body completes after cancellation',
+      async ({ status, body }) => {
+        const controller = new AbortController()
+        const errorBody = Promise.withResolvers<unknown>()
+        const response = jsonResponse(body, { status })
+        const clonedResponse = response.clone()
+        const readBody = vi.spyOn(clonedResponse, 'json').mockReturnValueOnce(errorBody.promise)
+        vi.spyOn(response, 'clone').mockReturnValueOnce(clonedResponse)
+        mockFetch.mockResolvedValueOnce(response)
+        establishRuntimeSession(3)
+        const session = getAuthRuntimeSession()
+        const logoutHandler = vi.fn()
+        window.addEventListener('auth:logout', logoutHandler)
+
+        const result = apiClient
+          .get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+          })
+          .catch((error: unknown) => error)
+
+        try {
+          await vi.waitFor(() => expect(readBody).toHaveBeenCalledOnce())
+          errorBody.resolve(body)
+          controller.abort()
+
+          expect(await result).toMatchObject({ name: 'ApiError', status: 408 })
+          expect(logoutHandler).not.toHaveBeenCalled()
+          expect(getAuthRuntimeSession()).toEqual(session)
+          expect(mockFetch).toHaveBeenCalledOnce()
+        } finally {
+          window.removeEventListener('auth:logout', logoutHandler)
+        }
+      }
+    )
+
+    it('ignores an upgrade response when cancellation precedes response handling', async () => {
+      const controller = new AbortController()
+      const hardReloadHandler = vi.fn()
+      window.addEventListener('app:hard-reload-required', hardReloadHandler)
+      mockFetch.mockImplementationOnce(() => {
+        queueMicrotask(() => controller.abort())
+        return Promise.resolve(jsonResponse({ detail: 'Upgrade required' }, { status: 426 }))
+      })
+
+      try {
+        await expect(
+          apiClient.get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+          })
+        ).rejects.toMatchObject({ name: 'ApiError', status: 408 })
+        expect(hardReloadHandler).not.toHaveBeenCalled()
+        expect(mockFetch).toHaveBeenCalledOnce()
+      } finally {
+        window.removeEventListener('app:hard-reload-required', hardReloadHandler)
+      }
+    })
+
+    it('keeps the session when cancellation occurs while skipping client reinitialization', async () => {
+      const controller = new AbortController()
+      const response = jsonResponse({ detail: 'Unauthorized' }, { status: 401 })
+      const readHeader = response.headers.get.bind(response.headers)
+      vi.spyOn(response.headers, 'get').mockImplementation((name) => {
+        if (name === 'X-Client-Reinit-Required') {
+          queueMicrotask(() => controller.abort())
+          return 'true'
+        }
+        return readHeader(name)
+      })
+      mockFetch.mockResolvedValueOnce(response)
+      establishRuntimeSession(3)
+      const session = getAuthRuntimeSession()
+      const logoutHandler = vi.fn()
+      window.addEventListener('auth:logout', logoutHandler)
+
+      try {
+        await expect(
+          apiClient.get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+            skipClientReinitRetry: true,
+          })
+        ).rejects.toMatchObject({ name: 'ApiError', status: 408 })
+        expect(logoutHandler).not.toHaveBeenCalled()
+        expect(getAuthRuntimeSession()).toEqual(session)
+        expect(mockClientSecurity.init).not.toHaveBeenCalled()
+        expect(mockFetch).toHaveBeenCalledOnce()
+      } finally {
+        window.removeEventListener('auth:logout', logoutHandler)
+      }
+    })
+
     it.each(['json', 'text', 'blob', 'response'] as const)(
       'releases timeout and abort forwarding after returning a %s response',
       async (responseType) => {
