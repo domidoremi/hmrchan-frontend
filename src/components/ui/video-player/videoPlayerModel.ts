@@ -116,7 +116,8 @@ export function normalizeSubtitleTracks(options: {
 
 export function isSrtTrack(track: NormalizedSubtitleTrack): boolean {
   if (track.format?.toLowerCase() === 'srt') return true
-  return track.src.toLowerCase().endsWith('.srt')
+  const [path] = track.src.split(/[?#]/, 1)
+  return path?.toLowerCase().endsWith('.srt') ?? false
 }
 
 export function toLocaleMatches(trackLang: string, target: string): boolean {

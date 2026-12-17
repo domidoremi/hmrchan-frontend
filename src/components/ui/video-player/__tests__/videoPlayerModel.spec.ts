@@ -227,6 +227,22 @@ describe('videoPlayerModel', () => {
     )
   })
 
+  it.each([
+    '/subtitles/en.srt?version=2',
+    'https://example.com/subtitles/en.SRT?download=1#track',
+    '/subtitles/en.srt#track',
+  ])('converts SRT paths with URL parameters: %s', (src) => {
+    const track = { language: 'en', label: 'EN', src }
+    expect(isSrtTrack(track)).toBe(true)
+    expect(needsFetchFallback(track)).toBe(true)
+  })
+
+  it.each(['/subtitles/en.vtt?name=en.srt', '/subtitles/en.vtt#en.srt'])(
+    'does not infer SRT format from URL parameters: %s',
+    (src) => {
+      expect(isSrtTrack({ language: 'en', label: 'EN', src })).toBe(false)
+    }
+  )
   it('normalizes fetched subtitle fallback text into VTT', () => {
     expect(normalizeSubtitleFallbackText('1\r\n00:00:01,000 --> 00:00:02,000\r\nHello')).toBe(
       'WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nHello\n'
