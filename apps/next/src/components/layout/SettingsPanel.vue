@@ -33,6 +33,7 @@
         class="settings-category-switcher"
         role="tablist"
         :aria-label="$t('nav.settings')"
+        @keydown="handleTabListKeydown"
       >
         <button
           v-for="category in visibleSettingsCategories"
@@ -453,6 +454,7 @@ import { useAuthStore, useThemeStore, useSettingsStore, useToastStore } from '@/
 import { setLocale, type SupportedLocale } from '@/i18n'
 import { usePreferencesSync } from '@/composables/usePreferencesSync'
 import { useVideoSettings } from '@/composables/useVideoSettings'
+import { handleTabListKeydown } from '@/utils/tabNavigation'
 import type { Theme } from '@/types'
 import type { AnimationIntensity, AppUpdateStrategy } from '@/stores/settings'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'

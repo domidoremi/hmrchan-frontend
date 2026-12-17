@@ -124,9 +124,10 @@ const letterbookStyles = readFileSync(
   'utf8'
 )
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, attachTo?: HTMLElement) {
   return mount(SettingsPanel, {
     props,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -284,6 +285,52 @@ describe('SettingsPanel', () => {
       'settings-category-switcher__item--active'
     )
   })
+
+  it.each([
+    { categories: ['appearance', 'experience', 'privacy', 'system'], nextCategory: 'experience' },
+    { categories: ['appearance', 'system'], nextCategory: 'system' },
+  ])(
+    'switches visible categories with the keyboard for $categories',
+    async ({ categories, nextCategory }) => {
+      const wrapper = createWrapper(
+        { externalScroll: true, allowedCategories: categories },
+        document.body
+      )
+      try {
+        const tabs = wrapper.findAll<HTMLButtonElement>('[role="tab"]')
+        tabs[0]!.element.focus()
+        const press = async (key: string) => {
+          const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          document.activeElement?.dispatchEvent(event)
+          await flushPromises()
+          expect(event.defaultPrevented).toBe(true)
+        }
+        const expectCategory = (category: string) => {
+          const selected = wrapper.get<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+          expect(document.activeElement).toBe(selected.element)
+          expect(selected.attributes('id')).toBe('settings-category-tab-' + category)
+          expect(selected.attributes('tabindex')).toBe('0')
+          expect(wrapper.findAll('[role="tab"][tabindex="0"]')).toHaveLength(1)
+          expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
+            selected.attributes('id')
+          )
+        }
+
+        await press('ArrowRight')
+        expectCategory(nextCategory)
+        await press('End')
+        expectCategory('system')
+        await press('ArrowRight')
+        expectCategory('appearance')
+        await press('ArrowLeft')
+        expectCategory('system')
+        await press('Home')
+        expectCategory('appearance')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('exposes embedded privacy settings as named switches without an orphan tab panel', async () => {
     const wrapper = createWrapper({
