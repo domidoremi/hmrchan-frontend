@@ -302,6 +302,30 @@ describe('discussionService', () => {
     })
   })
 
+  it.each([undefined, 'existing_action'])(
+    'forwards delete cancellation while retaining content verification with %s',
+    async (verificationAction) => {
+      const controller = new AbortController()
+      const config = {
+        signal: controller.signal,
+        skipErrorToast: true,
+        ...(verificationAction === undefined ? {} : { verificationAction }),
+      }
+
+      await discussionService.deleteComment('comment-2', config)
+
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/comments/comment-2',
+        {
+          signal: controller.signal,
+          skipErrorToast: true,
+          verificationAction: 'delete_content',
+        }
+      )
+      expect(config.verificationAction).toBe(verificationAction)
+    }
+  )
+
   it.each([false, true])(
     'forwards optional report request configuration (%s)',
     async (withConfig) => {

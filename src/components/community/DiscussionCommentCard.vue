@@ -541,7 +541,7 @@ async function confirmDelete() {
   if (!attempt) return
   const commentId = String(props.comment.id)
   try {
-    await discussionService.deleteComment(commentId)
+    await discussionService.deleteComment(commentId, { signal: attempt.signal })
     if (!attempt.isCurrent()) return
     toastStore.success(t('comment.deleteSuccess'))
     discussionCommentTreeContext?.onDeleted(commentId)
