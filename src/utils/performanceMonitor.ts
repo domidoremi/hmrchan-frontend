@@ -28,14 +28,12 @@ function observeLCP(): void {
       const entries = list.getEntries()
       const lastEntry = entries[entries.length - 1] as PerformanceEntry & { renderTime?: number }
 
+      if (!lastEntry) return
       metrics.lcp = lastEntry.renderTime || lastEntry.startTime
 
       if (import.meta.env.DEV) {
         console.log('LCP:', metrics.lcp, 'ms')
       }
-
-      observer.disconnect()
-      lcpObserver = null
     })
 
     lcpObserver = observer
@@ -60,7 +58,6 @@ function observeFID(): void {
       }
 
       observer.disconnect()
-      fcpObserver = null
       fidObserver = null
     })
 
@@ -101,17 +98,17 @@ function observeFCP(): void {
   try {
     const observer = new PerformanceObserver((list) => {
       const entries = list.getEntries()
-      const firstEntry = entries[0]
+      const firstEntry = entries.find((entry) => entry.name === 'first-contentful-paint')
+      if (!firstEntry) return
 
-      if (firstEntry) {
-        metrics.fcp = firstEntry.startTime
+      metrics.fcp = firstEntry.startTime
 
-        if (import.meta.env.DEV) {
-          console.log('FCP:', metrics.fcp, 'ms')
-        }
+      if (import.meta.env.DEV) {
+        console.log('FCP:', metrics.fcp, 'ms')
       }
 
       observer.disconnect()
+      fcpObserver = null
     })
 
     fcpObserver = observer
