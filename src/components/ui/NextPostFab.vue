@@ -53,7 +53,6 @@ function scrollToNextPost() {
   const container = document.querySelector(props.containerSelector) as HTMLElement | null
   if (!container) return
 
-  const containerTop = container.offsetTop
   const scrollTop = window.scrollY || document.documentElement.scrollTop
   const viewHeight = window.innerHeight
   const viewCenter = viewHeight / 2
@@ -62,13 +61,10 @@ function scrollToNextPost() {
 
   const cardEntries = Array.from(cards)
     .map((card) => {
-      const el = card as HTMLElement
-      const top = containerTop + el.offsetTop
-      const height = el.offsetHeight
+      const rect = card.getBoundingClientRect()
       return {
-        el,
-        top,
-        height,
+        top: rect.top + scrollTop,
+        height: rect.height,
       }
     })
     .sort((a, b) => a.top - b.top)

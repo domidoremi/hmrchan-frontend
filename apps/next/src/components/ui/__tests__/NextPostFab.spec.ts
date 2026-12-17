@@ -45,6 +45,9 @@ function createPostLayout(hasNextCard: boolean) {
       offsetTop: { value: top },
       offsetHeight: { value: height },
     })
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 100 + top - window.scrollY, 320, height)
+    )
     column.append(card)
   }
   document.body.append(container)
@@ -141,6 +144,71 @@ describe('NextPostFab', () => {
       expect(scrollBy).toHaveBeenCalledTimes(2)
       expect(scrollBy).toHaveBeenNthCalledWith(2, { top: 200, behavior: 'instant' })
     })
+  })
+
+  describe('scroll target geometry', () => {
+    it.each([
+      {
+        scenario: 'centers the next card after content before the list',
+        scrollTop: 600,
+        expectedScroll: 420,
+      },
+      {
+        scenario: 'scrolls by 75% of the viewport after the final card top passes its center',
+        scrollTop: 1000,
+        expectedScroll: 600,
+      },
+    ])(
+      '$scenario when the list and cards share a positioned ancestor',
+      async ({ scrollTop, expectedScroll }) => {
+        mockReducedMotion(false)
+        vi.stubGlobal('innerHeight', 800)
+        const scrollBy = vi.fn()
+        vi.stubGlobal('scrollBy', scrollBy)
+        const pageContainer = document.createElement('div')
+        pageContainer.className = 'container'
+        pageContainer.style.position = 'relative'
+        const leadingContent = document.createElement('header')
+        leadingContent.style.height = '800px'
+        const container = document.createElement('div')
+        container.className = 'posts-masonry-js'
+        Object.defineProperties(container, {
+          offsetTop: { value: 800 },
+          offsetParent: { value: pageContainer },
+        })
+        const column = document.createElement('div')
+        column.className = 'masonry-column'
+        container.append(column)
+        for (const { top, height } of [
+          { top: 800, height: 380 },
+          { top: 1200, height: 200 },
+        ]) {
+          const card = document.createElement('article')
+          Object.defineProperties(card, {
+            offsetTop: { value: top },
+            offsetHeight: { value: height },
+            offsetParent: { value: pageContainer },
+          })
+          vi.spyOn(card, 'getBoundingClientRect').mockImplementation(
+            () => new DOMRect(0, 120 + top - window.scrollY, 320, height)
+          )
+          column.append(card)
+        }
+        pageContainer.append(leadingContent, container)
+        document.body.append(pageContainer)
+        setScrollPosition(scrollTop)
+        createWrapper()
+        await flushFrames()
+
+        expect(getButton()).not.toBeNull()
+        getButton()!.click()
+
+        expect(scrollBy).toHaveBeenCalledExactlyOnceWith({
+          top: expectedScroll,
+          behavior: 'smooth',
+        })
+      }
+    )
   })
 
   it('tracks scroll visibility when mounted outside KeepAlive', async () => {
