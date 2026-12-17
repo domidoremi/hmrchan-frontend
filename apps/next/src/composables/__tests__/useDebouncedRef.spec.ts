@@ -70,26 +70,44 @@ describe('useDebouncedRef', () => {
     scope.stop()
   })
 
-  it('cancels a pending update and preserves the last committed value', async () => {
-    const source = ref('base')
-    let controls!: ReturnType<typeof useDebouncedRef<string>>
-    const scope = effectScope()
+  it.each(['immediately', 'after the source watcher'])(
+    'cancels a pending update %s and accepts later source changes',
+    async (timing) => {
+      const source = ref('base')
+      let controls!: ReturnType<typeof useDebouncedRef<string>>
+      const onChange = vi.fn()
+      const scope = effectScope()
 
-    scope.run(() => {
-      controls = useDebouncedRef(source, 300)
-    })
+      scope.run(() => {
+        controls = useDebouncedRef(source, 300)
+        watch(controls.debounced, onChange)
+      })
 
-    source.value = 'pending'
-    await flushTimers()
-    controls.cancel()
+      source.value = 'pending'
+      if (timing === 'after the source watcher') await flushTimers()
+      controls.cancel()
 
-    vi.advanceTimersByTime(300)
-    await flushTimers()
+      await flushTimers()
+      vi.advanceTimersByTime(300)
+      await flushTimers()
 
-    expect(controls.debounced.value).toBe('base')
+      expect(controls.debounced.value).toBe('base')
+      expect(onChange).not.toHaveBeenCalled()
 
-    scope.stop()
-  })
+      source.value = 'later'
+      await flushTimers()
+      vi.advanceTimersByTime(299)
+      await flushTimers()
+      expect(controls.debounced.value).toBe('base')
+
+      vi.advanceTimersByTime(1)
+      await flushTimers()
+      expect(controls.debounced.value).toBe('later')
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('later', 'base', expect.anything())
+
+      scope.stop()
+    }
+  )
 
   it('flushes the latest source value immediately', async () => {
     const source = ref('initial')
