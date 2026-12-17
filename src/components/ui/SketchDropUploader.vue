@@ -65,7 +65,7 @@
           </div>
 
           <div class="sketch-uploader__status-row">
-            <span class="sketch-uploader__status">
+            <span class="sketch-uploader__status" role="status" aria-atomic="true">
               <LoaderCircle v-if="item.status === 'uploading'" :size="14" class="is-spinning" />
               <CircleCheckBig v-else-if="item.status === 'success'" :size="14" />
               <AlertTriangle v-else-if="item.status === 'error'" :size="14" />

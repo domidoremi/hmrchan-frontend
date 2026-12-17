@@ -185,6 +185,20 @@ it('stops emitting simulated progress at the limit and still reports completion'
   expect(app.wrapper.emitted('uploaded')).toHaveLength(1)
 })
 
+it('announces the file status when an asynchronous upload completes', async () => {
+  const pending = Promise.withResolvers<{ id: string }>()
+  const app = mountUploader(() => pending.promise)
+  await app.select(png('photo'))
+
+  const status = app.wrapper.get('[role="status"]')
+  expect(status.attributes('aria-atomic')).toBe('true')
+  expect(status.text()).toBe('uploader.status.uploading')
+
+  pending.resolve({ id: 'uploaded' })
+  await flushPromises()
+  expect(status.text()).toBe('uploader.status.success')
+})
+
 it('keeps the IDs of two concurrent uploads when the second finishes first', async () => {
   const a = Promise.withResolvers<{ id: string }>(),
     b = Promise.withResolvers<{ id: string }>()
