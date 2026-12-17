@@ -85,13 +85,15 @@ export const authorCache = {
       return memCached
     }
 
-    const idbCached = await idbGet<CachedAuthorList>(STORES.META, cacheKey)
-    if (idbCached) {
-      if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_LIST) {
-        memoryCache.set(cacheKey, idbCached, CACHE_TTL.MEMORY_EXTENDED)
+    const stored = await idbGet<CachedAuthorList>(STORES.META, cacheKey)
+    const currentMemCached = memoryCache.get<CachedAuthorList>(cacheKey)
+    const cached = currentMemCached ?? stored
+    if (cached) {
+      if (currentMemCached || Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_LIST) {
+        if (!currentMemCached) memoryCache.set(cacheKey, cached, CACHE_TTL.MEMORY_EXTENDED)
         cacheStats.recordHit('AUTHOR_LIST')
         cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-        return idbCached
+        return cached
       }
       await idbDelete(STORES.META, cacheKey)
     }
