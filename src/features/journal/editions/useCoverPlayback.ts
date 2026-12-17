@@ -79,6 +79,13 @@ export function useCoverPlayback(
     if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget))
       focused.value = false
   }
+  watch(
+    [root, items],
+    () => {
+      focused.value = Boolean(root.value?.contains(document.activeElement))
+    },
+    { flush: 'post' }
+  )
   function position(i: number) {
     const length = items.value.length
     if (!length) return 0

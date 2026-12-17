@@ -175,6 +175,37 @@ describe('Next photograph composition', () => {
     expect(stage.get('.idol-feature').attributes('data-paused')).toBe('')
   })
 
+  it.each([
+    ['new IDs', false],
+    ['retained IDs', true],
+  ] as const)(
+    'reconciles focused thumbnails when posts are replaced with %s',
+    async (_, keepIds) => {
+      vi.useFakeTimers()
+      const stage = render()
+      const root = stage.get('.idol-feature').element
+      const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+      frame.element.focus()
+      expect(document.activeElement).toBe(frame.element)
+      const replacements = posts.map((post) => ({
+        ...post,
+        id: keepIds ? post.id : `replacement-${post.id}`,
+      }))
+
+      await stage.setProps({ posts: replacements })
+
+      expect(frame.element.isConnected).toBe(keepIds)
+      expect(root.contains(document.activeElement)).toBe(keepIds)
+      expect(stage.get('.idol-story-open').attributes('data-open')).toBe(replacements[0]!.id)
+
+      await vi.advanceTimersByTimeAsync(8500)
+
+      expect(stage.get('.idol-story-open').attributes('data-open')).toBe(
+        replacements[keepIds ? 0 : 1]!.id
+      )
+    }
+  )
+
   it('focuses the last and first photographs with End and Home', async () => {
     const stage = render()
     const frames = stage.findAll<HTMLButtonElement>('.idol-feature-frame')
