@@ -68,7 +68,9 @@ function handleInput(index: number, event: Event) {
     fillCode(val)
     return
   }
-  if (val.length > 1) {
+  if (inserted?.length === 1) {
+    digits.value[index] = inserted
+  } else if (val.length > 1) {
     digits.value[index] = val.slice(-1)
   }
 

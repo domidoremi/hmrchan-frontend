@@ -97,18 +97,56 @@ describe('EmailCodeInput model synchronization', () => {
     expect(complete).not.toHaveBeenCalled()
   })
 
-  it('keeps the other digits when typing at the end of an existing digit', async () => {
-    const { input, code, complete } = mountInput('123456')
-    const field = input.findAll('input')[3]!.element
-    field.value = '49'
+  describe.each([
+    { index: 3, expectedCode: '123956', nextIndex: 4 },
+    { index: 5, expectedCode: '123459', nextIndex: 5 },
+  ])('typing a new digit in input $index', ({ index, expectedCode, nextIndex }) => {
+    it.each([
+      { position: 'before the existing digit', start: 0, end: 0 },
+      { position: 'after the existing digit', start: 1, end: 1 },
+      { position: 'over the selected digit', start: 0, end: 1 },
+    ])(
+      'uses the new character $position and preserves the other digits',
+      async ({ start, end }) => {
+        const { input, code, complete } = mountInput('123456', document.body)
+        const completedModels: string[] = []
+        complete.mockImplementation(() => completedModels.push(code.value))
+        const fields = input.findAll('input')
+        const field = fields[index]!.element
+        field.focus()
+        await nextTick()
+        field.setRangeText('9', start, end, 'end')
+        field.dispatchEvent(
+          new InputEvent('input', { data: '9', inputType: 'insertText', bubbles: true })
+        )
+        await nextTick()
+
+        expect(code.value).toBe(expectedCode)
+        expect(field.value).toBe('9')
+        expect(fields.map((node) => node.element.value)).toEqual(expectedCode.split(''))
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expectedCode)
+        expect(completedModels).toEqual([expectedCode])
+        expect(document.activeElement).toBe(fields[nextIndex]!.element)
+      }
+    )
+  })
+
+  it('clears a non-numeric character inserted before an existing digit without completing', async () => {
+    const { input, code, complete } = mountInput('123456', document.body)
+    const fields = input.findAll('input')
+    const field = fields[3]!.element
+    field.focus()
+    await nextTick()
+    field.setRangeText('x', 0, 0, 'end')
     field.dispatchEvent(
-      new InputEvent('input', { data: '9', inputType: 'insertText', bubbles: true })
+      new InputEvent('input', { data: 'x', inputType: 'insertText', bubbles: true })
     )
     await nextTick()
 
-    expect(code.value).toBe('123956')
-    expect(field.value).toBe('9')
-    expect(complete).toHaveBeenCalledExactlyOnceWith('123956')
+    expect(code.value).toBe('12356')
+    expect(fields.map((node) => node.element.value)).toEqual(['1', '2', '3', '', '5', '6'])
+    expect(complete).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field)
   })
 
   it.each(['compositionend', 'change'] as const)(
