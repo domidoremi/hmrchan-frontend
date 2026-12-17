@@ -868,6 +868,62 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('keeps a live summary when a read refresh starts before stream headers arrive', async () => {
+    const unread = createMessage('unread-a')
+    const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+    const pushed = createMessage('unread-b', { last_event_at: '2026-03-30T02:00:00Z' })
+    const beforeRead = createSummary({ total: 1 })
+    const afterRead = createSummary({ total: 0 })
+    const live = createSummary({ total: 1 })
+    const headers = Promise.withResolvers<Response>()
+    const refresh = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ items: [unread], has_more: false })
+    vi.mocked(inboxService.markInboxRead).mockResolvedValueOnce({
+      message: read,
+      summary: afterRead,
+    })
+    const getSummary = vi.mocked(inboxService.getInboxSummary)
+    getSummary.mockResolvedValueOnce(beforeRead).mockReturnValueOnce(refresh.promise)
+    apiMocks.openInboxStreamResponse.mockReturnValueOnce(headers.promise)
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      expect(store.streamState).toBe('connecting')
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      expect(apiMocks.consumeInboxStream).not.toHaveBeenCalled()
+
+      const pending = store.markAsRead(unread.id)
+      await flushPromises()
+      expect(getSummary).toHaveBeenCalledTimes(2)
+      expect(store.isSummaryLoading).toBe(true)
+      expect(store.items).toEqual([read])
+      expect(store.summary).toEqual(afterRead)
+
+      headers.resolve(new Response('ok'))
+      const emit = await stream
+      expect(store.streamState).toBe('live')
+      await emit({ event: 'message.created', data: pushed })
+      await emit({ event: 'summary.updated', data: live })
+      expect(store.summary).toEqual(live)
+
+      refresh.resolve(afterRead)
+      await expect(pending).resolves.toBe(true)
+
+      expect(store.items).toEqual([pushed, read])
+      expect.soft(store.summary).toEqual(live)
+      expect.soft(store.unreadCount).toBe(1)
+      expect(store.isSummaryLoading).toBe(false)
+      expect(store.summaryError).toBeNull()
+      expect(store.streamState).toBe('live')
+    } finally {
+      store.stopStream()
+      headers.resolve(new Response('ok'))
+      refresh.resolve(afterRead)
+      await flushPromises()
+    }
+  })
+
   it.each(['stream first', 'page first'])(
     'keeps a live notification across a refresh (%s)',
     async (order) => {

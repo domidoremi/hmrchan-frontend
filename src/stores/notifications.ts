@@ -375,7 +375,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   async function requestSummary(requestToken: number): Promise<boolean> {
     const controller = new AbortController()
     fetchSummaryController = controller
-    const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
+    const liveConnectionAtStart = streamConnectionToken
     const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true
     summaryError.value = null
