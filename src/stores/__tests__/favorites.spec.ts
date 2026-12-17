@@ -89,6 +89,40 @@ describe('favorites store', () => {
     expect(store.items).toEqual([newer, second])
   })
 
+  it.each(['before', 'after'] as const)(
+    'keeps the total unknown when the summary fails %s loading another page',
+    async (failureTiming) => {
+      const store = useFavoritesStore()
+      const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+      const second = { ...first, id: postId(20), post_id: postId(2) }
+      const summary = Promise.withResolvers<{ total: number }>()
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'page-2' })
+        .mockResolvedValueOnce({ items: [second], has_more: false })
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+
+      const rejectSummary = async () => {
+        summary.reject(new Error('Summary unavailable'))
+        await summary.promise.catch(() => undefined)
+      }
+
+      expect(await store.fetchFavorites(true)).toBe(true)
+      if (failureTiming === 'before') await rejectSummary()
+      expect(await store.loadMore()).toBe(true)
+      if (failureTiming === 'after') await rejectSummary()
+
+      expect(store.items).toEqual([first, second])
+      expect(store.total).toBeNull()
+      expect(store.hasMore).toBe(false)
+      expect(store.error).toBeNull()
+      expect(favoriteServiceMocks.list.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        'page-2',
+      ])
+      expect(favoriteServiceMocks.getSummary).toHaveBeenCalledWith({ skipErrorToast: true })
+    }
+  )
+
   it('restarts an initial favorites request when the preferred page size changes', async () => {
     const store = useFavoritesStore()
     const settings = useSettingsStore()

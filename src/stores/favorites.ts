@@ -183,7 +183,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       ) {
         return
       }
-      if (fallbackToLoadedItems) total.value = items.value.length > 0 ? items.value.length : null
+      if (fallbackToLoadedItems) total.value = null
     }
   }
 
