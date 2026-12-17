@@ -185,12 +185,25 @@ const emit = defineEmits<{
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
 const featuredPosts = shallowRef<JournalPost[]>([])
+let searchPosts: JournalPost[] | undefined
 const showFeature = computed(() => !props.query.trim())
 const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : props.posts))
 watch(
-  [() => props.allPosts, () => props.states.posts],
-  ([values, state]) => {
-    if (props.query.trim() || props.platform !== 'all' || (!values.length && state !== 'ready'))
+  [() => props.allPosts, () => props.states.posts, () => props.query, () => props.platform],
+  ([values, state, query, platform], [previousValues, previousState]) => {
+    if (query) {
+      searchPosts = values
+      return
+    }
+    // A route change must not promote the previous search page into the home feed.
+    if (values === searchPosts) return
+    searchPosts = undefined
+    if (platform !== 'all' && featuredPosts.value.length) return
+    // Keep cached content on filter-only changes without a new feed result.
+    if (
+      !values.length &&
+      (state !== 'ready' || (values === previousValues && state === previousState))
+    )
       return
     const photos = values.filter((post) => post.image)
     featuredPosts.value = (photos.length ? photos : values).slice(0, 4)

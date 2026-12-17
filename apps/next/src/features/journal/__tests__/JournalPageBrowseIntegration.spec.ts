@@ -706,6 +706,105 @@ describe.each(['.idol-photo-open', '.idol-story-open'])(
   }
 )
 
+describe('Next home featured platform recovery', () => {
+  function photographs(offset: number): JournalPost[] {
+    return ['official', 'x'].map((platform, index) => ({
+      ...post('019be0c0-0000-7000-8000-' + String(offset + index).padStart(12, '0')),
+      platform,
+      image: '/featured-' + (offset + index) + '.webp',
+    }))
+  }
+
+  beforeEach(() => {
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+      mocks.route.query = location.query
+      return Promise.resolve()
+    })
+  })
+
+  it('initializes unfiltered recommendations from a platform URL and keeps them after clearing', async () => {
+    mocks.route.query = { platform: 'x' }
+    const data = controlledData()
+    beginRequest(data, false)
+    const { wrapper } = await renderPage('archive', '/', data)
+    const loaded = photographs(11)
+    data.posts.value = loaded
+    finishRequest(data, 'ready')
+    await nextTick()
+
+    expect(
+      wrapper.findAll('.next-gallery > [data-post]').map((row) => row.attributes('data-post'))
+    ).toEqual([loaded[1]!.id])
+    expect
+      .soft(wrapper.findAll('.idol-photo-open').map((button) => button.attributes('data-open')))
+      .toEqual([loaded[0]!.id])
+    await wrapper.get('.next-collection-filters .stream-tabs button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(wrapper.getComponent(ArchiveHome).props('allPosts')).toEqual(loaded)
+    expect(
+      wrapper.findAll('.idol-photo-open').map((button) => button.attributes('data-open'))
+    ).toEqual([loaded[0]!.id])
+  })
+
+  it('restores refreshed recommendations after the platform changes while the feed is loading', async () => {
+    const data = controlledData()
+    const original = photographs(21)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    beginRequest(data, false)
+    mocks.route.query = { platform: 'x' }
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+    const refreshed = photographs(31)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    await wrapper.get('.next-collection-filters .stream-tabs button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(wrapper.getComponent(ArchiveHome).props('allPosts')).toEqual(refreshed)
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+    expect(wrapper.get('.idol-feature-title').text()).toBe(refreshed[0]!.title)
+  })
+
+  it.each(['summer', '   '])(
+    'keeps search results out of recommendations while clearing search %j and the platform',
+    async (query) => {
+      const data = controlledData()
+      const original = photographs(41)
+      data.posts.value = original
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage('archive', '/', data)
+
+      mocks.route.query = { q: query, platform: 'x' }
+      beginRequest(data, false)
+      await nextTick()
+      data.posts.value = photographs(51)
+      finishRequest(data, 'ready')
+      await nextTick()
+
+      mocks.route.query = {}
+      await nextTick()
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+      beginRequest(data, false)
+      await nextTick()
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+      const refreshed = photographs(61)
+      data.posts.value = refreshed
+      finishRequest(data, 'ready')
+      await nextTick()
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+    }
+  )
+})
+
 describe.each(['editorial', 'archive'] as const)(
   'JournalPage → %s Schedule reminders',
   (edition) => {
