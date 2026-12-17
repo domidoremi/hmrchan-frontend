@@ -67,6 +67,10 @@ class MemoryCache {
 
     if (hitRate < 0.5 && this.maxSize > this.MIN_SIZE) {
       this.maxSize = Math.max(this.maxSize - 50, this.MIN_SIZE)
+      for (const key of this.cache.keys()) {
+        if (this.cache.size <= this.maxSize) break
+        this.cache.delete(key)
+      }
       if (import.meta.env.DEV) {
         console.log(
           `[MemoryCache] Decreased capacity to ${this.maxSize} (hit rate: ${(hitRate * 100).toFixed(1)}%)`
