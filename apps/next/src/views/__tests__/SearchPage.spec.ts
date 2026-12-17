@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { getAuthorMemo, getPostMemo } from '../search/searchPageModel'
 
 type SearchState = ReturnType<typeof createDefaultSearchState>
 
@@ -33,7 +34,7 @@ vi.mock('@/components/business/AuthorCard.vue', () => ({
     props: ['author'],
     emits: ['click'],
     template:
-      '<button class="author-card-stub" @click="$emit(\'click\', author.id)">{{ author.id }}</button>',
+      '<button class="author-card-stub" :data-verified="author.is_verified" @click="$emit(\'click\', author.id)">{{ author.id }}</button>',
   },
 }))
 
@@ -91,7 +92,7 @@ vi.mock('@/components/business/PostCard.vue', () => ({
     props: ['post'],
     emits: ['click'],
     template:
-      '<button class="post-card-stub" @click="$emit(\'click\', post.id, post.thumbnail_url ?? null)">{{ post.id }}</button>',
+      '<button class="post-card-stub" :data-title="post.title" :data-media-type="post.media_type" @click="$emit(\'click\', post.id, post.thumbnail_url ?? null)">{{ post.id }}</button>',
   },
 }))
 
@@ -162,8 +163,8 @@ function createDefaultSearchState() {
     fetchSearchInsights: vi.fn(),
     deleteSearchHistoryItem: vi.fn(),
     clearSearchHistory: vi.fn(),
-    getPostMemo: vi.fn((post: { id: string }) => [post.id]),
-    getAuthorMemo: vi.fn((author: { id: string }) => [author.id]),
+    getPostMemo: vi.fn(getPostMemo),
+    getAuthorMemo: vi.fn(getAuthorMemo),
   }
 }
 
@@ -265,6 +266,44 @@ describe('SearchPage', () => {
 
     await wrapper.find('.post-card-stub').trigger('click')
     expect(mocks.state.goToPost).toHaveBeenCalledWith('post-1', null)
+  })
+
+  it('refreshes post card content and media when the same result is replaced', async () => {
+    mocks.state = createSearchState({
+      query: ref('artists'),
+      results: ref([{ id: 'post-1', title: 'Old title', media_type: 'image' }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.post-card-stub').attributes('data-title')).toBe('Old title')
+
+    mocks.state.isLoading.value = true
+    await flushPromises()
+    mocks.state.results.value = [{ id: 'post-1', title: 'New title', media_type: 'video' }]
+    mocks.state.isLoading.value = false
+    await flushPromises()
+
+    expect(wrapper.get('.post-card-stub').attributes('data-title')).toBe('New title')
+    expect(wrapper.get('.post-card-stub').attributes('data-media-type')).toBe('video')
+    wrapper.unmount()
+  })
+
+  it('refreshes author verification when the same result is replaced without timestamps', async () => {
+    mocks.state = createSearchState({
+      query: ref('artists'),
+      activeTab: ref<'posts' | 'authors'>('authors'),
+      authors: ref([{ id: 'author-1', is_verified: false }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.author-card-stub').attributes('data-verified')).toBe('false')
+
+    mocks.state.isLoadingAuthors.value = true
+    await flushPromises()
+    mocks.state.authors.value = [{ id: 'author-1', is_verified: true }]
+    mocks.state.isLoadingAuthors.value = false
+    await flushPromises()
+
+    expect(wrapper.get('.author-card-stub').attributes('data-verified')).toBe('true')
+    wrapper.unmount()
   })
 
   it('renders author branch error and list interactions', async () => {
