@@ -250,6 +250,43 @@ describe.each([false, true])('EditorialFilm pointer gestures (chapter %s)', (cha
     expect(capture).toHaveBeenCalledExactlyOnceWith(1)
   })
 
+  it.each([false, true])(
+    'ends the primary press while another button remains held (dragging %s)',
+    async (started) => {
+      const { track, chapter, capture, release } = await renderPointerFilm()
+      pointer(track, 'pointerdown')
+      pointer(track, 'pointermove', {
+        button: 2,
+        buttons: 3,
+        clientX: started ? 260 : 305,
+      })
+      await nextTick()
+      expect(track.scrollLeft).toBe(started ? 200 : 160)
+      expect(track.classList.contains('is-dragging')).toBe(started)
+
+      const end = pointer(track, 'pointermove', { buttons: 2, clientX: 220 })
+      await nextTick()
+      expect.soft(track.classList.contains('is-dragging')).toBe(false)
+      expect.soft(end.defaultPrevented).toBe(false)
+      expect.soft(capture).toHaveBeenCalledTimes(started ? 1 : 0)
+      expect.soft(release).toHaveBeenCalledTimes(started ? 1 : 0)
+
+      const endedLeft = track.scrollLeft
+      const seekCount = vi.mocked(chapter.seek).mock.calls.length
+      pointer(track, 'pointermove', { buttons: 2, clientX: 200 })
+      pointer(track, 'pointerup', { button: 2, buttons: 0 })
+      expect.soft(track.scrollLeft).toBe(endedLeft)
+      expect.soft(chapter.seek).toHaveBeenCalledTimes(seekCount)
+
+      pointer(track, 'pointerdown')
+      pointer(track, 'pointermove', { clientX: 270 })
+      await nextTick()
+      expect(track.scrollLeft).toBe(endedLeft + 30)
+      expect(track.classList.contains('is-dragging')).toBe(true)
+      expect(capture).toHaveBeenCalledTimes(started ? 2 : 1)
+    }
+  )
+
   it('retains an ordinary captured drag while its pointer leaves the track', async () => {
     const { track, chapter, capture, release } = await renderPointerFilm()
     pointer(track, 'pointerdown')

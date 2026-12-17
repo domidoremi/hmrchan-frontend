@@ -133,7 +133,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   function pointermove(event: PointerEvent) {
     const element = track.value
     if (!pointer || pointer.id !== event.pointerId || !element) return
-    if (!event.buttons) {
+    if ((event.buttons & 1) === 0) {
       pointerend(event)
       return
     }
