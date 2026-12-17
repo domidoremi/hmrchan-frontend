@@ -75,7 +75,7 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
-async function mountSchedule(path = '/schedule/event-1') {
+async function mountSchedule(path = '/schedule/event-1', renderDateControls = false) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -98,7 +98,11 @@ async function mountSchedule(path = '/schedule/event-1') {
   const wrapper = shallowMount(SchedulePage, {
     global: {
       plugins: [router],
-      stubs: { ControlButton: false, StateIndicator: false },
+      stubs: {
+        ControlButton: false,
+        StateIndicator: false,
+        ...(renderDateControls ? { PageHeroShell: false, PageToolbar: false } : {}),
+      },
       mocks: {
         $t: (key: string) => key,
       },
@@ -1086,6 +1090,90 @@ describe('SchedulePage', () => {
           view,
           category: 'live',
         })
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([
+    ['2027-02', '2027-02-01', 'Feb 1', '2027-02-02'],
+    ['2026-12', '2026-12-17', 'Dec 17', '2026-12-18'],
+    ['2026-11', '2026-11-01', 'Nov 1', '2026-11-02'],
+  ] as const)(
+    'uses the day anchor label after dismissing a selection in %s',
+    async (month, anchor, anchorLabel, nextDate) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const selectedDate = `${month}-14`
+      const fullDateFormat = { month: 'long', day: 'numeric', weekday: 'long' } as const
+      const selectedLabel = new Date(`${selectedDate}T12:00:00`).toLocaleDateString(
+        'en',
+        fullDateFormat
+      )
+      const nextLabel = new Date(`${nextDate}T12:00:00`).toLocaleDateString('en', fullDateFormat)
+      const title = 'Anchor next-day live'
+      scheduleApi.calendar.mockResolvedValueOnce([
+        { id: 'anchor-next', title, start: nextDate, allDay: true, category: 'live' },
+      ])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          `/schedule?month=${month}&date=${selectedDate}&view=day&category=live`,
+          true
+        )
+        const { wrapper, router } = mounted
+        expect(wrapper.get('.month-nav-title').text()).toBe(selectedLabel)
+        expect(wrapper.get('.planner-day-focus__title').text()).toBe(selectedLabel)
+        expect(wrapper.get('.planner-shell__summary').text()).toBe(
+          `${selectedLabel} · schedule.noEvents`
+        )
+
+        await wrapper.get('.day-events .close-btn').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect.soft(wrapper.find('.day-events').exists()).toBe(false)
+        for (const selector of [
+          '.month-nav-title',
+          '.planner-day-focus__title',
+          '.planner-shell__summary',
+        ]) {
+          expect.soft(wrapper.get(selector).text()).toBe(anchorLabel)
+        }
+        expect
+          .soft(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value)
+          .toBe(anchor)
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month,
+          view: 'day',
+          category: 'live',
+        })
+
+        await wrapper.get('[aria-label="schedule.nextMonth"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect.soft(wrapper.get('.month-nav-title').text()).toBe(nextLabel)
+        expect.soft(wrapper.get('.planner-day-focus__title').text()).toBe(nextLabel)
+        expect.soft(wrapper.get('.day-events-header .page-section-title').text()).toBe(nextLabel)
+        expect
+          .soft(wrapper.get('.planner-shell__summary').text())
+          .toBe(`${nextLabel} · 1 schedule.eventsCount`)
+        expect
+          .soft(wrapper.findAll('.day-events .event-title').map((event) => event.text()))
+          .toEqual([title])
+        expect
+          .soft(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value)
+          .toBe(nextDate)
+        expect.soft(router.currentRoute.value.query).toEqual({
+          month,
+          date: nextDate,
+          view: 'day',
+          category: 'live',
+        })
+        expect.soft(scheduleApi.calendar).toHaveBeenCalledOnce()
       } finally {
         mounted?.wrapper.unmount()
         vi.useRealTimers()

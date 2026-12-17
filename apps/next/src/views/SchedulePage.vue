@@ -909,7 +909,8 @@ const weekDays = computed(() => {
 
 const plannerPeriodLabel = computed(() => {
   if (plannerView.value === 'month') return monthLabel.value
-  if (plannerView.value === 'day') return selectedDayLabel.value || t('schedule.today')
+  if (plannerView.value === 'day')
+    return selectedDayLabel.value || formatCalendarDateLabel(plannerAnchorDate.value)
 
   const first = weekDays.value[0]
   const last = weekDays.value[weekDays.value.length - 1]
