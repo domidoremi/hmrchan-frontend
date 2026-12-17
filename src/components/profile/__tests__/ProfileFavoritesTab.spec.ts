@@ -289,6 +289,41 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])(
+    'ignores readiness=%s from an unmounted favorites tab after a new tab loads',
+    async (ready) => {
+      const previousReadiness = Promise.withResolvers<boolean>()
+      state.ensureProtectedPageReady.mockReturnValueOnce(previousReadiness.promise)
+      state.favoritesStore.$reset.mockImplementationOnce(() => {
+        state.favoritesStore.items = []
+        state.favoritesStore.total = 0
+      })
+      const previous = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      previous.unmount()
+      const current = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+        expect(current.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+
+        previousReadiness.resolve(ready)
+        await flushPromises()
+
+        expect(state.favoritesStore.$reset).not.toHaveBeenCalled()
+        expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+        expect(current.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+      } finally {
+        previousReadiness.resolve(ready)
+        current.unmount()
+      }
+    }
+  )
+
   it('keeps loaded cards visible after a pagination failure and retries the next page', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()

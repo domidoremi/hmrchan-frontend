@@ -108,7 +108,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
@@ -173,6 +173,7 @@ const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
 let bootstrapPromise: Promise<boolean> | null = null
 let authSessionToken = 0
+let isUnmounted = false
 
 const {
   visibleItems: visibleFavorites,
@@ -209,6 +210,7 @@ async function bootstrapFavorites(reset = true): Promise<boolean> {
 
   bootstrapPromise = (async () => {
     const ready = await ensureProtectedPageReady(authStore, 'authenticated')
+    if (isUnmounted) return false
     if (!ready) {
       favoriteSearch.value = ''
       favStore.$reset()
@@ -300,6 +302,10 @@ watch(
   },
   { immediate: true }
 )
+
+onUnmounted(() => {
+  isUnmounted = true
+})
 </script>
 
 <style scoped>
