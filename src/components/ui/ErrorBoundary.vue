@@ -40,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onErrorCaptured, computed, watch } from 'vue'
+import { ref, onErrorCaptured, onScopeDispose, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
@@ -75,11 +75,20 @@ const errorMessage = ref('')
 const errorDetails = ref('')
 const timestamp = ref('')
 const copyLabel = ref(t('error.copyReport'))
+let copyRequest = 0
+
+function invalidateCopy() {
+  copyRequest++
+  copyLabel.value = t('error.copyReport')
+}
+
+onScopeDispose(invalidateCopy)
 
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
 onErrorCaptured((error: Error, instance, info: string) => {
+  invalidateCopy()
   hasError.value = true
   errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
@@ -100,7 +109,7 @@ function resetError() {
   hasError.value = false
   errorMessage.value = ''
   errorDetails.value = ''
-  copyLabel.value = t('error.copyReport')
+  invalidateCopy()
 }
 
 watch(() => route.fullPath, resetError)
@@ -115,12 +124,11 @@ function goHome() {
 }
 
 async function copyReport() {
+  const request = ++copyRequest
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
-  if (await copyToClipboard(report)) {
-    copyLabel.value = t('error.copySuccess')
-    return
-  }
-  copyLabel.value = t('error.copyFailed')
+  const copied = await copyToClipboard(report)
+  if (request !== copyRequest) return
+  copyLabel.value = t(copied ? 'error.copySuccess' : 'error.copyFailed')
 }
 </script>
 

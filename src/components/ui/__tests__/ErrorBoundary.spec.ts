@@ -4,6 +4,9 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ErrorBoundary from '../ErrorBoundary.vue'
+import { copyToClipboard } from '@/utils/modernAPIs'
+
+vi.mock('@/utils/modernAPIs', () => ({ copyToClipboard: vi.fn() }))
 
 let wrapper: VueWrapper | undefined
 
@@ -50,6 +53,8 @@ async function mountBoundary() {
                 error: {
                   componentError: 'Page failed',
                   copyReport: 'Copy report',
+                  copySuccess: 'Copied report',
+                  copyFailed: 'Copy failed',
                   technicalDetails: 'Details',
                 },
                 common: { retry: 'Retry' },
@@ -121,6 +126,49 @@ describe('ErrorBoundary navigation recovery', () => {
     expect(view.find('.error-boundary').exists()).toBe(!allowed)
     expect(view.text()).toContain(allowed ? 'Home page' : 'Synthetic page failure')
     expect(attempt).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])(
+    'ignores an old copy result after another page fails (copied=%s)',
+    async (copied) => {
+      const copying = Promise.withResolvers<boolean>()
+      vi.mocked(copyToClipboard).mockReturnValueOnce(copying.promise)
+      const { router, view } = await mountBoundary()
+      await view.get('.error-actions button:nth-child(2)').trigger('click')
+      await router.push('/broken?attempt=2')
+      await flushPromises()
+
+      copying.resolve(copied)
+      await flushPromises()
+
+      expect(view.get('.error-actions button:nth-child(2)').text()).toBe('Copy report')
+    }
+  )
+
+  it('preserves the latest copy result when an earlier attempt finishes later', async () => {
+    const earlier = Promise.withResolvers<boolean>()
+    vi.mocked(copyToClipboard).mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(true)
+    const { view } = await mountBoundary()
+    const copy = view.get('.error-actions button:nth-child(2)')
+    await copy.trigger('click')
+    await copy.trigger('click')
+    await flushPromises()
+    expect(copy.text()).toBe('Copied report')
+
+    earlier.resolve(false)
+    await flushPromises()
+    expect(copy.text()).toBe('Copied report')
+  })
+
+  it.each([true, false])('shows the current copy result (copied=%s)', async (copied) => {
+    vi.mocked(copyToClipboard).mockResolvedValueOnce(copied)
+    const { view } = await mountBoundary()
+    await view.get('.error-actions button:nth-child(2)').trigger('click')
+    await flushPromises()
+
+    expect(view.get('.error-actions button:nth-child(2)').text()).toBe(
+      copied ? 'Copied report' : 'Copy failed'
+    )
   })
 
   it('continues to emit an explicit retry and remount the current page', async () => {
