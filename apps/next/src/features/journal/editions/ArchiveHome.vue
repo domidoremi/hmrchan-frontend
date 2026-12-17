@@ -188,9 +188,10 @@ const featuredPosts = shallowRef<JournalPost[]>([])
 const showFeature = computed(() => !props.query.trim())
 const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : props.posts))
 watch(
-  () => props.allPosts,
-  (values) => {
-    if (props.query.trim() || props.platform !== 'all' || !values.length) return
+  [() => props.allPosts, () => props.states.posts],
+  ([values, state]) => {
+    if (props.query.trim() || props.platform !== 'all' || (!values.length && state !== 'ready'))
+      return
     const photos = values.filter((post) => post.image)
     featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
   },
