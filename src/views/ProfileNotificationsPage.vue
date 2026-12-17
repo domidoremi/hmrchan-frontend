@@ -189,6 +189,7 @@
                   <span>{{ $t('profile.notificationInApp') }}</span>
                   <Switch
                     :model-value="row.preference.inbox_enabled"
+                    :label="`${row.label} · ${$t('profile.notificationInApp')}`"
                     size="sm"
                     :disabled="row.disabled"
                     @update:model-value="
@@ -201,6 +202,7 @@
                   <span>{{ $t('profile.notificationEmail') }}</span>
                   <Switch
                     :model-value="row.preference.email_enabled"
+                    :label="`${row.label} · ${$t('profile.notificationEmail')}`"
                     size="sm"
                     :disabled="row.disabled"
                     @update:model-value="

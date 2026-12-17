@@ -227,6 +227,34 @@ describe('ProfileNotificationsPage', () => {
     expect(store.savePreferences).not.toHaveBeenCalled()
   })
 
+  it('names preference switches by notification category and delivery channel', async () => {
+    testState.store.preferencesLoaded = true
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    try {
+      await wrapper.get('.notifications-header-actions button').trigger('click')
+      const switches = wrapper.findAll('[role="switch"]')
+      const names = switches.map((control) => control.attributes('aria-label'))
+      expect(switches).toHaveLength(6)
+      expect(new Set(names).size).toBe(6)
+
+      for (const row of wrapper.findAll('.notification-preference-row')) {
+        const category = row.get('.notification-preference-row__title').text()
+        for (const label of row.findAll('label')) {
+          const name = label.get('[role="switch"]').attributes('aria-label')
+          expect(name).toContain(category)
+          expect(name).toContain(label.get('span').text())
+        }
+      }
+
+      await switches[3]!.trigger('click')
+      expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('security', {
+        email_enabled: false,
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'
     testState.store.streamError = 'notification.error.streamDegraded'
