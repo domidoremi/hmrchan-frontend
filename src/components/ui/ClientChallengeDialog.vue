@@ -71,7 +71,11 @@ const { t } = useI18n()
 
 const isSubmitting = ref(false)
 const isPreparing = ref(false)
-const errorMessage = ref('')
+const challengeError = ref<{ key: string } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = challengeError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 const errorDetail = ref('')
 let statusController: AbortController | null = null
 let verificationController: AbortController | null = null
@@ -98,7 +102,7 @@ watch(
   isOpen,
   (open) => {
     cancelChallengeRequests()
-    errorMessage.value = ''
+    challengeError.value = null
     errorDetail.value = ''
     if (open) void ensureSiteKey()
   },
@@ -113,7 +117,7 @@ async function ensureSiteKey() {
   const controller = new AbortController()
   statusController = controller
   isPreparing.value = true
-  errorMessage.value = ''
+  challengeError.value = null
   errorDetail.value = ''
 
   try {
@@ -127,7 +131,8 @@ async function ensureSiteKey() {
     }
   } catch (error) {
     if (controller.signal.aborted) return
-    errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.turnstileFailed')
+    challengeError.value =
+      error instanceof ApiError ? { message: error.message } : { key: 'auth.error.turnstileFailed' }
     errorDetail.value = error instanceof Error ? error.message : ''
   } finally {
     if (statusController === controller) {
@@ -143,7 +148,7 @@ async function handleTurnstileVerify(token: string) {
   const controller = new AbortController()
   verificationController = controller
   isSubmitting.value = true
-  errorMessage.value = ''
+  challengeError.value = null
   errorDetail.value = ''
 
   try {
@@ -152,7 +157,8 @@ async function handleTurnstileVerify(token: string) {
     resolveClientChallenge()
   } catch (error) {
     if (controller.signal.aborted) return
-    errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.turnstileFailed')
+    challengeError.value =
+      error instanceof ApiError ? { message: error.message } : { key: 'auth.error.turnstileFailed' }
     errorDetail.value = error instanceof Error ? error.message : ''
   } finally {
     if (verificationController === controller) {
@@ -163,18 +169,18 @@ async function handleTurnstileVerify(token: string) {
 }
 
 function handleTurnstileExpire() {
-  errorMessage.value = t('auth.error.turnstileRequired')
+  challengeError.value = { key: 'auth.error.turnstileRequired' }
   errorDetail.value = ''
 }
 
 function handleTurnstileError(error?: Error) {
-  errorMessage.value = t(getTurnstileErrorMessageKey(error))
+  challengeError.value = { key: getTurnstileErrorMessageKey(error) }
   errorDetail.value = extractTurnstileErrorCode(error) || ''
 }
 
 async function handleRetry() {
   if (isSubmitting.value) return
-  errorMessage.value = ''
+  challengeError.value = null
   errorDetail.value = ''
 
   if (!resolvedSiteKey.value) {
