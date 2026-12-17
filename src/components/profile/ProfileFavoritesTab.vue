@@ -27,7 +27,7 @@
       </div>
     </div>
     <StateIndicator
-      v-if="error"
+      v-if="error && favorites.length === 0"
       variant="error"
       :description="error"
       @action="() => fetchFavorites(true)"
@@ -86,12 +86,20 @@
         </ProfilePostPreviewCard>
       </div>
 
+      <StateIndicator
+        v-if="error && !hasMoreForUi"
+        variant="error"
+        :description="error"
+        @action="() => fetchFavorites(true)"
+      />
+
       <LoadMoreSection
         v-if="hasMoreForUi"
         :count="visibleFavorites.length"
         :total="total"
         :has-more="hasMoreForUi"
         :loading="isLoadingMore"
+        :error-message="error"
         :sentinel-ref="setSentinelRef"
         @load-more="loadMore"
       />
@@ -213,17 +221,19 @@ async function bootstrapFavorites(reset = true): Promise<boolean> {
 }
 
 async function loadMore(): Promise<boolean> {
+  if (isLoading.value) return false
+  if (error.value) return hasMore.value ? favStore.loadMore() : fetchFavorites(true)
   if (hasMoreToRender.value) {
     revealNextBatch()
     return true
   }
-  if (!hasMore.value || isLoading.value) return false
+  if (!hasMore.value) return false
   return favStore.loadMore()
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+  enabled: () => hasMoreForUi.value && !isLoading.value && !isLoadingMore.value && !error.value,
 })
 
 async function removeFavorite(favoriteId: string) {

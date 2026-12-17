@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   cachePreview: vi.fn(),
+  infiniteScroll: vi.fn(),
+  progressive: { hasMore: false },
+  revealNextBatch: vi.fn(),
   ensureProtectedPageReady: vi.fn().mockResolvedValue(true),
   authStore: {
     isAuthenticated: true,
@@ -85,22 +88,31 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
 }))
 
 vi.mock('@/composables/useProgressiveRender', () => ({
-  useProgressiveRender: (items: { value: unknown[] }) => ({
-    visibleItems: computed(() => items.value),
-    hasMoreToRender: computed(() => false),
-    revealNextBatch: vi.fn(),
-  }),
+  useProgressiveRender: (items: { value: unknown[] }) => {
+    const progressive = reactive(state.progressive)
+    state.progressive = progressive
+    return {
+      visibleItems: computed(() => items.value),
+      hasMoreToRender: computed(() => progressive.hasMore),
+      revealNextBatch: state.revealNextBatch,
+    }
+  },
 }))
 
 vi.mock('@/composables/useInfiniteScroll', () => ({
-  useInfiniteScroll: vi.fn(),
+  useInfiniteScroll: state.infiniteScroll,
 }))
 
 vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
   default: { template: '<div class="profile-tab-header-stub" />' },
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: { template: '<div class="load-more-section-stub" />' },
+  default: {
+    props: ['errorMessage'],
+    emits: ['load-more'],
+    template:
+      '<button class="load-more-section-stub" @click="$emit(\'load-more\')">{{ errorMessage }}</button>',
+  },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: { template: '<div class="state-indicator-stub" />' },
@@ -133,6 +145,9 @@ describe('ProfileFavoritesTab', () => {
   beforeEach(() => {
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
+    state.infiniteScroll.mockClear()
+    state.progressive.hasMore = false
+    state.revealNextBatch.mockClear()
     state.ensureProtectedPageReady.mockReset()
     state.ensureProtectedPageReady.mockResolvedValue(true)
     state.favoritesStore.fetchFavorites.mockReset()
@@ -223,6 +238,70 @@ describe('ProfileFavoritesTab', () => {
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(1)
     await wrapper.findAll('.collection-tools__layouts button')[1]!.trigger('click')
     expect(wrapper.find('.favorites-list').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps loaded cards visible after a pagination failure and retries the next page', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    state.favoritesStore.hasMore = true
+    const autoLoadEnabled = state.infiniteScroll.mock.lastCall![2].enabled
+    expect(autoLoadEnabled()).toBe(true)
+    state.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.load-more-section-stub').text()).toBe('favorite.error.fetchFailed')
+    expect(autoLoadEnabled()).toBe(false)
+    await wrapper.find('.load-more-section-stub').trigger('click')
+    expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    state.favoritesStore.error = null
+    expect(autoLoadEnabled()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps loaded cards and a refresh retry when the final page fails', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    state.favoritesStore.error = 'favorite.error.fetchFailed'
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    wrapper.findComponent('.state-indicator-stub').vm.$emit('action')
+    await flushPromises()
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(true)
+    wrapper.unmount()
+  })
+
+  it.each([false, true])(
+    'retries the request before revealing cached cards with remote more=%s',
+    async (hasMore) => {
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      state.progressive.hasMore = true
+      state.favoritesStore.hasMore = hasMore
+      state.favoritesStore.error = 'favorite.error.fetchFailed'
+      await flushPromises()
+
+      await wrapper.find('.load-more-section-stub').trigger('click')
+      expect(state.revealNextBatch).not.toHaveBeenCalled()
+      expect(state.favoritesStore.loadMore).toHaveBeenCalledTimes(hasMore ? 1 : 0)
+      expect(state.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(hasMore ? false : true)
+      wrapper.unmount()
+    }
+  )
+
+  it('keeps the full-page error when no favorites have loaded', async () => {
+    state.favoritesStore.items = []
+    state.favoritesStore.error = 'favorite.error.fetchFailed'
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
     wrapper.unmount()
   })
 
