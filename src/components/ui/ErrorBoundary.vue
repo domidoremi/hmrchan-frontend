@@ -78,7 +78,21 @@ const copyLabel = ref(t('error.copyReport'))
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
-onErrorCaptured((error: Error, instance, info: string) => {
+function normalizeCapturedError(value: unknown): Error {
+  if (value instanceof Error) return value
+  const message =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object' && 'message' in value
+        ? value.message
+        : undefined
+  return new Error(
+    typeof message === 'string' && message.trim() ? message : 'An unexpected error occurred'
+  )
+}
+
+onErrorCaptured((captured: unknown, instance, info: string) => {
+  const error = normalizeCapturedError(captured)
   hasError.value = true
   errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
@@ -89,7 +103,6 @@ onErrorCaptured((error: Error, instance, info: string) => {
     console.error('[ErrorBoundary] Component info:', info)
   }
 
-  props.onError?.(error, info)
   emit('error', error, info)
 
   return false
