@@ -1108,16 +1108,21 @@ describe('PostDetailPage', () => {
     const wrapper = mountDetailPage({ attachToBody: true })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
-    expect(wrapper.find('.post-media-text-only').exists()).toBe(true)
-    expect(wrapper.find('.post-title').text()).toContain('A very long fallback title')
-    expect(wrapper.find('.post-date').text()).toContain('Apr 14, 2026')
-    expect(mocks.applyPageMetaMock).toHaveBeenCalled()
+    try {
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+      expect(wrapper.find('.post-media-text-only').exists()).toBe(true)
+      expect(wrapper.find('.post-title').text()).toContain('A very long fallback title')
+      expect(wrapper.find('.post-date').text()).toContain('Apr 14, 2026')
+      expect(mocks.applyPageMetaMock).toHaveBeenCalled()
 
-    await wrapper.get('.post-description-more').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
-    expect(wrapper.find('.post-text-content').text()).toContain('Long fallback body')
+      await wrapper.get('.post-description-more').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
+      expect(wrapper.find('.post-text-content').text()).toContain('Long fallback body')
+    } finally {
+      wrapper.unmount()
+      await flushAnimationFrame()
+    }
   })
 
   it('clears fallback content and allows retry when the next post fails to load', async () => {
@@ -1564,28 +1569,85 @@ describe('PostDetailPage', () => {
     const wrapper = mountDetailPage({ attachToBody: true })
     await flushPromises()
 
-    expect(wrapper.findAll('.thumbnail-btn')).toHaveLength(3)
+    try {
+      expect(wrapper.findAll('.thumbnail-btn')).toHaveLength(3)
 
-    await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
+      await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
 
-    await wrapper.get('.media-nav.next').trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('.thumbnail-btn')[2]!.classes()).toContain('active')
+      await wrapper.get('.media-nav.next').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.thumbnail-btn')[2]!.classes()).toContain('active')
 
-    await wrapper.get('.media-nav.prev').trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
+      await wrapper.get('.media-nav.prev').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
 
-    await wrapper.get('.media-viewer-expand').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.media-lightbox-stub').attributes('data-open')).toBe('true')
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.media-lightbox-stub').attributes('data-open')).toBe('true')
 
-    await wrapper.get('.post-description-more').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
-    expect(wrapper.find('.post-text-close').exists()).toBe(true)
+      await wrapper.get('.post-description-more').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
+      expect(wrapper.find('.post-text-close').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      await flushAnimationFrame()
+    }
+  })
+
+  it('traps full-text keyboard focus across KeepAlive visits and releases it on deactivation', async () => {
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, description: 'Long post body '.repeat(30) },
+      fromCache: false,
+    })
+    const offsetParent = vi
+      .spyOn(HTMLElement.prototype, 'offsetParent', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.isConnected ? this.parentElement : null
+      })
+    const active = ref(true)
+    const wrapper = mountDetailPage({ active, attachToBody: true, stubTransition: true })
+
+    try {
+      for (let visit = 0; visit < 2; visit += 1) {
+        active.value = true
+        await flushPromises()
+        const trigger = wrapper.get<HTMLButtonElement>('.post-description-more')
+        trigger.element.focus()
+        await trigger.trigger('click')
+        await flushAnimationFrame()
+        expect(document.activeElement).toBe(wrapper.get('.post-text-panel').element)
+
+        const closeButton = wrapper.get<HTMLButtonElement>('.post-text-close').element
+        closeButton.focus()
+        for (const shiftKey of [false, true]) {
+          const tab = new KeyboardEvent('keydown', {
+            key: 'Tab',
+            shiftKey,
+            bubbles: true,
+            cancelable: true,
+          })
+          closeButton.dispatchEvent(tab)
+          expect(tab.defaultPrevented).toBe(true)
+          expect(document.activeElement).toBe(closeButton)
+        }
+
+        active.value = false
+        await flushPromises()
+        await flushAnimationFrame()
+        expect(wrapper.find('.post-text-overlay').exists()).toBe(false)
+        const tabAfterLeave = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+        document.dispatchEvent(tabAfterLeave)
+        expect(tabAfterLeave.defaultPrevented).toBe(false)
+      }
+    } finally {
+      wrapper.unmount()
+      await flushAnimationFrame()
+      offsetParent.mockRestore()
+    }
   })
 
   it.each([
