@@ -47,6 +47,7 @@ function mountPostCard(
     messages: {
       en: { post: { viewDetail: 'View details', views: 'Views', likes: 'Likes' } },
       'zh-CN': { post: { viewDetail: '查看详情', views: '浏览', likes: '赞' } },
+      ja: { post: { viewDetail: '詳細を表示', views: '閲覧数', likes: 'いいね数' } },
     },
   })
 
@@ -217,6 +218,25 @@ describe('PostCard', () => {
 
     await setProps({ post: createPost({ title: '', description: '', platform: '' }) })
     expect(host.querySelector('.sr-only')?.textContent).toBe('打开帖子')
+  })
+
+  it('includes localized labels with each statistic and updates them when the locale changes', async () => {
+    const { host, i18n } = mountPostCard(createPost({ view_count: 123, like_count: 45 }))
+    const statTexts = () =>
+      Array.from(host.querySelectorAll('.post-stats .post-stat'), (stat) => stat.textContent)
+
+    expect
+      .soft(statTexts())
+      .toEqual([expect.stringContaining('Views'), expect.stringContaining('Likes')])
+    expect(statTexts()).toEqual([expect.stringContaining('123'), expect.stringContaining('45')])
+
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+
+    expect
+      .soft(statTexts())
+      .toEqual([expect.stringContaining('閲覧数'), expect.stringContaining('いいね数')])
+    expect(statTexts()).toEqual([expect.stringContaining('123'), expect.stringContaining('45')])
   })
 
   it('updates excerpt visibility when content and excerpt options change', async () => {

@@ -46,8 +46,8 @@ function mountPostCard(post: PostListItem, props: CardTestProps = {}) {
     missingWarn: false,
     fallbackWarn: false,
     messages: {
-      en: { post: { viewDetail: 'View details' } },
-      ja: { post: { viewDetail: '詳細を表示' } },
+      en: { post: { viewDetail: 'View details', views: 'Views', likes: 'Likes' } },
+      ja: { post: { viewDetail: '詳細を表示', views: '閲覧数', likes: 'いいね数' } },
     },
   })
 
@@ -201,6 +201,25 @@ describe('PostCard', () => {
     updateProps({ post: createPost({ title: '', description: '', platform: '' }) })
     await nextTick()
     expect(host.querySelector('.sr-only')?.textContent).toBe('詳細を表示')
+  })
+
+  it('includes localized labels with each statistic and updates them when the locale changes', async () => {
+    const { host, locale } = mountPostCard(createPost({ view_count: 123, like_count: 45 }))
+    const statTexts = () =>
+      Array.from(host.querySelectorAll('.post-stats .post-stat'), (stat) => stat.textContent)
+
+    expect
+      .soft(statTexts())
+      .toEqual([expect.stringContaining('Views'), expect.stringContaining('Likes')])
+    expect(statTexts()).toEqual([expect.stringContaining('123'), expect.stringContaining('45')])
+
+    locale.value = 'ja'
+    await nextTick()
+
+    expect
+      .soft(statTexts())
+      .toEqual([expect.stringContaining('閲覧数'), expect.stringContaining('いいね数')])
+    expect(statTexts()).toEqual([expect.stringContaining('123'), expect.stringContaining('45')])
   })
 
   it('emits the post id and thumbnail source when clicked', () => {

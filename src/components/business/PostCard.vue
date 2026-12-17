@@ -99,12 +99,14 @@
           <Tooltip v-if="post.view_count" :content="t('post.views')">
             <span class="post-stat">
               <AnimatedIcon name="explore" :fallback-icon="Eye" size="sm" />
+              <span class="sr-only">{{ t('post.views') }}: </span>
               {{ formatCount(post.view_count) }}
             </span>
           </Tooltip>
           <Tooltip v-if="post.like_count" :content="t('post.likes')">
             <span class="post-stat">
               <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" />
+              <span class="sr-only">{{ t('post.likes') }}: </span>
               {{ formatCount(post.like_count) }}
             </span>
           </Tooltip>
