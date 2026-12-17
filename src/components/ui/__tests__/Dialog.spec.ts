@@ -49,6 +49,59 @@ async function startDismissGesture(wrapper: ReturnType<typeof createWrapper>) {
   return dialog
 }
 
+function touchPoint(target: EventTarget, identifier: number, clientY: number): Touch {
+  return { identifier, target, clientX: 50, clientY } as Touch
+}
+
+async function dispatchTouch(
+  target: HTMLElement,
+  type: string,
+  touches: Touch[],
+  changedTouches: Touch[]
+) {
+  target.dispatchEvent(
+    new TouchEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      touches,
+      targetTouches: touches.filter((touch) => touch.target === target),
+      changedTouches,
+    })
+  )
+  await nextTick()
+}
+
+async function startIdentifiedDismissGesture(wrapper: ReturnType<typeof createWrapper>) {
+  const dialog = wrapper.get<HTMLElement>('.ui-dialog').element
+  for (const [type, y] of [
+    ['touchstart', 50],
+    ['touchmove', 70],
+    ['touchmove', 200],
+  ] as const) {
+    const touch = touchPoint(dialog, 1, y)
+    await dispatchTouch(dialog, type, [touch], [touch])
+  }
+  return dialog
+}
+
+function expectCancelledGesture(wrapper: ReturnType<typeof createWrapper>) {
+  expect.soft(wrapper.get<HTMLElement>('.ui-dialog').element.style.transform).toBe('')
+  expect.soft(wrapper.get<HTMLElement>('.ui-dialog-overlay').element.style.backgroundColor).toBe('')
+  expect.soft(wrapper.emitted('close')).toBeUndefined()
+  expect.soft(wrapper.emitted('update:isOpen')).toBeUndefined()
+}
+
+async function expectNewSingleTouchDismiss(wrapper: ReturnType<typeof createWrapper>) {
+  const dialog = await startIdentifiedDismissGesture(wrapper)
+  expect(dialog.style.transform).toBe('translateY(150px)')
+  const touch = touchPoint(dialog, 1, 200)
+  await dispatchTouch(dialog, 'touchend', [], [touch])
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+  expect(dialog.style.transform).toBe('')
+  expect(wrapper.get<HTMLElement>('.ui-dialog-overlay').element.style.backgroundColor).toBe('')
+}
+
 describe('Dialog', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -64,6 +117,119 @@ describe('Dialog', () => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
     document.body.innerHTML = ''
+  })
+
+  it('ignores a gesture that starts with two touches and accepts a new single-touch dismissal', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+    try {
+      const dialog = wrapper.get<HTMLElement>('.ui-dialog').element
+      const first = touchPoint(dialog, 1, 50)
+      const second = touchPoint(dialog, 2, 80)
+      await dispatchTouch(dialog, 'touchstart', [first, second], [first, second])
+      expect(dialog.style.transform).toBe('')
+      for (const y of [70, 200]) {
+        const movedFirst = touchPoint(dialog, 1, y)
+        await dispatchTouch(dialog, 'touchmove', [movedFirst, second], [movedFirst])
+      }
+      expectCancelledGesture(wrapper)
+
+      await dispatchTouch(dialog, 'touchend', [second], [touchPoint(dialog, 1, 200)])
+      for (const y of [220, 400]) {
+        const movedSecond = touchPoint(dialog, 2, y)
+        await dispatchTouch(dialog, 'touchmove', [movedSecond], [movedSecond])
+      }
+      await dispatchTouch(dialog, 'touchend', [], [touchPoint(dialog, 2, 400)])
+      expectCancelledGesture(wrapper)
+      await expectNewSingleTouchDismiss(wrapper)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([1, 2])(
+    'cancels a dismiss gesture when a second touch joins and touch %s ends first',
+    async (endedIdentifier) => {
+      const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+      try {
+        const dialog = await startIdentifiedDismissGesture(wrapper)
+        expect(dialog.style.transform).toBe('translateY(150px)')
+        const second = touchPoint(dialog, 2, 80)
+        await dispatchTouch(dialog, 'touchstart', [touchPoint(dialog, 1, 200), second], [second])
+        expectCancelledGesture(wrapper)
+
+        for (const y of [220, 350]) {
+          const movedFirst = touchPoint(dialog, 1, y)
+          await dispatchTouch(dialog, 'touchmove', [movedFirst, second], [movedFirst])
+        }
+        expectCancelledGesture(wrapper)
+        const first = touchPoint(dialog, 1, 350)
+        const ended = endedIdentifier === 1 ? first : second
+        const remaining = endedIdentifier === 1 ? second : first
+        await dispatchTouch(dialog, 'touchend', [remaining], [ended])
+        expectCancelledGesture(wrapper)
+
+        for (const y of [500, 700]) {
+          const moved = touchPoint(dialog, remaining.identifier, y)
+          await dispatchTouch(dialog, 'touchmove', [moved], [moved])
+        }
+        await dispatchTouch(dialog, 'touchend', [], [touchPoint(dialog, remaining.identifier, 700)])
+        expectCancelledGesture(wrapper)
+        await expectNewSingleTouchDismiss(wrapper)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('cancels a dismiss gesture when a touch started outside appears in a move event', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+    try {
+      const dialog = await startIdentifiedDismissGesture(wrapper)
+      expect(dialog.style.transform).toBe('translateY(150px)')
+      const second = touchPoint(document.body, 2, 80)
+      await dispatchTouch(
+        document.body,
+        'touchstart',
+        [touchPoint(dialog, 1, 200), second],
+        [second]
+      )
+      const first = touchPoint(dialog, 1, 220)
+      await dispatchTouch(dialog, 'touchmove', [first, second], [first])
+      expectCancelledGesture(wrapper)
+
+      await dispatchTouch(document.body, 'touchend', [first], [second])
+      for (const y of [350, 500]) {
+        const movedFirst = touchPoint(dialog, 1, y)
+        await dispatchTouch(dialog, 'touchmove', [movedFirst], [movedFirst])
+      }
+      await dispatchTouch(dialog, 'touchend', [], [touchPoint(dialog, 1, 500)])
+      expectCancelledGesture(wrapper)
+      await expectNewSingleTouchDismiss(wrapper)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('cancels a threshold-crossing drag if another touch remains when it ends', async () => {
+    const wrapper = createWrapper({ isOpen: true, title: 'Dialog title' })
+
+    try {
+      const dialog = await startIdentifiedDismissGesture(wrapper)
+      expect(dialog.style.transform).toBe('translateY(150px)')
+      const first = touchPoint(dialog, 1, 200)
+      const second = touchPoint(document.body, 2, 80)
+      await dispatchTouch(document.body, 'touchstart', [first, second], [second])
+      await dispatchTouch(dialog, 'touchend', [second], [first])
+      expectCancelledGesture(wrapper)
+      await dispatchTouch(document.body, 'touchend', [], [second])
+      expectCancelledGesture(wrapper)
+      await expectNewSingleTouchDismiss(wrapper)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('discards a cancelled dismiss gesture and accepts a new one', async () => {

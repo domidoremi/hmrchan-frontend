@@ -167,6 +167,7 @@ function resetDragState() {
 
 function onTouchStart(e: TouchEvent) {
   resetDragState()
+  if (e.touches.length !== 1) return
   const touch = e.touches[0]
   if (!touch) return
   isTouchActive = true
@@ -176,6 +177,10 @@ function onTouchStart(e: TouchEvent) {
 
 function onTouchMove(e: TouchEvent) {
   if (!isTouchActive) return
+  if (e.touches.length !== 1) {
+    resetDragState()
+    return
+  }
   const touch = e.touches[0]
   if (!touch) return
   const dy = touch.clientY - touchStartY
@@ -196,8 +201,9 @@ function onTouchMove(e: TouchEvent) {
   dragY.value = Math.max(0, dy)
 }
 
-function onTouchEnd() {
-  const shouldDismiss = isTouchActive && isDragging.value && dragY.value > DISMISS_THRESHOLD
+function onTouchEnd(e: TouchEvent) {
+  const shouldDismiss =
+    e.touches.length === 0 && isTouchActive && isDragging.value && dragY.value > DISMISS_THRESHOLD
   resetDragState()
   if (shouldDismiss) {
     close()
