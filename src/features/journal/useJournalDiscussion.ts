@@ -34,13 +34,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let state: 'preview' | 'loading' | 'ready' | 'closed' | 'failed' = isUuidV7String(item.id)
       ? 'loading'
       : 'preview'
-    const rows = () =>
-      comments
+    let finished = false
+    const rows = (items = comments) =>
+      items
         .map(
           (comment) =>
             `<div class="comment-entry"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
+    function appendRows(start: number) {
+      const target = document.querySelector('#journal-comments')
+      target?.insertAdjacentHTML('beforeend', rows(comments.slice(start)))
+      return target?.children.item(start)
+    }
     const render = () => {
       const failure =
         state === 'failed'
@@ -51,13 +57,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>`
           : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small" ${state === 'ready' ? '' : 'disabled'} ${state === 'loading' ? 'aria-busy="true"' : ''}>${esc(t(state === 'loading' ? 'common.loading' : 'comment.reply'))}</button></form>`
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${failure}${reply}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status ${finished ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${failure}${reply}`,
         'discussion-dialog',
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
       let pending = false
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
+      const status = document.querySelector<HTMLElement>('[data-comment-status]')
       function setPending(action: 'reply' | 'more' | null) {
         pending = action !== null
         if (submit) {
@@ -67,7 +74,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           submit.textContent = t(action === 'reply' ? 'common.loading' : 'comment.reply')
         }
         if (more) {
-          more.disabled = pending
+          more.setAttribute('aria-disabled', String(pending))
           if (action === 'more') more.setAttribute('aria-busy', 'true')
           else more.removeAttribute('aria-busy')
           more.textContent = t(action === 'more' ? 'common.loading' : 'comment.loadMoreReplies')
@@ -101,9 +108,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               { signal: controller.signal, skipErrorToast: true }
             )
             if (!active()) return
+            const start = comments.length
             comments = mergeById(comments, [response])
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
+            appendRows(start)
             if (input.value.trim() === content) input.value = ''
             if (
               form.contains(document.activeElement) ||
@@ -130,10 +137,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           )
           .then((page) => {
             if (controller.signal.aborted) return
+            const start = comments.length
             applyPage(page)
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
-            more.hidden = !cursor
+            const firstNew = appendRows(start)
+            finished = !cursor
+            if (status) status.hidden = !finished
+            if (document.activeElement === more) {
+              const target = firstNew ?? (finished ? status : null)
+              if (target instanceof HTMLElement) {
+                target.tabIndex = -1
+                target.focus()
+              }
+            }
+            more.hidden = finished
           })
           .catch(() => {
             if (!controller.signal.aborted) {
@@ -189,6 +205,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       more.textContent = t(
         more.hasAttribute('aria-busy') ? 'common.loading' : 'comment.loadMoreReplies'
       )
+    const status = root.querySelector('[data-comment-status]')
+    if (status) status.textContent = t('common.noMoreItems')
     const closed = root.querySelector('.discussion-closed')
     if (closed) closed.textContent = t('journal.community.closed')
     const input = root.querySelector<HTMLInputElement>('#comment-form input')

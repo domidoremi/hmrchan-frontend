@@ -258,7 +258,7 @@ describe('discussion dialog language', () => {
     expect(submit.disabled).toBe(true)
     expect(submit.getAttribute('aria-busy')).toBe('true')
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
-    expect(more.disabled).toBe(true)
+    expect(more.getAttribute('aria-disabled')).toBe('true')
     i18n.global.locale.value = 'ja'
     await nextTick()
     expect(form.querySelector('input')).toBe(input)
@@ -507,6 +507,95 @@ describe('discussion dialog language', () => {
     expect(document.querySelector('#journal-comments')?.textContent).not.toContain('待取消回复')
   })
 
+  describe('reply pagination focus', () => {
+    it('keeps the pending control focused and hands off to the first new reply on the final page', async () => {
+      const page = Promise.withResolvers<unknown>()
+      mocks.getComments
+        .mockResolvedValueOnce({ items: [reply('existing')], has_more: true, next_cursor: 'p2' })
+        .mockReturnValueOnce(page.promise)
+      discussion.open(item())
+      await flushPromises()
+      const firstRow = document.querySelector('#journal-comments .comment-entry')!
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      more.focus()
+      more.click()
+      expect(document.activeElement).toBe(more)
+      expect(more.textContent).toBe(i18n.global.t('common.loading'))
+      more.click()
+      expect(mocks.getComments).toHaveBeenCalledTimes(2)
+      expect(mocks.getComments.mock.calls[1]?.[1]).toEqual({ limit: 20, cursor: 'p2' })
+
+      page.resolve({
+        items: [reply('existing'), reply('first new'), reply('first new'), reply('second new')],
+        has_more: false,
+      })
+      await flushPromises()
+      expect(replyTexts()).toEqual(['existing', 'first new', 'second new'])
+      expect.soft(document.querySelector('#journal-comments .comment-entry')).toBe(firstRow)
+      expect(more.hidden).toBe(true)
+      expect(
+        document.activeElement?.closest('.comment-entry')?.querySelector('p')?.textContent
+      ).toBe('first new')
+    })
+
+    it.each(['reply input', 'dialog close'] as const)(
+      'leaves focus on the %s when reply pagination completes',
+      async (destination) => {
+        const page = Promise.withResolvers<unknown>()
+        mocks.getComments
+          .mockResolvedValueOnce({ items: [reply('existing')], has_more: true, next_cursor: 'p2' })
+          .mockReturnValueOnce(page.promise)
+        discussion.open(item())
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+        input.value = 'Unsent reply'
+        input.setSelectionRange(2, 5)
+        const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+        more.focus()
+        more.click()
+        const target =
+          destination === 'dialog close'
+            ? host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
+            : input
+        target.focus()
+
+        page.resolve({ items: [reply('existing'), reply('new')], has_more: false })
+        await flushPromises()
+        expect(replyTexts()).toEqual(['existing', 'new'])
+        expect(more.hidden).toBe(true)
+        expect(document.activeElement).toBe(target)
+        expect(document.querySelector('#comment-form input')).toBe(input)
+        expect(input.value).toBe('Unsent reply')
+        expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+      }
+    )
+
+    it('hands focus to the completion status when the final page only repeats existing replies', async () => {
+      const page = Promise.withResolvers<unknown>()
+      mocks.getComments
+        .mockResolvedValueOnce({ items: [reply('existing')], has_more: true, next_cursor: 'p2' })
+        .mockReturnValueOnce(page.promise)
+      discussion.open(item())
+      await flushPromises()
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      more.focus()
+      more.click()
+
+      page.resolve({ items: [reply('existing'), reply('existing')], has_more: false })
+      await flushPromises()
+      expect(replyTexts()).toEqual(['existing'])
+      expect(more.hidden).toBe(true)
+      const status = host.content.querySelector<HTMLElement>('[role="status"]')
+      expect.soft(status?.textContent).toBe(i18n.global.t('common.noMoreItems'))
+      expect(document.activeElement).toBe(status)
+
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+      expect(status?.textContent).toBe(i18n.global.t('common.noMoreItems'))
+      expect(document.activeElement).toBe(status)
+    })
+  })
+
   it('merges overlapping replies once and stops on a terminal page with a stale cursor', async () => {
     mocks.getComments
       .mockResolvedValueOnce({ items: [reply('a'), reply('a')], has_more: true, next_cursor: 'p2' })
@@ -518,6 +607,7 @@ describe('discussion dialog language', () => {
     discussion.open(item())
     await flushPromises()
     expect(replyTexts()).toEqual(['a'])
+    const firstRow = document.querySelector('#journal-comments .comment-entry')
 
     mocks.addComment.mockResolvedValueOnce(reply('sent'))
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
@@ -525,6 +615,7 @@ describe('discussion dialog language', () => {
     form.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
     expect(replyTexts()).toEqual(['a', 'sent'])
+    expect(document.querySelector('#journal-comments .comment-entry')).toBe(firstRow)
 
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
     more.click()
@@ -580,15 +671,26 @@ describe('discussion dialog language', () => {
 
   it('shows when reply pagination blocks submission and restores both controls on failure', async () => {
     const page = Promise.withResolvers<unknown>()
+    const retry = Promise.withResolvers<unknown>()
+    mocks.getComments.mockResolvedValueOnce({
+      items: [reply('existing')],
+      has_more: true,
+      next_cursor: 'p2',
+    })
     discussion.open(item())
     await flushPromises()
-    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.getComments.mockReturnValueOnce(page.promise).mockReturnValueOnce(retry.promise)
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
     const input = form.querySelector('input')!
     input.value = '草稿'
+    input.setSelectionRange(0, 1)
+    more.focus()
     more.click()
-    expect(more.disabled).toBe(true)
+    expect.soft(more.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(more)
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledTimes(2)
     expect(form.querySelector('button')!.disabled).toBe(true)
     form.dispatchEvent(new Event('submit', { cancelable: true }))
     expect(mocks.ensureAccount).not.toHaveBeenCalled()
@@ -599,7 +701,21 @@ describe('discussion dialog language', () => {
     await flushPromises()
     expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
     expect(more.disabled).toBe(false)
+    expect(more.getAttribute('aria-disabled')).not.toBe('true')
+    expect(more.hidden).toBe(false)
     expect(form.querySelector('button')!.disabled).toBe(false)
+    expect(document.activeElement).toBe(more)
+    expect(input.value).toBe('草稿')
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 1])
+    expect(replyTexts()).toEqual(['existing'])
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.fetchRepliesFailed'))
+
+    more.click()
+    expect(mocks.getComments).toHaveBeenCalledTimes(3)
+    expect(mocks.getComments.mock.calls[2]?.[1]).toEqual({ limit: 20, cursor: 'p2' })
+    retry.resolve({ items: [reply('new')], has_more: false })
+    await flushPromises()
+    expect(replyTexts()).toEqual(['existing', 'new'])
     expect(input.value).toBe('草稿')
   })
 
