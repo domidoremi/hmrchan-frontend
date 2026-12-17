@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { toValue } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const exploreMocks = vi.hoisted(() => ({
   getPublicPostList: vi.fn(),
@@ -166,7 +168,7 @@ vi.mock('@/components/ui/LoadMoreSection.vue', async () => {
   return {
     default: defineComponent({
       name: 'LoadMoreSection',
-      props: ['count', 'total', 'hasMore', 'loading'],
+      props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
       emits: ['load-more'],
       template:
         '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" />',
@@ -262,6 +264,7 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
+    vi.mocked(useInfiniteScroll).mockClear()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {
@@ -353,6 +356,83 @@ describe('ExplorePage', () => {
     expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-description')).toBe(
       'boom'
     )
+  })
+
+  it('pauses automatic pagination after a failure and retries the same cursor without losing posts', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [
+          { id: 'post-1', title: 'First post', platform: 'youtube' },
+          { id: 'post-2', title: 'Second post', platform: 'twitter' },
+        ],
+        meta: { next_cursor: 'next-page', has_more: true },
+        source: 'network',
+      })
+      .mockRejectedValueOnce(new Error('Pagination failed'))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-3', title: 'Third post', platform: 'twitter' }],
+        meta: { next_cursor: 'following-page', has_more: true },
+        source: 'network',
+      })
+    const { router } = createWrapper()
+    await router.push('/explore?layout=grid')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      const registration = vi.mocked(useInfiniteScroll).mock.lastCall
+      if (!registration) throw new Error('Missing infinite scroll registration')
+      const [, loadMore, options] = registration
+      const loadMoreSection = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(toValue(options?.enabled)).toBe(true)
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+        'First post',
+        'Second post',
+      ])
+
+      expect(await loadMore()).toBe(false)
+      await flushPromises()
+
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+        'First post',
+        'Second post',
+      ])
+      expect(loadMoreSection.props('hasMore')).toBe(true)
+      expect(loadMoreSection.props('loading')).toBe(false)
+      expect(loadMoreSection.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+      expect(toValue(options?.enabled)).toBe(false)
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+        2,
+        { cursor: 'next-page', pageSize: 24 },
+        expect.any(Function),
+        expect.any(Object)
+      )
+
+      loadMoreSection.vm.$emit('load-more')
+      await flushPromises()
+
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
+      expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+        3,
+        { cursor: 'next-page', pageSize: 24 },
+        expect.any(Function),
+        expect.any(Object)
+      )
+      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+        'First post',
+        'Second post',
+        'Third post',
+      ])
+      expect(loadMoreSection.props('errorMessage')).toBeFalsy()
+      expect(loadMoreSection.props('hasMore')).toBe(true)
+      expect(toValue(options?.enabled)).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('requests original media for editorial and archive images', async () => {

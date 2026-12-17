@@ -214,6 +214,7 @@
             :total="loadMoreTotal"
             :has-more="hasMoreForUi"
             :loading="isLoadingMore"
+            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -318,6 +319,7 @@ if (renderDebugEnabled) {
 const posts = ref<PostListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
@@ -598,6 +600,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
   }
 
   error.value = null
+  paginationFailed.value = false
 
   try {
     const requestParams = buildExploreListParams({
@@ -674,7 +677,9 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
       return true
     }
 
-    if (posts.value.length === 0) {
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (posts.value.length === 0) {
       if (err instanceof ApiError) {
         error.value = err.message
       } else {
@@ -710,7 +715,12 @@ async function loadMore(): Promise<boolean> {
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => isActive && hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+  enabled: () =>
+    isActive &&
+    hasMoreForUi.value &&
+    !isLoading.value &&
+    !isLoadingMore.value &&
+    !paginationFailed.value,
 })
 
 function calculateColumnCount(): number {
