@@ -80,6 +80,37 @@ describe('journal motion preferences', () => {
     )
     expect(preference.get()).toBe('full')
   })
+  it('restores the default when another tab clears local storage', () => {
+    const read = vi.fn().mockReturnValue('reduced')
+    const save = vi.fn()
+    const preference = createMotionPreference({
+      read,
+      save,
+      changed: vi.fn(),
+      signal: lifetime.signal,
+    })
+    read.mockReturnValue('full')
+    window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
+    expect(preference.get()).toBe('full')
+    expect(save).not.toHaveBeenCalled()
+  })
+  it.each(['momichan-journal:presentation-motion', null])(
+    'ignores session storage changes for %s',
+    (key) => {
+      const read = vi.fn().mockReturnValue('reduced')
+      const changed = vi.fn()
+      const preference = createMotionPreference({
+        read,
+        save: vi.fn(),
+        changed,
+        signal: lifetime.signal,
+      })
+      read.mockReturnValue('full')
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: sessionStorage }))
+      expect(preference.get()).toBe('reduced')
+      expect(changed).toHaveBeenCalledTimes(1)
+    }
+  )
   it('follows the current system preference again after restoring automatic motion', () => {
     const save = vi.fn()
     const preference = createMotionPreference({
