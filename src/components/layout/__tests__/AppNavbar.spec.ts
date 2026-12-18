@@ -357,6 +357,61 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('preserves desktop search during IME Escape ($isComposing, $keyCode)', async (eventInit) => {
+    const { wrapper, router } = await createWrapper()
+    const searchForm = wrapper.get('.nav-search-shell')
+    const searchInput = wrapper.get<HTMLInputElement>('#navbar-desktop-search')
+    await searchInput.setValue('未提交的草稿')
+    searchInput.element.focus()
+    await nextTick()
+    expect(searchForm.classes()).toContain('nav-search-shell--expanded')
+
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    searchInput.element.dispatchEvent(event)
+    await nextTick()
+
+    expect.soft(event.defaultPrevented).toBe(false)
+    expect.soft(searchInput.element.value).toBe('未提交的草稿')
+    expect.soft(document.activeElement).toBe(searchInput.element)
+    expect.soft(searchForm.classes()).toContain('nav-search-shell--expanded')
+    expect.soft(router.currentRoute.value.fullPath).toBe('/')
+  })
+
+  it.each([
+    { initialPath: '/search?q=momo', restoredQuery: 'momo', expanded: true },
+    { initialPath: '/search', restoredQuery: '', expanded: false },
+  ])('restores the route query on desktop search Escape ($initialPath)', async (testCase) => {
+    const { wrapper, router } = await createWrapper(testCase.initialPath)
+    const searchForm = wrapper.get('.nav-search-shell')
+    const searchInput = wrapper.get<HTMLInputElement>('#navbar-desktop-search')
+    await searchInput.setValue('未提交的草稿')
+    searchInput.element.focus()
+    await nextTick()
+    expect(searchForm.classes()).toContain('nav-search-shell--expanded')
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    searchInput.element.dispatchEvent(event)
+    await nextTick()
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(searchInput.element.value).toBe(testCase.restoredQuery)
+    expect(document.activeElement).toBe(searchInput.element)
+    expect(searchForm.classes().includes('nav-search-shell--expanded')).toBe(testCase.expanded)
+    expect(router.currentRoute.value.fullPath).toBe(testCase.initialPath)
+  })
+
   it('renders the desktop transparent shell without top-level route links', async () => {
     const { wrapper } = await createWrapper()
 
