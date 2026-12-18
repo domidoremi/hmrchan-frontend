@@ -376,6 +376,56 @@ describe('FavoritesPage', () => {
     }
   })
 
+  it.each([false, true])(
+    'preserves the current bootstrap across reactivation when old readiness returns %s',
+    async (oldReady) => {
+      const oldReadiness = Promise.withResolvers<boolean>()
+      const currentReadiness = Promise.withResolvers<boolean>()
+      const extraReadiness = Promise.withResolvers<boolean>()
+      testState.authStore.ensureFreshAuthz
+        .mockReturnValueOnce(oldReadiness.promise)
+        .mockReturnValueOnce(currentReadiness.promise)
+        .mockReturnValue(extraReadiness.promise)
+      const active = ref(true)
+      const host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (active.value ? h(FavoritesPage) : null) }),
+      })
+      const wrapper = mount(host, { global: globalConfig })
+
+      try {
+        await flushPromises()
+        expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(1)
+        testState.authStore.isAuthenticated = false
+        await flushPromises()
+        testState.authStore.isAuthenticated = true
+        await flushPromises()
+        expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+
+        oldReadiness.resolve(oldReady)
+        await flushPromises()
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+        active.value = false
+        await flushPromises()
+        active.value = true
+        await flushPromises()
+
+        expect.soft(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+        currentReadiness.resolve(true)
+        await flushPromises()
+        expect.soft(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(1)
+        expect.soft(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
+        expect.soft(testState.favoritesStore.fetchFavorites).toHaveBeenCalledExactlyOnceWith(true)
+      } finally {
+        oldReadiness.resolve(false)
+        currentReadiness.resolve(true)
+        extraReadiness.resolve(false)
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps loaded favorites after a pagination failure and retries the same cursor manually', async () => {
     const first = {
       id: '01900000-0000-7000-8000-000000000010',
