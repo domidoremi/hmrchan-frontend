@@ -437,6 +437,68 @@ describe('sw-update-checker', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the pending idle reload when activation start arrives again over storage', async () => {
+    const channels: EventTarget[] = []
+    const postMessage = vi.fn()
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class extends EventTarget {
+        constructor() {
+          super()
+          channels.push(this)
+        }
+
+        postMessage = postMessage
+        close = vi.fn()
+      }
+    )
+    const scriptUrl = 'https://momichan.com/sw.js'
+    let peerVisible = true
+    const peer = new AppUpdateCoordinator({ isDocumentVisible: () => peerVisible })
+    peer.start()
+    const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+
+    try {
+      peer.publish({
+        type: 'activation-start',
+        senderTabId: peer.tabId,
+        timestamp: Date.now(),
+        scriptUrl,
+        mode: 'auto',
+      })
+      const broadcastPayload: unknown = postMessage.mock.lastCall?.[0]
+      const storagePayload = localStorage.getItem('__hmrchan_app_update_message__')
+      for (const channel of channels) {
+        channel.dispatchEvent(new MessageEvent('message', { data: broadcastPayload }))
+      }
+
+      peerVisible = false
+      peer.releaseLeadership('hidden')
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: '__hmrchan_app_update_leader__', newValue: null })
+      )
+      await flushMicrotasks()
+      serviceWorker.controller = { scriptURL: scriptUrl }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      expect(reloadSpy).not.toHaveBeenCalled()
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: '__hmrchan_app_update_message__',
+          newValue: storagePayload,
+        })
+      )
+
+      vi.advanceTimersByTime(14_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(20_000)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      peer.stop()
+    }
+  })
+
   it.each(['before', 'after'] as const)(
     'keeps the idle reload when a peer completes %s the local controller change',
     async (delivery) => {
