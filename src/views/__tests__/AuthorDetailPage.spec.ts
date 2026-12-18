@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, nextTick, reactive, type Component } from 'vue'
+import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
@@ -7,6 +8,7 @@ import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
 const mocks = vi.hoisted(() => ({
+  useRealRouter: false,
   author: vi.fn(),
   posts: vi.fn(),
   fallbackAuthor: vi.fn(),
@@ -21,11 +23,15 @@ const route = reactive({
   params: { id: 'author-one' },
   path: '/author/author-one',
 })
-vi.mock('vue-router', () => ({
-  useRoute: () => route,
-  useRouter: () => ({ push: mocks.push }),
-  RouterLink: { template: '<a><slot /></a>' },
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => (mocks.useRealRouter ? actual.useRoute() : route),
+    useRouter: () => (mocks.useRealRouter ? actual.useRouter() : { push: mocks.push }),
+    RouterLink: { template: '<a><slot /></a>' },
+  }
+})
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }),
@@ -47,10 +53,11 @@ vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
 vi.mock('@/stores', () => ({ useToastStore: () => ({ error: mocks.toastError }) }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: mocks.storeNavigation }))
 vi.mock('@/utils/thumbnailPresentation', () => ({ cachePostThumbnailPreview: mocks.cachePreview }))
-const setup = (component: Component = AuthorDetailPage, attachTo?: Element) =>
+const setup = (component: Component = AuthorDetailPage, attachTo?: Element, router?: Router) =>
   mount(component, {
     ...(attachTo ? { attachTo } : {}),
     global: {
+      ...(router ? { plugins: [router] } : {}),
       mocks: { $t: (key: string) => key },
       stubs: {
         Avatar: true,
@@ -73,6 +80,7 @@ const setup = (component: Component = AuthorDetailPage, attachTo?: Element) =>
   })
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.useRealRouter = false
   mocks.push.mockReset().mockResolvedValue(undefined)
   route.name = 'author-detail'
   route.params.id = 'author-one'
@@ -717,6 +725,56 @@ describe('author detail pagination focus', () => {
 })
 
 describe('author post navigation', () => {
+  it('ignores a late post module failure after the same author query changes', async () => {
+    const pendingModule = Promise.withResolvers<Component>()
+    const loadPost = vi.fn(() => pendingModule.promise)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/author/:id', name: 'author-detail', component: AuthorDetailPage },
+        { path: '/post/:id', name: 'post-detail', component: loadPost },
+      ],
+    })
+    const routeErrors: unknown[] = []
+    router.onError((error) => routeErrors.push(error))
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason)
+    await router.push('/author/author-one')
+    await router.isReady()
+    mocks.useRealRouter = true
+    process.on('unhandledRejection', onUnhandledRejection)
+    const wrapper = setup(RouterView, undefined, router)
+    try {
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      const sourcePage = wrapper.getComponent(AuthorDetailPage).vm.$
+      await wrapper.get('.test-post').trigger('click')
+      await flushPromises()
+      expect(loadPost).toHaveBeenCalledOnce()
+
+      await router.push('/author/author-one?page=2')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/author/author-one?page=2')
+      expect(wrapper.getComponent(AuthorDetailPage).vm.$).toBe(sourcePage)
+      expect(mocks.author).toHaveBeenCalledOnce()
+      expect(mocks.posts).toHaveBeenCalledOnce()
+
+      const moduleError = new Error('Old post module unavailable')
+      pendingModule.reject(moduleError)
+      await flushPromises()
+      expect(routeErrors).toEqual([moduleError])
+      expect(router.currentRoute.value.fullPath).toBe('/author/author-one?page=2')
+      expect(wrapper.getComponent(AuthorDetailPage).vm.$).toBe(sourcePage)
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      expect(unhandledRejections).toEqual([])
+      expect(mocks.toastError).not.toHaveBeenCalled()
+    } finally {
+      pendingModule.resolve({ render: () => h('h1', 'Post detail') })
+      wrapper.unmount()
+      process.removeListener('unhandledRejection', onUnhandledRejection)
+    }
+  })
+
   it('preserves the post preview and reports a failed navigation', async () => {
     const pending = Promise.withResolvers<void>()
     void pending.promise.catch(() => {})
