@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { claimChunkReload, createChunkReloadGuard } from '../chunkReloadGuard'
+import { setUpdateBlockerActive } from '../app-update/updateBlockers'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
 const elements: HTMLElement[] = []
@@ -7,6 +8,7 @@ const elements: HTMLElement[] = []
 afterEach(() => {
   guard?.dispose()
   guard = undefined
+  setUpdateBlockerActive('discussion-composer:create', false)
   for (const element of elements.splice(0)) element.remove()
 })
 
@@ -45,6 +47,39 @@ describe('chunk reload navigation guard', () => {
 
     expect(guard.canReload()).toBe(false)
   })
+
+  it('protects an unfinished draft even after interaction moves outside the editor', () => {
+    guard = createChunkReloadGuard(window)
+    setUpdateBlockerActive('discussion-composer:create', true)
+    const button = document.createElement('button')
+    document.body.append(button)
+    elements.push(button)
+    button.focus()
+    button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+
+    expect(guard.canReload()).toBe(false)
+
+    setUpdateBlockerActive('discussion-composer:create', false)
+    expect(guard.canReload()).toBe(true)
+  })
+
+  it.each(['input', 'textarea', 'select'])(
+    'protects focused %s input without a registered draft',
+    (tag) => {
+      guard = createChunkReloadGuard(window)
+      const field = document.createElement(tag)
+      field.tabIndex = 0
+      document.body.append(field)
+      elements.push(field)
+      field.focus()
+
+      expect(document.activeElement).toBe(field)
+      expect(guard.canReload()).toBe(false)
+
+      field.blur()
+      expect(guard.canReload()).toBe(true)
+    }
+  )
 
   it('keeps recovery available for navigation handled by the application', () => {
     guard = createChunkReloadGuard(window)

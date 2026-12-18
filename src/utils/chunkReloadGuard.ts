@@ -1,3 +1,6 @@
+import { isEditableElement } from './app-update/policy'
+import { hasActiveUpdateBlockers } from './app-update/updateBlockers'
+
 export function createChunkReloadGuard(target: Window) {
   let leaving = false
   const onLeaving = () => {
@@ -55,7 +58,8 @@ export function createChunkReloadGuard(target: Window) {
   for (const name of resumeEvents) target.addEventListener(name, onResume, true)
 
   return {
-    canReload: () => !leaving,
+    canReload: () =>
+      !leaving && !hasActiveUpdateBlockers() && !isEditableElement(target.document.activeElement),
     dispose() {
       target.removeEventListener('click', onLinkClick)
       target.removeEventListener('submit', onSubmit)
