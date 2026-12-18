@@ -4,6 +4,8 @@ import type { Device, DeviceListResponse } from '@/api/deviceService'
 import type { RequestConfig } from '@/api/client'
 import { assertUuidV7String } from '@/types/publicId'
 import { useSessionManagement } from '../useSessionManagement'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const mocks = vi.hoisted(() => ({
   getDevices: vi.fn<(config?: RequestConfig) => Promise<DeviceListResponse>>(),
@@ -57,35 +59,41 @@ const mutations: {
   name: string
   prepare: (pending: Promise<void>) => void
   run: (state: ReturnType<typeof useSessionManagement>) => Promise<void | boolean>
+  isPending: (state: ReturnType<typeof useSessionManagement>) => boolean
 }[] = [
   {
     name: 'single revocation',
     prepare: (pending) => mocks.revokeDevice.mockReturnValueOnce(pending),
     run: (state) => state.revokeSession(otherDevice.id),
+    isPending: (state) => state.revokingSessionIds.value.has(otherDevice.id),
   },
   {
     name: 'bulk revocation',
     prepare: (pending) =>
       mocks.revokeAllDevices.mockReturnValueOnce(pending.then(() => ({ revoked_count: 1 }))),
     run: (state) => state.revokeAllOthers(),
+    isPending: (state) => state.isRevoking.value,
   },
   {
     name: 'trust',
     prepare: (pending) =>
       mocks.trustDevice.mockReturnValueOnce(pending.then(() => ({ success: true }))),
     run: (state) => state.toggleTrust(currentDevice),
+    isPending: (state) => state.trustingSessionIds.value.has(currentDevice.id),
   },
   {
     name: 'untrust',
     prepare: (pending) =>
       mocks.untrustDevice.mockReturnValueOnce(pending.then(() => ({ success: true }))),
     run: (state) => state.toggleTrust({ ...currentDevice, is_trusted: true }),
+    isPending: (state) => state.trustingSessionIds.value.has(currentDevice.id),
   },
   {
     name: 'rename',
     prepare: (pending) =>
       mocks.updateDeviceName.mockReturnValueOnce(pending.then(() => ({ success: true }))),
     run: (state) => state.updateDeviceName(currentDevice.id, 'New name'),
+    isPending: (state) => state.savingSessionIds.value.has(currentDevice.id),
   },
 ]
 
@@ -96,6 +104,7 @@ describe('useSessionManagement request lifecycle', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
+    transitionAuthSessionScope('alice')
     scope = effectScope()
     scope.run(() => {
       state = useSessionManagement()
@@ -104,6 +113,7 @@ describe('useSessionManagement request lifecycle', () => {
 
   afterEach(() => {
     scope.stop()
+    transitionAuthSessionScope(null)
     vi.restoreAllMocks()
   })
 
@@ -209,6 +219,117 @@ describe('useSessionManagement request lifecycle', () => {
     expect(state.sessions.value).toEqual([currentDevice])
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it.each(['replacement', 'logout', 'private reset'] as const)(
+    'does not publish a previous session read after %s',
+    async (resetMode) => {
+      const response = Promise.withResolvers<DeviceListResponse>()
+      mocks.getDevices.mockReturnValueOnce(response.promise)
+      const pending = state.fetchSessions()
+      state.sessions.value = [otherDevice]
+
+      if (resetMode !== 'private reset') {
+        transitionAuthSessionScope(resetMode === 'replacement' ? 'alice' : null)
+      } else {
+        resetPrivateSessionState()
+      }
+      response.resolve({ items: [currentDevice] })
+      await pending
+
+      expect(state.sessions.value).toEqual([])
+      expect(state.otherSessionsCount.value).toBe(0)
+      expect(state.isLoading.value).toBe(false)
+      expect(mocks.getDevices.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+      expect(mocks.toastError).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not join the replacement session refresh when an old fallback finishes', async () => {
+    const fallback = Promise.withResolvers<Device>()
+    const replacement = Promise.withResolvers<DeviceListResponse>()
+    mocks.getDevices
+      .mockResolvedValueOnce({ items: [otherDevice] })
+      .mockReturnValueOnce(replacement.promise)
+    mocks.getCurrentDevice.mockReturnValueOnce(fallback.promise)
+    let oldReadFinished = false
+    const oldRead = state.fetchSessions().then(() => {
+      oldReadFinished = true
+    })
+    await vi.waitFor(() => expect(mocks.getCurrentDevice).toHaveBeenCalledOnce())
+
+    transitionAuthSessionScope('alice')
+    resetPrivateSessionState()
+    const currentRead = state.fetchSessions()
+    fallback.resolve(currentDevice)
+    await vi.waitFor(() => expect(oldReadFinished).toBe(true))
+    await oldRead
+
+    expect(state.isLoading.value).toBe(true)
+    expect(state.sessions.value).toEqual([])
+    replacement.resolve({ items: [currentDevice] })
+    await currentRead
+    expect(state.sessions.value).toEqual([currentDevice])
+    expect(state.isLoading.value).toBe(false)
+  })
+
+  describe.each(['resolve', 'reject'] as const)(
+    'when a previous session mutation will %s',
+    (outcome) => {
+      it.each(mutations)(
+        'ignores a late $name after same-account replacement',
+        async ({ prepare, run }) => {
+          vi.spyOn(window, 'confirm').mockReturnValue(true)
+          const pending = Promise.withResolvers<void>()
+          prepare(pending.promise)
+          const response = run(state)
+
+          transitionAuthSessionScope('alice')
+          resetPrivateSessionState()
+          if (outcome === 'resolve') pending.resolve()
+          else pending.reject(new Error('Previous session request failed'))
+          const result = await response
+
+          expect(result).not.toBe(true)
+          expect(mocks.getDevices).not.toHaveBeenCalled()
+          expect(mocks.toastError).not.toHaveBeenCalled()
+          expect(mocks.toastSuccess).not.toHaveBeenCalled()
+        }
+      )
+    }
+  )
+
+  it.each(mutations)(
+    'keeps a new-session $name locked when the old operation finishes',
+    async ({ prepare, run, isPending }) => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const oldResponse = Promise.withResolvers<void>()
+      const newResponse = Promise.withResolvers<void>()
+      prepare(oldResponse.promise)
+      const oldMutation = run(state)
+      expect(isPending(state)).toBe(true)
+
+      transitionAuthSessionScope('alice')
+      resetPrivateSessionState()
+      expect(isPending(state)).toBe(false)
+      prepare(newResponse.promise)
+      const newMutation = run(state)
+      expect(isPending(state)).toBe(true)
+
+      oldResponse.resolve()
+      await oldMutation
+      expect(isPending(state)).toBe(true)
+      expect(mocks.getDevices).not.toHaveBeenCalled()
+      expect(mocks.toastError).not.toHaveBeenCalled()
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+
+      mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice] })
+      newResponse.resolve()
+      await newMutation
+      expect(isPending(state)).toBe(false)
+      expect(state.sessions.value).toEqual([currentDevice])
+      expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+    }
+  )
 
   it('keeps one bulk revocation pending until the device list refresh completes', async () => {
     const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -578,6 +699,27 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledOnce()
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it.each(['replacement', 'logout'] as const)(
+    'does not report a rename as active when %s happens during its refresh',
+    async (resetMode) => {
+      mocks.updateDeviceName.mockResolvedValueOnce({ success: true })
+      const refresh = Promise.withResolvers<DeviceListResponse>()
+      mocks.getDevices.mockReturnValueOnce(refresh.promise)
+      const response = state.updateDeviceName(currentDevice.id, 'New name')
+      await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+
+      transitionAuthSessionScope(resetMode === 'replacement' ? 'alice' : null)
+      resetPrivateSessionState()
+      refresh.resolve({ items: [currentDevice] })
+
+      expect(await response).toBe(false)
+      expect(state.sessions.value).toEqual([])
+      expect(state.savingSessionIds.value.size).toBe(0)
+      expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+      expect(mocks.toastError).not.toHaveBeenCalled()
+    }
+  )
 
   it('does not start reads or mutations after disposal', async () => {
     const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(true)
