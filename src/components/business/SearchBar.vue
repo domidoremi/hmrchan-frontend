@@ -344,7 +344,7 @@ function handleInput() {
     return
   }
 
-  suggestionKeyword.value = query.value
+  suggestionKeyword.value = query.value.trim()
   isLoading.value = true
 }
 
