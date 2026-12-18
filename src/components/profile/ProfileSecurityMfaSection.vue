@@ -199,7 +199,7 @@
                 type="button"
                 size="sm"
                 variant="ghost"
-                :loading="passkeyBusyId === credential.id"
+                :loading="pendingPasskeyIds.has(credential.id)"
                 :disabled="!canRenamePasskey(credential)"
                 @click="handleRenamePasskey(credential)"
               >
@@ -209,7 +209,7 @@
                 type="button"
                 size="sm"
                 variant="danger"
-                :loading="passkeyBusyId === credential.id"
+                :loading="pendingPasskeyIds.has(credential.id)"
                 @click="handleDeletePasskey(credential)"
               >
                 {{ $t('common.delete') }}
@@ -301,7 +301,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import { Shield } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
@@ -383,7 +383,7 @@ const recoveryCode = ref('')
 const recoveryPassword = ref('')
 const passkeyDeviceName = ref('')
 const passkeyDraftNames = ref<Record<string, string>>({})
-const passkeyBusyId = ref<string | null>(null)
+const pendingPasskeyIds = shallowReactive(new Set<string>())
 let registrationController: AbortController | null = null
 let statusController: AbortController | null = null
 let totpSetupController: AbortController | null = null
@@ -409,7 +409,7 @@ function cancelMfaRequests() {
   statusController?.abort()
   statusController = null
   isRefreshingStatus.value = false
-  passkeyBusyId.value = null
+  pendingPasskeyIds.clear()
   isRegeneratingBackupCodes.value = false
   isDisablingMfa.value = false
 }
@@ -598,6 +598,7 @@ async function fetchStatus() {
 }
 
 async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
+  if (pendingPasskeyIds.has(credential.id)) return
   const nextName = buildPasskeyRenamePayload(credential, passkeyDraftNames.value)
   if (!nextName) return
 
@@ -608,7 +609,7 @@ async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
     operationVersion === mfaScopeVersion &&
     authStore.user?.id === userId &&
     !authStore.isLoggingOut
-  passkeyBusyId.value = credential.id
+  pendingPasskeyIds.add(credential.id)
   statusError.value = ''
 
   try {
@@ -621,13 +622,12 @@ async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
       toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
     }
   } finally {
-    if (isCurrent() && passkeyBusyId.value === credential.id) {
-      passkeyBusyId.value = null
-    }
+    if (isCurrent()) pendingPasskeyIds.delete(credential.id)
   }
 }
 
 async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
+  if (pendingPasskeyIds.has(credential.id)) return
   if (!window.confirm(t('profile.passkeyDeleteConfirm'))) {
     return
   }
@@ -639,7 +639,7 @@ async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
     operationVersion === mfaScopeVersion &&
     authStore.user?.id === userId &&
     !authStore.isLoggingOut
-  passkeyBusyId.value = credential.id
+  pendingPasskeyIds.add(credential.id)
   statusError.value = ''
 
   try {
@@ -653,9 +653,7 @@ async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
       toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
     }
   } finally {
-    if (isCurrent() && passkeyBusyId.value === credential.id) {
-      passkeyBusyId.value = null
-    }
+    if (isCurrent()) pendingPasskeyIds.delete(credential.id)
   }
 }
 

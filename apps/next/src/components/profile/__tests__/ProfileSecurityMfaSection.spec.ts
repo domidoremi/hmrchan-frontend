@@ -751,6 +751,110 @@ describe('ProfileSecurityMfaSection', () => {
     expect(wrapper.text()).toContain('internal, usb')
   })
 
+  it.each(['rename', 'delete'] as const)(
+    'keeps each passkey busy while concurrent %s requests finish independently',
+    async (action) => {
+      const first = Promise.withResolvers<unknown>()
+      const second = Promise.withResolvers<unknown>()
+      const otherCredential = { ...passkeyCredential, id: 'credential-2', device_name: 'Phone' }
+      testState.twoFactorService.getStatus.mockResolvedValue(
+        statusResponse({ webauthn_credentials: [passkeyCredential, otherCredential] })
+      )
+      const request =
+        action === 'rename'
+          ? testState.twoFactorService.updateWebAuthnCredential
+          : testState.twoFactorService.deleteWebAuthnCredential
+      request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      const cards = wrapper.findAll('.passkey-item')
+      await cards[0]!.get('input').setValue('Work laptop')
+      await cards[1]!.get('input').setValue('Work phone')
+      const controls = cards.map((card) => card.findAll<HTMLButtonElement>('button'))
+      const actionIndex = action === 'rename' ? 0 : 1
+
+      await controls[0]![actionIndex]!.trigger('click')
+      expect(controls[0]!.every((button) => button.element.disabled)).toBe(true)
+      expect(controls[1]!.every((button) => !button.element.disabled)).toBe(true)
+      await controls[1]![actionIndex]!.trigger('click')
+
+      expect(controls[0]!.every((button) => button.element.disabled)).toBe(true)
+      expect(controls[1]!.every((button) => button.element.disabled)).toBe(true)
+      await controls[0]![actionIndex]!.trigger('click')
+      expect(request).toHaveBeenCalledTimes(2)
+
+      second.resolve(action === 'rename' ? otherCredential : { success: true })
+      await flushPromises()
+      expect(controls[0]!.every((button) => button.element.disabled)).toBe(true)
+      expect(controls[1]![actionIndex]!.element.disabled).toBe(false)
+
+      first.resolve(action === 'rename' ? passkeyCredential : { success: true })
+      await flushPromises()
+      expect(controls.every((buttons) => !buttons[actionIndex]!.element.disabled)).toBe(true)
+    }
+  )
+
+  it.each(['rename', 'delete'] as const)(
+    'starts only one %s request for repeated clicks before the next render',
+    async (action) => {
+      const pending = Promise.withResolvers<unknown>()
+      const request =
+        action === 'rename'
+          ? testState.twoFactorService.updateWebAuthnCredential
+          : testState.twoFactorService.deleteWebAuthnCredential
+      request.mockReturnValueOnce(pending.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      await wrapper.get('.passkey-rename-input').setValue('Work laptop')
+      const controls = wrapper.get('.passkey-item__actions').findAll('button')
+      const button = controls[action === 'rename' ? 0 : 1]!
+      const otherButton = controls[action === 'rename' ? 1 : 0]!
+
+      await Promise.all([
+        button.trigger('click'),
+        button.trigger('click'),
+        otherButton.trigger('click'),
+      ])
+
+      expect(request).toHaveBeenCalledTimes(1)
+      const otherRequest =
+        action === 'rename'
+          ? testState.twoFactorService.deleteWebAuthnCredential
+          : testState.twoFactorService.updateWebAuthnCredential
+      expect(otherRequest).not.toHaveBeenCalled()
+      pending.resolve(action === 'rename' ? passkeyCredential : { success: true })
+      await flushPromises()
+    }
+  )
+
+  it.each(['rename', 'delete'] as const)(
+    'unlocks a passkey after a failed %s request and permits retry',
+    async (action) => {
+      const pending = Promise.withResolvers<unknown>()
+      const request =
+        action === 'rename'
+          ? testState.twoFactorService.updateWebAuthnCredential
+          : testState.twoFactorService.deleteWebAuthnCredential
+      request.mockReturnValueOnce(pending.promise)
+      const wrapper = mountSection()
+      await flushPromises()
+      await wrapper.get('.passkey-rename-input').setValue('Work laptop')
+      const controls = wrapper.get('.passkey-item__actions').findAll<HTMLButtonElement>('button')
+      const button = controls[action === 'rename' ? 0 : 1]!
+
+      await button.trigger('click')
+      expect(controls.every((control) => control.element.disabled)).toBe(true)
+      pending.reject(new Error('The credential update failed'))
+      await flushPromises()
+
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(controls.every((control) => !control.element.disabled)).toBe(true)
+      await button.trigger('click')
+      await flushPromises()
+      expect(request).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('renames and deletes passkeys then refreshes status', async () => {
     const wrapper = mountSection()
     await flushPromises()
