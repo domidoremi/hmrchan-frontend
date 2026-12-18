@@ -392,6 +392,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function $reset() {
+    fetchDiscussionToken += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()
