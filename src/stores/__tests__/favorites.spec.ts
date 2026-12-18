@@ -369,6 +369,85 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  describe.each([false, true])(
+    'when the late refresh includes the new favorite: %s',
+    (included) => {
+      it.each(['add', 'restore'] as const)(
+        'preserves a confirmed %s while replacing stale rows with the refreshed snapshot',
+        async (action) => {
+          const store = useFavoritesStore()
+          const oldFavorite = {
+            id: postId(10),
+            post_id: postId(1),
+            created_at: '2026-11-07',
+          } as FavoriteResponse
+          const favorite = { ...oldFavorite, id: postId(20), post_id: postId(2) }
+          const confirmedFavorite =
+            action === 'restore'
+              ? ({
+                  ...favorite,
+                  post: { id: favorite.post_id, title: 'Restored preview' },
+                } as FavoriteResponse)
+              : favorite
+          const refreshedFavorite = { ...oldFavorite, id: postId(30), post_id: postId(3) }
+          const refresh = Promise.withResolvers<{
+            items: FavoriteResponse[]
+            has_more: boolean
+            next_cursor: string
+          }>()
+          favoriteServiceMocks.list
+            .mockResolvedValueOnce({
+              items: [oldFavorite],
+              has_more: true,
+              next_cursor: 'old-page-2',
+            })
+            .mockReturnValueOnce(refresh.promise)
+          favoriteServiceMocks.getSummary
+            .mockResolvedValueOnce({ total: 7 })
+            .mockResolvedValue({ total: 8 })
+          expect(await store.fetchFavorites(true)).toBe(true)
+          await nextTick()
+          expect(store.total).toBe(7)
+          const refreshing = store.fetchFavorites(true)
+          expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+
+          favoriteServiceMocks.create.mockResolvedValueOnce(favorite)
+          const result =
+            action === 'add'
+              ? await store.addFavorite(favorite.post_id)
+              : await store.restoreFavorite(confirmedFavorite)
+          expect(result).toMatchObject({ success: true })
+          expect(store.items).toEqual([confirmedFavorite, oldFavorite])
+          expect(store.total).toBe(8)
+          expect(await store.getFavoriteStatus(favorite.post_id)).toBe(true)
+
+          refresh.resolve({
+            items: included ? [favorite, refreshedFavorite] : [refreshedFavorite],
+            has_more: true,
+            next_cursor: 'refreshed-page-2',
+          })
+          expect(await refreshing).toBe(true)
+          await nextTick()
+
+          expect({
+            items: store.items,
+            total: store.total,
+            checked: await store.getFavoriteStatus(favorite.post_id),
+            nextCursor: store.nextCursor,
+            hasMore: store.hasMore,
+          }).toEqual({
+            items: [confirmedFavorite, refreshedFavorite],
+            total: 8,
+            checked: true,
+            nextCursor: 'refreshed-page-2',
+            hasMore: true,
+          })
+          expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+        }
+      )
+    }
+  )
+
   it('keeps one favorite when a refresh includes an addition before its confirmation', async () => {
     const store = useFavoritesStore()
     const favorite = {

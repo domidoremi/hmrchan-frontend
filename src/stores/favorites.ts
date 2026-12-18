@@ -101,6 +101,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const controller = new AbortController()
     fetchFavoritesController = controller
     const requestToken = ++fetchFavoritesToken
+    const initialIds = reset ? new Set(items.value.map(({ id }) => id)) : null
 
     isLoading.value = true
     error.value = null
@@ -121,7 +122,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
       const next = readFeedCursor(res, reset ? undefined : seenCursors)
-      items.value = mergeById(reset ? [] : items.value, res.items)
+      // Keep additions confirmed after this request began; its snapshot may omit them.
+      const retained = initialIds
+        ? items.value.filter(({ id }) => !initialIds.has(id))
+        : items.value
+      items.value = mergeById(retained, res.items)
       if (reset || !next) seenCursors.clear()
       if (next) seenCursors.add(next)
       nextCursor.value = next
