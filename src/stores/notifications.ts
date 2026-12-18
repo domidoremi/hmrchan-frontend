@@ -630,6 +630,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     streamController = controller
     const requestToken = ++streamConnectionToken
+    const summaryAtConnectionStart = summaryRevision
     const isCurrentConnection = () =>
       !controller.signal.aborted && requestToken === streamConnectionToken && shouldKeepStreamAlive
     const waitForStreamEvent = () => {
@@ -662,6 +663,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
             waitForStreamEvent()
             // The initial snapshot can arrive even when the stream cannot stay open.
             if (event.event === 'heartbeat') reconnectAttempts = 0
+            // An opening snapshot can lag an acknowledgement or HTTP refresh on this connection.
+            if (event.event === 'snapshot' && summaryRevision !== summaryAtConnectionStart) {
+              void fetchSummary()
+              return
+            }
             handleStreamEvent(event)
           }
         },

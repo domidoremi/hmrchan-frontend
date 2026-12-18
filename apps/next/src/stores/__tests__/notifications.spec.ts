@@ -848,7 +848,9 @@ describe('useNotificationsStore', () => {
           ? { event: 'snapshot', data: beforeRead }
           : { event: 'summary.updated', data: live }
         if (order !== 'http first') await emit(event)
-        expect(store.summary).toEqual(order === 'http first' ? afterRead : event.data)
+        expect(store.summary).toEqual(order === 'stream first' ? live : afterRead)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+        expect(getSummary.mock.calls[1]?.[0]?.signal?.aborted).toBe(false)
         refresh.resolve(afterRead)
         await expect(pending).resolves.toBe(true)
         if (order === 'http first') await emit(event)
@@ -864,6 +866,62 @@ describe('useNotificationsStore', () => {
         expect(store.unreadDisplayCount).toBeUndefined()
       } finally {
         store.stopStream()
+      }
+    }
+  )
+
+  it.each(['single read', 'all reads'] as const)(
+    'keeps the confirmed unread summary when an opening snapshot arrives after %s refreshes',
+    async (action) => {
+      const unread = createMessage('read-1')
+      const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+      const beforeRead = createSummary({ total: 2, interaction: 2 })
+      const afterRead = createSummary({ total: 1, interaction: 1 })
+      const current = createSummary({ total: 2, interaction: 1, security: 1 })
+      const revalidation = Promise.withResolvers<InboxSummary>()
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [unread], has_more: false })
+        .mockResolvedValue({ items: [read], has_more: false })
+      vi.mocked(inboxService.markInboxRead).mockResolvedValue({
+        message: read,
+        summary: afterRead,
+      })
+      vi.mocked(inboxService.markAllInboxRead).mockResolvedValue({
+        count: 1,
+        summary: afterRead,
+      })
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getSummary
+        .mockResolvedValueOnce(beforeRead)
+        .mockResolvedValueOnce(afterRead)
+        .mockReturnValue(revalidation.promise)
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        const emit = await stream
+        const pending =
+          action === 'single read' ? store.markAsRead(unread.id) : store.markAllAsRead()
+        await expect(pending).resolves.toBe(true)
+        expect(store.items).toEqual([read])
+        expect(store.summary).toEqual(afterRead)
+        expect(store.isSummaryLoading).toBe(false)
+
+        await emit({ event: 'snapshot', data: beforeRead })
+
+        expect(store.summary).toEqual(afterRead)
+        expect(store.unreadDisplayCount).toBe('1')
+        expect(getSummary).toHaveBeenCalledTimes(3)
+        expect(store.isSummaryLoading).toBe(true)
+        revalidation.resolve(current)
+        await flushPromises()
+        expect(store.summary).toEqual(current)
+        expect(store.unreadDisplayCount).toBe('2')
+        expect(store.isSummaryLoading).toBe(false)
+      } finally {
+        store.stopStream()
+        revalidation.resolve(afterRead)
+        await flushPromises()
       }
     }
   )
