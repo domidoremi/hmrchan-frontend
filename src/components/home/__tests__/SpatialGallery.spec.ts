@@ -12,6 +12,41 @@ const items = Array.from({ length: 5 }, (_, index) => ({
 }))
 
 describe('spatial gallery', () => {
+  it('keeps keyboard focus on the current card across navigation and activates it once', async () => {
+    const wrapper = mount(SpatialGallery, {
+      attachTo: document.body,
+      props: { items, animated: true },
+    })
+    try {
+      const cards = wrapper.findAll<HTMLButtonElement>('.spatial-gallery__card')
+      cards[0]!.element.focus()
+      for (const [key, index] of [
+        ['ArrowLeft', 4],
+        ['ArrowRight', 0],
+        ['ArrowRight', 1],
+        ['End', 4],
+        ['Home', 0],
+        ['ArrowRight', 1],
+      ] as const) {
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        )
+        await nextTick()
+        expect(wrapper.find('.is-current').element).toBe(cards[index]!.element)
+        expect(document.activeElement).toBe(cards[index]!.element)
+        expect(cards.map((card) => card.element.tabIndex)).toEqual(
+          cards.map((_, cardIndex) => (cardIndex === index ? 0 : -1))
+        )
+      }
+      expect(wrapper.emitted('select')).toBeUndefined()
+      ;(document.activeElement as HTMLButtonElement).click()
+      await nextTick()
+      expect(wrapper.emitted('select')).toEqual([[1]])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps card identity across arrangements and supports keyboard browsing', async () => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
     const card = wrapper.find('.spatial-gallery__card').element
@@ -26,10 +61,80 @@ describe('spatial gallery', () => {
     expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 0')
     wrapper.unmount()
   })
+
+  it('preserves stage and footer focus when browsing without a focused card', async () => {
+    const wrapper = mount(SpatialGallery, {
+      attachTo: document.body,
+      props: { items, animated: false },
+    })
+    try {
+      const stage = wrapper.find<HTMLElement>('.spatial-gallery__stage')
+      stage.element.focus()
+      await stage.trigger('keydown', { key: 'ArrowRight' })
+      expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 1')
+      expect(document.activeElement).toBe(stage.element)
+
+      const nextButton = wrapper.findAll<HTMLButtonElement>(
+        '.spatial-gallery__pagination button'
+      )[1]!
+      nextButton.element.focus()
+      await nextButton.trigger('click')
+      expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 2')
+      expect(document.activeElement).toBe(nextButton.element)
+
+      wrapper
+        .find('.spatial-gallery__card')
+        .element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await nextTick()
+      expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 0')
+      expect(document.activeElement).toBe(nextButton.element)
+      expect(wrapper.emitted('select')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['external-focus', 'unmount'] as const)(
+    'does not restore queued card focus after %s',
+    async (change) => {
+      const external = document.createElement('button')
+      document.body.append(external)
+      const wrapper = mount(SpatialGallery, {
+        attachTo: document.body,
+        props: { items, animated: true },
+      })
+      const cards = wrapper.findAll<HTMLButtonElement>('.spatial-gallery__card')
+      const focusNextCard = vi.spyOn(cards[1]!.element, 'focus')
+      let mounted = true
+      try {
+        cards[0]!.element.focus()
+        cards[0]!.element.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+        )
+        if (change === 'external-focus') external.focus()
+        else {
+          wrapper.unmount()
+          mounted = false
+        }
+        await nextTick()
+        expect(focusNextCard).not.toHaveBeenCalled()
+        expect(document.activeElement).toBe(change === 'external-focus' ? external : document.body)
+      } finally {
+        if (mounted) wrapper.unmount()
+        focusNextCard.mockRestore()
+        external.remove()
+      }
+    }
+  )
+
   it('continues a touch drag when implicit card capture transfers to the stage', async () => {
-    const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
+    const wrapper = mount(SpatialGallery, {
+      attachTo: document.body,
+      props: { items, animated: true },
+    })
     const stage = wrapper.find('.spatial-gallery__stage')
     const element = stage.element as HTMLElement
+    element.focus()
     element.setPointerCapture = vi.fn()
     element.hasPointerCapture = vi.fn(() => true)
     element.releasePointerCapture = vi.fn()
@@ -53,6 +158,7 @@ describe('spatial gallery', () => {
     dispatch(element, 'pointerup', { pointerId: 11 })
     await nextTick()
     expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 1')
+    expect(document.activeElement).toBe(element)
     expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
