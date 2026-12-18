@@ -51,6 +51,7 @@ export function useArchiveNavigation(
     event.preventDefault()
     const items = posts.value
     if (!items.length) return
+    const currentIndex = items.findIndex((item) => item.id === row.dataset['selectPost'])
     const index =
       event.key === 'Home'
         ? 0
@@ -58,7 +59,7 @@ export function useArchiveNavigation(
           ? items.length - 1
           : Math.min(
               items.length - 1,
-              Math.max(0, selection.index.value + (event.key === 'ArrowDown' ? 1 : -1))
+              Math.max(0, currentIndex + (event.key === 'ArrowDown' ? 1 : -1))
             )
     select(items[index]!.id)
     await nextTick()
