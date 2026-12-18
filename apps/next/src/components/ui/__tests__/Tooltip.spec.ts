@@ -87,8 +87,9 @@ describe('Tooltip lifecycle', () => {
   it.each(['leaving', 'caching', 'unmounting'])(
     'releases position listeners when %s the trigger',
     async (stop) => {
-      const addListener = vi.spyOn(window, 'addEventListener')
-      const removeListener = vi.spyOn(window, 'removeEventListener')
+      const browserWindow: Window = window
+      const addListener = vi.spyOn(browserWindow, 'addEventListener')
+      const removeListener = vi.spyOn(browserWindow, 'removeEventListener')
       const { wrapper, active } = createTooltip(true)
       expect(
         addListener.mock.calls.filter(([type]) => type === 'scroll' || type === 'resize')
