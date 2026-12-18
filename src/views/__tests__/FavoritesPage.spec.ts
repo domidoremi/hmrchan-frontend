@@ -162,7 +162,6 @@ const stubFactories = vi.hoisted(() => ({
     emits: ['load-more'],
     template: '<div />',
   },
-  select: { name: 'Select', template: '<select><slot /></select>' },
   stateIndicator: {
     name: 'StateIndicator',
     props: ['variant', 'description'],
@@ -177,7 +176,7 @@ const stubFactories = vi.hoisted(() => ({
   },
   profilePostPreviewCard: {
     name: 'ProfilePostPreviewCard',
-    template: '<article><slot name="actions" /></article>',
+    template: '<article><slot name="meta" /><slot name="actions" /></article>',
   },
   animatedIcon: { name: 'AnimatedIcon', template: '<span />' },
 }))
@@ -193,7 +192,6 @@ vi.mock('@/components/ui/Button.vue', () => ({ default: stubFactories.button }))
 vi.mock('@/components/ui/Dialog.vue', () => ({ default: stubFactories.dialog }))
 vi.mock('@/components/ui/Input.vue', () => ({ default: stubFactories.input }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({ default: stubFactories.loadMoreSection }))
-vi.mock('@/components/ui/Select.vue', () => ({ default: stubFactories.select }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({ default: stubFactories.stateIndicator }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: stubFactories.skeleton }))
 vi.mock('@/components/ui/Textarea.vue', () => ({ default: stubFactories.textarea }))
@@ -367,6 +365,63 @@ describe('FavoritesPage', () => {
     }
   })
 
+  it('removes the previous folder cards and actions while the new folder is loading', async () => {
+    const previous = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+      folder_name: 'Old folder',
+    }
+    const replacement = {
+      ...previous,
+      id: '01900000-0000-7000-8000-000000000020',
+      post_id: '01900000-0000-7000-8000-000000000002',
+      folder_name: 'New folder',
+    }
+    const nextPage = Promise.withResolvers<{
+      items: (typeof replacement)[]
+      next_cursor: string | null
+      has_more: boolean
+    }>()
+    testState.favoriteServiceList
+      .mockResolvedValueOnce({ items: [previous], next_cursor: 'previous-page-2', has_more: true })
+      .mockReturnValueOnce(nextPage.promise)
+    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+
+    try {
+      await flushPromises()
+      store.folders = [{ folder_name: 'New folder', count: 1 }]
+      await flushPromises()
+      expect(wrapper.get('.favorite-card .favorite-chip').text()).toBe('Old folder')
+      expect(wrapper.findAll('.favorite-card button[title="common.edit"]')).toHaveLength(1)
+      expect(wrapper.findAll('.favorite-card button[title="favorites.remove"]')).toHaveLength(1)
+
+      await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('New folder')
+      await flushPromises()
+
+      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+      expect(testState.favoriteServiceList).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: null, folder_name: 'New folder' }),
+        expect.any(Object)
+      )
+      expect(store.isLoading).toBe(true)
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
+      expect(wrapper.findAll('button[title="common.edit"]')).toHaveLength(0)
+      expect(wrapper.findAll('button[title="favorites.remove"]')).toHaveLength(0)
+
+      nextPage.resolve({ items: [replacement], next_cursor: null, has_more: false })
+      await flushPromises()
+
+      expect(store.isLoading).toBe(false)
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(wrapper.get('.favorite-card .favorite-chip').text()).toBe('New folder')
+      expect(wrapper.findAll('.favorite-card button[title="common.edit"]')).toHaveLength(1)
+      expect(wrapper.findAll('.favorite-card button[title="favorites.remove"]')).toHaveLength(1)
+    } finally {
+      cleanup()
+    }
+  })
+
   it('keeps a failed filter refresh in the full error state and retries from the first page', async () => {
     const previous = {
       id: '01900000-0000-7000-8000-000000000010',
@@ -377,6 +432,7 @@ describe('FavoritesPage', () => {
       ...previous,
       id: '01900000-0000-7000-8000-000000000020',
       post_id: '01900000-0000-7000-8000-000000000002',
+      folder_name: 'New folder',
     }
     testState.favoriteServiceList
       .mockResolvedValueOnce({ items: [previous], next_cursor: 'previous-page-2', has_more: true })
@@ -391,8 +447,8 @@ describe('FavoritesPage', () => {
       store.setFilter({ folder: 'New folder' })
       await flushPromises()
 
-      expect(store.items).toEqual([previous])
-      expect(store.nextCursor).toBe('previous-page-2')
+      expect(store.items).toEqual([])
+      expect(store.nextCursor).toBeNull()
       expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
       expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
       const errorState = wrapper.getComponent({ name: 'StateIndicator' })

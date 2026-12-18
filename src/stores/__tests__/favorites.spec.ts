@@ -66,6 +66,97 @@ describe('favorites store', () => {
     }
   )
 
+  it.each(['folder', 'tag'] as const)(
+    'invalidates mismatched rows and pagination before a new %s filter settles',
+    async (filter) => {
+      const store = useFavoritesStore()
+      const previous = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+        folder_name: 'Other',
+        tags: ['other'],
+      } as FavoriteResponse
+      const matching = {
+        ...previous,
+        id: postId(20),
+        post_id: postId(2),
+        folder_name: 'Selected',
+        tags: ['selected'],
+      }
+      const filteredPage = Promise.withResolvers<{
+        items: FavoriteResponse[]
+        has_more: boolean
+        next_cursor: string | null
+      }>()
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({
+          items: [previous, matching],
+          has_more: true,
+          next_cursor: 'previous-page-2',
+        })
+        .mockReturnValueOnce(filteredPage.promise)
+      favoriteServiceMocks.getSummary.mockResolvedValue({ total: 2 })
+      await store.fetchFavorites(true)
+
+      store.setFilter(filter === 'folder' ? { folder: 'Selected' } : { tag: 'selected' })
+      expect(store.items).toEqual([matching])
+      expect(store.nextCursor).toBeNull()
+      expect(store.hasMore).toBe(false)
+      expect(store.isLoading).toBe(true)
+
+      filteredPage.reject(new Error('Filter unavailable'))
+      await filteredPage.promise.catch(() => undefined)
+      await nextTick()
+      expect(store.items).toEqual([matching])
+      expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(store.hasPaginationError).toBe(false)
+      expect(await store.loadMore()).toBe(false)
+      expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [matching],
+        has_more: true,
+        next_cursor: 'previous-page-2',
+      })
+      expect(await store.fetchFavorites(true)).toBe(true)
+      expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cursor: null,
+          ...(filter === 'folder' ? { folder_name: 'Selected' } : { tag: 'selected' }),
+        }),
+        expect.any(Object)
+      )
+      expect(store.nextCursor).toBe('previous-page-2')
+      expect(store.hasMore).toBe(true)
+      expect(store.error).toBeNull()
+    }
+  )
+
+  it('preserves the current feed and retry cursor when filters do not change', async () => {
+    const store = useFavoritesStore()
+    const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+    const second = { ...first, id: postId(20), post_id: postId(2) }
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'page-2' })
+      .mockRejectedValueOnce(new Error('Refresh unavailable'))
+      .mockResolvedValueOnce({ items: [second], has_more: false })
+    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 2 })
+    await store.fetchFavorites(true)
+
+    store.setFilter({})
+    expect(store.items).toEqual([first])
+    expect(store.nextCursor).toBe('page-2')
+    await nextTick()
+    expect(store.error).toBe('favorite.error.fetchFailed')
+    expect(await store.loadMore()).toBe(true)
+    expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'page-2' }),
+      expect.any(Object)
+    )
+    expect(store.items).toEqual([first, second])
+  })
+
   it('keeps the first copy of overlapping favorites and accepts reused cursors on refresh', async () => {
     const store = useFavoritesStore()
     const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
