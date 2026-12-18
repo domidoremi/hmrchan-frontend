@@ -11,7 +11,9 @@ import type { PostListItem } from '@/api/postService'
 
 const mocks = vi.hoisted(() => ({
   layout: 'grid',
+  query: '',
   getPublicPostList: vi.fn(),
+  resolveOriginalImageStream: vi.fn(),
   getFallbackPosts: vi.fn(),
   isUnavailable: vi.fn(),
   classifierStarted: vi.fn(),
@@ -44,7 +46,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { layout: mocks.layout } }),
+  useRoute: () => ({ query: { layout: mocks.layout, q: mocks.query } }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('@/api/client', () => ({ ApiError: class extends Error {} }))
@@ -60,7 +62,7 @@ vi.mock('@/utils/performance', () => ({
   prefersReducedMotion: () => true,
 }))
 vi.mock('@/components/business/post-card/postCardMediaQuality', () => ({
-  resolveOriginalImageStream: vi.fn(),
+  resolveOriginalImageStream: mocks.resolveOriginalImageStream,
 }))
 vi.mock('@/components/business/PostCard.vue', () => ({
   default: { name: 'PostCard', props: ['post'], template: '<article>{{ post.title }}</article>' },
@@ -121,6 +123,7 @@ beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
   mocks.layout = 'grid'
+  mocks.query = ''
   mocks.createResizeObserver.mockReturnValue(null)
   MockIntersectionObserver.instances = []
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
@@ -243,6 +246,47 @@ function result(ids: string[], cursor: string | null = null) {
     source: 'network',
   }
 }
+
+describe('explore editorial image resolution', () => {
+  it('retries an image discarded while a smaller page temporarily removes its post', async () => {
+    mocks.layout = 'wall'
+    mocks.query = 'late-photo'
+    const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+    const thumbnail = `/api/v1/media/${mediaId}/thumbnail?size=small`
+    const stream = `/api/v1/media/${mediaId}/stream`
+    const pending = Promise.withResolvers<string | null>()
+    mocks.resolveOriginalImageStream.mockReturnValueOnce(pending.promise).mockResolvedValue(stream)
+    const initial = result([
+      ...Array.from({ length: 12 }, (_, index) => `first-${index}`),
+      'late-photo',
+    ])
+    initial.data[12] = { ...post('late-photo'), thumbnail_url: thumbnail, media_count: 1 }
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({
+        ...initial,
+        data: initial.data.slice(0, 12),
+        meta: { next_cursor: 'photo-page', has_more: true },
+      })
+      .mockResolvedValueOnce(initial)
+    const wrapper = await render()
+    await flushPromises()
+    expect(mocks.resolveOriginalImageStream).toHaveBeenCalledExactlyOnceWith(thumbnail)
+    expect(wrapper.get('.explore-story--lead').attributes('data-post-id')).toBe('late-photo')
+
+    pageSize.value = 12
+    await flushPromises()
+    expect(wrapper.find('.explore-story--lead').exists()).toBe(false)
+    pending.resolve(stream)
+    await flushPromises()
+
+    pageSize.value = 24
+    await flushPromises()
+    expect(wrapper.get('.explore-story--lead img').attributes('src')).toBe(stream)
+    expect(mocks.resolveOriginalImageStream).toHaveBeenCalledTimes(2)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+  })
+})
 
 describe('explore masonry resizing', () => {
   it('appends to the current shortest column after crossing breakpoints and returning', async () => {

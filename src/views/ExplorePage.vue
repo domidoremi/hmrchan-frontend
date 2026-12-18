@@ -512,7 +512,10 @@ async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
 
-  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) return
+  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) {
+    editorialImageResolutionKeys.delete(resolutionKey)
+    return
+  }
 
   editorialImageSources.value = {
     ...editorialImageSources.value,
