@@ -19,6 +19,25 @@ const mocks = vi.hoisted(() => ({
 
 let pageSize = ref(24)
 
+class MockIntersectionObserver {
+  static instances: MockIntersectionObserver[] = []
+
+  observe = vi.fn<(target: Element) => void>()
+  unobserve = vi.fn<(target: Element) => void>()
+  disconnect = vi.fn<() => void>()
+
+  constructor(private callback: IntersectionObserverCallback) {
+    MockIntersectionObserver.instances.push(this)
+  }
+
+  notify(target: Element, isIntersecting = true) {
+    this.callback(
+      [{ target, isIntersecting } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver
+    )
+  }
+}
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
 }))
@@ -32,7 +51,6 @@ vi.mock('@/utils/cache', () => ({ getPublicPostList: mocks.getPublicPostList }))
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => pageSize,
 }))
-vi.mock('@/composables/useInfiniteScroll', () => ({ useInfiniteScroll: vi.fn() }))
 vi.mock('@/utils/modernAPIs', () => ({ createResizeObserver: () => null }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: vi.fn() }))
 vi.mock('@/utils/performance', () => ({
@@ -49,14 +67,6 @@ vi.mock('@/components/business/PostCardSkeleton.vue', () => ({
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: { name: 'StateIndicator', props: ['variant'], template: '<div />' },
-}))
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    name: 'LoadMoreSection',
-    props: ['hasMore', 'loading', 'errorMessage'],
-    emits: ['load-more'],
-    template: '<div />',
-  },
 }))
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   default: { template: '<span />' },
@@ -107,6 +117,8 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
+  MockIntersectionObserver.instances = []
+  vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
   pageSize = ref(24)
   mocks.isUnavailable.mockReturnValue(true)
   mocks.getFallbackPosts.mockReturnValue({
@@ -114,6 +126,10 @@ beforeEach(() => {
     next_cursor: null,
     has_more: false,
   })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('explore request lifecycle', () => {
@@ -224,6 +240,53 @@ function result(ids: string[], cursor: string | null = null) {
 }
 
 describe('explore KeepAlive requests', () => {
+  it('resumes automatic pagination after a completed page is reactivated', async () => {
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result(['existing'], 'next-cursor'))
+      .mockResolvedValueOnce(result(['next'], 'later-cursor'))
+    const { wrapper, setActive } = await renderKeptAlive()
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+    expect(visibleIds(wrapper)).toEqual(['existing'])
+    const sentinel = wrapper.get('.scroll-sentinel').element
+    const initialObserver = MockIntersectionObserver.instances[0]!
+    expect(initialObserver.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
+
+    await setActive(false)
+    expect(initialObserver.disconnect).toHaveBeenCalledOnce()
+    initialObserver.notify(sentinel)
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+
+    await setActive(true)
+    expect(visibleIds(wrapper)).toEqual(['existing'])
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+    expect(MockIntersectionObserver.instances).toHaveLength(2)
+    const resumedObserver = MockIntersectionObserver.instances[1]!
+    const resumedSentinel = wrapper.get('.scroll-sentinel').element
+    expect(resumedObserver.observe).toHaveBeenCalledExactlyOnceWith(resumedSentinel)
+    initialObserver.notify(sentinel)
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+
+    resumedObserver.notify(resumedSentinel)
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    expect(mocks.getPublicPostList).toHaveBeenNthCalledWith(
+      2,
+      { cursor: 'next-cursor', limit: 24 },
+      expect.any(Function),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(visibleIds(wrapper)).toEqual(['existing', 'next'])
+
+    wrapper.unmount()
+    expect(resumedObserver.disconnect).toHaveBeenCalledOnce()
+    resumedObserver.notify(resumedSentinel)
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['before', 'after'] as const)(
     'restarts an interrupted first page and ignores the old response resolving %s the replacement',
     async (order) => {

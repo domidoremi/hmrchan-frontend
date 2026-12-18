@@ -432,7 +432,7 @@ watch(
 )
 
 const lastVisibleCount = ref(0)
-let isActive = true
+const isActive = ref(true)
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
 const heroBadgeLabel = computed(() => {
@@ -721,7 +721,7 @@ async function loadMore(): Promise<boolean> {
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
-    isActive &&
+    isActive.value &&
     hasMoreForUi.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
@@ -848,7 +848,7 @@ const handleCardHeightChange = throttleRAF(() => {})
 watch(pageSize, () => {
   onWatcherCleanup(abortFetchPostsRequest)
   if (posts.value.length === 0 && !isLoading.value) return
-  if (!isActive) {
+  if (!isActive.value) {
     resumeResetOnActivation = true
     return
   }
@@ -883,7 +883,7 @@ onMounted(() => {
 
 watchPostEffect(() => {
   const el = masonryContainerRef.value
-  if (!el || !isActive) {
+  if (!el || !isActive.value) {
     detachResizeObserver()
     return
   }
@@ -898,7 +898,7 @@ onActivated(() => {
       element?.focus({ preventScroll: true })
       returnPostId = null
     })
-  isActive = true
+  isActive.value = true
   if (resumeResetOnActivation) {
     resumeResetOnActivation = false
     void fetchPosts()
@@ -911,7 +911,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   resumeResetOnActivation ||= isLoading.value
-  isActive = false
+  isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
   isLoading.value = false
@@ -923,7 +923,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
-  isActive = false
+  isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
   isLoading.value = false
