@@ -1,4 +1,4 @@
-import { computed, reactive, ref, toRefs, toValue } from 'vue'
+import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs, toValue } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, disposePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -273,7 +273,7 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.fetchTags.mockClear()
     testState.favoritesStore.loadMore.mockClear()
     testState.favoritesStore.setFilter.mockClear()
-    testState.favoritesStore.updateFavorite.mockClear()
+    testState.favoritesStore.updateFavorite.mockReset()
     testState.favoritesStore.removeFavorite.mockClear()
     testState.favoritesStore.$reset.mockClear()
   })
@@ -472,6 +472,182 @@ describe('FavoritesPage', () => {
       cleanup()
     }
   })
+
+  async function mountFavoriteEditors(keepAlive = false) {
+    const first = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+      post: { id: '01900000-0000-7000-8000-000000000001', title: 'First favorite' },
+    }
+    const second = {
+      ...first,
+      id: '01900000-0000-7000-8000-000000000020',
+      post: { ...first.post, title: 'Second favorite' },
+    }
+    testState.favoritesStore.items = [first, second]
+    testState.favoriteServiceGet.mockImplementation(async (id: string) =>
+      id === first.id ? first : second
+    )
+    testState.authStore.ensureFreshAuthz.mockResolvedValue(true)
+    const active = ref(true)
+    const host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (active.value ? h(FavoritesPage) : null) }),
+    })
+    const wrapper = mount(keepAlive ? host : FavoritesPage, { global: globalConfig })
+    await flushPromises()
+    testState.favoritesStore.fetchFavorites.mockClear()
+    testState.favoritesStore.fetchFolders.mockClear()
+    testState.favoritesStore.fetchTags.mockClear()
+    const saveButton = () =>
+      wrapper
+        .get('[data-testid="favorite-dialog"]')
+        .findAll('button')
+        .find((button) => button.text().includes('common.save'))!
+    const open = async (index: number) => {
+      await wrapper.findAll('button[title="common.edit"]')[index]!.trigger('click')
+      await flushPromises()
+    }
+    return { wrapper, active, first, second, saveButton, open }
+  }
+
+  it.each([
+    { success: true, reopenIndex: 1 },
+    { success: false, reopenIndex: 1 },
+    { success: true, reopenIndex: 0 },
+    { success: false, reopenIndex: 0 },
+  ])(
+    'ignores a closed editor save (success=$success) after reopening item $reopenIndex',
+    async ({ success, reopenIndex }) => {
+      const { wrapper, first, second, saveButton, open } = await mountFavoriteEditors()
+      const pending = Promise.withResolvers<{ success: boolean; data: typeof first }>()
+      testState.favoritesStore.updateFavorite.mockReturnValueOnce(pending.promise)
+      try {
+        await open(0)
+        await saveButton().trigger('click')
+        await wrapper.get('[data-testid="close-editor"]').trigger('click')
+        await open(reopenIndex)
+        expect.soft(saveButton().attributes('disabled')).toBeUndefined()
+
+        pending.resolve({ success, data: first })
+        await flushPromises()
+
+        expect(wrapper.get('[data-testid="favorite-dialog"]').text()).toContain(
+          reopenIndex === 0 ? first.post.title : second.post.title
+        )
+        expect(testState.toastStore.success).not.toHaveBeenCalled()
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+        expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+        expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('lets a new editor save independently and keeps its loading state when the old save ends', async () => {
+    const { wrapper, first, second, saveButton, open } = await mountFavoriteEditors()
+    const oldSave = Promise.withResolvers<{ success: boolean; data: typeof first }>()
+    const newSave = Promise.withResolvers<{ success: boolean; data: typeof second }>()
+    testState.favoritesStore.updateFavorite
+      .mockReturnValueOnce(oldSave.promise)
+      .mockReturnValueOnce(newSave.promise)
+    try {
+      await open(0)
+      await saveButton().trigger('click')
+      await wrapper.get('[data-testid="close-editor"]').trigger('click')
+      await open(1)
+      await saveButton().trigger('click')
+      expect.soft(testState.favoritesStore.updateFavorite).toHaveBeenCalledTimes(2)
+      expect.soft(testState.favoritesStore.updateFavorite).toHaveBeenLastCalledWith(second.id, {
+        folder_name: null,
+        notes: null,
+      })
+
+      oldSave.resolve({ success: false, data: first })
+      await flushPromises()
+      expect.soft(saveButton().attributes('disabled')).toBeDefined()
+      expect.soft(testState.toastStore.error).not.toHaveBeenCalled()
+      expect.soft(testState.toastStore.success).not.toHaveBeenCalled()
+      expect.soft(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+      newSave.resolve({ success: true, data: second })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.updated')
+      expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledExactlyOnceWith(true)
+      expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledOnce()
+      expect(testState.favoritesStore.fetchTags).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { end: 'logout', success: true },
+    { end: 'logout', success: false },
+    { end: 'logout-event', success: true },
+    { end: 'logout-event', success: false },
+    { end: 'unmount', success: true },
+    { end: 'unmount', success: false },
+    { end: 'deactivate', success: true },
+    { end: 'deactivate', success: false },
+  ])('ignores a pending save after $end (success=$success)', async ({ end, success }) => {
+    const { wrapper, active, first, saveButton, open } = await mountFavoriteEditors(true)
+    const pending = Promise.withResolvers<{ success: boolean; data: typeof first }>()
+    testState.favoritesStore.updateFavorite.mockReturnValueOnce(pending.promise)
+    try {
+      await open(0)
+      await saveButton().trigger('click')
+      if (end === 'logout') testState.authStore.isAuthenticated = false
+      else if (end === 'logout-event') window.dispatchEvent(new Event('auth:logout'))
+      else if (end === 'unmount') wrapper.unmount()
+      else active.value = false
+      await flushPromises()
+      pending.resolve({ success, data: first })
+      await flushPromises()
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+      expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+      expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+    } finally {
+      if (end !== 'unmount') wrapper.unmount()
+    }
+  })
+
+  it.each([true, false])(
+    'handles the current editor save normally (success=%s)',
+    async (success) => {
+      const { wrapper, first, saveButton, open } = await mountFavoriteEditors()
+      testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success, data: first })
+      try {
+        await open(0)
+        await saveButton().trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(!success)
+        expect(testState.toastStore.success.mock.calls).toEqual(
+          success ? [['favorites.updated']] : []
+        )
+        expect(testState.toastStore.error.mock.calls).toEqual(
+          success ? [] : [['favorites.updateFailed']]
+        )
+        expect(testState.favoritesStore.fetchFavorites.mock.calls).toEqual(success ? [[true]] : [])
+        expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(success ? 1 : 0)
+        expect(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(success ? 1 : 0)
+        expect(
+          wrapper
+            .findAll('button')
+            .find((button) => button.text().includes('common.save'))
+            ?.attributes('disabled')
+        ).toBeUndefined()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('keeps the newest favorite editor when detail requests resolve out of order', async () => {
     const firstId = '01900000-0000-7000-8000-000000000010'
