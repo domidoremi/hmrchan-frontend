@@ -119,6 +119,82 @@ describe('PostPreviewModal', () => {
     vi.mocked(postCache.getPostEntity).mockReset()
   })
 
+  it('shows cached detail and media before the refresh finishes, then applies live detail', async () => {
+    const pending = Promise.withResolvers<PostDetailResponse>()
+    getPost.mockReturnValueOnce(pending.promise)
+    const listLinks = [{ platform: 'youtube' as const, url: 'https://youtu.be/list' }]
+    const firstMediaId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const secondMediaId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    const mediaFiles = [firstMediaId, secondMediaId].map((id) => ({
+      id,
+      file_type: 'image' as const,
+      file_path: `${id}.jpg`,
+      is_downloaded: true,
+      created_at: '',
+    }))
+    vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(
+      createDetail({
+        title: 'Cached post',
+        description: 'Cached detail',
+        media_count: 2,
+        media_files: mediaFiles,
+      })
+    )
+    const wrapper = createWrapper(createInitialPost({ external_links: listLinks }), 'post-1')
+
+    try {
+      await flushPromises()
+      expect(getPost).toHaveBeenCalledOnce()
+      expect(wrapper.get('.post-preview-heading').text()).toBe('Cached post')
+      expect(wrapper.get('.post-preview-text').text()).toBe('Cached detail')
+      expect(wrapper.findAll('.post-preview-thumb')).toHaveLength(2)
+      await wrapper.get('.post-preview-thumb:nth-child(2)').trigger('click')
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(secondMediaId)
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-links')).toBe(
+        JSON.stringify(listLinks)
+      )
+
+      pending.resolve(
+        createDetail({
+          title: 'Updated post',
+          description: 'Updated detail',
+          media_count: 1,
+          media_files: mediaFiles.slice(0, 1),
+        })
+      )
+      await flushPromises()
+      expect(wrapper.get('.post-preview-heading').text()).toBe('Updated post')
+      expect(wrapper.get('.post-preview-text').text()).toBe('Updated detail')
+      expect(wrapper.find('.post-preview-thumbs').exists()).toBe(false)
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(firstMediaId)
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-links')).toBe('[]')
+    } finally {
+      wrapper.unmount()
+      pending.resolve(createDetail())
+    }
+  })
+
+  it('does not show delayed loading for a cached post without body text', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = Promise.withResolvers<PostDetailResponse>()
+    getPost.mockReturnValueOnce(pending.promise)
+    vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(
+      createDetail({ title: 'Cached empty post', description: '' })
+    )
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+    try {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(wrapper.find('.post-preview-skeleton').exists()).toBe(false)
+      expect(wrapper.get('.post-preview-heading').text()).toBe('Cached empty post')
+    } finally {
+      wrapper.unmount()
+      pending.resolve(createDetail())
+      vi.useRealTimers()
+    }
+  })
+
   it('starts only one cancellable detail load per preview and cancels on switch or close', async () => {
     const pending = Promise.withResolvers<PostDetailResponse>()
     getPost.mockReturnValue(pending.promise)

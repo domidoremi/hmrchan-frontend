@@ -496,9 +496,18 @@ async function reload() {
   loadError.value = null
 
   try {
-    const res = await load(id, { signal: controller.signal })
+    const res = await load(id, { signal: controller.signal }, (cached) => {
+      if (controller.signal.aborted || seq !== reloadSeq) return
+      post.value = cached
+      hasLiveDetail.value = false
+      clearLoadingTimer(seq)
+      isLoading.value = false
+    })
     if (controller.signal.aborted || seq !== reloadSeq) return
     post.value = res.data
+    if (!res.data.media_files?.[activeMediaIndex.value]) {
+      activeMediaIndex.value = 0
+    }
     hasLiveDetail.value = !res.fromCache
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
