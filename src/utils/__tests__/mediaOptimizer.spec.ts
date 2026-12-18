@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
+  extractMediaIdFromUrl,
   getMediaStreamUrl,
   getMediaThumbnailUrl,
   getMediaThumbnailSrcset,
   getThumbnailSrcset,
   isMediaThumbnailUrl,
+  normalizeToThumbnailUrl,
 } from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
@@ -60,5 +62,46 @@ describe('media API base URLs', () => {
     expect(getMediaThumbnailUrl('media-id')).toMatch(
       new RegExp(`^${expected}/media/media-id/thumbnail\\?size=medium&format=(webp|jpeg)&v=2$`)
     )
+  })
+})
+
+describe('media URL recognition with configured API bases', () => {
+  beforeAll(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null)
+  })
+
+  afterAll(() => vi.restoreAllMocks())
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['', '/backend', '/backend/v1'],
+    ['https://api.example.com/backend/v2', '/ignored', 'https://api.example.com/backend/v2'],
+  ])('recognizes URLs with endpoint %j and base %j', (endpoint, base, expected) => {
+    vi.stubEnv('VITE_API_ENDPOINT', endpoint)
+    vi.stubEnv('VITE_API_URL', base)
+    const mediaId = '2d43c52e-83d6-46a1-a125-707f54119a2f'
+    const streamUrl = getMediaStreamUrl(mediaId)
+    const thumbnailUrl = getMediaThumbnailUrl(mediaId, 'small')
+    const srcset = getMediaThumbnailSrcset(mediaId)
+
+    expect(streamUrl).toBe(`${expected}/media/${mediaId}/stream`)
+    expect(thumbnailUrl).toContain(`${expected}/media/${mediaId}/thumbnail?size=small&format=`)
+    expect(srcset).toContain(`${expected}/media/${mediaId}/thumbnail?size=small&format=`)
+    expect(srcset).toContain(`${expected}/media/${mediaId}/thumbnail?size=medium&format=`)
+    expect(srcset).toContain(`${expected}/media/${mediaId}/thumbnail?size=large&format=`)
+
+    const sources = [
+      [streamUrl, false],
+      [thumbnailUrl, true],
+      [`/api/v1/media/${mediaId}/stream`, false],
+      [`https://momichan.com/api/v1/media/${mediaId}/thumbnail?size=medium`, true],
+    ] as const
+
+    for (const [source, isThumbnail] of sources) {
+      expect(extractMediaIdFromUrl(source)).toBe(mediaId)
+      expect(normalizeToThumbnailUrl(source, 'small')).toBe(thumbnailUrl)
+      expect(getThumbnailSrcset(source)).toBe(srcset)
+      expect(isMediaThumbnailUrl(source)).toBe(isThumbnail)
+    }
   })
 })

@@ -103,10 +103,20 @@ export function getMediaThumbnailSrcset(mediaId?: string | null): string | null 
   return `${small} ${THUMBNAIL_SIZES.small.width}w, ${medium} ${THUMBNAIL_SIZES.medium.width}w, ${large} ${THUMBNAIL_SIZES.large.width}w`
 }
 
+function getMediaResourcePath(url: string): string | null {
+  const basePath = getMediaApiBaseUrl().replace(/^https?:\/\/[^/]+/i, '')
+  const normalized = url.toLowerCase()
+  for (const prefix of [`${basePath}/media/`, '/api/v1/media/']) {
+    const start = normalized.indexOf(prefix.toLowerCase())
+    if (start >= 0) return url.slice(start + prefix.length)
+  }
+  return null
+}
+
 export function extractMediaIdFromUrl(url?: string | null): string | null {
   if (!url) return null
 
-  const match = url.match(/\/api\/v1\/media\/([0-9a-f-]+)\/(?:stream|thumbnail)/i)
+  const match = getMediaResourcePath(url)?.match(/^([0-9a-f-]+)\/(?:stream|thumbnail)/i)
   return match?.[1] ?? null
 }
 
@@ -118,7 +128,6 @@ export function normalizeToThumbnailUrl(
   const normalized = normalizeToProxyPath(url) ?? url
   const mediaId = extractMediaIdFromUrl(normalized)
   if (!mediaId) return normalized
-  if (!mediaId) return url
 
   return getMediaThumbnailUrl(mediaId, size)
 }
@@ -165,5 +174,5 @@ export function getThumbnailSrcset(thumbnailUrl?: string | null): string | null 
 export function isMediaThumbnailUrl(url?: string | null): boolean {
   if (!url) return false
   const normalized = normalizeToProxyPath(url) ?? url
-  return /\/api\/v1\/media\/[^/]+\/thumbnail(?:$|[?#])/i.test(normalized)
+  return /^[^/]+\/thumbnail(?:$|[?#])/i.test(getMediaResourcePath(normalized) ?? '')
 }

@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ThumbnailImage from '../ThumbnailImage.vue'
 
 describe('ThumbnailImage', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   it('renders normalized thumbnail src and responsive srcset when requested', () => {
     const wrapper = mount(ThumbnailImage, {
       attrs: {
@@ -43,6 +45,25 @@ describe('ThumbnailImage', () => {
 
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+  })
+
+  it('renders responsive thumbnails for a configured API path', () => {
+    vi.stubEnv('VITE_API_ENDPOINT', '')
+    vi.stubEnv('VITE_API_URL', '/backend/')
+    const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+    const wrapper = mount(ThumbnailImage, {
+      props: {
+        src: `/backend/v1/media/${mediaId}/stream`,
+        size: 'small',
+        responsive: true,
+      },
+    })
+
+    const img = wrapper.get('img')
+    expect(img.attributes('src')).toContain(`/backend/v1/media/${mediaId}/thumbnail?size=small`)
+    expect(img.attributes('srcset')).toContain(`/backend/v1/media/${mediaId}/thumbnail?size=small`)
+    expect(img.attributes('srcset')).toContain(`/backend/v1/media/${mediaId}/thumbnail?size=large`)
+    wrapper.unmount()
   })
 
   it('renders fallback slot after a thumbnail fails to load', async () => {
