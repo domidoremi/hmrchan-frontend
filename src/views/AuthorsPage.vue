@@ -72,13 +72,14 @@
 defineOptions({ name: 'AuthorsPage' })
 
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
 import {
   isServiceUnavailableError,
@@ -95,9 +96,10 @@ import {
   mergeUniqueAuthorsById,
 } from '@/views/authors/authorsFeed'
 
-const router = useRouter()
+const route = useRoute()
 
 const { t } = useI18n()
+const navigate = useNavigationFeedback(() => t('nav.authors'), [() => route.fullPath])
 
 const authors = ref<AuthorListItem[]>([])
 const isLoading = ref(false)
@@ -290,11 +292,11 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 function goToAuthor(authorId: string) {
-  router.push(`/author/${authorId}`)
+  return navigate(`/author/${authorId}`)
 }
 
 function goToExplore() {
-  router.push('/explore')
+  return navigate('/explore')
 }
 
 onMounted(() => {

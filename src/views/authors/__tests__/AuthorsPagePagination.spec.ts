@@ -37,7 +37,11 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ fullPath: '/authors' }),
+}))
+vi.mock('@/stores', () => ({ useToastStore: () => ({ error: vi.fn() }) }))
 vi.mock('@/fallbacks/authorsFallback', () => ({ getFallbackAuthors: vi.fn() }))
 vi.mock('@/components/appearance', () => ({
   PageHeroShell: { template: '<header><slot name="heading" /><slot name="actions" /></header>' },
