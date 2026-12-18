@@ -4,6 +4,7 @@
       <div
         v-if="isOpen"
         class="ui-dialog-overlay"
+        data-lenis-prevent
         :style="overlayStyle"
         @click.self="handleOverlayClick"
       >
