@@ -76,7 +76,9 @@ export function useJournalData(page: Ref<string>) {
       if (liveFavorites.value) favoriteSession.value++
     })
   )
-  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const query = computed(() =>
+    typeof route.query['q'] === 'string' ? route.query['q'].trim() : ''
+  )
   const month = computed(() => {
     const value = route.query['month']
     if (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return value

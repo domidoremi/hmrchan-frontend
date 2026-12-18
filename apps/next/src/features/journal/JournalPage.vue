@@ -243,7 +243,7 @@ const selectedDay = computed(() => {
   const day = new Date(`${month.value}-${value.padStart(2, '0')}`).getUTCDate()
   return day === Number(value) ? String(day) : 'all'
 })
-const query = computed(() => param('q')),
+const query = computed(() => param('q').trim()),
   platform = computed(() => param('platform')),
   sort = computed(() => param('sort'))
 const defaultLayout = computed(

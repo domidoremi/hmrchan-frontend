@@ -319,6 +319,29 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
 
   afterEach(() => vi.restoreAllMocks())
 
+  it.each([
+    [' \t\u3000 ', ['match', 'other']],
+    [' \twinter  festival\u3000 ', ['match']],
+  ] as const)('matches community discussions for a padded route query (%j)', async (query, ids) => {
+    mocks.route.query['q'] = query
+    const list = vi.spyOn(discussionService, 'list').mockResolvedValueOnce({
+      items: [
+        { ...discussion('match'), title: 'winter  festival' },
+        { ...discussion('other'), title: 'winter festival' },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/community', null)
+
+    expect(
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    ).toEqual(ids)
+    expect(list).toHaveBeenCalledOnce()
+    expect(mocks.route.query['q']).toBe(query)
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
   async function openComposer() {
     mocks.auth.user = { id: 'author' }
     mocks.auth.isAuthenticated = true
@@ -773,36 +796,69 @@ describe('Next home featured platform recovery', () => {
     expect(wrapper.get('.idol-feature-title').text()).toBe(refreshed[0]!.title)
   })
 
-  it.each(['summer', '   '])(
-    'keeps search results out of recommendations while clearing search %j and the platform',
-    async (query) => {
-      const data = controlledData()
-      const original = photographs(41)
-      data.posts.value = original
-      finishRequest(data, 'ready')
-      const { wrapper } = await renderPage('archive', '/', data)
+  it('keeps search results out of recommendations while clearing search and the platform', async () => {
+    const data = controlledData()
+    const original = photographs(41)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
 
-      mocks.route.query = { q: query, platform: 'x' }
-      beginRequest(data, false)
-      await nextTick()
-      data.posts.value = photographs(51)
-      finishRequest(data, 'ready')
-      await nextTick()
+    mocks.route.query = { q: 'summer', platform: 'x' }
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('summer')
+    data.posts.value = photographs(51)
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.find('.idol-photo-open').exists()).toBe(false)
 
-      mocks.route.query = {}
-      await nextTick()
-      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
-      beginRequest(data, false)
-      await nextTick()
-      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+    mocks.route.query = {}
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
 
-      const refreshed = photographs(61)
-      data.posts.value = refreshed
-      finishRequest(data, 'ready')
-      await nextTick()
-      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
-    }
-  )
+    const refreshed = photographs(61)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+  })
+
+  it('refreshes recommendations from ordinary posts for a whitespace-only query while clearing the platform', async () => {
+    const data = controlledData()
+    const original = photographs(71)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+
+    mocks.route.query = { q: '   ', platform: 'x' }
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('')
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    const ordinary = photographs(81)
+    data.posts.value = ordinary
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    mocks.route.query = {}
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('')
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(ordinary[0]!.id)
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(ordinary[0]!.id)
+
+    const refreshed = photographs(91)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)(
@@ -987,6 +1043,36 @@ describe.each(['editorial', 'archive'] as const)(
 )
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.each([
+    ['/explore', ' \t\u3000 ', '', ['match', 'other']],
+    ['/explore', ' \twinter  festival\u3000 ', 'winter  festival', ['match', 'other']],
+    ['/profile/favorites', ' \t\u3000 ', '', ['match', 'other']],
+    ['/profile/favorites', ' \twinter  festival\u3000 ', 'winter  festival', ['match']],
+  ] as const)(
+    'normalizes the %s route query %j before displaying and matching it',
+    async (path, query, search, ids) => {
+      mocks.route.query = { q: query, view: 'list' }
+      const data = controlledData()
+      data.posts.value = [
+        { ...post('match'), title: 'winter  festival' },
+        { ...post('other'), title: 'winter festival' },
+      ]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+
+      expect(wrapper.get<HTMLInputElement>('#explore-input').element.value).toBe(search)
+      expectCount(wrapper, edition, i18n, ids.length)
+      const rows = edition === 'archive' ? '.archive-result-row' : '.editorial-grid > .post-card'
+      expect(
+        wrapper
+          .findAll(rows)
+          .map((row) => row.attributes(edition === 'archive' ? 'data-select-post' : 'data-post'))
+      ).toEqual(ids)
+      expect(mocks.route.query['q']).toBe(query)
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([
     ['/explore', 'compositionstart'],
     ['/profile/favorites', 'input'],

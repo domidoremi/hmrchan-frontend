@@ -300,6 +300,29 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
 
   afterEach(() => vi.restoreAllMocks())
 
+  it.each([
+    [' \t\u3000 ', ['match', 'other']],
+    [' \twinter  festival\u3000 ', ['match']],
+  ] as const)('matches community discussions for a padded route query (%j)', async (query, ids) => {
+    mocks.route.query['q'] = query
+    const list = vi.spyOn(discussionService, 'list').mockResolvedValueOnce({
+      items: [
+        { ...discussion('match'), title: 'winter  festival' },
+        { ...discussion('other'), title: 'winter festival' },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/community', null)
+
+    expect(
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    ).toEqual(ids)
+    expect(list).toHaveBeenCalledOnce()
+    expect(mocks.route.query['q']).toBe(query)
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
   async function openComposer() {
     mocks.auth.user = { id: 'author' }
     mocks.auth.isAuthenticated = true
@@ -828,6 +851,36 @@ describe.each(['editorial', 'archive'] as const)(
 )
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.each([
+    ['/explore', ' \t\u3000 ', '', ['match', 'other']],
+    ['/explore', ' \twinter  festival\u3000 ', 'winter  festival', ['match', 'other']],
+    ['/profile/favorites', ' \t\u3000 ', '', ['match', 'other']],
+    ['/profile/favorites', ' \twinter  festival\u3000 ', 'winter  festival', ['match']],
+  ] as const)(
+    'normalizes the %s route query %j before displaying and matching it',
+    async (path, query, search, ids) => {
+      mocks.route.query = { q: query, view: 'list' }
+      const data = controlledData()
+      data.posts.value = [
+        { ...post('match'), title: 'winter  festival' },
+        { ...post('other'), title: 'winter festival' },
+      ]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+
+      expect(wrapper.get<HTMLInputElement>('#explore-input').element.value).toBe(search)
+      expectCount(wrapper, edition, i18n, ids.length)
+      const rows = edition === 'archive' ? '.archive-result-row' : '.editorial-grid > .post-card'
+      expect(
+        wrapper
+          .findAll(rows)
+          .map((row) => row.attributes(edition === 'archive' ? 'data-select-post' : 'data-post'))
+      ).toEqual(ids)
+      expect(mocks.route.query['q']).toBe(query)
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([
     ['/explore', 'compositionstart'],
     ['/profile/favorites', 'input'],

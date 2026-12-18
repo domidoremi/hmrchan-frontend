@@ -1,10 +1,11 @@
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
+import type { LocationQuery } from 'vue-router'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useJournalData } from '../useJournalData'
 
 const mocks = vi.hoisted(() => ({
-  route: { query: {} as Record<string, string> },
+  route: { query: {} as LocationQuery },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
   favorites: { items: [], hasMore: false, fetchFavorites: vi.fn() },
   posts: vi.fn(),
@@ -57,6 +58,81 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it.each(['home', 'explore'])(
+    'loads ordinary %s posts for a whitespace-only route query',
+    async (page) => {
+      mocks.route.query['q'] = ' \t\u3000 '
+      const data = start(page)
+      await flushPromises()
+
+      expect(mocks.search).not.toHaveBeenCalled()
+      expect(mocks.posts).toHaveBeenCalledOnce()
+      expect(mocks.posts.mock.calls[0]![0]).toEqual({ limit: 24, cursor: null })
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+    }
+  )
+
+  it.each(['home', 'explore'])(
+    'trims a %s route query without changing internal spaces',
+    async (page) => {
+      mocks.route.query['q'] = ' \twinter  festival\u3000 '
+      const data = start(page)
+      await flushPromises()
+
+      expect(mocks.posts).not.toHaveBeenCalled()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(mocks.search.mock.calls[0]![0]).toEqual({
+        q: 'winter  festival',
+        limit: 24,
+        cursor: null,
+      })
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['search'])
+    }
+  )
+
+  it.each(['home', 'explore'])(
+    'reuses the current %s request and result when only route query padding changes',
+    async (page) => {
+      const pending = heldPage()
+      mocks.search.mockReturnValueOnce(pending.promise)
+      mocks.route.query['q'] = 'winter  festival'
+      const data = start(page)
+      const signal = mocks.search.mock.calls[0]![1].signal
+
+      mocks.route.query['q'] = ' \twinter  festival\u3000 '
+      await nextTick()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(signal.aborted).toBe(false)
+      expect(data.resourceStates.value.posts).toBe('loading')
+
+      pending.complete(response('match'))
+      await flushPromises()
+      const posts = data.posts.value
+      expect(posts.map(({ id }) => id)).toEqual(['match'])
+
+      mocks.route.query['q'] = '\u3000winter  festival\t'
+      await nextTick()
+      await flushPromises()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(signal.aborted).toBe(false)
+      expect(data.posts.value).toBe(posts)
+    }
+  )
+
+  it.each([
+    { name: 'null', query: null },
+    { name: 'a repeated parameter', query: ['winter', 'festival'] },
+    { name: 'an empty array', query: [] },
+  ])('ignores a non-string route query ($name)', async ({ query }) => {
+    mocks.route.query['q'] = query
+    const data = start('explore')
+    await flushPromises()
+
+    expect(mocks.search).not.toHaveBeenCalled()
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+  })
+
   it('never replaces backend data with a legacy static collection', async () => {
     mocks.route.query['collection'] = 'letters'
     const data = start('explore')
