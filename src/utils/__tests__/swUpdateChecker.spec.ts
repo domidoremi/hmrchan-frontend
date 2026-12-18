@@ -437,6 +437,42 @@ describe('sw-update-checker', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['before', 'after'] as const)(
+    'keeps the idle reload when a peer completes %s the local controller change',
+    async (delivery) => {
+      const scriptUrl = 'https://momichan.com/sw.js'
+      const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+      const completePeerActivation = () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: '__hmrchan_app_update_message__',
+            newValue: JSON.stringify({
+              id: 'peer:1',
+              payload: {
+                type: 'activation-complete',
+                senderTabId: 'peer-tab',
+                timestamp: Date.now(),
+                mode: 'auto',
+              },
+            }),
+          })
+        )
+      }
+
+      if (delivery === 'before') completePeerActivation()
+      serviceWorker.controller = { scriptURL: scriptUrl }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      if (delivery === 'after') completePeerActivation()
+
+      vi.advanceTimersByTime(14_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(20_000)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('preserves a draft when an empty reply to the same thread closes', async () => {
     setRoute('/post/42')
     const scriptUrl = 'https://momichan.com/sw.js'

@@ -265,8 +265,9 @@ function handleCoordinatorMessage(message: AppUpdateCoordinatorMessage): void {
 
     case 'activation-complete':
       lastKnownWaitingScriptUrl = null
-      clearUpdateUiState()
-      resetActivationState()
+      pendingActivationMode = null
+      pendingActivationScriptUrl = null
+      dismissUpdateToast()
       break
 
     case 'toast-release':
