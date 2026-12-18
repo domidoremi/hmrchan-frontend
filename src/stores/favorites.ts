@@ -48,6 +48,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingPostChecks = new Map<string, Promise<boolean | undefined>>()
+  const pendingFavoriteUpdates = new Map<
+    string,
+    { pending: number; latest: symbol; overlapped: boolean }
+  >()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -404,24 +408,43 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const sessionVersion = restoreSessionVersion
     const folderAtStart = currentFolder.value
     const tagAtStart = currentTag.value
+    const updateToken = Symbol()
+    const updates = pendingFavoriteUpdates.get(favoriteId) ?? {
+      pending: 0,
+      latest: updateToken,
+      overlapped: false,
+    }
+    updates.overlapped ||= updates.pending > 0
+    updates.pending += 1
+    updates.latest = updateToken
+    pendingFavoriteUpdates.set(favoriteId, updates)
+    let shouldRefresh = false
     try {
       const res = await favoriteService.update(assertUuidV7String(favoriteId, 'favorite id'), data)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
+      if (updates.latest !== updateToken) return { success: true, data: res }
       const idx = items.value.findIndex((f) => f.id === favoriteId)
       if (idx !== -1) {
         if (matchesCurrentFilters(res)) items.value[idx] = res
         else items.value.splice(idx, 1)
       }
-      if (
-        fetchFavoritesController ||
+      shouldRefresh =
+        fetchFavoritesController !== null ||
         currentFolder.value !== folderAtStart ||
         currentTag.value !== tagAtStart
-      ) {
-        void fetchFavorites(true)
-      }
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.updateFailed' }
+    } finally {
+      updates.pending -= 1
+      if (pendingFavoriteUpdates.get(favoriteId) === updates) {
+        if (updates.pending === 0) {
+          pendingFavoriteUpdates.delete(favoriteId)
+          // Response order does not reveal which overlapping edit the server saved last.
+          shouldRefresh ||= updates.overlapped
+        }
+        if (shouldRefresh) void fetchFavorites(true)
+      }
     }
   }
 
@@ -457,6 +480,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     hasPaginationError.value = false
     checkedPosts.value.clear()
     pendingPostChecks.clear()
+    pendingFavoriteUpdates.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }
