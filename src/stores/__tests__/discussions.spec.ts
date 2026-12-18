@@ -313,6 +313,54 @@ describe('public discussion counts', () => {
     expect(store.source).toBe('live')
   })
 
+  it.each(['live', 'cached'] as const)(
+    'keeps reset detail state when an externally controlled %s request completes',
+    async (source) => {
+      const response = Promise.withResolvers<Discussion>()
+      if (source === 'live') {
+        mocks.get.mockReturnValueOnce(response.promise)
+      } else {
+        mocks.get.mockRejectedValueOnce(new Error('service unavailable'))
+        mocks.snapshot.mockReturnValueOnce(response.promise)
+      }
+      const store = useDiscussionsStore()
+      const controller = new AbortController()
+      const request = store.fetchDiscussion('stale', { signal: controller.signal })
+      await vi.waitFor(() =>
+        expect(mocks.snapshot).toHaveBeenCalledTimes(source === 'cached' ? 1 : 0)
+      )
+
+      store.$reset()
+      expect(controller.signal.aborted).toBe(false)
+      response.resolve(discussion('stale'))
+
+      await expect(request).resolves.toBeNull()
+      expect(store.currentDiscussion).toBeNull()
+      expect(store.discussionError).toBeNull()
+      expect(store.error).toBeNull()
+      expect(store.source).toBe('live')
+      expect(mocks.setSnapshot).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps reset detail errors clear when an externally controlled request fails', async () => {
+    const response = Promise.withResolvers<Discussion>()
+    mocks.get.mockReturnValueOnce(response.promise)
+    const store = useDiscussionsStore()
+    const controller = new AbortController()
+    const request = store.fetchDiscussion('missing', { signal: controller.signal })
+
+    store.$reset()
+    response.reject(new ApiError('Discussion not found', 404))
+
+    await expect(request).resolves.toBeNull()
+    expect(controller.signal.aborted).toBe(false)
+    expect(store.currentDiscussion).toBeNull()
+    expect(store.discussionError).toBeNull()
+    expect(store.error).toBeNull()
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+  })
+
   it('does not apply a stale detail snapshot after a newer request completes', async () => {
     const staleSnapshot = Promise.withResolvers<Discussion>()
     mocks.get
