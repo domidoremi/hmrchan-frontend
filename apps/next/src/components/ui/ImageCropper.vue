@@ -1,5 +1,5 @@
 <template>
-  <div class="image-cropper-overlay" @click.self="cancel">
+  <div class="image-cropper-overlay" data-lenis-prevent @click.self="cancel">
     <div
       ref="dialogRef"
       class="image-cropper empty-surface"
@@ -548,8 +548,10 @@ onUnmounted(() => {
 
 .cropper-body {
   flex: 1;
+  min-height: 0;
   padding: var(--spacing-4);
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 
 .crop-container {
