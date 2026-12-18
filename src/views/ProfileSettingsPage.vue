@@ -517,6 +517,7 @@ defineOptions({ name: 'ProfileSettingsPage' })
 import { ref, computed, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { useRouter } from 'vue-router'
 // ... icons imports ...
 import {
@@ -690,6 +691,10 @@ const profileChanges = computed(() => {
   }
   return Object.keys(changes).length ? changes : null
 })
+useUpdateBlocker(
+  'profile-settings',
+  computed(() => Boolean(profileChanges.value) || isProfileBusy.value)
+)
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({

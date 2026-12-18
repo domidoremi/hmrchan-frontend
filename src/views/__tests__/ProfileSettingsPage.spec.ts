@@ -2,6 +2,10 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import {
+  getActiveUpdateBlockerIds,
+  resetUpdateBlockersForTest,
+} from '@/utils/app-update/updateBlockers'
 
 enableAutoUnmount(afterEach)
 
@@ -313,6 +317,7 @@ const baseProfile = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    resetUpdateBlockersForTest()
     vi.stubGlobal(
       'URL',
       class extends URL {
@@ -422,13 +427,16 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    resetUpdateBlockersForTest()
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
   it('loads profile dashboard, refreshes data, and switches embedded settings groups', async () => {
     const wrapper = createWrapper()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     await flushPromises()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
 
     expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
@@ -459,12 +467,38 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getProfile).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
+
+  it.each(['full_name', 'bio'] as const)(
+    'blocks updates for unsaved %s changes and clears the blocker on revert or unmount',
+    async (field) => {
+      const wrapper = createWrapper()
+      await flushPromises()
+      const input = wrapper.get(`#${field}`)
+
+      await input.setValue('Unsaved edit')
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+      await input.setValue(baseProfile[field])
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+
+      await input.setValue('')
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+      await input.setValue(baseProfile[field])
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+
+      await input.setValue('Unsaved before leaving')
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+      wrapper.unmount()
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
 
   it('preserves changed fields on dashboard refresh and resets them on explicit form reset', async () => {
     const wrapper = createWrapper()
     await flushPromises()
     await wrapper.get('#bio').setValue('')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     profileMocks.getProfile.mockResolvedValueOnce({
       ...baseProfile,
       full_name: 'Updated on server',
@@ -476,6 +510,7 @@ describe('ProfileSettingsPage', () => {
 
     expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Updated on server')
     expect((wrapper.get('#bio').element as HTMLTextAreaElement).value).toBe('')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
     expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
@@ -494,6 +529,7 @@ describe('ProfileSettingsPage', () => {
 
     expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('Latest server name')
     expect((wrapper.get('#bio').element as HTMLTextAreaElement).value).toBe('Latest server bio')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('aborts stale account status and summary reads when refreshing settings data', async () => {
@@ -628,16 +664,20 @@ describe('ProfileSettingsPage', () => {
     const wrapper = createWrapper()
     await flushPromises()
     const cropper = await selectAvatar(wrapper)
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     expect(cropper.attributes('data-image-src')).toBe('blob:preview')
     expect(URL.createObjectURL).toHaveBeenCalledOnce()
     expect(URL.revokeObjectURL).not.toHaveBeenCalled()
     cropper.vm.$emit('cancel')
     await flushPromises()
     expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
     await selectAvatar(wrapper)
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     wrapper.unmount()
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('releases the avatar preview at session reset before the settings page unmounts', async () => {
@@ -652,6 +692,7 @@ describe('ProfileSettingsPage', () => {
 
     expect(wrapper.find('[data-testid="image-cropper"]').exists()).toBe(false)
     expect(profileMocks.uploadAvatar).not.toHaveBeenCalled()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     wrapper.unmount()
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
   })
@@ -698,6 +739,7 @@ describe('ProfileSettingsPage', () => {
     cropper.vm.$emit('crop', cropped)
     await flushPromises()
     expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[role="status"]').text()).toBe('uploader.status.uploading')
     expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
@@ -709,6 +751,7 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
     expect(toastStoreState.error).toHaveBeenCalledOnce()
     expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeUndefined()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     const retry = await selectAvatar(wrapper)
     retry.vm.$emit('crop', cropped)
     await flushPromises()
@@ -716,6 +759,7 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.get('img.avatar-preview').attributes('src')).toBe('/new.png')
     expect(profileMocks.refreshAvatarCache).toHaveBeenCalledOnce()
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('uses the confirmed avatar without depending on another account request', async () => {
@@ -737,6 +781,7 @@ describe('ProfileSettingsPage', () => {
 
     await wrapper.get('#full_name').setValue('Updated Domi')
     await wrapper.find('textarea').setValue('Updated bio')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
 
@@ -752,6 +797,7 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('submits only changed fields and skips validation of the read-only username', async () => {
@@ -794,6 +840,7 @@ describe('ProfileSettingsPage', () => {
       const wrapper = createWrapper()
       await flushPromises()
       for (const field of Object.keys(changes)) await wrapper.get(`#${field}`).setValue('')
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
       await wrapper.get('form.settings-form').trigger('submit')
       await flushPromises()
       expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(changes, expect.anything())
@@ -802,6 +849,7 @@ describe('ProfileSettingsPage', () => {
         'full_name' in changes ? baseProfile.username : baseProfile.full_name
       )
       expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      expect(getActiveUpdateBlockerIds()).toEqual([])
     }
   )
 
@@ -841,6 +889,7 @@ describe('ProfileSettingsPage', () => {
     await name.setValue('  New name  ')
     await form.trigger('submit')
     await form.trigger('submit')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
     expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
     expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeDefined()
@@ -849,12 +898,32 @@ describe('ProfileSettingsPage', () => {
     expect(name.element.value).toBe('  New name  ')
     expect(authStoreState.user.full_name).toBe(baseProfile.full_name)
     expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     await form.trigger('submit')
     await flushPromises()
     expect(name.element.value).toBe('New name')
     expect(authStoreState.user.full_name).toBe('New name')
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
     expect(form.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('blocks updates while saving even after the submitted edit is reverted', async () => {
+    const pending = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#full_name').setValue('Pending name')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await wrapper.get('#full_name').setValue(baseProfile.full_name)
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledOnce()
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
   })
 
   it('keeps newer edits in the form while the account reflects the confirmed save', async () => {
@@ -872,6 +941,7 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
     expect(name.element.value).toBe('Still editing')
     expect(authStoreState.user.full_name).toBe('Sent')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     expect(form.get('[type="submit"]').attributes('disabled')).toBeUndefined()
     await form.trigger('submit')
     expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
