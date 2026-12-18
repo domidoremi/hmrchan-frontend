@@ -7,7 +7,7 @@
         ></template
       >
     </PageHeroShell>
-    <form class="contact-workflow" @submit.prevent="handleSubmit">
+    <form class="contact-workflow" @submit.prevent="handleSubmit" @input="submitted = false">
       <fieldset class="contact-topics" :disabled="isSubmitting">
         <legend>{{ $t('contact.topicTitle') }}</legend>
         <div class="contact-topic-grid">

@@ -119,6 +119,30 @@ describe('ContactPage', () => {
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
     wrapper.unmount()
   })
+  it.each([
+    { field: 'name', selector: '#contact-name', value: 'Another reader' },
+    { field: 'email', selector: '#contact-email', value: 'another@example.invalid' },
+    { field: 'subject', selector: '#contact-subject', value: 'Another question' },
+    { field: 'message', selector: '#contact-message', value: 'A new unsent message.' },
+    { field: 'topic', selector: 'input[value="feature"]', value: true },
+  ])(
+    'clears the previous success when the next draft changes $field',
+    async ({ selector, value }) => {
+      mocks.sendMessage.mockResolvedValue({ success: true })
+      const wrapper = setup()
+      await fill(wrapper)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+
+      await wrapper.get(selector).setValue(value)
+
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    }
+  )
   it('retains the message and exposes a retryable error when submission fails', async () => {
     mocks.sendMessage.mockRejectedValue(new Error('unavailable'))
     const wrapper = setup()
