@@ -953,6 +953,7 @@
             :key="`media-${card.post.id}`"
             class="media-slice"
             :class="resolveHomeMediaSliceClasses(activeStoryIndex === index)"
+            :inert="(!isStoryDeckFlowViewport && activeStoryIndex !== index) || undefined"
             :style="getStoryCardStyle(index)"
           >
             <div class="media-slice__sticky glass-card" :style="noGlassBackdropStyle">
@@ -1031,6 +1032,7 @@ import {
   watchSyncEffect,
   useTemplateRef,
 } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -1351,6 +1353,7 @@ const {
 })
 const railProgress = ref(0)
 const storyProgress = ref(0)
+const isStoryDeckFlowViewport = useMediaQuery('(max-width: 1200px)')
 const bubbleLayoutTier = ref<BubbleLayoutTier>('desktop')
 const bubbleRevealPhase = ref<BubbleRevealPhase>('idle')
 const viewportSceneBlend = ref({

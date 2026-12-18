@@ -38,6 +38,26 @@ function setViewport(width: number, height: number) {
   })
 }
 
+function mockStoryDeckMediaQuery() {
+  const mediaQuery = Object.assign(new EventTarget(), {
+    matches: window.innerWidth <= 1200,
+    media: '(max-width: 1200px)',
+  })
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => mediaQuery)
+  )
+
+  return {
+    mediaQuery,
+    resize(width: number) {
+      setViewport(width, window.innerHeight)
+      mediaQuery.matches = width <= 1200
+      mediaQuery.dispatchEvent(Object.assign(new Event('change'), { matches: mediaQuery.matches }))
+    },
+  }
+}
+
 function resolveBubbleRect(element: HTMLElement): DOMRect {
   const stageLeft = 120
   const stageTop = 220
@@ -86,6 +106,7 @@ const mocks = vi.hoisted(() => ({
   storePostNavigationContext: vi.fn(),
   prewarmPublicHomeContent: vi.fn(),
   buildHomepageBootstrapFallback: vi.fn(),
+  prefersReducedMotion: vi.fn(),
   throttleRAF: vi.fn((fn: (...args: unknown[]) => void) => {
     const wrapped = (...args: unknown[]) => fn(...args)
     ;(wrapped as typeof wrapped & { cancel?: () => void }).cancel = vi.fn()
@@ -118,7 +139,7 @@ vi.mock('@/api/homeService', () => ({
 }))
 
 vi.mock('@/utils/performance', () => ({
-  prefersReducedMotion: () => false,
+  prefersReducedMotion: mocks.prefersReducedMotion,
   throttleRAF: mocks.throttleRAF,
 }))
 
@@ -182,6 +203,7 @@ function createSectionModuleStub(name: string) {
         : '<section ref="element" :class="sectionClasses"><slot /></section>'
 
     return {
+      __esModule: true,
       default: defineComponent({
         name,
         props: {
@@ -563,6 +585,22 @@ function buildAggregateNeedingSupportRefresh() {
   return aggregate
 }
 
+function buildAggregateWithStoryDeck() {
+  const aggregate = buildInteractiveAggregate()
+  aggregate.story_deck.items = Array.from({ length: 3 }, (_, index) => {
+    const id = `0195fe30-6f9d-7f31-9e6f-c9a5c478a7${String(index + 1).padStart(2, '0')}`
+    return {
+      ...aggregate.story_deck.items[0]!,
+      rank: index + 1,
+      post_id: id,
+      title: `Fixture story ${index + 1}`,
+      deep_link: `/post/${id}`,
+    }
+  })
+  aggregate.story_deck.total = aggregate.story_deck.items.length
+  return aggregate
+}
+
 function buildAggregateNeedingCommunityRefreshOnly() {
   const aggregate = buildInteractiveAggregate()
   aggregate.trends = {
@@ -604,7 +642,7 @@ function buildAggregateWithTrendingAuthors() {
   return aggregate
 }
 
-async function mountHomePage() {
+async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
   const { default: HomePage } = await import('../HomePage.vue')
   const router = createRouter({
     history: createMemoryHistory(),
@@ -624,6 +662,7 @@ async function mountHomePage() {
       plugins: [router, i18n],
       renderStubDefaultSlot: true,
       stubs: {
+        StoryDeckSection: !options.renderStoryDeck,
         RouterLink: {
           template: '<a><slot /></a>',
         },
@@ -659,6 +698,7 @@ describe('HomePage', () => {
     mocks.storePostNavigationContext.mockReset()
     mocks.prewarmPublicHomeContent.mockReset()
     mocks.buildHomepageBootstrapFallback.mockReset()
+    mocks.prefersReducedMotion.mockReset().mockReturnValue(false)
     mocks.throttleRAF.mockClear()
 
     mocks.scheduleTask.mockImplementation(() => Promise.resolve(undefined))
@@ -840,6 +880,96 @@ describe('HomePage', () => {
     ])
     expect(wrapper.find('.trends-link--footer').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Fixture creator 5')
+  })
+
+  it('limits the stacked story deck to its active card and restores the full list at 1200px', async () => {
+    setViewport(1201, 900)
+    const { mediaQuery, resize } = mockStoryDeckMediaQuery()
+    const addMediaListener = vi.spyOn(mediaQuery, 'addEventListener')
+    const removeMediaListener = vi.spyOn(mediaQuery, 'removeEventListener')
+    mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+      payload: buildAggregateWithStoryDeck(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    const cards = wrapper.findAll('.media-slice')
+    expect(cards).toHaveLength(3)
+    expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, true, true])
+    expect(window.matchMedia).toHaveBeenCalledWith('(max-width: 1200px)')
+
+    for (const width of [1200, 760]) {
+      resize(width)
+      await flushPromises()
+      expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, false, false])
+    }
+
+    resize(1201)
+    await flushPromises()
+    expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, true, true])
+
+    const changeListener = addMediaListener.mock.calls.find(([event]) => event === 'change')?.[1]
+    expect(changeListener).toEqual(expect.any(Function))
+    wrapper.unmount()
+    expect(removeMediaListener).toHaveBeenCalledWith('change', changeListener, { passive: true })
+  })
+
+  it('restores story card interaction as scrolling changes the active desktop card', async () => {
+    setViewport(1280, 900)
+    mockStoryDeckMediaQuery()
+    mocks.prefersReducedMotion.mockReturnValue(true)
+    mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+      payload: buildAggregateWithStoryDeck(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+
+    const wrapper = await mountHomePage({ renderStoryDeck: true })
+    await flushPromises()
+    const cards = wrapper.findAll('.media-slice')
+    const storySection = wrapper.find('#home-media').element
+    Object.defineProperties(storySection, {
+      offsetTop: { value: 1000 },
+      offsetHeight: { value: 2700 },
+    })
+    Object.defineProperty(wrapper.find('.story-stage').element, 'offsetHeight', { value: 900 })
+    vi.stubGlobal('scrollY', 1000)
+
+    const startupTask = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(startupTask).toBeTruthy()
+    ;(startupTask![0] as () => void)()
+    await flushPromises()
+    window.dispatchEvent(new Event('keydown'))
+    const sceneTask = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+    )
+    expect(sceneTask).toBeTruthy()
+    await (sceneTask![0] as () => Promise<void>)()
+    await settleHomeMotion()
+
+    for (const [scrollY, activeIndex] of [
+      [1900, 1],
+      [2800, 2],
+      [1000, 0],
+    ] as const) {
+      vi.stubGlobal('scrollY', scrollY)
+      window.dispatchEvent(new Event('scroll'))
+      await settleHomeMotion()
+      expect(cards.map((card) => card.classes().includes('is-active'))).toEqual(
+        cards.map((_, index) => index === activeIndex)
+      )
+      expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual(
+        cards.map((_, index) => index !== activeIndex)
+      )
+    }
   })
 
   it('adds hover-active and persistent-selected states to latest-text bubbles', async () => {
