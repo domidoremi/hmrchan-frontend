@@ -389,6 +389,109 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it('prevents duplicate removal clicks while keeping other favorites available', async () => {
+    const pendingRemoval = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.removeFavorite.mockReturnValueOnce(pendingRemoval.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+
+    try {
+      await flushPromises()
+      const [first, second] = wrapper.findAll<HTMLButtonElement>('.remove-btn')
+      first!.element.click()
+      first!.element.click()
+      await flushPromises()
+
+      expect(state.favoritesStore.removeFavorite).toHaveBeenCalledExactlyOnceWith('fav-1')
+      expect(first!.element.disabled).toBe(true)
+      expect(first!.attributes('aria-busy')).toBe('true')
+      expect(second!.element.disabled).toBe(false)
+      expect(state.toastStore.info).not.toHaveBeenCalled()
+
+      await second!.trigger('click')
+      await flushPromises()
+      expect(state.favoritesStore.removeFavorite).toHaveBeenNthCalledWith(2, 'fav-2')
+      expect(state.toastStore.info).toHaveBeenCalledTimes(1)
+
+      pendingRemoval.resolve({ success: true })
+      await flushPromises()
+      expect(state.toastStore.info).toHaveBeenCalledTimes(2)
+      expect(first!.element.disabled).toBe(false)
+      expect(first!.attributes('aria-busy')).toBe('false')
+    } finally {
+      pendingRemoval.resolve({ success: true })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it('allows retrying a removal after it fails', async () => {
+    const pendingRemoval = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.removeFavorite.mockReturnValueOnce(pendingRemoval.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+
+    try {
+      await flushPromises()
+      const button = wrapper.find<HTMLButtonElement>('.remove-btn')
+      await button.trigger('click')
+      expect(button.element.disabled).toBe(true)
+
+      pendingRemoval.resolve({ success: false })
+      await flushPromises()
+      expect(button.element.disabled).toBe(false)
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(state.toastStore.info).not.toHaveBeenCalled()
+
+      await button.trigger('click')
+      await flushPromises()
+      expect(state.favoritesStore.removeFavorite).toHaveBeenCalledTimes(2)
+      expect(state.toastStore.info).toHaveBeenCalledTimes(1)
+    } finally {
+      pendingRemoval.resolve({ success: false })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a new session removal pending when the previous session request settles', async () => {
+    const previousRemoval = Promise.withResolvers<{ success: boolean }>()
+    const currentRemoval = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.removeFavorite
+      .mockReturnValueOnce(previousRemoval.promise)
+      .mockReturnValueOnce(currentRemoval.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+
+    try {
+      await flushPromises()
+      const button = wrapper.find<HTMLButtonElement>('.remove-btn')
+      await button.trigger('click')
+      state.authStore.isAuthenticated = false
+      await flushPromises()
+      state.authStore.isAuthenticated = true
+      await flushPromises()
+
+      expect(button.element.disabled).toBe(false)
+      await button.trigger('click')
+      expect(state.favoritesStore.removeFavorite).toHaveBeenCalledTimes(2)
+      expect(button.element.disabled).toBe(true)
+
+      previousRemoval.resolve({ success: false })
+      await flushPromises()
+      expect(button.element.disabled).toBe(true)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.toastStore.info).not.toHaveBeenCalled()
+
+      currentRemoval.resolve({ success: false })
+      await flushPromises()
+      expect(button.element.disabled).toBe(false)
+      expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+    } finally {
+      previousRemoval.resolve({ success: false })
+      currentRemoval.resolve({ success: false })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it('offers undo only after deletion succeeds and restores at the original position', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()

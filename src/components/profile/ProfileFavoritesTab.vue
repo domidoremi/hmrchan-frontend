@@ -76,6 +76,8 @@
               class="remove-btn"
               :title="$t('favorites.remove')"
               :aria-label="$t('favorites.remove')"
+              :disabled="removingFavoriteIds.has(favorite.id)"
+              :aria-busy="removingFavoriteIds.has(favorite.id)"
               @click.stop="removeFavorite(favorite.id)"
               @keydown.enter.stop
               @keydown.space.stop
@@ -150,6 +152,7 @@ const navigate = useNavigationFeedback(
 
 const favoriteSearch = ref('')
 const favoriteLayout = ref<'grid' | 'list'>('grid')
+const removingFavoriteIds = ref(new Set<string>())
 const favorites = computed(() => favStore.items)
 const filteredFavorites = computed(() =>
   favorites.value.filter((favorite) => {
@@ -242,11 +245,15 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 async function removeFavorite(favoriteId: string) {
+  if (removingFavoriteIds.value.has(favoriteId)) return
   const original = favorites.value.find((item) => item.id === favoriteId)
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
   const sessionToken = authSessionToken
-  const result = await favStore.removeFavorite(favoriteId)
+  removingFavoriteIds.value.add(favoriteId)
+  const result = await favStore.removeFavorite(favoriteId).finally(() => {
+    if (sessionToken === authSessionToken) removingFavoriteIds.value.delete(favoriteId)
+  })
   if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
   if (result.success && original && owner === authStore.user?.id) {
     let restoring = false
@@ -292,6 +299,7 @@ watch(
   [isAuthenticated, () => authStore.user?.id],
   () => {
     authSessionToken += 1
+    removingFavoriteIds.value.clear()
   },
   { flush: 'sync' }
 )
@@ -424,7 +432,12 @@ onUnmounted(() => {
   opacity: 1;
 }
 
-.remove-btn:hover {
+.remove-btn:disabled {
+  cursor: wait;
+  opacity: 1;
+}
+
+.remove-btn:hover:not(:disabled) {
   background: var(--color-error);
   border-color: var(--color-error);
   color: var(--color-white);
