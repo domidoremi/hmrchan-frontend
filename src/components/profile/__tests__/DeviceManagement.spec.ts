@@ -46,6 +46,7 @@ const ownSessionState = {
   isLoading: ref(false),
   revokingSessionIds: ref(new Set<string>()),
   trustingSessionIds: ref(new Set<string>()),
+  savingSessionIds: ref(new Set<string>()),
   fetchSessions: deviceMocks.fetchSessions,
   revokeSession: deviceMocks.revokeSession,
   toggleTrust: deviceMocks.toggleTrust,
@@ -106,6 +107,7 @@ describe('DeviceManagement', () => {
     ownSessionState.isLoading.value = false
     ownSessionState.revokingSessionIds.value.clear()
     ownSessionState.trustingSessionIds.value.clear()
+    ownSessionState.savingSessionIds.value.clear()
     editingState.editingSessionId.value = null
     editingState.editingDeviceName.value = ''
     deviceMocks.startEditing.mockImplementation((session: DeviceSession) => {
@@ -167,6 +169,7 @@ describe('DeviceManagement', () => {
       isRevoking: ref(false),
       revokingSessionIds: ref(new Set<Device['id']>()),
       trustingSessionIds: ref(new Set<Device['id']>()),
+      savingSessionIds: ref(new Set<Device['id']>()),
       otherSessionsCount: computed(() => sharedSessions.value.filter((s) => !s.is_current).length),
       fetchSessions: vi.fn(async () => {}),
       revokeAllOthers: vi.fn(async () => {}),
@@ -479,7 +482,10 @@ describe('DeviceManagement', () => {
 
   it('sends one name update at a time and allows retry after a failure', async () => {
     const pending = Promise.withResolvers<boolean>()
-    deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+    deviceMocks.updateDeviceName.mockImplementationOnce(() => {
+      ownSessionState.savingSessionIds.value.add('first')
+      return pending.promise.finally(() => ownSessionState.savingSessionIds.value.delete('first'))
+    })
     const wrapper = renderNameEditor()
     await wrapper.get('.btn-edit').trigger('click')
     const input = wrapper.get<HTMLInputElement>('.device-name-input')

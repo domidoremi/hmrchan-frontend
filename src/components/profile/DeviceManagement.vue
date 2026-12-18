@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -37,11 +37,16 @@ const sessionManagement = props.management ?? useSessionManagement()
 const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
 const isLoading = computed(() => props.isLoading ?? sessionManagement.isLoading.value)
 
-const { revokingSessionIds, trustingSessionIds, revokeSession, toggleTrust, updateDeviceName } =
-  sessionManagement
+const {
+  revokingSessionIds,
+  trustingSessionIds,
+  savingSessionIds,
+  revokeSession,
+  toggleTrust,
+  updateDeviceName,
+} = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
-const savingSessionIds = ref(new Set<Device['id']>())
 const nameInputs = useTemplateRef<HTMLInputElement[]>('nameInputs')
 const editButtons = useTemplateRef<HTMLButtonElement[]>('editButtons')
 let editVersion = 0
@@ -83,14 +88,12 @@ async function saveDeviceName(sessionId: Device['id']) {
 
   const requestVersion = editVersion
   const hadEditorFocus = nameInputs.value?.[0]?.parentElement?.contains(document.activeElement)
-  savingSessionIds.value.add(sessionId)
   try {
     const success = await updateDeviceName(sessionId, editingDeviceName.value)
     if (success && requestVersion === editVersion) {
       cancelNameEditing(hadEditorFocus && document.activeElement === document.body)
     }
   } finally {
-    savingSessionIds.value.delete(sessionId)
     if (hadEditorFocus && document.activeElement === document.body) {
       void nextTick(() => {
         if (

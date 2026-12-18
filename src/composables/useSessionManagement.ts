@@ -57,6 +57,7 @@ export function useSessionManagement() {
   const isRevoking = ref(false)
   const revokingSessionIds = ref(new Set<Device['id']>())
   const trustingSessionIds = ref(new Set<Device['id']>())
+  const savingSessionIds = ref(new Set<Device['id']>())
   let sessionsController: AbortController | null = null
   let sessionsRequestToken = 0
   let sessionsRefresh: Promise<void> | null = null
@@ -202,13 +203,14 @@ export function useSessionManagement() {
   }
 
   async function updateDeviceName(sessionId: Device['id'], deviceName: string) {
-    if (isDisposed) return false
+    if (isDisposed || savingSessionIds.value.has(sessionId)) return false
 
     if (!deviceName.trim()) {
       toastStore.error(t('devices.error.emptyName'))
       return false
     }
 
+    savingSessionIds.value.add(sessionId)
     try {
       await deviceService.updateDeviceName(sessionId, deviceName.trim())
       if (isDisposed) return false
@@ -219,6 +221,8 @@ export function useSessionManagement() {
       if (isDisposed) return false
       toastStore.error(t('devices.error.updateNameFailed'))
       return false
+    } finally {
+      savingSessionIds.value.delete(sessionId)
     }
   }
 
@@ -235,6 +239,7 @@ export function useSessionManagement() {
     isRevoking,
     revokingSessionIds,
     trustingSessionIds,
+    savingSessionIds,
     otherSessionsCount,
     fetchSessions,
     revokeSession,

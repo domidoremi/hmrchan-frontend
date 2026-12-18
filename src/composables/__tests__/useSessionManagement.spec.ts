@@ -451,6 +451,71 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.trustCurrentOnly')
   })
 
+  it('sends one name update per device until its list refresh completes', async () => {
+    const request = Promise.withResolvers<{ success: boolean }>()
+    const refresh = Promise.withResolvers<DeviceListResponse>()
+    mocks.updateDeviceName.mockReturnValueOnce(request.promise)
+    mocks.getDevices.mockReturnValueOnce(refresh.promise)
+
+    const response = state.updateDeviceName(currentDevice.id, ' New name ')
+    expect(await state.updateDeviceName(currentDevice.id, 'Another name')).toBe(false)
+    expect(mocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith(currentDevice.id, 'New name')
+    expect(state.savingSessionIds.value.has(currentDevice.id)).toBe(true)
+
+    request.resolve({ success: true })
+    await vi.waitFor(() => expect(mocks.getDevices).toHaveBeenCalledOnce())
+    expect(await state.updateDeviceName(currentDevice.id, 'Another name')).toBe(false)
+    expect(mocks.updateDeviceName).toHaveBeenCalledOnce()
+    expect(state.savingSessionIds.value.has(currentDevice.id)).toBe(true)
+
+    refresh.resolve({ items: [{ ...currentDevice, device_name: 'New name' }] })
+    expect(await response).toBe(true)
+    expect(state.savingSessionIds.value.size).toBe(0)
+    expect(state.sessions.value[0]?.device_name).toBe('New name')
+  })
+
+  it('allows another name update after a request failure', async () => {
+    mocks.updateDeviceName.mockRejectedValueOnce(new Error('Request failed'))
+    mocks.updateDeviceName.mockResolvedValueOnce({ success: true })
+    mocks.getDevices.mockResolvedValueOnce({ items: [currentDevice] })
+
+    expect(await state.updateDeviceName(currentDevice.id, 'New name')).toBe(false)
+    expect(state.savingSessionIds.value.size).toBe(0)
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.updateNameFailed')
+
+    expect(await state.updateDeviceName(currentDevice.id, 'Retried name')).toBe(true)
+    expect(mocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(state.savingSessionIds.value.size).toBe(0)
+  })
+
+  it('does not block another device while a name update is pending', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>()
+    const second = Promise.withResolvers<{ success: boolean }>()
+    mocks.updateDeviceName.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    mocks.getDevices.mockResolvedValue({ items: [currentDevice, otherDevice] })
+
+    const firstResponse = state.updateDeviceName(currentDevice.id, 'First name')
+    const secondResponse = state.updateDeviceName(otherDevice.id, 'Second name')
+    expect(mocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(state.savingSessionIds.value.size).toBe(2)
+
+    first.resolve({ success: true })
+    await firstResponse
+    expect(state.savingSessionIds.value.has(currentDevice.id)).toBe(false)
+    expect(state.savingSessionIds.value.has(otherDevice.id)).toBe(true)
+    second.resolve({ success: true })
+    await secondResponse
+    expect(state.savingSessionIds.value.size).toBe(0)
+  })
+
+  it('rejects an empty name without locking the device', async () => {
+    expect(await state.updateDeviceName(currentDevice.id, '   ')).toBe(false)
+    expect(state.savingSessionIds.value.size).toBe(0)
+    expect(mocks.updateDeviceName).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.emptyName')
+  })
+
   it.each(mutations)('ignores a successful $name after disposal', async ({ prepare, run }) => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const pending = Promise.withResolvers<void>()
