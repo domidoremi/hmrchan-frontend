@@ -10,11 +10,12 @@ const mocks = vi.hoisted(() => ({
   getComments: vi.fn(),
   getSummary: vi.fn(),
   snapshot: vi.fn(),
+  setSnapshot: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/api/discussionService', () => ({ discussionService: mocks }))
 vi.mock('@/utils/cache', () => ({
   getPublicSnapshot: mocks.snapshot,
-  setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+  setPublicSnapshot: mocks.setSnapshot,
 }))
 
 const discussion = (id: string): Discussion => ({
@@ -66,6 +67,129 @@ describe('public discussion counts', () => {
     expect(store.total).toBe(1)
     await store.fetchDiscussions(true)
     expect(store.total).toBeNull()
+  })
+
+  describe.each(['live', 'cached'] as const)('%s discussion pagination', (source) => {
+    function respondWith(
+      pages: Array<{
+        items: Discussion[]
+        next_cursor?: string | null
+        has_more: boolean
+      }>
+    ) {
+      if (source === 'live') {
+        pages.forEach((page) => mocks.list.mockResolvedValueOnce(page))
+      } else {
+        mocks.list.mockRejectedValue(new Error('service unavailable'))
+        pages.forEach((page) => mocks.snapshot.mockResolvedValueOnce(page))
+      }
+    }
+
+    it.each(['page-two', 'page-three'])(
+      'rejects a repeated %s cursor without changing the last accepted page and allows retry',
+      async (repeated) => {
+        respondWith([
+          { items: [discussion('one')], next_cursor: 'page-two', has_more: true },
+          { items: [discussion('two')], next_cursor: 'page-three', has_more: true },
+          { items: [discussion('invalid')], next_cursor: repeated, has_more: true },
+          { items: [discussion('three')], next_cursor: 'ignored', has_more: false },
+        ])
+        const store = useDiscussionsStore()
+        expect(await store.fetchDiscussions(true)).toBe(true)
+        expect(await store.loadMore()).toBe(true)
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        await expect(store.loadMore()).resolves.toBe(false)
+        expect(store.items.map(({ id }) => id)).toEqual(['one', 'two'])
+        expect(store.nextCursor).toBe('page-three')
+        expect(store.hasMore).toBe(true)
+        expect(store.total).toBeNull()
+        expect(store.source).toBe(source)
+        expect(store.error).toBe('community.error.fetchFailed')
+        expect(store.isLoading).toBe(false)
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+
+        await expect(store.loadMore()).resolves.toBe(true)
+        expect(mocks.list.mock.calls[3]?.[0]).toEqual({ limit: 20, cursor: 'page-three' })
+        expect(store.items.map(({ id }) => id)).toEqual(['one', 'two', 'three'])
+        expect(store.nextCursor).toBeNull()
+        expect(store.hasMore).toBe(false)
+        expect(store.total).toBe(3)
+        expect(store.error).toBeNull()
+      }
+    )
+
+    it.each([undefined, '   '])(
+      'rejects a reset with invalid cursor %s without replacing the current feed',
+      async (next_cursor) => {
+        respondWith([
+          { items: [discussion('one')], has_more: false },
+          { items: [discussion('invalid')], next_cursor, has_more: true },
+        ])
+        const store = useDiscussionsStore()
+        expect(await store.fetchDiscussions(true)).toBe(true)
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        await expect(store.fetchDiscussions(true)).resolves.toBe(false)
+        expect(store.items.map(({ id }) => id)).toEqual(['one'])
+        expect(store.total).toBe(1)
+        expect(store.nextCursor).toBeNull()
+        expect(store.hasMore).toBe(false)
+        expect(store.error).toBe('community.error.fetchFailed')
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+      }
+    )
+  })
+
+  it('starts a fresh cursor history after a successful reset', async () => {
+    mocks.list
+      .mockResolvedValueOnce({
+        items: [discussion('old')],
+        next_cursor: 'page-two',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [discussion('old-more')],
+        next_cursor: 'page-three',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [discussion('fresh')],
+        next_cursor: 'page-two',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [discussion('fresh-more')],
+        next_cursor: 'page-three',
+        has_more: true,
+      })
+    const store = useDiscussionsStore()
+    expect(await store.fetchDiscussions(true)).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(await store.fetchDiscussions(true)).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(store.items.map(({ id }) => id)).toEqual(['fresh', 'fresh-more'])
+    expect(store.nextCursor).toBe('page-three')
+  })
+
+  it('clears cursor history when the store is reset', async () => {
+    mocks.list
+      .mockResolvedValueOnce({
+        items: [discussion('old')],
+        next_cursor: 'page-two',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [discussion('fresh')],
+        next_cursor: 'page-two',
+        has_more: true,
+      })
+    const store = useDiscussionsStore()
+    expect(await store.fetchDiscussions(true)).toBe(true)
+    store.$reset()
+    expect(await store.fetchDiscussions()).toBe(true)
+    expect(store.items.map(({ id }) => id)).toEqual(['fresh'])
+    expect(store.nextCursor).toBe('page-two')
   })
 
   it('clears the detail error after a successful retry', async () => {
