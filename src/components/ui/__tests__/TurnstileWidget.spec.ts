@@ -17,6 +17,7 @@ vi.mock('@/utils/turnstile', () => ({
 import TurnstileWidget from '../TurnstileWidget.vue'
 
 type RenderOptions = Record<string, unknown>
+const scriptSelector = 'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
 
 function createTurnstileApi() {
   let response: string | undefined
@@ -55,6 +56,7 @@ describe('TurnstileWidget', () => {
   })
 
   afterEach(() => {
+    document.querySelectorAll(scriptSelector).forEach((script) => script.remove())
     vi.useRealTimers()
     vi.unstubAllGlobals()
     delete window.turnstile
@@ -86,6 +88,42 @@ describe('TurnstileWidget', () => {
     wrapper.unmount()
     expect(turnstile.api.remove).toHaveBeenCalledWith('widget-1')
   })
+
+  it.each(['network', 'timeout'] as const)(
+    'reports each %s script failure and recovers on a later rerender',
+    async (failure) => {
+      const wrapper = mount(TurnstileWidget, {
+        props: { siteKey: 'site-key', execution: 'execute', autoExecute: true },
+      })
+      const failLoading = async () => {
+        const script = document.querySelector(scriptSelector)
+        expect(script).not.toBeNull()
+        if (failure === 'network') script?.dispatchEvent(new Event('error'))
+        else await vi.advanceTimersByTimeAsync(20001)
+        await flushPromises()
+      }
+
+      await failLoading()
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+
+      const retry = wrapper.vm.rerender()
+      await failLoading()
+      await retry
+      expect(wrapper.emitted('error')).toHaveLength(2)
+      expect(wrapper.attributes('data-status')).toBe('error')
+
+      const recovery = wrapper.vm.rerender()
+      const turnstile = createTurnstileApi()
+      window.turnstile = turnstile.api
+      await vi.advanceTimersByTimeAsync(50)
+      await recovery
+      expect(wrapper.emitted('verify')).toEqual([['token-from-execute']])
+      expect(wrapper.attributes('data-status')).toBe('verified')
+      expect(wrapper.emitted('error')).toHaveLength(2)
+      wrapper.unmount()
+    }
+  )
 
   it('keeps execute mode visible and resolves execute() with challenge token', async () => {
     const turnstile = createTurnstileApi()
