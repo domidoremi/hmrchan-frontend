@@ -96,6 +96,8 @@ function showTooltip(event: Event) {
 
   clearShowTimeout()
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('scroll', resetTooltip, true)
+  window.addEventListener('resize', resetTooltip)
   showTimeout = setTimeout(() => {
     showTimeout = null
     isVisible.value = isHovered.value || isFocused.value
@@ -121,8 +123,14 @@ function hideTooltip(event: Event) {
   if (isHovered.value || isFocused.value) return
   isDismissed = false
   clearShowTimeout()
-  document.removeEventListener('keydown', handleKeydown)
+  removeInteractionListeners()
   isVisible.value = false
+}
+
+function removeInteractionListeners() {
+  document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('scroll', resetTooltip, true)
+  window.removeEventListener('resize', resetTooltip)
 }
 
 function clearShowTimeout() {
@@ -137,12 +145,12 @@ function handleKeydown(event: KeyboardEvent) {
   isDismissed = true
   clearShowTimeout()
   isVisible.value = false
-  document.removeEventListener('keydown', handleKeydown)
+  removeInteractionListeners()
 }
 
 function resetTooltip() {
   clearShowTimeout()
-  document.removeEventListener('keydown', handleKeydown)
+  removeInteractionListeners()
   isVisible.value = false
   isHovered.value = false
   isFocused.value = false

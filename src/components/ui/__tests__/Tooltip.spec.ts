@@ -108,10 +108,71 @@ describe('Tooltip', () => {
     }
   })
 
+  it.each([
+    { phase: 'pending', movement: 'ancestor scroll' },
+    { phase: 'pending', movement: 'window scroll' },
+    { phase: 'pending', movement: 'window resize' },
+    { phase: 'visible', movement: 'ancestor scroll' },
+    { phase: 'visible', movement: 'window scroll' },
+    { phase: 'visible', movement: 'window resize' },
+  ])(
+    'closes a $phase tooltip on $movement and allows a new hover or focus interaction',
+    async ({ phase, movement }) => {
+      vi.useFakeTimers()
+      const scrollContainer = document.createElement('div')
+      document.body.appendChild(scrollContainer)
+      const wrapper = mount(Tooltip, {
+        attachTo: scrollContainer,
+        props: { content: 'Helpful detail', delay: 100 },
+        slots: { default: '<button type="button">Open</button>' },
+      })
+
+      try {
+        const trigger = wrapper.get('.ui-tooltip-trigger')
+        const button = wrapper.get('button')
+        await trigger.trigger('mouseenter')
+        button.element.focus()
+        await vi.advanceTimersByTimeAsync(phase === 'pending' ? 50 : 100)
+        expect(document.body.querySelector('[role="tooltip"]') !== null).toBe(phase === 'visible')
+
+        if (movement === 'ancestor scroll') {
+          scrollContainer.dispatchEvent(new Event('scroll', { bubbles: false }))
+        } else {
+          window.dispatchEvent(new Event(movement === 'window scroll' ? 'scroll' : 'resize'))
+        }
+        await wrapper.vm.$nextTick()
+        await vi.advanceTimersByTimeAsync(100)
+        expect.soft(document.body.querySelector('[role="tooltip"]')).toBeNull()
+
+        button.element.blur()
+        await trigger.trigger('mouseleave')
+        await trigger.trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+          'Helpful detail'
+        )
+        await trigger.trigger('mouseleave')
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+
+        button.element.focus()
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
+        button.element.blur()
+        await wrapper.vm.$nextTick()
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+      } finally {
+        wrapper.unmount()
+        scrollContainer.remove()
+      }
+    }
+  )
+
   it('cleans up pending display and its keyboard listener when unmounted', async () => {
     vi.useFakeTimers()
     const addListener = vi.spyOn(document, 'addEventListener')
     const removeListener = vi.spyOn(document, 'removeEventListener')
+    const addWindowListener = vi.spyOn(window, 'addEventListener')
+    const removeWindowListener = vi.spyOn(window, 'removeEventListener')
     const wrapper = mount(Tooltip, {
       attachTo: document.body,
       props: { content: 'Helpful detail', delay: 100 },
@@ -122,9 +183,15 @@ describe('Tooltip', () => {
       await wrapper.get('.ui-tooltip-trigger').trigger('mouseenter')
       const keyboardListener = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1]
       expect(keyboardListener).toEqual(expect.any(Function))
+      const movementListeners = addWindowListener.mock.calls.filter(
+        ([type]) => type === 'scroll' || type === 'resize'
+      )
 
       wrapper.unmount()
       expect(removeListener).toHaveBeenCalledWith('keydown', keyboardListener)
+      for (const listener of movementListeners) {
+        expect(removeWindowListener.mock.calls).toContainEqual(listener)
+      }
       await vi.advanceTimersByTimeAsync(100)
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
       expect(vi.getTimerCount()).toBe(0)
@@ -132,6 +199,8 @@ describe('Tooltip', () => {
       wrapper.unmount()
       addListener.mockRestore()
       removeListener.mockRestore()
+      addWindowListener.mockRestore()
+      removeWindowListener.mockRestore()
     }
   })
 
@@ -149,6 +218,8 @@ describe('Tooltip', () => {
       const isActive = ref(true)
       const addListener = vi.spyOn(document, 'addEventListener')
       const removeListener = vi.spyOn(document, 'removeEventListener')
+      const addWindowListener = vi.spyOn(window, 'addEventListener')
+      const removeWindowListener = vi.spyOn(window, 'removeEventListener')
       const wrapper = mount(
         defineComponent({
           setup: () => () =>
@@ -173,6 +244,9 @@ describe('Tooltip', () => {
         else await button.trigger('focusin')
         const keyboardListener = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1]
         expect(keyboardListener).toEqual(expect.any(Function))
+        const movementListeners = addWindowListener.mock.calls.filter(
+          ([type]) => type === 'scroll' || type === 'resize'
+        )
         if (phase !== 'pending') await vi.advanceTimersByTimeAsync(100)
         expect(document.body.querySelector('[role="tooltip"]') !== null).toBe(phase !== 'pending')
         if (phase === 'dismissed') {
@@ -185,6 +259,9 @@ describe('Tooltip', () => {
         expect(document.body.contains(trigger.element)).toBe(false)
         expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
         expect(removeListener).toHaveBeenCalledWith('keydown', keyboardListener)
+        for (const listener of movementListeners) {
+          expect(removeWindowListener.mock.calls).toContainEqual(listener)
+        }
         expect(vi.getTimerCount()).toBe(0)
         await vi.advanceTimersByTimeAsync(100)
         expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
@@ -206,6 +283,8 @@ describe('Tooltip', () => {
         wrapper.unmount()
         addListener.mockRestore()
         removeListener.mockRestore()
+        addWindowListener.mockRestore()
+        removeWindowListener.mockRestore()
       }
     }
   )
