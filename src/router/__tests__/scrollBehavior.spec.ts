@@ -1,7 +1,95 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { START_LOCATION } from 'vue-router'
 
 import router, { shouldPreserveScrollForNavigation } from '../index'
+
+describe('router scroll motion preferences', () => {
+  const scroll = router.options.scrollBehavior!
+  const root = document.documentElement
+  const originalMotion = root.getAttribute('data-motion')
+  const originalSmoothScroll = root.getAttribute('data-smooth-scroll')
+  const originalJournalMotion = document.body.getAttribute('data-motion')
+  const media = { matches: false }
+
+  beforeEach(() => {
+    delete root.dataset['motion']
+    delete root.dataset['smoothScroll']
+    delete document.body.dataset['motion']
+    media.matches = false
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue(media))
+  })
+
+  afterEach(() => {
+    for (const [element, name, value] of [
+      [root, 'data-motion', originalMotion],
+      [root, 'data-smooth-scroll', originalSmoothScroll],
+      [document.body, 'data-motion', originalJournalMotion],
+    ] as const) {
+      if (value === null) element.removeAttribute(name)
+      else element.setAttribute(name, value)
+    }
+    document.getElementById('comment-motion-target')?.remove()
+    vi.unstubAllGlobals()
+  })
+
+  it.each(['none', 'reduced'])('jumps to the top when application motion is %s', async (motion) => {
+    root.dataset['motion'] = motion
+    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toEqual({
+      top: 0,
+      behavior: 'instant',
+    })
+  })
+
+  it('follows system reductions when journal motion has not been resolved', async () => {
+    media.matches = true
+    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toMatchObject({
+      behavior: 'instant',
+    })
+  })
+
+  it('preserves the journal full-motion choice when the system prefers reduced motion', async () => {
+    media.matches = true
+    document.body.dataset['motion'] = 'full'
+    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toMatchObject({
+      behavior: 'smooth',
+    })
+  })
+
+  it('applies the current journal reduction before delegating to smooth scrolling', async () => {
+    root.dataset['smoothScroll'] = 'lenis'
+    const route = router.resolve('/about')
+    expect(await scroll(route, START_LOCATION, null)).toMatchObject({ behavior: 'auto' })
+    document.body.dataset['motion'] = 'reduced'
+    expect(await scroll(route, START_LOCATION, null)).toMatchObject({ behavior: 'instant' })
+    document.body.dataset['motion'] = 'full'
+    delete root.dataset['smoothScroll']
+    expect(await scroll(route, START_LOCATION, null)).toMatchObject({ behavior: 'smooth' })
+  })
+
+  it('jumps to an ordinary anchor when motion is reduced', async () => {
+    document.body.dataset['motion'] = 'reduced'
+    expect(await scroll(router.resolve('/about#details'), START_LOCATION, null)).toEqual({
+      el: '#details',
+      behavior: 'instant',
+    })
+  })
+
+  it.each(['/post/', '/community/discussions/'])(
+    'jumps to a delayed comment in %s when motion is reduced',
+    async (path) => {
+      document.body.dataset['motion'] = 'reduced'
+      const pending = scroll(
+        router.resolve(`${path}0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-motion-target`),
+        START_LOCATION,
+        null
+      )
+      const target = document.createElement('div')
+      target.id = 'comment-motion-target'
+      document.body.append(target)
+      expect(await pending).toMatchObject({ el: target, behavior: 'instant' })
+    }
+  )
+})
 
 describe('shared comment links', () => {
   const scroll = router.options.scrollBehavior!

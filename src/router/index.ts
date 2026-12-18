@@ -18,6 +18,7 @@ import {
   type SecurityLevel,
 } from '@/security/runtimeState'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
+import { prefersReducedMotion } from '@/utils/performance'
 import {
   cancelPendingCommentScroll,
   getCommentScrollPosition,
@@ -551,6 +552,22 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
+function getNavigationScrollBehavior(): ScrollBehavior {
+  if (typeof document === 'undefined') return 'smooth'
+  const root = document.documentElement
+  const motion = root.dataset['motion']
+  const journalMotion = document.body.dataset['motion']
+  if (
+    motion === 'none' ||
+    motion === 'reduced' ||
+    journalMotion === 'reduced' ||
+    (journalMotion !== 'full' && prefersReducedMotion())
+  ) {
+    return 'instant'
+  }
+  return root.dataset['smoothScroll'] ? 'auto' : 'smooth'
+}
+
 let cancelSavedScroll: (() => void) | undefined
 
 const router = createRouter({
@@ -559,10 +576,7 @@ const router = createRouter({
   scrollBehavior(to, from, savedPosition) {
     cancelSavedScroll?.()
     cancelPendingCommentScroll()
-    const smoothBehavior: ScrollBehavior =
-      typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
-        ? 'auto'
-        : 'smooth'
+    const smoothBehavior = getNavigationScrollBehavior()
 
     if (savedPosition) {
       return new Promise((resolve) => {
