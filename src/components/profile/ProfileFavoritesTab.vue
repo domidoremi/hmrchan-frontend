@@ -264,12 +264,17 @@ async function removeFavorite(favoriteId: string) {
           )
             return
           restoring = true
-          const result = await favStore.restoreFavorite(original, position)
-          restoring = false
-          if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
-          restored = result.success
-          if (result.success) toastStore.success(t('spatial.favoriteRestored'))
-          else toastStore.error(t('common.error'))
+          try {
+            const result = await favStore.restoreFavorite(original, position, {
+              skipErrorToast: true,
+            })
+            if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
+            if (!result.success) throw new Error(t('common.error'))
+            restored = true
+            toastStore.success(t('spatial.favoriteRestored'))
+          } finally {
+            restoring = false
+          }
         },
       },
     })
