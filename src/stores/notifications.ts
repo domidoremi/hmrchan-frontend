@@ -151,6 +151,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let writeSession = new AbortController()
   let sessionVersion = 0
   let summaryRevision = 0
+  let appliedSummaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
   const confirmedMessages = new Map<string, InboxMessage>()
@@ -251,8 +252,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
   }
 
-  function setSummary(nextSummary: InboxSummary) {
-    summaryRevision += 1
+  function setSummary(nextSummary: InboxSummary, sourceRevision = ++summaryRevision) {
+    appliedSummaryRevision = Math.max(appliedSummaryRevision, sourceRevision)
     summary.value = normalizeSummary(nextSummary)
     summaryError.value = null
   }
@@ -345,6 +346,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchSummaryController = controller
     const requestToken = ++fetchSummaryToken
+    const requestRevision = ++summaryRevision
     const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
     const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true
@@ -362,7 +364,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         liveConnectionAtStart === streamConnectionToken &&
         streamState.value === 'live' &&
         liveSummaryRevision !== liveSummaryAtStart
-      if (!hasInterveningLiveUpdate) setSummary(response)
+      if (!hasInterveningLiveUpdate) setSummary(response, requestRevision)
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
@@ -536,15 +538,15 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
     const { signal } = writeSession
-    const summaryAtStart = summaryRevision
+    const summaryAtStart = ++summaryRevision
     const streamActiveAtStart = shouldKeepStreamAlive
     try {
       const response = await action({ signal, skipErrorToast: true })
       if (signal.aborted) return false
 
       if ('message' in response) applyInboxRows([response.message], 'action')
-      // The acknowledgement has no summary revision; keep any intervening snapshot until revalidation.
-      if (summaryRevision === summaryAtStart) setSummary(response.summary)
+      // Only reads started after this write and intervening updates supersede its acknowledgement.
+      if (appliedSummaryRevision < summaryAtStart) setSummary(response.summary)
 
       if (refreshList && (!streamActiveAtStart || shouldKeepStreamAlive)) {
         // Bulk acknowledgements do not identify which rows the server changed.
