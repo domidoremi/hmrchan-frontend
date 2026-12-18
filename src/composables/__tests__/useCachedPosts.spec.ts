@@ -165,6 +165,24 @@ describe('useCachedPosts', () => {
       expect(postCache.clearLists).toHaveBeenCalled()
     })
 
+    it('waits for persistent list clearing before loading again', async () => {
+      const clearing = Promise.withResolvers<void>()
+      vi.mocked(postCache.clearLists).mockReturnValueOnce(clearing.promise)
+      const mockFetch = vi.fn().mockResolvedValue({ data: [{ id: 'fresh' }], total: 1 })
+      const { clearCache, load } = useCachedPostList(mockFetch, { revalidate: false })
+      let finished = false
+      const pending = Promise.resolve(clearCache()).then(() => {
+        finished = true
+      })
+      await Promise.resolve()
+      expect(finished).toBe(false)
+
+      vi.mocked(postCache.getList).mockResolvedValue(undefined)
+      clearing.resolve()
+      await pending
+      await expect(load()).resolves.toMatchObject({ fromCache: false, data: [{ id: 'fresh' }] })
+      expect(mockFetch).toHaveBeenCalledOnce()
+    })
     it('keeps the current list and total when an older request resolves last', async () => {
       const older = Promise.withResolvers<{ data: { id: string }[]; total: number }>()
       const current = { data: [{ id: 'current' }], total: 12 }
