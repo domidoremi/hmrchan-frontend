@@ -1026,6 +1026,59 @@ describe('HomePage', () => {
     }
   })
 
+  it('reveals the editorial card after leaving before its entrance delay finishes', async () => {
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    const title = wrapper.get('.hero-editorial__title').text()
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    await setActive(false)
+    await settleHomeMotion(300)
+    await setActive(true)
+
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    expect(wrapper.get('.hero-editorial__title').text()).toBe(title)
+  })
+
+  it.each([
+    { lifecycle: 'active', elapsed: 0 },
+    { lifecycle: 'deactivate', elapsed: 0 },
+    { lifecycle: 'unmount', elapsed: 0 },
+    { lifecycle: 'deactivate', elapsed: 16 },
+    { lifecycle: 'unmount', elapsed: 16 },
+  ])(
+    'keeps delayed scene listeners within the active page ($lifecycle after $elapsed ms)',
+    async ({ lifecycle, elapsed }) => {
+      setViewport(1280, 900)
+      mockStoryDeckMediaQuery()
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      const startupTask = mocks.scheduleTask.mock.calls.find(
+        ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+      )
+      if (!startupTask) throw new Error('Missing home startup task')
+      ;(startupTask[0] as () => void)()
+      await flushPromises()
+      window.dispatchEvent(new Event('keydown'))
+      const sceneTask = mocks.scheduleTask.mock.calls.find(
+        ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+      )
+      if (!sceneTask) throw new Error('Missing home scene task')
+      await (sceneTask[0] as () => Promise<void>)()
+      await settleHomeMotion(elapsed)
+
+      if (lifecycle === 'deactivate') await setActive(false)
+      if (lifecycle === 'unmount') wrapper.unmount()
+      const addListener = vi.spyOn(window, 'addEventListener')
+      await settleHomeMotion(64)
+      const sceneEvents = addListener.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event === 'scroll' || event === 'resize')
+
+      expect([...new Set(sceneEvents)].sort()).toEqual(
+        lifecycle === 'active' ? ['resize', 'scroll'] : []
+      )
+    }
+  )
+
   it('adds hover-active and persistent-selected states to latest-text bubbles', async () => {
     const wrapper = await mountHomePage()
     await flushPromises()

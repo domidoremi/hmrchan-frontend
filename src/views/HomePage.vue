@@ -1361,7 +1361,6 @@ const viewportSceneBlend = ref({
 })
 const {
   bubbleItems,
-  clearHeroEditorialRevealTimer,
   communityHighlightPreview,
   featuredRailCards,
   featuredRailPosts,
@@ -1949,6 +1948,7 @@ const { active: homeScrollPerformanceActive } = useHomeScrollPerformance({
 let storyDeckTrigger: ScrollTriggerInstance | null = null
 let featuredRailTrigger: ScrollTriggerInstance | null = null
 let sceneSetupFrame: number | null = null
+let scenePaintFrame: number | null = null
 let sceneSetupQueued = false
 let scenesEnabled = false
 let sceneResizeObserver: ResizeObserver | null = null
@@ -2555,12 +2555,12 @@ function setHomeSceneLifecycleEnabled(
   setHomeFooterBlend(enabled && shouldUseHomeSectionBlendEffects())
 
   if (!enabled) {
+    cancelScheduledScenePaint()
     unbindSceneInteractions()
     unbindSceneProgressTracking()
     unbindViewportSceneBlendTracking()
     disconnectSceneLayoutObserver()
     cleanupSceneTriggers()
-    clearHeroEditorialRevealTimer()
     return
   }
 
@@ -2798,9 +2798,19 @@ function restartBubbleBurst() {
 
 function runAfterNextPaint(callback: () => void) {
   if (typeof window === 'undefined') return
-  window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(callback)
+  cancelScheduledScenePaint()
+  scenePaintFrame = window.requestAnimationFrame(() => {
+    scenePaintFrame = window.requestAnimationFrame(() => {
+      scenePaintFrame = null
+      if (scenesEnabled) callback()
+    })
   })
+}
+
+function cancelScheduledScenePaint() {
+  if (typeof window === 'undefined' || scenePaintFrame === null) return
+  window.cancelAnimationFrame(scenePaintFrame)
+  scenePaintFrame = null
 }
 
 function bindSceneInteractions() {
