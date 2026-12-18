@@ -44,6 +44,9 @@ export function useArchiveNavigation(
     }
     if (event.key === 'ArrowRight') {
       event.preventDefault()
+      const post = posts.value.find((item) => item.id === row.dataset['selectPost'])
+      if (post) select(post.id)
+      await nextTick()
       showPreview()
       return
     }

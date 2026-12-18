@@ -81,11 +81,13 @@ describe('archive keyboard navigation', () => {
   })
 
   it.each([
-    ['ArrowDown', 'one'],
-    ['ArrowUp', 'three'],
+    ['ArrowDown', 'one', 'two'],
+    ['ArrowUp', 'three', 'two'],
+    ['ArrowRight', 'one', 'one'],
+    ['ArrowRight', 'three', 'three'],
   ])(
-    'continues %s from the focused row after wheel browsing changes the preview',
-    async (key, id) => {
+    'handles %s from the focused row after wheel browsing changes the preview',
+    async (key, id, selectedId) => {
       const frames: FrameRequestCallback[] = []
       vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) =>
         frames.push(callback)
@@ -126,6 +128,7 @@ describe('archive keyboard navigation', () => {
         const focused = wrapper.get<HTMLButtonElement>(`[data-select-post="${id}"]`)
         await focused.trigger('mousedown')
         focused.element.focus()
+        await focused.trigger('click')
         // JSDOM treats programmatic focus as keyboard focus even after pointer input.
         const closest = focused.element.closest.bind(focused.element)
         vi.spyOn(focused.element, 'closest').mockImplementation((selector) =>
@@ -142,9 +145,17 @@ describe('archive keyboard navigation', () => {
         expect(document.activeElement).toBe(focused.element)
 
         await focused.trigger('keydown', { key })
-        expect(document.activeElement).toBe(next.element)
-        expect(next.attributes('aria-pressed')).toBe('true')
-        expect(wrapper.get('aside [data-preview-open]').attributes('data-open')).toBe('two')
+        const previewOpen = wrapper.get('aside [data-preview-open]')
+        const selected = wrapper.get(`[data-select-post="${selectedId}"]`)
+        expect(previewOpen.attributes('data-open')).toBe(selectedId)
+        expect(document.activeElement).toBe(
+          key === 'ArrowRight' ? previewOpen.element : selected.element
+        )
+        if (key === 'ArrowRight') {
+          await previewOpen.trigger('keydown', { key: 'Escape' })
+        }
+        expect(document.activeElement).toBe(selected.element)
+        expect(selected.attributes('aria-pressed')).toBe('true')
       } finally {
         wrapper.unmount()
       }
