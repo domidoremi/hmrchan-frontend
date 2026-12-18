@@ -78,6 +78,36 @@ function settle(
 }
 
 describe('VerificationDialog request lifecycle', () => {
+  it.each([' fixture-password', 'fixture-password ', ' fixture-password '])(
+    'preserves the exact password %j when verifying identity',
+    async (password) => {
+      verificationMocks.verify.mockResolvedValue({ verification_token: 'fixture-token' })
+      const wrapper = mountDialog()
+      await wrapper.get('input').setValue(password)
+      await confirmButton(wrapper).trigger('click')
+      await flushPromises()
+
+      expect(verificationMocks.verify).toHaveBeenCalledExactlyOnceWith(
+        password,
+        'export_data',
+        undefined,
+        { skipErrorToast: true, signal: expect.any(AbortSignal) }
+      )
+      expect(verificationMocks.resolve).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(['', '   '])('does not submit an empty password %j via Enter', async (password) => {
+    const wrapper = mountDialog()
+    await wrapper.get('input').setValue(password)
+    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(confirmButton(wrapper).element.disabled).toBe(true)
+    expect(verificationMocks.verify).not.toHaveBeenCalled()
+    expect(verificationMocks.resolve).not.toHaveBeenCalled()
+  })
+
   it('resolves the current verification with its response metadata', async () => {
     verificationMocks.verify.mockResolvedValue({
       verified: true,
