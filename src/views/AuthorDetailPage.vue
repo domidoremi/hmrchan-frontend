@@ -45,7 +45,7 @@
         </div>
 
         <h2 class="author-section-title">{{ $t('author.posts') }}</h2>
-        <div class="posts-grid">
+        <div ref="postsGrid" class="posts-grid">
           <template v-if="isLoading">
             <div v-for="i in 6" :key="i" class="post-card page-list-card">
               <Skeleton variant="image" width="100%" />
@@ -69,11 +69,34 @@
             <StateIndicator v-if="posts.length === 0" variant="empty" />
           </template>
         </div>
-        <div v-if="postsCursor" class="author-load-more">
+        <p
+          ref="postsStatus"
+          class="author-pagination-status"
+          :class="{ 'sr-only': !postsFinished }"
+          role="status"
+          aria-atomic="true"
+          tabindex="-1"
+        >
+          {{ postsFinished ? $t('common.noMoreItems') : '' }}
+        </p>
+        <div v-if="postsCursor || isLoadingMore" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError }}</p>
-          <Button :loading="isLoadingMore" :disabled="isLoadingMore" @click="loadMorePosts">{{
-            $t(postsError ? 'common.retry' : 'common.loadMore')
-          }}</Button>
+          <Button
+            :aria-disabled="isLoadingMore || undefined"
+            :aria-busy="isLoadingMore || undefined"
+            @click="loadMorePosts"
+          >
+            <span v-if="isLoadingMore" class="spinner spinner-sm" aria-hidden="true" />
+            {{
+              $t(
+                isLoadingMore
+                  ? 'common.loadingMore'
+                  : postsError
+                    ? 'common.retry'
+                    : 'common.loadMore'
+              )
+            }}
+          </Button>
         </div>
       </template>
     </div>
@@ -83,7 +106,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount, useTemplateRef } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
@@ -116,6 +139,9 @@ const navigate = useNavigationFeedback(() => t('author.posts'), [authorId])
 
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
+const postsGrid = useTemplateRef<HTMLDivElement>('postsGrid')
+const postsStatus = useTemplateRef<HTMLParagraphElement>('postsStatus')
+const postsFinished = ref(false)
 const postsCursor = ref<string | null>(null)
 const seenPostCursors = new Set<string>()
 const isLoadingMore = ref(false)
@@ -175,11 +201,15 @@ function syncAuthorMeta(currentAuthor: AuthorResponse | null | undefined) {
   })
 }
 
-async function loadMorePosts() {
+async function loadMorePosts(event: MouseEvent) {
   const targetId = authorId.value
   if (!targetId || isLoadingMore.value || !postsCursor.value) return
+  const trigger = event.currentTarget
+  const known = new Set(posts.value.map(({ id }) => id))
   const controller = new AbortController()
   paginationController = controller
+  const current = () =>
+    paginationController === controller && !controller.signal.aborted && targetId === authorId.value
   isLoadingMore.value = true
   postsError.value = ''
   try {
@@ -188,15 +218,31 @@ async function loadMorePosts() {
       { cursor: postsCursor.value, limit: 24 },
       { signal: controller.signal, skipErrorToast: true }
     )
-    if (controller.signal.aborted || targetId !== authorId.value) return
+    if (!current()) return
     const next = readFeedCursor(response, seenPostCursors)
     posts.value = mergeById(posts.value, response.items)
     postsCursor.value = next
     if (next) seenPostCursors.add(next)
     else seenPostCursors.clear()
+    postsFinished.value = !next
+    await nextTick()
+    if (
+      !current() ||
+      !(trigger instanceof HTMLButtonElement) ||
+      !trigger.isConnected ||
+      trigger.ownerDocument.activeElement !== trigger
+    )
+      return
+    const firstNew = posts.value.find(({ id }) => !known.has(id))
+    if (firstNew) {
+      const card = Array.from(
+        postsGrid.value?.querySelectorAll<HTMLButtonElement>('button[data-post-id]') ?? []
+      ).find((candidate) => candidate.dataset['postId'] === firstNew.id)
+      card?.focus()
+    }
+    if (!next && trigger.ownerDocument.activeElement === trigger) postsStatus.value?.focus()
   } catch (err) {
-    if (!controller.signal.aborted && targetId === authorId.value)
-      postsError.value = err instanceof ApiError ? err.message : t('common.error')
+    if (current()) postsError.value = err instanceof ApiError ? err.message : t('common.error')
   } finally {
     if (paginationController === controller) {
       isLoadingMore.value = false
@@ -220,6 +266,7 @@ async function fetchAuthor() {
   isLoading.value = true
   error.value = null
   postsError.value = ''
+  postsFinished.value = false
   dataSource.value = 'live'
   if (author.value?.id !== targetAuthorId) {
     author.value = null
@@ -388,6 +435,21 @@ onBeforeUnmount(abortAuthorRequest)
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   gap: var(--spacing-3);
+}
+
+.author-pagination-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.author-pagination-status:focus-visible {
+  outline: 0.125rem solid var(--color-ring);
+  outline-offset: 0.25rem;
+}
+
+.author-load-more button[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .post-card {

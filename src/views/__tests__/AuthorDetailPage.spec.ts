@@ -47,8 +47,9 @@ vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
 vi.mock('@/stores', () => ({ useToastStore: () => ({ error: mocks.toastError }) }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: mocks.storeNavigation }))
 vi.mock('@/utils/thumbnailPresentation', () => ({ cachePostThumbnailPreview: mocks.cachePreview }))
-const setup = (component: Component = AuthorDetailPage) =>
+const setup = (component: Component = AuthorDetailPage, attachTo?: Element) =>
   mount(component, {
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
@@ -58,9 +59,15 @@ const setup = (component: Component = AuthorDetailPage) =>
         PostCard: {
           name: 'PostCard',
           props: ['post'],
-          template: '<article class="test-post">{{ post.title }}</article>',
+          emits: ['click'],
+          template:
+            '<button type="button" class="test-post" :data-post-id="post.id" @click="$emit(\'click\', post.id, null)">{{ post.title }}</button>',
         },
-        Button: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
+        Button: {
+          props: ['disabled', 'loading'],
+          template:
+            '<button :disabled="disabled || loading" :aria-busy="loading ? true : undefined"><slot /></button>',
+        },
       },
     },
   })
@@ -544,6 +551,168 @@ describe('author detail pagination', () => {
     expect(wrapper.findAll('.test-post')).toHaveLength(1)
     expect(wrapper.get('.author-load-more button').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
+  })
+})
+
+describe('author detail pagination focus', () => {
+  type PostPage = {
+    items: { id: string; title: string }[]
+    next_cursor: string | null
+    has_more: boolean
+  }
+
+  it.each([
+    { page: 'intermediate', cursor: 'cursor-three', hasMore: true },
+    { page: 'final', cursor: null, hasMore: false },
+  ])(
+    'focuses the first newly appended post after the $page page loads',
+    async ({ cursor, hasMore }) => {
+      const pending = Promise.withResolvers<PostPage>()
+      mocks.posts.mockReturnValueOnce(pending.promise)
+      const wrapper = setup(AuthorDetailPage, document.body)
+      try {
+        await flushPromises()
+        const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+        button.focus()
+        expect(document.activeElement).toBe(button)
+        button.click()
+        await nextTick()
+
+        pending.resolve({
+          items: [
+            { id: 'post-one', title: 'Existing item repeated' },
+            { id: 'post-two', title: 'Second item' },
+            { id: 'post-two', title: 'New item repeated' },
+            { id: 'post-three', title: 'Third item' },
+          ],
+          next_cursor: cursor,
+          has_more: hasMore,
+        })
+        await flushPromises()
+
+        expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+          'First item',
+          'Second item',
+          'Third item',
+        ])
+        expect(document.activeElement).toBe(wrapper.get('[data-post-id="post-two"]').element)
+      } finally {
+        pending.resolve({ items: [], next_cursor: null, has_more: false })
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    { page: 'empty', items: [] },
+    { page: 'duplicate-only', items: [{ id: 'post-one', title: 'Existing item repeated' }] },
+  ])('focuses the end notice after an $page final page', async ({ items }) => {
+    const pending = Promise.withResolvers<PostPage>()
+    mocks.posts.mockReturnValueOnce(pending.promise)
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      button.click()
+      await nextTick()
+
+      pending.resolve({ items, next_cursor: null, has_more: false })
+      await flushPromises()
+
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First item'])
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      const notice = wrapper.get('[role="status"]')
+      expect(notice.text()).toBe('common.noMoreItems')
+      expect(document.activeElement).toBe(notice.element)
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the pending button focused, prevents duplicate requests, and preserves retry focus', async () => {
+    const pending = Promise.withResolvers<PostPage>()
+    const retry = Promise.withResolvers<PostPage>()
+    mocks.posts.mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise)
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      button.click()
+      await nextTick()
+
+      expect.soft(document.activeElement).toBe(button)
+      expect.soft(button.disabled).toBe(false)
+      expect.soft(button.getAttribute('aria-disabled')).toBe('true')
+      expect.soft(button.getAttribute('aria-busy')).toBe('true')
+      button.click()
+      button.click()
+      await nextTick()
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+
+      pending.reject(new Error('offline'))
+      await flushPromises()
+      expect(document.activeElement).toBe(button)
+      expect(button.textContent?.trim()).toBe('common.retry')
+      expect(button.disabled).toBe(false)
+      expect(button.getAttribute('aria-disabled')).not.toBe('true')
+
+      button.click()
+      await nextTick()
+      expect(mocks.posts).toHaveBeenCalledTimes(3)
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'cursor-two', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      retry.resolve({
+        items: [{ id: 'post-two', title: 'Second item' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      await flushPromises()
+      expect(wrapper.findAll('.test-post')).toHaveLength(2)
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      retry.resolve({ items: [], next_cursor: null, has_more: false })
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps user focus outside the page when the pending page finishes', async () => {
+    const pending = Promise.withResolvers<PostPage>()
+    mocks.posts.mockReturnValueOnce(pending.promise)
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside'
+    document.body.append(outside)
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+      button.focus()
+      button.click()
+      await nextTick()
+      outside.focus()
+      expect(document.activeElement).toBe(outside)
+
+      pending.resolve({
+        items: [{ id: 'post-two', title: 'Second item' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      await flushPromises()
+
+      expect(wrapper.findAll('.test-post')).toHaveLength(2)
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      wrapper.unmount()
+      outside.remove()
+    }
   })
 })
 
