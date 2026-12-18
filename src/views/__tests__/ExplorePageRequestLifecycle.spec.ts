@@ -10,11 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PostListItem } from '@/api/postService'
 
 const mocks = vi.hoisted(() => ({
+  layout: 'grid',
   getPublicPostList: vi.fn(),
   getFallbackPosts: vi.fn(),
   isUnavailable: vi.fn(),
   classifierStarted: vi.fn(),
   contentStarted: vi.fn(),
+  createResizeObserver: vi.fn(),
 }))
 
 let pageSize = ref(24)
@@ -42,7 +44,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { layout: 'grid' } }),
+  useRoute: () => ({ query: { layout: mocks.layout } }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('@/api/client', () => ({ ApiError: class extends Error {} }))
@@ -51,10 +53,11 @@ vi.mock('@/utils/cache', () => ({ getPublicPostList: mocks.getPublicPostList }))
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => pageSize,
 }))
-vi.mock('@/utils/modernAPIs', () => ({ createResizeObserver: () => null }))
+vi.mock('@/utils/modernAPIs', () => ({ createResizeObserver: mocks.createResizeObserver }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: vi.fn() }))
 vi.mock('@/utils/performance', () => ({
   throttleRAF: (callback: (...args: unknown[]) => unknown) => callback,
+  prefersReducedMotion: () => true,
 }))
 vi.mock('@/components/business/post-card/postCardMediaQuality', () => ({
   resolveOriginalImageStream: vi.fn(),
@@ -117,6 +120,8 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
+  mocks.layout = 'grid'
+  mocks.createResizeObserver.mockReturnValue(null)
   MockIntersectionObserver.instances = []
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
   pageSize = ref(24)
@@ -238,6 +243,96 @@ function result(ids: string[], cursor: string | null = null) {
     source: 'network',
   }
 }
+
+describe('explore masonry resizing', () => {
+  it('appends to the current shortest column after crossing breakpoints and returning', async () => {
+    mocks.layout = 'wall'
+    let containerWidth = 932
+    const originalClientWidth = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'clientWidth'
+    )?.get
+    const originalRect = Element.prototype.getBoundingClientRect
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
+      this: Element
+    ) {
+      return this.classList.contains('posts-masonry-js')
+        ? containerWidth
+        : (originalClientWidth?.call(this) ?? 0)
+    })
+    const rectSpy = vi
+      .spyOn(Element.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: Element) {
+        return this.classList.contains('posts-masonry-js')
+          ? new DOMRect(0, 0, containerWidth, 1000)
+          : originalRect.call(this)
+      })
+    const observer = { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+    mocks.createResizeObserver.mockReturnValue(observer)
+    vi.stubGlobal('innerWidth', 1280)
+    const masonryPost = (id: string, height: number) => ({
+      ...post(id),
+      thumbnail_width: 100,
+      thumbnail_height: height,
+    })
+    const firstPage = [
+      ...Array.from({ length: 7 }, (_, index) => post(`editorial-${index}`)),
+      masonryPost('A', 120),
+      masonryPost('B', 40),
+      masonryPost('C', 200),
+      masonryPost('D', 40),
+    ]
+    mocks.getPublicPostList
+      .mockResolvedValueOnce({ ...result([], 'next-cursor'), data: firstPage })
+      .mockResolvedValueOnce(result(['E']))
+    let wrapper: VueWrapper | undefined
+
+    try {
+      const view = (await renderKeptAlive()).wrapper
+      wrapper = view
+      await flushPromises()
+      const columns = () =>
+        view
+          .findAll('.masonry-column')
+          .map((column) => column.findAll('article').map((card) => card.text()))
+      expect(columns()).toEqual([['A'], ['B', 'D'], ['C']])
+      const container = view.get('.posts-masonry-js').element
+      expect(observer.observe).toHaveBeenCalledExactlyOnceWith(container)
+      const onResize = mocks.createResizeObserver.mock.calls[0]![0] as ResizeObserverCallback
+      const resize = async (viewportWidth: number, width: number) => {
+        vi.stubGlobal('innerWidth', viewportWidth)
+        containerWidth = width
+        onResize(
+          [
+            {
+              target: container,
+              contentRect: new DOMRect(0, 0, width, 1000),
+            } as ResizeObserverEntry,
+          ],
+          observer as unknown as ResizeObserver
+        )
+        await flushPromises()
+      }
+
+      await resize(1600, 1312)
+      expect(columns()).toEqual([['A'], ['B'], ['C'], ['D']])
+      await resize(1400, 1262)
+      expect(columns()).toEqual([['A'], ['B', 'D'], ['C']])
+      expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+
+      await view.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(columns()).toEqual([['A'], ['B', 'D', 'E'], ['C']])
+    } finally {
+      wrapper?.unmount()
+      widthSpy.mockRestore()
+      rectSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
 
 describe('explore KeepAlive requests', () => {
   it('resumes automatic pagination after a completed page is reactivated', async () => {
