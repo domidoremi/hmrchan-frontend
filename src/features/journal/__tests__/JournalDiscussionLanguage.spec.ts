@@ -2,6 +2,10 @@ import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import {
+  getActiveUpdateBlockerIds,
+  resetUpdateBlockersForTest,
+} from '@/utils/app-update/updateBlockers'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDiscussion } from '../useJournalDiscussion'
 import type { JournalDiscussion } from '../models'
@@ -62,16 +66,27 @@ const item = (title = '作者原討論「夏」'): JournalDiscussion => ({
   avatar: '',
   tone: 'purple',
 })
+async function setReplyDraft(
+  value: string,
+  input = document.querySelector<HTMLInputElement>('#comment-form input')!
+) {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  return input
+}
 let runtime: JournalRuntime
 let wrapper: VueWrapper
 let discussion: ReturnType<typeof useJournalDiscussion>
 let i18n: ReturnType<typeof createJournalTestI18n>
 let host: ReturnType<typeof prepareJournalDialogHost>
 beforeEach(() => {
+  resetUpdateBlockersForTest()
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
-  mocks.ensureAccount.mockResolvedValue(undefined)
-  mocks.get.mockResolvedValue({ ...item(), is_closed: false })
+  mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.get.mockReset().mockResolvedValue({ ...item(), is_closed: false })
+  mocks.addComment.mockReset()
   mocks.getComments
     .mockReset()
     .mockResolvedValue({ items: [], has_more: true, next_cursor: 'next-page' })
@@ -95,19 +110,135 @@ beforeEach(() => {
 afterEach(() => {
   wrapper.unmount()
   runtime.dispose()
+  resetUpdateBlockersForTest()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
 
 describe('discussion dialog language', () => {
+  it('blocks updates for a blurred reply draft until it is cleared', async () => {
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    discussion.open(item())
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    await flushPromises()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+
+    const input = await setReplyDraft('Unsent reply')
+    input.focus()
+    input.blur()
+    expect(document.activeElement).not.toBe(input)
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    await setReplyDraft('', input)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it.each(['account', 'reply'] as const)(
+    'keeps updates blocked during pending %s work after the draft is cleared',
+    async (stage) => {
+      discussion.open(item())
+      await flushPromises()
+      const pending = Promise.withResolvers<unknown>()
+      if (stage === 'account') {
+        mocks.ensureAccount.mockReturnValueOnce(pending.promise)
+        mocks.addComment.mockResolvedValueOnce(reply('Submitted reply'))
+      } else mocks.addComment.mockReturnValueOnce(pending.promise)
+      const form = document.querySelector<HTMLFormElement>('#comment-form')!
+      const input = await setReplyDraft('Submitted reply')
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+      expect(mocks.addComment).toHaveBeenCalledTimes(stage === 'account' ? 0 : 1)
+
+      await setReplyDraft('', input)
+      input.blur()
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+      pending.resolve(stage === 'reply' ? reply('Submitted reply') : undefined)
+      await flushPromises()
+      expect(input.value).toBe('')
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
+
+  it('keeps a new draft protected when an earlier reply succeeds', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const pending = Promise.withResolvers<unknown>()
+    mocks.addComment.mockReturnValueOnce(pending.promise)
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    const input = await setReplyDraft('Submitted reply')
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    await setReplyDraft('Next unsent reply', input)
+
+    pending.resolve(reply('Submitted reply'))
+    await flushPromises()
+    expect(input.value).toBe('Next unsent reply')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    await setReplyDraft('', input)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('releases a discussion draft discarded by back navigation', async () => {
+    const renderPrevious = () =>
+      runtime.UI.openDialog('<h2 id="dialog-title">Previous view</h2>', 'previous-dialog', {
+        key: 'previous',
+        render: renderPrevious,
+      })
+    renderPrevious()
+    discussion.open(item())
+    await flushPromises()
+    await setReplyDraft('Discard this draft')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await nextTick()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Previous view')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('releases the replaced draft when the same discussion is opened as a new view', async () => {
+    discussion.open(item())
+    await flushPromises()
+    await setReplyDraft('Replaced draft')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    discussion.open(item('Fresh view'))
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it.each(['dialog close', 'native close', 'unmount', 'runtime dispose'] as const)(
+    'releases current and historical discussion drafts on %s',
+    async (action) => {
+      discussion.open(item())
+      await flushPromises()
+      await setReplyDraft('Historical draft')
+      const nextItem = { ...item('Second discussion'), id: '019ab001-0000-7000-8000-000000000002' }
+      mocks.get.mockResolvedValueOnce({ ...nextItem, is_closed: false })
+      discussion.open(nextItem)
+      await flushPromises()
+      await setReplyDraft('Current draft')
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+      if (action === 'dialog close') runtime.UI.closeDialog(true)
+      else if (action === 'native close') host.dialog.close()
+      else if (action === 'unmount') wrapper.unmount()
+      else runtime.dispose()
+      await nextTick()
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
+
   it.each(['success', 'failure'] as const)(
     'keeps close focus and the reply draft after detail load %s',
     async (outcome) => {
       const detail = Promise.withResolvers<unknown>()
       mocks.get.mockReturnValueOnce(detail.promise)
       discussion.open(item())
-      const input = document.querySelector<HTMLInputElement>('#comment-form input')!
-      input.value = 'Unsent reply'
+      const input = await setReplyDraft('Unsent reply')
       input.setSelectionRange(2, 5)
       const close = host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
       close.focus()
@@ -120,6 +251,7 @@ describe('discussion dialog language', () => {
       const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
       expect(document.activeElement).toBe(close)
       expect(restored.value).toBe('Unsent reply')
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
       expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 5])
       expect(host.content.scrollTop).toBe(120)
       expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(
@@ -136,8 +268,7 @@ describe('discussion dialog language', () => {
       })
     )
     discussion.open(item())
-    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
-    input.value = 'まだ送信しない草稿 <&>'
+    const input = await setReplyDraft('まだ送信しない草稿 <&>')
     input.focus()
     input.setSelectionRange(2, 5)
     host.content.scrollTop = 203
@@ -145,6 +276,7 @@ describe('discussion dialog language', () => {
     i18n.global.locale.value = 'ja'
     await nextTick()
     expect(document.querySelector('#comment-form input')).toBe(input)
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(input.value).toBe('まだ送信しない草稿 <&>')
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
     expect(document.activeElement).toBe(input)
@@ -160,6 +292,7 @@ describe('discussion dialog language', () => {
     expect(document.querySelector('#dialog-title')!.textContent).toBe('取得した原題')
     const restored = document.querySelector<HTMLInputElement>('#comment-form input')!
     expect(restored.value).toBe('まだ送信しない草稿 <&>')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(document.activeElement).toBe(restored)
     expect([restored.selectionStart, restored.selectionEnd]).toEqual([2, 5])
     expect(document.querySelector('#comment-form button')!.textContent).toBe(
@@ -172,8 +305,9 @@ describe('discussion dialog language', () => {
     mocks.getComments.mockReturnValueOnce(page.promise)
     discussion.open(item())
     await flushPromises()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
-    form.querySelector('input')!.value = '先写草稿'
+    await setReplyDraft('先写草稿', form.querySelector('input')!)
     form.dispatchEvent(new Event('submit', { cancelable: true }))
     expect(mocks.ensureAccount).not.toHaveBeenCalled()
     const button = form.querySelector('button')!
@@ -185,6 +319,7 @@ describe('discussion dialog language', () => {
     page.resolve({ items: [], has_more: false })
     await flushPromises()
     expect(document.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('先写草稿')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
     expect(mocks.addComment).not.toHaveBeenCalled()
   })
@@ -193,11 +328,13 @@ describe('discussion dialog language', () => {
     const first = Promise.withResolvers<unknown>()
     mocks.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce(item('刷新后的讨论'))
     discussion.open(item())
-    document.querySelector<HTMLInputElement>('#comment-form input')!.value = '未发送草稿'
+    await setReplyDraft('未发送草稿')
     runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog', {
       key: 'other',
       render: vi.fn(),
     })
+    await nextTick()
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(mocks.get.mock.calls[0]?.[1].signal.aborted).toBe(true)
     host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
     await flushPromises()
@@ -209,13 +346,16 @@ describe('discussion dialog language', () => {
       '未发送草稿'
     )
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    await setReplyDraft('')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('retries a failed discussion without sending or losing the draft', async () => {
     const detail = Promise.withResolvers<unknown>()
     mocks.get.mockReturnValueOnce(detail.promise)
     discussion.open(item())
-    document.querySelector<HTMLInputElement>('#comment-form input')!.value = '重试时保留'
+    await setReplyDraft('重试时保留')
     detail.reject(new Error('Unavailable'))
     await flushPromises()
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
@@ -238,6 +378,7 @@ describe('discussion dialog language', () => {
     )
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(false)
     expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
   })
 
   it('keeps pending submission disabled and uses the current locale when the reply finishes', async () => {
@@ -252,11 +393,12 @@ describe('discussion dialog language', () => {
         finish = resolve
       })
     )
-    input.value = '作者原回复 <&>'
+    await setReplyDraft('作者原回复 <&>', input)
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
     expect(submit.disabled).toBe(true)
     expect(submit.getAttribute('aria-busy')).toBe('true')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
     expect(more.getAttribute('aria-disabled')).toBe('true')
     i18n.global.locale.value = 'ja'
@@ -280,6 +422,7 @@ describe('discussion dialog language', () => {
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
     expect(more.disabled).toBe(false)
     expect(input.value).toBe('')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     expect(document.querySelector('#journal-comments')!.textContent).toContain('作者原回复 <&>')
     expect(document.querySelector('#journal-comments')!.textContent).toContain('原作者 <&>')
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.submitSuccess'))
@@ -321,7 +464,7 @@ describe('discussion dialog language', () => {
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
     const input = form.querySelector('input')!
     const submit = form.querySelector('button')!
-    input.value = 'Retry this reply'
+    await setReplyDraft('Retry this reply', input)
     form.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
     expect(submit.getAttribute('aria-busy')).toBe('true')
@@ -333,6 +476,7 @@ describe('discussion dialog language', () => {
     expect(submit.hasAttribute('aria-busy')).toBe(false)
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
     expect(input.value).toBe('Retry this reply')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.addFailed'))
   })
 
@@ -353,6 +497,7 @@ describe('discussion dialog language', () => {
     expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
     expect(document.querySelector('#comment-form')).toBeNull()
     expect(mocks.get).toHaveBeenCalledOnce()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it.each(['replace', 'guest', 'session reset', 'unmount'])(
@@ -396,7 +541,7 @@ describe('discussion dialog language', () => {
       await flushPromises()
       const form = document.querySelector<HTMLFormElement>('#comment-form')!
       const input = form.querySelector('input')!
-      input.value = '保留草稿'
+      await setReplyDraft('保留草稿', input)
       form.dispatchEvent(new Event('submit', { cancelable: true }))
       await flushPromises()
 
@@ -404,6 +549,7 @@ describe('discussion dialog language', () => {
       expect(mocks.addComment).not.toHaveBeenCalled()
       expect(host.dialog.open).toBe(true)
       expect(input.value).toBe('保留草稿')
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
       expect(form.querySelector('button')!.disabled).toBe(false)
       expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
         i18n.global.t('journal.toast.connectFailed'),
@@ -424,6 +570,7 @@ describe('discussion dialog language', () => {
       )
       expect(input.value).toBe('')
       expect(replyTexts()).toEqual(['保留草稿'])
+      expect(getActiveUpdateBlockerIds()).toEqual([])
     }
   )
 

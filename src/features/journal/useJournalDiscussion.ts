@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, watch, type ShallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -6,6 +6,7 @@ import {
   type DiscussionCommentListResponse,
 } from '@/api/discussionService'
 import { isUuidV7String } from '@/types/publicId'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { journalCategoryLabel } from './controlLabels'
 import { discussionModel, type JournalDiscussion } from './models'
@@ -16,11 +17,21 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const { locale, t } = useI18n({ useScope: 'global' })
   const lifetime = new AbortController()
   const operations = useJournalAccount(runtime, 'dialog')
+  const protectedReplies = reactive(new Set<symbol>())
+  useUpdateBlocker('journal-discussion', () => protectedReplies.size > 0)
   let dialogController: AbortController | null = null
   function open(item: JournalDiscussion) {
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
+    const protection = Symbol()
+    let discarded = false
+    let viewController: AbortController | null = null
+    function onDiscard() {
+      discarded = true
+      viewController?.abort()
+      protectedReplies.delete(protection)
+    }
     let discussion = item,
       comments: DiscussionComment[] = [],
       cursor: string | null = null
@@ -59,14 +70,23 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       ui.openDialog(
         `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status ${finished ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${failure}${reply}`,
         'discussion-dialog',
-        { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
+        { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render, onDiscard }
       )
       let pending = false
+      let replyPending = false
+      const input = document.querySelector<HTMLInputElement>('#comment-form input')
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
       const status = document.querySelector<HTMLElement>('[data-comment-status]')
+      function syncUpdateBlocker() {
+        if (!discarded && (replyPending || Boolean(input?.value.trim()))) {
+          protectedReplies.add(protection)
+        } else protectedReplies.delete(protection)
+      }
       function setPending(action: 'reply' | 'more' | null) {
         pending = action !== null
+        replyPending = action === 'reply'
+        syncUpdateBlocker()
         if (submit) {
           submit.disabled = pending || state !== 'ready'
           if (action === 'reply') submit.setAttribute('aria-busy', 'true')
@@ -82,6 +102,17 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       }
       const controller = new AbortController()
       dialogController = controller
+      viewController = controller
+      input?.addEventListener('input', syncUpdateBlocker, { signal: controller.signal })
+      controller.signal.addEventListener(
+        'abort',
+        () => {
+          replyPending = false
+          syncUpdateBlocker()
+        },
+        { once: true }
+      )
+      if (!input) syncUpdateBlocker()
       if (state === 'loading') void load(controller.signal)
       document.querySelector('[data-discussion-retry]')?.addEventListener('click', () => {
         if (controller.signal.aborted || state !== 'failed') return
@@ -168,6 +199,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const restored = document.querySelector<HTMLInputElement>('#comment-form input')
       if (field && restored) {
         restored.value = field.value
+        restored.dispatchEvent(new Event('input', { bubbles: true }))
         restored.setSelectionRange(
           field.selectionStart,
           field.selectionEnd,

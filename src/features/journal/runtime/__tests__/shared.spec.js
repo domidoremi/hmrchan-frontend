@@ -145,6 +145,205 @@ describe('dialog refresh and navigation', () => {
   })
 })
 
+describe('dialog view lifetimes', () => {
+  function view(key, onDiscard = vi.fn()) {
+    const descriptor = { key, label: key, onDiscard, render: () => open(descriptor) }
+    return descriptor
+  }
+  function open(descriptor) {
+    runtime.UI.openDialog(content(descriptor.key), 'detail-dialog', { ...descriptor })
+  }
+
+  it('keeps current and returnable lifetimes through refreshes and discards only the page left by Back', () => {
+    const first = view('discussion:one')
+    const second = view('discussion:two')
+    open(first)
+    open(second)
+    open({ ...second })
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(second.onDiscard).not.toHaveBeenCalled()
+
+    dialog.querySelector('[data-dialog-back]').click()
+    expect(body.querySelector('h2').textContent).toBe(first.key)
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+
+    open({ ...first })
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    runtime.UI.closeDialog(true)
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards the previous lifetime when a same-key refresh supplies a different callback', () => {
+    const previous = view('discussion:one')
+    const replacement = view(previous.key)
+    open(previous)
+    open(replacement)
+    expect(previous.onDiscard).toHaveBeenCalledTimes(1)
+    expect(replacement.onDiscard).not.toHaveBeenCalled()
+
+    runtime.UI.closeDialog(true)
+    expect(previous.onDiscard).toHaveBeenCalledTimes(1)
+    expect(replacement.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards only the views removed when navigation returns to an existing history key', () => {
+    const [first, target, third, fourth] = ['one', 'two', 'three', 'four'].map((key) =>
+      view(`discussion:${key}`)
+    )
+    for (const descriptor of [first, target, third, fourth]) open(descriptor)
+    open({ ...target })
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(target.onDiscard).not.toHaveBeenCalled()
+    expect(third.onDiscard).toHaveBeenCalledTimes(1)
+    expect(fourth.onDiscard).toHaveBeenCalledTimes(1)
+
+    dialog.querySelector('[data-dialog-back]').click()
+    expect(body.querySelector('h2').textContent).toBe(first.key)
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(target.onDiscard).toHaveBeenCalledTimes(1)
+    runtime.UI.closeDialog(true)
+    for (const descriptor of [first, target, third, fourth])
+      expect(descriptor.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains twelve history entries and discards only the oldest when another is added', () => {
+    const views = Array.from({ length: 14 }, (_, index) => view(`discussion:${index}`))
+    for (const descriptor of views.slice(0, 13)) open(descriptor)
+    for (const descriptor of views) expect(descriptor.onDiscard).not.toHaveBeenCalled()
+
+    open(views[13])
+    expect(views[0].onDiscard).toHaveBeenCalledTimes(1)
+    for (const descriptor of views.slice(1)) expect(descriptor.onDiscard).not.toHaveBeenCalled()
+    runtime.UI.closeDialog(true)
+    for (const descriptor of views) expect(descriptor.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['UI close', () => runtime.UI.closeDialog()],
+    ['immediate UI close', () => runtime.UI.closeDialog(true)],
+    ['native close', () => dialog.close()],
+  ])('discards the current view and history once on %s', (_label, close) => {
+    const first = view('discussion:one')
+    const second = view('discussion:two')
+    open(first)
+    open(second)
+    close()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+
+    dialog.dispatchEvent(new Event('close'))
+    runtime.UI.closeDialog(true)
+    runtime.UI.dispose()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies a shared lifetime once when multiple descriptors leave together', () => {
+    const onDiscard = vi.fn()
+    open(view('discussion:one', onDiscard))
+    open(view('discussion:one:replies', onDiscard))
+    runtime.UI.closeDialog(true)
+    expect(onDiscard).toHaveBeenCalledTimes(1)
+    runtime.UI.dispose()
+    expect(onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains lifetimes until animated closing finishes and releases them once', () => {
+    let complete
+    runtime.Atelier.closeDialog.mockImplementation((element, _immediate, onClosed) => {
+      complete = () => {
+        element.close()
+        onClosed()
+      }
+      return true
+    })
+    const first = view('discussion:one')
+    const second = view('discussion:two')
+    open(first)
+    open(second)
+    runtime.UI.closeDialog()
+    expect(dialog.open).toBe(true)
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(second.onDiscard).not.toHaveBeenCalled()
+
+    complete()
+    expect(dialog.open).toBe(false)
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+    complete()
+    runtime.UI.dispose()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores late close notifications from the previous dialog after reopening', () => {
+    let onClosed
+    runtime.Atelier.closeDialog.mockImplementation((_element, _immediate, callback) => {
+      onClosed = callback
+      return true
+    })
+    const previous = view('discussion:one')
+    const current = view('discussion:two')
+    open(previous)
+    runtime.UI.closeDialog()
+    dialog.open = false
+    onClosed()
+    expect(previous.onDiscard).toHaveBeenCalledTimes(1)
+
+    open(current)
+    dialog.dispatchEvent(new Event('close'))
+    onClosed()
+    expect(dialog.open).toBe(true)
+    expect(current.onDiscard).not.toHaveBeenCalled()
+    expect(previous.onDiscard).toHaveBeenCalledTimes(1)
+    runtime.Atelier.closeDialog.mockReturnValue(false)
+    runtime.UI.closeDialog(true)
+    expect(current.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards the current view and returnable history once when disposed', () => {
+    const first = view('discussion:one')
+    const second = view('discussion:two')
+    open(first)
+    open(second)
+    runtime.UI.dispose()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+
+    runtime.UI.dispose()
+    dialog.close()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards retained lifetimes when disposed during animated closing', () => {
+    let complete
+    runtime.Atelier.closeDialog.mockImplementation((element, _immediate, onClosed) => {
+      complete = () => {
+        element.close()
+        onClosed()
+      }
+      return true
+    })
+    const first = view('discussion:one')
+    const second = view('discussion:two')
+    open(first)
+    open(second)
+    runtime.UI.closeDialog()
+    expect(first.onDiscard).not.toHaveBeenCalled()
+    expect(second.onDiscard).not.toHaveBeenCalled()
+
+    runtime.UI.dispose()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+    complete()
+    expect(first.onDiscard).toHaveBeenCalledTimes(1)
+    expect(second.onDiscard).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('dialog keyboard boundaries', () => {
   function showActions() {
     runtime.UI.openDialog(

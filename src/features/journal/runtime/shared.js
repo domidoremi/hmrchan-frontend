@@ -162,6 +162,17 @@ export function installUI(runtime, environment) {
     dialogTrail = [],
     returning = false,
     outsideFocus
+  function discardRemovedViews(previous) {
+    const retained = new Set([dialogView, ...dialogTrail].map((view) => view?.onDiscard))
+    const callbacks = new Set(previous.map((view) => view?.onDiscard))
+    for (const onDiscard of callbacks) if (onDiscard && !retained.has(onDiscard)) onDiscard()
+  }
+  function clearDialogViews() {
+    const previous = [dialogView, ...dialogTrail]
+    dialogTrail = []
+    dialogView = null
+    discardRemovedViews(previous)
+  }
   function dialogSnapshot() {
     const content = document.querySelector('#dialog-content')
     return {
@@ -176,6 +187,7 @@ export function installUI(runtime, environment) {
   }
   function openDialog(content, className = '', view) {
     if (disposed) return
+    const previousViews = [dialogView, ...dialogTrail]
     const el = document.querySelector('#app-dialog')
     const wasOpen = el.open
     const refreshing = wasOpen && !returning && view?.key && view.key === dialogView?.key
@@ -192,6 +204,7 @@ export function installUI(runtime, environment) {
     }
     document.dispatchEvent(new Event('dialogwillchange'))
     dialogView = view
+    discardRemovedViews(previousViews)
     runtime.Experience?.clearBook?.()
     if (!refreshing) runtime.Atelier?.clearDialogFlight(el, returning)
     el.className = className
@@ -281,8 +294,7 @@ export function installUI(runtime, environment) {
     if (disposed || el.open) return
     document.body.classList.remove('app-dialog-open')
     if (toastElement) document.body.append(toastElement)
-    dialogTrail = []
-    dialogView = null
+    clearDialogViews()
     const focus = outsideFocus
     outsideFocus = null
     if (focus?.isConnected) focus.focus({ preventScroll: true })
@@ -337,6 +349,7 @@ export function installUI(runtime, environment) {
     dispose() {
       if (disposed) return
       disposed = true
+      clearDialogViews()
       clearTimeout(toastTimer)
       toastAction = null
       toastElement?.classList.remove('visible')

@@ -24,7 +24,7 @@ export interface JournalRuntime {
     openDialog(
       content: string,
       className?: string,
-      view?: { key: string; label?: string; labelKey?: string; render(): void }
+      view?: { key: string; label?: string; labelKey?: string; render(): void; onDiscard?(): void }
     ): void
     icon(name: string): string
     hydrate(root?: ParentNode): void
