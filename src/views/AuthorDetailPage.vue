@@ -135,7 +135,7 @@ const authorId = computed(() =>
   route.name === 'author-detail' ? (route.params['id'] as string) : ''
 )
 
-const navigate = useNavigationFeedback(() => t('author.posts'), [authorId])
+const navigate = useNavigationFeedback(() => t('author.posts'), [authorId, () => route.fullPath])
 
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
