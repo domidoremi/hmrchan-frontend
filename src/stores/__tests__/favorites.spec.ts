@@ -448,6 +448,111 @@ describe('favorites store', () => {
       expect(store.hasMore).toBe(true)
     })
 
+    it('keeps the later saved notes when an earlier edit responds after the list refresh', async () => {
+      const earlier = Promise.withResolvers<FavoriteResponse>()
+      const later = Promise.withResolvers<FavoriteResponse>()
+      const replacement = pendingList()
+      const earlierSaved = { ...favorite, notes: 'Earlier notes' }
+      const laterSaved = { ...favorite, notes: 'Later notes' }
+      favoriteServiceMocks.update
+        .mockReturnValueOnce(earlier.promise)
+        .mockReturnValueOnce(later.promise)
+
+      const firstSave = store.updateFavorite(favorite.id, { notes: earlierSaved.notes })
+      const secondSave = store.updateFavorite(favorite.id, { notes: laterSaved.notes })
+      later.resolve(laterSaved)
+      expect(await secondSave).toEqual({ success: true, data: laterSaved })
+
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [laterSaved, other],
+        has_more: false,
+        next_cursor: null,
+      })
+      expect(await store.fetchFavorites(true)).toBe(true)
+      favoriteServiceMocks.list.mockReturnValueOnce(replacement.promise)
+
+      earlier.resolve(earlierSaved)
+      expect(await firstSave).toEqual({ success: true, data: earlierSaved })
+      expect.soft(store.items).toEqual([laterSaved, other])
+      expect.soft(favoriteServiceMocks.list).toHaveBeenCalledTimes(3)
+
+      replacement.resolve({ items: [laterSaved, other], has_more: false, next_cursor: null })
+      await replacement.promise
+      await nextTick()
+      expect(store.items).toEqual([laterSaved, other])
+
+      const finalSaved = { ...favorite, notes: 'Final notes' }
+      favoriteServiceMocks.update.mockResolvedValueOnce(finalSaved)
+      expect(await store.updateFavorite(favorite.id, { notes: finalSaved.notes })).toMatchObject({
+        success: true,
+      })
+      expect(store.items).toEqual([finalSaved, other])
+      expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([false, true])(
+      'reconciles overlapping edits with the server after the later edit succeeds: %s',
+      async (succeeds) => {
+        const earlier = Promise.withResolvers<FavoriteResponse>()
+        const later = Promise.withResolvers<FavoriteResponse>()
+        const stale = pendingList()
+        const replacement = pendingList()
+        const earlierSaved = { ...favorite, notes: 'Earlier notes' }
+        const laterSaved = { ...favorite, notes: 'Later notes' }
+        favoriteServiceMocks.update
+          .mockReturnValueOnce(earlier.promise)
+          .mockReturnValueOnce(later.promise)
+        favoriteServiceMocks.list
+          .mockReturnValueOnce(stale.promise)
+          .mockReturnValueOnce(replacement.promise)
+
+        const firstSave = store.updateFavorite(favorite.id, { notes: earlierSaved.notes })
+        const secondSave = store.updateFavorite(favorite.id, { notes: laterSaved.notes })
+        earlier.resolve(earlierSaved)
+        expect(await firstSave).toMatchObject({ success: true })
+        expect(store.items).toEqual([favorite, other])
+        expect(favoriteServiceMocks.list).toHaveBeenCalledOnce()
+        const reading = store.fetchFavorites(true)
+        const signal = favoriteServiceMocks.list.mock.lastCall?.[1]?.signal as
+          AbortSignal | undefined
+        if (succeeds) later.resolve(laterSaved)
+        else later.reject(new Error('Save unavailable'))
+        expect(await secondSave).toMatchObject({ success: succeeds })
+        expect(store.items).toEqual([succeeds ? laterSaved : favorite, other])
+        expect.soft(favoriteServiceMocks.list).toHaveBeenCalledTimes(3)
+        expect(signal?.aborted).toBe(true)
+
+        // The earlier request may have been processed last, regardless of response order.
+        replacement.resolve({ items: [earlierSaved, other], has_more: false, next_cursor: null })
+        await replacement.promise
+        await nextTick()
+        stale.resolve({ items: [favorite, other], has_more: false, next_cursor: null })
+        expect(await reading).toBe(false)
+        expect(store.items).toEqual([earlierSaved, other])
+        expect(store.isLoading).toBe(false)
+      }
+    )
+
+    it('saves different favorites independently without an extra list refresh', async () => {
+      const earlier = Promise.withResolvers<FavoriteResponse>()
+      const later = Promise.withResolvers<FavoriteResponse>()
+      const firstSaved = { ...favorite, notes: 'First favorite edited' }
+      const otherSaved = { ...other, notes: 'Other favorite edited' }
+      favoriteServiceMocks.update
+        .mockReturnValueOnce(earlier.promise)
+        .mockReturnValueOnce(later.promise)
+
+      const firstSave = store.updateFavorite(favorite.id, { notes: firstSaved.notes })
+      const otherSave = store.updateFavorite(other.id, { notes: otherSaved.notes })
+      later.resolve(otherSaved)
+      expect(await otherSave).toMatchObject({ success: true })
+      earlier.resolve(firstSaved)
+      expect(await firstSave).toMatchObject({ success: true })
+
+      expect(store.items).toEqual([firstSaved, otherSaved])
+      expect(favoriteServiceMocks.list).toHaveBeenCalledOnce()
+    })
+
     it.each([
       { read: 'refresh', data: { folder_name: 'Selected', notes: 'Edited notes' } },
       { read: 'next page', data: { folder_name: 'Other', notes: 'Edited notes' } },
@@ -598,26 +703,41 @@ describe('favorites store', () => {
       expect(store.error).toBeNull()
     })
 
-    it('ignores an old session edit without interrupting the new session list load', async () => {
-      const edit = Promise.withResolvers<FavoriteResponse>()
-      favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
-      const updating = store.updateFavorite(favorite.id, { notes: 'Edited notes' })
-      store.$reset()
-      const page = pendingList()
-      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
-      const reading = store.fetchFavorites(true)
-      const signal = favoriteServiceMocks.list.mock.lastCall?.[1]?.signal as AbortSignal | undefined
+    it.each([1, 2])(
+      'ignores %i old session edits without interrupting the new session list load',
+      async (count) => {
+        const edits = Array.from({ length: count }, () => Promise.withResolvers<FavoriteResponse>())
+        const updating = edits.map((edit) => {
+          favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
+          return store.updateFavorite(favorite.id, { notes: 'Edited notes' })
+        })
+        store.$reset()
+        const page = pendingList()
+        favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+        const reading = store.fetchFavorites(true)
+        const signal = favoriteServiceMocks.list.mock.lastCall?.[1]?.signal as
+          AbortSignal | undefined
+        const currentEdit = Promise.withResolvers<FavoriteResponse>()
+        favoriteServiceMocks.update.mockReturnValueOnce(currentEdit.promise)
+        const currentSave = store.updateFavorite(favorite.id, { notes: 'Current session edit' })
 
-      edit.resolve({ ...favorite, notes: 'Old session edit' })
-      expect(await updating).toEqual({ success: false })
-      expect(signal?.aborted).toBe(false)
-      expect(store.items).toEqual([])
+        for (const edit of edits) edit.resolve({ ...favorite, notes: 'Old session edit' })
+        expect(await Promise.all(updating)).toEqual(edits.map(() => ({ success: false })))
+        expect(signal?.aborted).toBe(false)
+        expect(store.items).toEqual([])
+        expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
 
-      page.resolve({ items: [other], has_more: false, next_cursor: null })
-      expect(await reading).toBe(true)
-      expect(store.items).toEqual([other])
-      expect(store.error).toBeNull()
-    })
+        page.resolve({ items: [favorite, other], has_more: false, next_cursor: null })
+        expect(await reading).toBe(true)
+        expect(store.items).toEqual([favorite, other])
+        const currentSaved = { ...favorite, notes: 'Current session edit' }
+        currentEdit.resolve(currentSaved)
+        expect(await currentSave).toEqual({ success: true, data: currentSaved })
+        expect(store.items).toEqual([currentSaved, other])
+        expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+        expect(store.error).toBeNull()
+      }
+    )
   })
 
   describe.each([false, true])(
