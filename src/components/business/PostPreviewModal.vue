@@ -485,9 +485,13 @@ function applyPostDetail(detail: PostDetailResponse, isLive: boolean) {
   hasLiveDetail.value = isLive
 }
 
-async function reload() {
+async function reload(event?: MouseEvent) {
   const id = props.postId
   if (!props.isOpen || !id) return
+
+  if (event && event.currentTarget === document.activeElement) {
+    panelRef.value?.focus({ preventScroll: true })
+  }
 
   if (reloadController) {
     reloadController.abort()

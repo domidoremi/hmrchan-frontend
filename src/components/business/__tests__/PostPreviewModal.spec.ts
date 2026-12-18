@@ -369,6 +369,56 @@ describe('PostPreviewModal', () => {
     expect(document.body.style.position).toBe('')
   })
 
+  it.each([
+    { outcome: 'success', focus: 'retry button' },
+    { outcome: 'failure', focus: 'retry button' },
+    { outcome: 'success', focus: 'another control' },
+    { outcome: 'failure', focus: 'another control' },
+    { outcome: 'success', focus: 'control selected while pending' },
+    { outcome: 'failure', focus: 'control selected while pending' },
+  ])(
+    'preserves the current focus owner during retry ($focus, $outcome)',
+    async ({ outcome, focus }) => {
+      const retryLoad = Promise.withResolvers<{ data: PostDetailResponse; fromCache: boolean }>()
+      const fresh = createDetailPost('post-1', 'fresh', 0)
+      previewModalMocks.loadMock
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockReturnValueOnce(retryLoad.promise)
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+      await flushPromises()
+
+      const retryButton = wrapper.get<HTMLButtonElement>('.post-preview-error button')
+      const panel = wrapper.get<HTMLElement>('.post-preview-panel').element
+      const closeButton = wrapper.get<HTMLButtonElement>('.post-preview-close-icon').element
+      const initialFocus = focus === 'another control' ? closeButton : retryButton.element
+      initialFocus.focus()
+      expect(document.activeElement).toBe(initialFocus)
+
+      await retryButton.trigger('click')
+      await flushPromises()
+      const focusAfterRetry = document.activeElement
+      if (focus === 'control selected while pending') closeButton.focus()
+      const pendingFocus = document.activeElement
+      const pendingError = wrapper.find('.post-preview-error').exists()
+
+      if (outcome === 'success') retryLoad.resolve({ data: fresh, fromCache: false })
+      else retryLoad.reject(new Error('still offline'))
+      await flushPromises()
+
+      expect(previewModalMocks.loadMock).toHaveBeenCalledTimes(2)
+      expect(pendingError).toBe(false)
+      const initialExpectedFocus = focus === 'another control' ? closeButton : panel
+      expect(focusAfterRetry === initialExpectedFocus).toBe(true)
+      const expectedFocus = focus === 'retry button' ? panel : closeButton
+      expect(pendingFocus === expectedFocus).toBe(true)
+      expect(document.activeElement === expectedFocus).toBe(true)
+      expect(wrapper.find('.post-preview-error').exists()).toBe(outcome === 'failure')
+      expect(wrapper.get('.post-preview-content').text()).toContain(
+        outcome === 'success' ? fresh.description : 'still offline'
+      )
+    }
+  )
+
   it('restores focus without requesting scroll when the preview closes', async () => {
     previewModalMocks.loadMock.mockReset()
     const trigger = document.createElement('button')
