@@ -96,7 +96,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       value.value.content ||
       value.value.tagInput ||
       value.value.tags.length ||
-      value.value.selectedPosts.length
+      value.value.selectedPosts.length ||
+      value.value.category !== 'general'
     )
   )
   function cancel() {

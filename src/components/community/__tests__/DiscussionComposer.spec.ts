@@ -50,6 +50,30 @@ afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
+  it.each([false, true])(
+    'restores and undoes clearing a category-only draft (journal=%s)',
+    async (journal) => {
+      const wrapper = makeWrapper(journal)
+      if (journal) {
+        await wrapper.get('select[name=category]').setValue('question')
+      } else {
+        await wrapper.get('.category-btn:nth-child(2)').trigger('click')
+      }
+      wrapper.unmount()
+
+      const reopened = makeWrapper(journal)
+      const selectedCategory = () =>
+        journal
+          ? reopened.get<HTMLSelectElement>('select[name=category]').element.value
+          : reopened.get('.category-btn[aria-pressed=true]').text()
+      const question = journal ? 'question' : 'spatial.question'
+      expect(selectedCategory()).toBe(question)
+      await reopened.get(journal ? '[data-draft-clear]' : '.draft-strip button').trigger('click')
+      expect(selectedCategory()).toBe(journal ? 'general' : 'spatial.general')
+      await reopened.get(journal ? '[data-draft-undo]' : '.draft-strip button').trigger('click')
+      expect(selectedCategory()).toBe(question)
+    }
+  )
   it.each(['title', 'body'])(
     'keeps a longer restored %s editable until it fits the journal limit',
     async (field) => {

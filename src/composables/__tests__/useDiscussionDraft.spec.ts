@@ -48,6 +48,32 @@ afterEach(() => {
 })
 
 describe('discussion drafts', () => {
+  it.each(['question', 'sharing', 'feedback'] as const)(
+    'restores a category-only %s draft after pagehide',
+    (category) => {
+      const first = setup()
+      first.fields.category.value = category
+      window.dispatchEvent(new Event('pagehide'))
+
+      const reopened = setup()
+      expect(reopened.fields.category.value).toBe(category)
+      expect(reopened.draft.hasDraft.value).toBe(true)
+      expect(reopened.draft.status.value).toBe('saved')
+    }
+  )
+  it('removes a category-only draft when its category returns to the default', () => {
+    const state = setup()
+    state.fields.category.value = 'question'
+    vi.advanceTimersByTime(350)
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).not.toBeNull()
+
+    state.fields.category.value = 'general'
+    window.dispatchEvent(new Event('pagehide'))
+    expect(state.draft.hasDraft.value).toBe(false)
+    expect(state.draft.status.value).toBe('idle')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    expect(setup().fields.category.value).toBe('general')
+  })
   it('saves the final edit on pagehide and restores all form fields', () => {
     const first = setup()
     first.fields.title.value = 'Title'
