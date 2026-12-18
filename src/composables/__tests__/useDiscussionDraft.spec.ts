@@ -1,4 +1,4 @@
-import { defineComponent, ref } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -7,6 +7,7 @@ import {
   type DiscussionDraft,
 } from '../useDiscussionDraft'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const mounted: Array<ReturnType<typeof mount>> = []
 function setup(owner = ref<string | undefined>('alice')) {
@@ -43,6 +44,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   mounted.splice(0).forEach((wrapper) => wrapper.unmount())
+  transitionAuthSessionScope(null)
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -89,7 +91,8 @@ describe('discussion drafts', () => {
     expect(second.fields.category.value).toBe('sharing')
     expect(second.fields.selectedPosts.value[0]?.id).toBe('post-1')
   })
-  it('keeps drafts isolated when the account changes', () => {
+  it('keeps drafts isolated when the account changes', async () => {
+    transitionAuthSessionScope('alice')
     const state = setup()
     state.fields.title.value = 'Alice draft'
     state.owner.value = 'bob'
@@ -98,7 +101,78 @@ describe('discussion drafts', () => {
     state.owner.value = 'alice'
     expect(state.fields.title.value).toBe('Alice draft')
     resetPrivateSessionState()
+    await nextTick()
     expect(state.fields.title.value).toBe('')
+    expect(state.draft.canUndo.value).toBe(false)
+  })
+  it.each(['debounce', 'pagehide'] as const)(
+    'resumes saving by %s after a same-account session is replaced',
+    async (saveMode) => {
+      transitionAuthSessionScope('alice')
+      const state = setup()
+      state.fields.title.value = 'Saved before session replacement'
+      vi.advanceTimersByTime(350)
+
+      transitionAuthSessionScope('alice')
+      resetPrivateSessionState()
+      expect(state.fields.title.value).toBe('')
+      await nextTick()
+
+      state.fields.title.value = 'Edited in the replacement session'
+      if (saveMode === 'debounce') vi.advanceTimersByTime(350)
+      else window.dispatchEvent(new Event('pagehide'))
+
+      expect(
+        JSON.parse(localStorage.getItem('momichan:discussion-draft:v1:alice') ?? 'null')
+      ).toMatchObject({ title: 'Edited in the replacement session' })
+      expect(state.draft.status.value).toBe('saved')
+    }
+  )
+  it.each([
+    ['another account', 'bob'],
+    ['logout', null],
+  ] as const)('ignores a queued rebind superseded by %s', async (_label, nextPrincipalId) => {
+    const state = setup()
+    state.fields.title.value = 'Alice private draft'
+    vi.advanceTimersByTime(350)
+
+    transitionAuthSessionScope('alice')
+    resetPrivateSessionState()
+    transitionAuthSessionScope(nextPrincipalId)
+    resetPrivateSessionState()
+    await nextTick()
+
+    expect(state.owner.value).toBe('alice')
+    expect(state.fields.title.value).toBe('')
+    expect(state.draft.hasDraft.value).toBe(false)
+    expect(state.draft.canUndo.value).toBe(false)
+
+    state.owner.value = nextPrincipalId ?? undefined
+    await nextTick()
+    expect(state.fields.title.value).toBe('')
+    if (nextPrincipalId) {
+      state.fields.title.value = 'Bob draft'
+      window.dispatchEvent(new Event('pagehide'))
+    }
+    expect(
+      JSON.parse(localStorage.getItem('momichan:discussion-draft:v1:bob') ?? 'null')?.title
+    ).toBe(nextPrincipalId ? 'Bob draft' : undefined)
+    expect(
+      JSON.parse(localStorage.getItem('momichan:discussion-draft:v1:alice') ?? 'null')
+    ).toMatchObject({ title: 'Alice private draft' })
+  })
+  it('does not restore a queued session after the editor unmounts', async () => {
+    const state = setup()
+    state.fields.title.value = 'Alice private draft'
+    vi.advanceTimersByTime(350)
+
+    transitionAuthSessionScope('alice')
+    resetPrivateSessionState()
+    mounted.pop()?.unmount()
+    await nextTick()
+
+    expect(state.fields.title.value).toBe('')
+    expect(state.draft.hasDraft.value).toBe(false)
     expect(state.draft.canUndo.value).toBe(false)
   })
   it('does not overwrite another editor’s newer draft on pagehide', () => {

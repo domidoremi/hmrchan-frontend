@@ -1,6 +1,19 @@
-import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+  type Ref,
+} from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import {
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 
 export interface DiscussionDraft {
   title: string
@@ -82,6 +95,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let hydrating = false
   let hasUnsavedChanges = false
   let persistedRaw: string | null = null
+  let isUnmounted = false
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -197,12 +211,28 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     save()
   }
   const unregister = registerPrivateSessionReset(() => switchOwner(undefined))
+  const unsubscribeSessionScope = subscribeAuthSessionScope((snapshot) => {
+    const nextOwner = snapshot.principalId
+    if (!nextOwner) return
+    void nextTick(() => {
+      if (
+        isUnmounted ||
+        !isAuthSessionSnapshotCurrent(snapshot) ||
+        nextOwner !== userId() ||
+        owner === nextOwner
+      )
+        return
+      switchOwner(nextOwner)
+    })
+  })
   onMounted(() => window.addEventListener('pagehide', flush))
   onDeactivated(flush)
   onBeforeUnmount(() => {
+    isUnmounted = true
     flush()
     cancel()
     unregister()
+    unsubscribeSessionScope()
     window.removeEventListener('pagehide', flush)
   })
   return {
