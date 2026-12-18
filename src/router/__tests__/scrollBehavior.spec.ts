@@ -4,9 +4,30 @@ import { createScrollBehavior, shouldPreserveScrollForNavigation } from '../inde
 
 afterEach(() => vi.unstubAllGlobals())
 
-const route = (path: string) => ({ fullPath: path, path, hash: '', meta: {} }) as never
+const route = (path: string, hash = '') =>
+  ({ fullPath: path + hash, path, hash, meta: {} }) as never
 
 describe('router scroll preservation', () => {
+  it.each([
+    { reducedMotion: false, smoothScroll: '', behavior: 'smooth' },
+    { reducedMotion: false, smoothScroll: 'normal', behavior: 'auto' },
+    { reducedMotion: true, smoothScroll: '', behavior: 'instant' },
+    { reducedMotion: true, smoothScroll: 'normal', behavior: 'instant' },
+  ] as const)(
+    'uses $behavior for route scrolling with reduced motion=$reducedMotion and smooth scroll=$smoothScroll',
+    ({ reducedMotion, smoothScroll, behavior }) => {
+      vi.stubGlobal('document', { documentElement: { dataset: { smoothScroll } } })
+      vi.stubGlobal('window', { matchMedia: vi.fn().mockReturnValue({ matches: reducedMotion }) })
+      const scrollBehavior = createScrollBehavior()
+
+      expect(scrollBehavior(route('/about'), route('/'), null)).toEqual({ top: 0, behavior })
+      expect(scrollBehavior(route('/about', '#team'), route('/'), null)).toEqual({
+        el: '#team',
+        behavior,
+      })
+    }
+  )
+
   it('cancels a pending restoration when a newer navigation needs a different position', async () => {
     const frames = new Map<number, FrameRequestCallback>()
     let nextFrameId = 0

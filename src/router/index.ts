@@ -11,6 +11,7 @@ import {
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
 import i18n from '@/i18n'
+import { prefersReducedMotion } from '@/utils/performance'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -553,8 +554,9 @@ export function createScrollBehavior(): RouterScrollBehavior {
     cancelPendingRestore?.()
     cancelPendingRestore = null
 
-    const smoothBehavior: ScrollBehavior =
-      typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
+    const smoothBehavior: ScrollBehavior = prefersReducedMotion()
+      ? 'instant'
+      : typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
         ? 'auto'
         : 'smooth'
 
