@@ -52,23 +52,31 @@ describe('verificationBridge', () => {
     clearVerificationToken()
   })
 
-  it('caches verification tokens acquired from password verification', async () => {
-    vi.mocked(authService.verifyIdentity).mockResolvedValueOnce({
-      verification_token: 'step-up-token',
-      expires_in: 300,
-      step_up_required: true,
-    })
+  it.each(['secret-password', ' secret-password', 'secret-password ', ' secret-password '])(
+    'caches verification tokens without changing password %j',
+    async (password) => {
+      vi.mocked(authService.verifyIdentity).mockResolvedValueOnce({
+        verification_token: 'step-up-token',
+        expires_in: 300,
+        step_up_required: true,
+      })
 
-    const firstToken = await ensureVerificationToken('update_security_settings', {
-      password: 'secret-password',
-    })
-    const secondToken = await ensureVerificationToken('update_security_settings')
+      const firstToken = await ensureVerificationToken('update_security_settings', {
+        password,
+      })
+      const secondToken = await ensureVerificationToken('update_security_settings')
 
-    expect(firstToken).toBe('step-up-token')
-    expect(secondToken).toBe('step-up-token')
-    expect(getCachedVerificationToken('update_security_settings')).toBe('step-up-token')
-    expect(authService.verifyIdentity).toHaveBeenCalledTimes(1)
-  })
+      expect(firstToken).toBe('step-up-token')
+      expect(secondToken).toBe('step-up-token')
+      expect(getCachedVerificationToken('update_security_settings')).toBe('step-up-token')
+      expect(authService.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+        password,
+        'update_security_settings',
+        undefined,
+        { skipErrorToast: true }
+      )
+    }
+  )
 
   it('stores interactive verification results in cache', async () => {
     const pending = requestVerification({ action: 'revoke_sessions' })

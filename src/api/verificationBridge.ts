@@ -210,7 +210,7 @@ export async function ensureVerificationToken(
   }
 
   if (options.password?.trim()) {
-    const result = await verifyWithPassword(action, options.password.trim(), options.resourceId)
+    const result = await verifyWithPassword(action, options.password, options.resourceId)
     return result.verificationToken
   }
 
