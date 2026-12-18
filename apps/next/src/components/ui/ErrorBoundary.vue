@@ -40,9 +40,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onErrorCaptured, computed } from 'vue'
+import { ref, onErrorCaptured, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
@@ -68,15 +68,19 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
 const errorMessage = ref('')
 const errorDetails = ref('')
 const timestamp = ref('')
 const copyLabel = ref(t('error.copyReport'))
+let errorVersion = 0
 
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
+
+watch(() => route.fullPath, resetError)
 
 function normalizeCapturedError(value: unknown): Error {
   if (value instanceof Error) return value
@@ -93,6 +97,7 @@ function normalizeCapturedError(value: unknown): Error {
 
 onErrorCaptured((captured: unknown, instance, info: string) => {
   const error = normalizeCapturedError(captured)
+  resetError()
   hasError.value = true
   errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
@@ -108,26 +113,34 @@ onErrorCaptured((captured: unknown, instance, info: string) => {
   return false
 })
 
-function retry() {
+function resetError() {
+  errorVersion += 1
   hasError.value = false
   errorMessage.value = ''
   errorDetails.value = ''
+  timestamp.value = ''
   copyLabel.value = t('error.copyReport')
+}
+
+function retry() {
+  resetError()
   emit('retry')
 }
 
 function goHome() {
-  hasError.value = false
-  router.push('/')
+  if (route.fullPath === '/') {
+    resetError()
+    return
+  }
+  void router.push('/')
 }
 
 async function copyReport() {
+  const version = errorVersion
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
-  if (await copyToClipboard(report)) {
-    copyLabel.value = t('error.copySuccess')
-    return
-  }
-  copyLabel.value = t('error.copyFailed')
+  const success = await copyToClipboard(report)
+  if (version !== errorVersion) return
+  copyLabel.value = t(success ? 'error.copySuccess' : 'error.copyFailed')
 }
 </script>
 
