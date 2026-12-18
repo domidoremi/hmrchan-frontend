@@ -1,6 +1,16 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
+import {
+  createApp,
+  defineComponent,
+  h,
+  KeepAlive,
+  nextTick,
+  reactive,
+  ref,
+  type App,
+  type Ref,
+} from 'vue'
 import type { PostListItem } from '@/api'
 import { warmDecodedImage } from '@/utils/performance'
 import { thumbnailCache } from '@/utils/thumbnailCache'
@@ -80,7 +90,8 @@ function mountPostCard(
     preferOriginalImage?: boolean
     prefetchOnHover?: boolean
     preloadLargeImageOnHover?: boolean
-  } = {}
+  } = {},
+  active?: Ref<boolean>
 ) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
@@ -93,12 +104,16 @@ function mountPostCard(
           emitted.push([postId, thumbnailSrc])
         }
 
-        return () =>
+        const renderCard = () =>
           h(PostCard, {
             post,
             ...props,
             onClick: handleClick,
           })
+        return () =>
+          active
+            ? h(KeepAlive, null, { default: () => (active.value ? renderCard() : null) })
+            : renderCard()
       },
     })
   )
@@ -646,6 +661,91 @@ describe('PostCard', () => {
     pending.resolve(new Response(null, { headers: { 'Content-Type': 'video/mp4' } }))
     await flushPromises()
     expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain('/stream')
+  })
+
+  it.each([false, true])(
+    'pauses an image probe while cached and retries after activation (original mode: %s)',
+    async (preferOriginalImage) => {
+      const pending = Promise.withResolvers<Response>()
+      const resumed = Promise.withResolvers<Response>()
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(pending.promise)
+        .mockReturnValue(resumed.promise)
+      vi.stubGlobal('fetch', fetchMock)
+      const active = ref(true)
+      const { host } = mountPostCard(
+        createPost({
+          thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174039/thumbnail',
+          media_count: 1,
+        }),
+        { preferOriginalImage },
+        active
+      )
+      if (!preferOriginalImage) loadSmallThumbnail(host)
+      const card = host.querySelector('.post-card')!
+      const initialSrc = card.querySelector('img.post-image')?.getAttribute('src')
+      expect(fetchMock).toHaveBeenCalledOnce()
+
+      active.value = false
+      await nextTick()
+      expect.soft(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+      await flushPromises()
+      expect.soft(card.querySelector('img.post-image')?.getAttribute('src')).toBe(initialSrc)
+
+      vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true }, userAgent: '' })
+      active.value = true
+      await nextTick()
+      expect(fetchMock).toHaveBeenCalledTimes(preferOriginalImage ? 2 : 1)
+      if (!preferOriginalImage) {
+        active.value = false
+        await nextTick()
+        vi.stubGlobal('navigator', { onLine: true, userAgent: '' })
+        active.value = true
+        await nextTick()
+      }
+      expect.soft(fetchMock).toHaveBeenCalledTimes(2)
+      resumed.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+      await flushPromises()
+      expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain('/stream')
+    }
+  )
+
+  it('waits until activation to probe replacement media on a cached card', async () => {
+    const pending = Promise.withResolvers<Response>()
+    const replacement = Promise.withResolvers<Response>()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValue(replacement.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const post = reactive(
+      createPost({
+        thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174040/thumbnail',
+      })
+    )
+    const active = ref(true)
+    const { host } = mountPostCard(post, { preferOriginalImage: true }, active)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    active.value = false
+    await nextTick()
+    post.thumbnail_url = '/api/v1/media/123e4567-e89b-12d3-a456-426614174041/thumbnail'
+    await nextTick()
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    active.value = true
+    await nextTick()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1]?.[0]).toContain('426614174041/stream')
+    pending.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+    await flushPromises()
+    expect(host.querySelector('.post-image')).toBeNull()
+    replacement.resolve(new Response(null, { headers: { 'Content-Type': 'image/png' } }))
+    await flushPromises()
+    expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+      '426614174041/stream'
+    )
   })
 
   it('aborts a pending thumbnail upgrade on unmount', async () => {
