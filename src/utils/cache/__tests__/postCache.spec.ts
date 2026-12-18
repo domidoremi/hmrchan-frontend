@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useCachedPost } from '@/composables/useCachedPosts'
+import { useCachedPost, useCachedPostList } from '@/composables/useCachedPosts'
 import { CACHE_TTL, generateCacheKey } from '../config'
-import { idbDelete, idbGet, idbSet, STORES } from '../idb'
+import { idbClear, idbDelete, idbGet, idbSet, STORES } from '../idb'
 import { memoryCache } from '../memoryCache'
 import { postCache, type CachedPostEntity, type CachedPostList } from '../postCache'
 
@@ -10,6 +10,7 @@ vi.mock('../idb', async () => ({
   idbGet: vi.fn(),
   idbSet: vi.fn(),
   idbDelete: vi.fn(),
+  idbClear: vi.fn(),
   idbPruneByIndex: vi.fn(),
 }))
 
@@ -30,6 +31,11 @@ describe('post cache entity isolation', () => {
     vi.mocked(idbSet).mockImplementation(async (store, value) => {
       const key = (value as CachedPostEntity).uuid ?? (value as CachedPostList).cache_key
       records.set(`${store}:${key}`, structuredClone(value))
+    })
+    vi.mocked(idbClear).mockImplementation(async (store) => {
+      for (const key of records.keys()) {
+        if (key.startsWith(`${store}:`)) records.delete(key)
+      }
     })
     vi.mocked(idbDelete).mockImplementation(async (store, key) => {
       records.delete(`${store}:${key}`)
@@ -94,6 +100,81 @@ describe('post cache entity isolation', () => {
     })
   })
 
+  it('clears persisted lists while preserving detail and summary entities', async () => {
+    await postCache.setPostEntity('p', detail)
+    await postCache.setList(params, [summary], 1)
+
+    await postCache.clearLists()
+
+    expect(await postCache.getList(params)).toBeUndefined()
+    memoryCache.clear()
+    expect(await postCache.getList(params)).toBeUndefined()
+    expect(await postCache.getPostEntity('p')).toEqual(detail)
+    expect(await postCache.getPostEntity('p', 'summary')).toEqual(summary)
+    expect(idbClear).toHaveBeenCalledExactlyOnceWith(STORES.POST_LISTS)
+  })
+
+  it('does not restore a list read started while disk clearing is pending', async () => {
+    await postCache.setList(params, [summary], 1)
+    const cleared = Promise.withResolvers<void>()
+    vi.mocked(idbClear).mockImplementation(async (store) => {
+      await cleared.promise
+      for (const key of records.keys()) {
+        if (key.startsWith(`${store}:`)) records.delete(key)
+      }
+    })
+
+    const clearing = postCache.clearLists()
+    const reading = postCache.getList(params)
+    await vi.advanceTimersByTimeAsync(0)
+    cleared.resolve()
+    await clearing
+    expect(await reading).toBeUndefined()
+
+    expect(await postCache.getList(params)).toBeUndefined()
+  })
+
+  it('does not restore a list when its entity read outlives clearing', async () => {
+    await postCache.setList(params, [summary], 1)
+    const entities = Promise.withResolvers<Map<string, unknown>>()
+    vi.spyOn(postCache, 'getPostEntities').mockReturnValueOnce(entities.promise)
+    const reading = postCache.getList(params)
+    await vi.advanceTimersByTimeAsync(0)
+
+    await postCache.clearLists()
+    entities.resolve(new Map([['p', summary]]))
+
+    expect(await reading).toBeUndefined()
+    vi.mocked(postCache.getPostEntities).mockRestore()
+  })
+  it('loads fresh data after awaiting the composable cache clear', async () => {
+    const fresh = { ...summary, title: 'Fresh summary' }
+    const fetchPosts = vi.fn().mockResolvedValue({ data: [fresh], total: 1 })
+    await postCache.setList(params, [summary], 1)
+    const { load, clearCache } = useCachedPostList(fetchPosts, { revalidate: false })
+    expect(await load(params)).toMatchObject({ data: [summary], fromCache: true })
+
+    await clearCache()
+
+    expect(await load(params)).toMatchObject({ data: [fresh], fromCache: false })
+    expect(fetchPosts).toHaveBeenCalledOnce()
+  })
+
+  it('discards a pending disk list read after clearing completes', async () => {
+    await postCache.setList(params, [summary], 1)
+    memoryCache.clear()
+    const disk = Promise.withResolvers<CachedPostList | undefined>()
+    const cacheKey = generateCacheKey('post_list', params)
+    const oldRecord = records.get(`${STORES.POST_LISTS}:${cacheKey}`) as CachedPostList
+    vi.mocked(idbGet).mockReturnValueOnce(disk.promise)
+    const reading = postCache.getList(params)
+
+    await postCache.clearLists()
+    disk.resolve(oldRecord)
+
+    expect(await reading).toBeUndefined()
+    expect(await postCache.getList(params)).toBeUndefined()
+  })
   it('reads existing list entries that share the legacy detail key', async () => {
     const cacheKey = generateCacheKey('post_list', params)
     records.set(`${STORES.POSTS}:entity:p`, {

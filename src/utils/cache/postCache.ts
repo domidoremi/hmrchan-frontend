@@ -1,4 +1,12 @@
-import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
+import {
+  idbGet,
+  idbSet,
+  idbDelete,
+  idbClear,
+  idbDeleteExpired,
+  idbPruneByIndex,
+  STORES,
+} from './idb'
 import { isFreshRecord, memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
 import { cacheStats } from './cacheStats'
@@ -15,6 +23,8 @@ export interface CachedPostList {
 // -------------------- Internal prune scheduling --------------------
 let postEntityPruneTimer: ReturnType<typeof setTimeout> | null = null
 let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
+let listInvalidationVersion = 0
+let pendingListClears = 0
 
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
@@ -161,6 +171,8 @@ export const postCache = {
     | { data: unknown[]; total: number; fromCache: boolean; meta?: Record<string, unknown> }
     | undefined
   > {
+    if (pendingListClears > 0) return undefined
+    const invalidationVersion = listInvalidationVersion
     const startTime = performance.now()
     const cacheKey = generateCacheKey('post_list', params)
 
@@ -171,13 +183,14 @@ export const postCache = {
       () => idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey)
     )
 
-    if (!listCache) {
+    if (invalidationVersion !== listInvalidationVersion || !listCache) {
       cacheStats.recordMiss('POST_LIST')
       cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
       return undefined
     }
 
     const entityMap = await this.getPostEntities(listCache.uuids, 'summary')
+    if (invalidationVersion !== listInvalidationVersion) return undefined
 
     const data: unknown[] = []
     for (const uuid of listCache.uuids) {
@@ -230,7 +243,14 @@ export const postCache = {
   },
 
   async clearLists(): Promise<void> {
+    listInvalidationVersion += 1
+    pendingListClears += 1
     memoryCache.deleteByPrefix('post_list:')
+    try {
+      await idbClear(STORES.POST_LISTS)
+    } finally {
+      pendingListClears -= 1
+    }
   },
 
   async cleanup(): Promise<{ posts: number; lists: number }> {

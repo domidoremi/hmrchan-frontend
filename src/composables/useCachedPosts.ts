@@ -216,7 +216,7 @@ export function useCachedPostList<T>(
   }
 
   function clearCache() {
-    postCache.clearLists()
+    return postCache.clearLists()
   }
 
   return {
