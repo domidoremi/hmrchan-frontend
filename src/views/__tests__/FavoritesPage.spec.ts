@@ -1,7 +1,7 @@
 import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs, toValue } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, disposePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useFavoritesStore as useRealFavoritesStore } from '@/stores/favorites'
 
@@ -205,6 +205,8 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactori
 
 import FavoritesPage from '../FavoritesPage.vue'
 
+enableAutoUnmount(afterEach)
+
 const globalConfig = {
   mocks: {
     $t: (key: string) => key,
@@ -254,7 +256,7 @@ describe('FavoritesPage', () => {
     testState.authStore.isAuthenticated = true
     testState.authStore.ensureAuthInitialized.mockClear()
     testState.authStore.ensureAuthInitialized.mockResolvedValue(undefined)
-    testState.authStore.ensureFreshAuthz.mockClear()
+    testState.authStore.ensureFreshAuthz.mockReset()
     testState.authStore.ensureFreshAuthz.mockImplementation(
       () =>
         new Promise<boolean>((resolve) => {
@@ -311,6 +313,65 @@ describe('FavoritesPage', () => {
     await flushPromises()
 
     expect(testState.favoritesStore.$reset).toHaveBeenCalled()
+  })
+
+  it('keeps the current session favorites when an older readiness check fails', async () => {
+    const oldReadiness = Promise.withResolvers<boolean>()
+    const currentReadiness = Promise.withResolvers<boolean>()
+    const favorite = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+      folder_name: 'New folder',
+    }
+    testState.favoriteServiceList.mockResolvedValue({
+      items: [favorite],
+      next_cursor: null,
+      has_more: false,
+    })
+    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+    const reset = vi.spyOn(store, '$reset')
+    testState.authStore.ensureFreshAuthz
+      .mockReturnValueOnce(oldReadiness.promise)
+      .mockReturnValueOnce(currentReadiness.promise)
+
+    try {
+      await flushPromises()
+      expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(1)
+
+      testState.authStore.isAuthenticated = false
+      await flushPromises()
+      expect(reset).toHaveBeenCalledTimes(1)
+
+      testState.authStore.isAuthenticated = true
+      await flushPromises()
+      expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+
+      currentReadiness.resolve(true)
+      await flushPromises()
+      expect(store.items).toEqual([favorite])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+
+      oldReadiness.resolve(false)
+      await flushPromises()
+      expect(store.items).toEqual([favorite])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(reset).toHaveBeenCalledTimes(1)
+
+      store.folders = [{ folder_name: favorite.folder_name, count: 1 }]
+      await flushPromises()
+      await wrapper.get('select[aria-label="favorites.allFolders"]').setValue(favorite.folder_name)
+      await flushPromises()
+      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+      expect(testState.favoriteServiceList).toHaveBeenLastCalledWith(
+        expect.objectContaining({ folder_name: favorite.folder_name, cursor: null }),
+        expect.any(Object)
+      )
+    } finally {
+      oldReadiness.resolve(false)
+      currentReadiness.resolve(true)
+      cleanup()
+    }
   })
 
   it('keeps loaded favorites after a pagination failure and retries the same cursor manually', async () => {
