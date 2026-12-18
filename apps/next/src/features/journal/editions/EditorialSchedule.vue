@@ -43,6 +43,7 @@
       <section class="schedule-pages">
         <div class="schedule-page-tools">
           <button
+            ref="allEventsButton"
             class="text-button"
             :class="{ active: selectedDay === 'all' }"
             @click="$emit('change', 'day', 'all')"
@@ -116,7 +117,7 @@
             <button
               v-if="countsAvailable && selectedDay !== 'all'"
               class="text-button"
-              @click="$emit('change', 'day', 'all')"
+              @click="showAllEvents"
             >
               {{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow" />
             </button>
@@ -128,6 +129,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import JournalIcon from '../JournalIcon.vue'
@@ -135,6 +137,35 @@ import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
 const emit = defineEmits<{ change: [key: string, value: string] }>()
+const allEventsButton = ref<HTMLButtonElement>()
+let resetTrigger: HTMLButtonElement | undefined
+watch(
+  () => props.selectedDay,
+  () => {
+    if (resetTrigger && resetTrigger.ownerDocument.activeElement !== resetTrigger)
+      resetTrigger = undefined
+  }
+)
+watch(
+  () => props.selectedDay,
+  () => {
+    const trigger = resetTrigger
+    resetTrigger = undefined
+    if (!trigger || trigger.isConnected || props.selectedDay !== 'all') return
+    const ownerDocument = trigger.ownerDocument
+    if (ownerDocument.activeElement === ownerDocument.body && allEventsButton.value?.isConnected)
+      allEventsButton.value.focus({ preventScroll: true })
+  },
+  { flush: 'post' }
+)
+function showAllEvents(event: MouseEvent) {
+  const trigger = event.currentTarget
+  resetTrigger =
+    trigger instanceof HTMLButtonElement && trigger.ownerDocument.activeElement === trigger
+      ? trigger
+      : undefined
+  emit('change', 'day', 'all')
+}
 const {
   year,
   number,

@@ -349,6 +349,63 @@ describe.each([
   })
 })
 
+describe('editorial empty-date reset focus', () => {
+  function calendar() {
+    const wrapper = mount(EditorialSchedule, {
+      attachTo: document.body,
+      props: { ...props, selectedDay: '8' },
+      global: {
+        plugins: [createJournalTestI18n('en')],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+    return wrapper
+  }
+
+  it('returns focus to all events only after the selected-day reset is applied', async () => {
+    const wrapper = calendar()
+    const button = wrapper.get<HTMLButtonElement>('.empty-state button').element
+    const allEvents = wrapper.get('.schedule-page-tools > button').element
+    button.focus()
+    button.click()
+    await nextTick()
+
+    expect(wrapper.emitted('change')).toEqual([['day', 'all']])
+    expect(document.activeElement).toBe(button)
+    expect(button.isConnected).toBe(true)
+    await wrapper.setProps({ selectedDay: 'all' })
+
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(allEvents)
+    expect(wrapper.get('[data-event]').attributes('data-event')).toBe(event.id)
+  })
+
+  it.each(['another control', 'removed control', 'intentional blur', 'unfocused activation'])(
+    'preserves user focus after %s while the selected-day reset is pending',
+    async (choice) => {
+      const wrapper = calendar()
+      const button = wrapper.get<HTMLButtonElement>('.empty-state button').element
+      const previous = wrapper.get<HTMLButtonElement>('.journal-month-prev').element
+      if (choice !== 'unfocused activation') button.focus()
+      button.click()
+      if (choice === 'another control') previous.focus()
+      else if (choice === 'removed control') {
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        outside.focus()
+        outside.remove()
+      } else if (choice === 'intentional blur') button.blur()
+
+      await wrapper.setProps({ selectedDay: 'all' })
+
+      expect(wrapper.emitted('change')).toEqual([['day', 'all']])
+      expect(button.isConnected).toBe(false)
+      expect(document.activeElement).toBe(choice === 'another control' ? previous : document.body)
+    }
+  )
+})
+
 it('translates an existing event card without replacing its reminder control or author metadata', async () => {
   const i18n = createJournalTestI18n('en')
   const wrapper = mount(JournalEventCard, {
