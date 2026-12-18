@@ -20,7 +20,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'NextPostFab' })
 
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ChevronsDown } from '@lucide/vue'
 import { throttleRAF } from '@/utils/performance'
 
@@ -37,6 +37,7 @@ const props = withDefaults(
 
 const isVisible = ref(false)
 let initVisibilityRaf: number | null = null
+let isTrackingScroll = false
 
 function updateVisibility() {
   const scrollTop = window.pageYOffset || document.documentElement.scrollTop
@@ -85,7 +86,9 @@ function scrollToNextPost() {
   }
 }
 
-onMounted(() => {
+function startScrollTracking() {
+  if (isTrackingScroll) return
+  isTrackingScroll = true
   initVisibilityRaf = requestAnimationFrame(() => {
     initVisibilityRaf = requestAnimationFrame(() => {
       initVisibilityRaf = null
@@ -93,16 +96,23 @@ onMounted(() => {
     })
   })
   window.addEventListener('scroll', handleScroll, { passive: true })
-})
+}
 
-onUnmounted(() => {
+function stopScrollTracking() {
+  isTrackingScroll = false
+  isVisible.value = false
   if (initVisibilityRaf !== null) {
     cancelAnimationFrame(initVisibilityRaf)
     initVisibilityRaf = null
   }
   window.removeEventListener('scroll', handleScroll)
   handleScroll.cancel?.()
-})
+}
+
+onMounted(startScrollTracking)
+onActivated(startScrollTracking)
+onDeactivated(stopScrollTracking)
+onUnmounted(stopScrollTracking)
 </script>
 
 <style scoped>

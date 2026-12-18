@@ -1,4 +1,5 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NextPostFab from '../NextPostFab.vue'
 
@@ -23,14 +24,46 @@ async function render(props = {}) {
   return wrapper
 }
 
+function renderKeptAlive() {
+  const active = ref(true)
+  const Feed = defineComponent({
+    setup: () => () =>
+      h('main', { class: 'posts-masonry-js' }, [
+        h('div', { class: 'masonry-column' }, [h('article', { id: 'next' })]),
+        h(NextPostFab),
+      ]),
+  })
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(Feed) : null) }),
+    }),
+    {
+      attachTo: document.body,
+      global: { mocks: { $t: (key: string) => key }, stubs: { teleport: false } },
+    }
+  )
+
+  return {
+    wrapper,
+    async setActive(value: boolean) {
+      active.value = value
+      await nextTick()
+    },
+  }
+}
+
+function setScrollPosition(top: number) {
+  vi.stubGlobal('scrollY', top)
+  vi.stubGlobal('pageYOffset', top)
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
     window.setTimeout(() => callback(performance.now()), 16)
   )
   vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
-  vi.stubGlobal('scrollY', 600)
-  vi.stubGlobal('pageYOffset', 600)
+  setScrollPosition(600)
   vi.stubGlobal('innerHeight', 800)
   vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
 })
@@ -105,5 +138,90 @@ describe('NextPostFab', () => {
     await wrapper.get('button').trigger('click')
 
     expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 600, behavior: 'smooth' })
+  })
+
+  it('removes the teleported button while inactive and ignores scrolling on another page', async () => {
+    const { setActive } = renderKeptAlive()
+    await vi.runAllTimersAsync()
+    expect(document.body.querySelector('.next-post-fab')).not.toBeNull()
+
+    await setActive(false)
+    expect.soft(document.body.querySelector('.next-post-fab')).toBeNull()
+
+    for (const top of [0, 600]) {
+      setScrollPosition(top)
+      window.dispatchEvent(new Event('scroll'))
+      await vi.runAllTimersAsync()
+      expect.soft(document.body.querySelector('.next-post-fab')).toBeNull()
+    }
+    expect(window.scrollBy).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 16])(
+    'cancels pending initialization when deactivated after %dms',
+    async (elapsed) => {
+      const { setActive } = renderKeptAlive()
+      await vi.advanceTimersByTimeAsync(elapsed)
+      expect(document.body.querySelector('.next-post-fab')).toBeNull()
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+      await setActive(false)
+      expect.soft(vi.getTimerCount()).toBe(0)
+      await vi.runAllTimersAsync()
+      expect(document.body.querySelector('.next-post-fab')).toBeNull()
+    }
+  )
+
+  it('cancels a queued scroll update when the page is deactivated', async () => {
+    setScrollPosition(0)
+    const { setActive } = renderKeptAlive()
+    await vi.runAllTimersAsync()
+    expect(document.body.querySelector('.next-post-fab')).toBeNull()
+
+    setScrollPosition(600)
+    window.dispatchEvent(new Event('scroll'))
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    await setActive(false)
+    expect.soft(vi.getTimerCount()).toBe(0)
+    await vi.runAllTimersAsync()
+    expect(document.body.querySelector('.next-post-fab')).toBeNull()
+  })
+
+  it('refreshes visibility on each activation and keeps scrolling and button actions working', async () => {
+    const addWindowListener = vi.spyOn(window, 'addEventListener')
+    const scrollRegistrations = () =>
+      addWindowListener.mock.calls.filter(([type]) => type === 'scroll')
+    setScrollPosition(0)
+    const { setActive } = renderKeptAlive()
+    await vi.runAllTimersAsync()
+    expect(document.body.querySelector('.next-post-fab')).toBeNull()
+    expect(scrollRegistrations()).toHaveLength(1)
+
+    await setActive(false)
+    setScrollPosition(600)
+    await setActive(true)
+    await vi.runAllTimersAsync()
+    const button = document.body.querySelector<HTMLButtonElement>('.next-post-fab')
+    expect(button).not.toBeNull()
+    expect(scrollRegistrations()).toHaveLength(2)
+    geometry('#next', 550, 200, 1150)
+    button?.focus()
+    expect(document.activeElement).toBe(button)
+    button?.click()
+    expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 250, behavior: 'smooth' })
+
+    for (const top of [0, 600]) {
+      setScrollPosition(top)
+      window.dispatchEvent(new Event('scroll'))
+      await vi.runAllTimersAsync()
+      expect(document.body.querySelector('.next-post-fab') !== null).toBe(top > 100)
+    }
+
+    await setActive(false)
+    setScrollPosition(0)
+    await setActive(true)
+    await vi.runAllTimersAsync()
+    expect(document.body.querySelector('.next-post-fab')).toBeNull()
+    expect(scrollRegistrations()).toHaveLength(3)
   })
 })
