@@ -199,6 +199,7 @@ import JournalEventCard from '../JournalEventCard.vue'
 import { sourceGroups } from '../presentation'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import { journalKey } from '../context'
+import { useTaipeiToday } from './useTaipeiToday'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   states: JournalResourceStates
@@ -273,7 +274,7 @@ const contents = computed(() => [
     count: props.states.discussions === 'ready' ? props.discussions.length : null,
   },
 ])
-const today = new Date()
+const today = useTaipeiToday()
 const date = computed(() =>
   new Intl.DateTimeFormat(locale.value, {
     timeZone: 'Asia/Taipei',
@@ -281,7 +282,7 @@ const date = computed(() =>
     month: 'short',
     year: 'numeric',
   })
-    .format(today)
+    .format(new Date(`${today.value}T04:00:00Z`))
     .toUpperCase()
 )
 const monthName = computed(() =>

@@ -116,6 +116,73 @@ describe.each([
   })
 })
 
+it.each(['midnight', 'visibilitychange', 'pageshow'] as const)(
+  'refreshes the home masthead date after %s while preserving focus and the displayed event month',
+  async (trigger) => {
+    const router = await journalRouterAt('/')
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T15:59:59.000Z'))
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(EditorialHome, {
+        attachTo: document.body,
+        props: {
+          states: { posts: 'ready', events: 'ready', discussions: 'ready' },
+          posts: [post],
+          allPosts: [post],
+          events: [],
+          discussions: [],
+          savedPosts: new Set<string>(),
+          reminders: new Set<string>(),
+          platform: 'all',
+          sort: 'latest',
+          month: '2026-11',
+        },
+        global: {
+          plugins: [createJournalTestI18n('en'), router],
+          stubs: {
+            ...stubs,
+            ImmersiveChapter: { template: '<section><slot /></section>' },
+            EditorialReadingAside: true,
+            HomeContentsMenu: true,
+            MotionTitle: true,
+          },
+        },
+      })
+      const date = wrapper.get('.journal-masthead time')
+      const source = wrapper.get<HTMLButtonElement>('.editorial-source-bar button')
+      source.element.focus()
+      expect(date.text()).toBe('NOV 30, 2026')
+      if (trigger === 'midnight') {
+        await vi.advanceTimersByTimeAsync(1000)
+      } else {
+        if (trigger === 'visibilitychange') {
+          visibility.mockReturnValue('hidden')
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        vi.setSystemTime(new Date('2026-12-01T16:00:00.000Z'))
+        visibility.mockReturnValue('visible')
+        ;(trigger === 'visibilitychange' ? document : window).dispatchEvent(new Event(trigger))
+      }
+      await nextTick()
+      expect(date.text()).toBe(trigger === 'midnight' ? 'DEC 01, 2026' : 'DEC 02, 2026')
+      expect(wrapper.get('.journal-masthead time').element).toBe(date.element)
+      expect(document.activeElement).toBe(source.element)
+      expect(wrapper.get('.month-poster small').text()).toBe('2026')
+      expect(wrapper.get('.month-poster b').text()).toBe('11')
+      expect(wrapper.get('.month-poster span').text()).toBe('NOVEMBER')
+      expect(wrapper.emitted('platform')).toBeUndefined()
+      expect(wrapper.emitted('sort')).toBeUndefined()
+      expect(router.currentRoute.value.fullPath).toBe('/')
+    } finally {
+      wrapper?.unmount()
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  }
+)
+
 async function mountArchiveHome() {
   const i18n = createJournalTestI18n('en')
   const router = await journalRouterAt('/')
