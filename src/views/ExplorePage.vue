@@ -784,6 +784,7 @@ const handleContainerResize = throttleRAF((width: number) => {
     const colWidth = getColumnWidth(width)
     initColumns()
     redistribute(masonryVisiblePosts.value, colWidth)
+    updateCachedColumnHeights()
     lastVisibleCount.value = masonryVisiblePosts.value.length
   }
 })
