@@ -58,6 +58,29 @@ describe('transport cancellation and concurrency', () => {
     await observed
   })
 
+  it.each([
+    { name: 'keeps the longer existing cooldown', nextWait: 1000, remainingWait: 5000 },
+    { name: 'extends to a later cooldown', nextWait: 10_000, remainingWait: 10_000 },
+  ])('$name before dispatching another request', async ({ nextWait, remainingWait }) => {
+    const { fetchWithTransportGuards, setRateLimitCooldown } = await import('../client/transport')
+    const response = new Response()
+    const fetchMock = vi.fn().mockResolvedValue(response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    setRateLimitCooldown(6000)
+    await vi.advanceTimersByTimeAsync(1000)
+    setRateLimitCooldown(nextWait)
+    const pending = fetchWithTransportGuards('/after-rate-limit', {})
+
+    await vi.advanceTimersByTimeAsync(remainingWait - 1)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toBe(response)
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/after-rate-limit', {})
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('does not dispatch an already aborted request', async () => {
     const { fetchWithTransportGuards } = await import('../client/transport')
     const fetchMock = vi.fn()

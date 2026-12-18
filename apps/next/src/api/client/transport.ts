@@ -73,7 +73,7 @@ export function buildCacheKey(method: string, url: string): string {
 }
 
 export function setRateLimitCooldown(waitMs: number): void {
-  rateLimitedUntil = Date.now() + waitMs
+  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + waitMs)
 }
 
 export async function fetchWithTransportGuards(url: string, init: RequestInit): Promise<Response> {
