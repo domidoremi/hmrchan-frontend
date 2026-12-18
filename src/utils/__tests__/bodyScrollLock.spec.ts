@@ -41,8 +41,9 @@ describe('bodyScrollLock', () => {
     expect(document.body.style.paddingRight).toContain('20px')
   })
 
-  it('restores styles and scroll position only after the final unlock', () => {
+  it('restores styles and instantly restores scroll only after the final unlock', () => {
     document.body.style.paddingRight = '4px'
+    document.documentElement.style.scrollBehavior = 'smooth'
 
     lockBodyScroll()
     lockBodyScroll()
@@ -58,7 +59,12 @@ describe('bodyScrollLock', () => {
     expect(document.body.style.position).toBe('')
     expect(document.body.style.top).toBe('')
     expect(document.body.style.paddingRight).toBe('4px')
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 180)
+    expect(document.documentElement.style.scrollBehavior).toBe('smooth')
+    expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 180,
+      behavior: 'instant',
+    })
   })
 
   it('can release a lock without restoring the previous scroll offset', () => {
