@@ -81,6 +81,69 @@ describe('transport cancellation and concurrency', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([
+    { name: 'delta seconds', retryAfter: '2', waitMs: 2000 },
+    { name: 'zero seconds', retryAfter: '0', waitMs: 0 },
+    { name: 'a capped seconds delay', retryAfter: '120', waitMs: 60_000 },
+    { name: 'a future HTTP date', retryAfter: 'Sat, 19 Dec 2026 00:00:10 GMT', waitMs: 10_000 },
+    {
+      name: 'an RFC 850 HTTP date',
+      retryAfter: 'Saturday, 19-Dec-26 00:00:10 GMT',
+      waitMs: 10_000,
+    },
+    { name: 'an asctime HTTP date', retryAfter: 'Sat Dec 19 00:00:10 2026', waitMs: 10_000 },
+    {
+      name: 'a future RFC 850 two-digit year',
+      retryAfter: 'Saturday, 01-Jan-50 00:00:10 GMT',
+      waitMs: 60_000,
+    },
+    {
+      name: 'an RFC 850 date more than fifty years ahead',
+      retryAfter: 'Sunday, 20-Dec-76 00:00:00 GMT',
+      waitMs: 0,
+    },
+    {
+      name: 'an RFC 850 date across a century',
+      now: '2099-12-31T23:59:50Z',
+      retryAfter: 'Friday, 01-Jan-00 00:00:00 GMT',
+      waitMs: 10_000,
+    },
+    { name: 'a capped HTTP date', retryAfter: 'Sat, 19 Dec 2026 00:02:00 GMT', waitMs: 60_000 },
+    { name: 'an expired HTTP date', retryAfter: 'Fri, 18 Dec 2026 23:59:59 GMT', waitMs: 0 },
+    { name: 'a missing header', retryAfter: null, waitMs: 5000 },
+    { name: 'an invalid date', retryAfter: 'not-a-date', waitMs: 5000 },
+    { name: 'negative seconds', retryAfter: '-2', waitMs: 5000 },
+    { name: 'fractional seconds', retryAfter: '2.5', waitMs: 5000 },
+    { name: 'partial seconds', retryAfter: '2seconds', waitMs: 5000 },
+  ])('respects $name in Retry-After before the next fetch', async ({ retryAfter, waitMs, now }) => {
+    vi.setSystemTime(new Date(now ?? '2026-12-19T00:00:00Z'))
+    const { fetchWithTransportGuards } = await import('../client/transport')
+    const rateLimited = new Response(null, {
+      status: 429,
+      headers: retryAfter === null ? {} : { 'Retry-After': retryAfter },
+    })
+    const success = new Response()
+    const fetchMock = vi.fn().mockResolvedValueOnce(rateLimited).mockResolvedValue(success)
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchWithTransportGuards('/rate-limited', {})).resolves.toBe(rateLimited)
+
+    const controller = new AbortController()
+    const pending = fetchWithTransportGuards('/after-rate-limit', {
+      signal: controller.signal,
+    }).catch((error: unknown) => error)
+    try {
+      await vi.advanceTimersByTimeAsync(Math.max(0, waitMs - 1))
+      expect(fetchMock).toHaveBeenCalledTimes(waitMs > 0 ? 1 : 2)
+      await vi.advanceTimersByTimeAsync(waitMs > 0 ? 1 : 0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      await expect(pending).resolves.toBe(success)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      controller.abort()
+      await pending
+    }
+  })
+
   it('does not dispatch an already aborted request', async () => {
     const { fetchWithTransportGuards } = await import('../client/transport')
     const fetchMock = vi.fn()
