@@ -523,10 +523,16 @@ describe('PostDetailPage', () => {
       auth.isInitialized.value = true
     }
 
+    function setVisibility(state: DocumentVisibilityState) {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+
     beforeEach(() => {
       auth.isInitialized.value = false
       auth.isAuthenticated.value = false
       transitionAuthSessionScope(null)
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
       vi.mocked(runWhenIdle).mockImplementation((task, timeout) => {
         if (timeout === 1500) idleTasks.add(task)
         return () => idleTasks.delete(task)
@@ -563,6 +569,86 @@ describe('PostDetailPage', () => {
       finishSession('account-b')
       runIdleTasks()
       expect(trackPostView).not.toHaveBeenCalled()
+    })
+
+    it.each([false, true])(
+      'waits for a background post to become visible before recording it (cached: %s)',
+      async (cached) => {
+        setVisibility('hidden')
+        if (cached) mockCachedPost(basePost)
+        mountDetailPage()
+        await flushPromises()
+        finishSession('account-a')
+        await flushPromises()
+        runIdleTasks()
+        expect(trackPostView).not.toHaveBeenCalled()
+
+        setVisibility('visible')
+        await flushPromises()
+        runIdleTasks()
+        expect(trackPostView).toHaveBeenCalledExactlyOnceWith(basePost.id, true)
+
+        setVisibility('hidden')
+        setVisibility('visible')
+        await flushPromises()
+        runIdleTasks()
+        expect(trackPostView).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it('waits again if the page becomes hidden before idle time', async () => {
+      finishSession('account-a')
+      mountDetailPage()
+      await flushPromises()
+      expect(idleTasks.size).toBe(1)
+
+      setVisibility('hidden')
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+
+      setVisibility('visible')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).toHaveBeenCalledExactlyOnceWith(basePost.id, true)
+    })
+
+    it.each(['unmount', 'account change'])('drops a background visit after %s', async (change) => {
+      setVisibility('hidden')
+      finishSession('account-a')
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      runIdleTasks()
+
+      if (change === 'unmount') wrapper.unmount()
+      else finishSession('account-b')
+      setVisibility('visible')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+      expect(idleTasks.size).toBe(0)
+    })
+
+    it('records only the current post after background navigation', async () => {
+      setVisibility('hidden')
+      finishSession('account-a')
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mountDetailPage()
+      await flushPromises()
+      runIdleTasks()
+
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, id: nextPostId },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextPostId
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).not.toHaveBeenCalled()
+
+      setVisibility('visible')
+      await flushPromises()
+      runIdleTasks()
+      expect(trackPostView).toHaveBeenCalledExactlyOnceWith(nextPostId, true)
     })
 
     it('does not attribute a confirmed guest visit to a later login', async () => {

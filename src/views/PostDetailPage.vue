@@ -1107,12 +1107,23 @@ function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
     cancelIdlePostViewTracking = null
     if (!isAuthenticated.value) return
     const session = captureAuthSessionSnapshot()
-    cancelIdlePostViewTracking = runWhenIdle(() => {
+    function recordVisit() {
       cancelIdlePostViewTracking = null
       if (signal.aborted || postId.value !== currentPostId || !isPageActive) return
       if (!isAuthSessionSnapshotCurrent(session)) return
+      if (documentVisibility.value !== 'visible') {
+        cancelIdlePostViewTracking = watch(documentVisibility, scheduleVisit, {
+          once: true,
+          flush: 'sync',
+        })
+        return
+      }
       void trackPostView(currentPostId, isAuthenticated.value)
-    }, 1500)
+    }
+    function scheduleVisit() {
+      cancelIdlePostViewTracking = runWhenIdle(recordVisit, 1500)
+    }
+    scheduleVisit()
   }
 
   if (isInitialized.value) queueVisit()
