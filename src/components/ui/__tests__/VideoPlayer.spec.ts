@@ -393,6 +393,71 @@ describe('VideoPlayer', () => {
       }
     )
 
+    it('preserves the chosen subtitle preference across a temporary language fallback', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      const subtitles = [
+        { language: 'en', url: 'https://example.com/subtitles/en.vtt' },
+        { language: 'ja', url: 'https://example.com/subtitles/ja.vtt' },
+      ]
+      const wrapper = createWrapper({ src: '/video.mp4', subtitles })
+
+      try {
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        await wrapper.findAll('.vp__sub-item')[2]!.trigger('click')
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+        await wrapper.setProps({
+          src: '/english-only.mp4',
+          subtitles: [{ language: 'en', url: 'https://example.com/subtitles/next-en.vtt' }],
+        })
+        expect(wrapper.get('track[srclang="en"]').attributes('default')).toBeDefined()
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+        await wrapper.setProps({ src: '/video.mp4', subtitles })
+        expect(wrapper.get('track[srclang="ja"]').attributes('default')).toBeDefined()
+        expect(wrapper.get('track[srclang="en"]').attributes('default')).toBeUndefined()
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+      } finally {
+        wrapper.unmount()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+
+    it('restores a saved subtitle preference when it becomes available on the next video', async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      const preferences = useVideoSettings()
+      preferences.resetSettings()
+      preferences.setSubtitleLanguage('ja')
+      const wrapper = createWrapper({
+        src: '/english-only.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.vtt' }],
+      })
+
+      try {
+        await nextTick()
+        expect(wrapper.get('track[srclang="en"]').attributes('default')).toBeDefined()
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+
+        await wrapper.setProps({
+          src: '/multilingual.mp4',
+          subtitles: [
+            { language: 'en', url: 'https://example.com/subtitles/next-en.vtt' },
+            { language: 'ja', url: 'https://example.com/subtitles/next-ja.vtt' },
+          ],
+        })
+        expect(wrapper.get('track[srclang="ja"]').attributes('default')).toBeDefined()
+        expect(wrapper.get('track[srclang="en"]').attributes('default')).toBeUndefined()
+        expect(preferences.settings.value.subtitleLanguage).toBe('ja')
+      } finally {
+        wrapper.unmount()
+        preferences.resetSettings()
+        await nextTick()
+      }
+    })
+
     it('keeps the language preference when tracks disappear and accepts a settings reset', async () => {
       const { useVideoSettings } = await import('@/composables/useVideoSettings')
       const preferences = useVideoSettings()

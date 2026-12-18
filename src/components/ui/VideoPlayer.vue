@@ -1316,6 +1316,7 @@ watch(
   () => props.src,
   () => {
     subtitleExplicitlyDisabled = false
+    selectedSubtitleLanguage.value = null
     syncSubtitleSelection(normalizedSubtitles.value)
   }
 )
@@ -1332,7 +1333,7 @@ watch(
 )
 
 watch(selectedSubtitleLanguage, (language) => {
-  if (language) updateSubtitleLanguage(language)
+  if (language && !videoSettings.value.subtitleLanguage) updateSubtitleLanguage(language)
   applySubtitleMode()
 })
 
