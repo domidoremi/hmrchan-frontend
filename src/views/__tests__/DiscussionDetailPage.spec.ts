@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
     currentDiscussion: null as Record<string, unknown> | null,
     source: 'live',
     error: null as string | null,
+    discussionError: null as string | null,
   },
   route: {
     params: { id: 'discussion-1' },
@@ -100,7 +101,7 @@ vi.mock('@/components/ui/Button.vue', () => ({
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
-    props: ['description'],
+    props: ['description', 'variant'],
     emits: ['action'],
     template:
       '<div class="state-indicator-stub">{{ description }}<button type="button" class="retry-discussion" @click="$emit(\'action\')">Retry</button></div>',
@@ -229,6 +230,7 @@ describe('DiscussionDetailPage', () => {
     state.discussionStore.currentDiscussion = null
     state.discussionStore.source = 'live'
     state.discussionStore.error = null
+    state.discussionStore.discussionError = null
     state.authStore.ensureAuthInitialized.mockReset().mockResolvedValue(undefined)
     state.fetchDiscussion.mockReset()
     state.updateDiscussionLocally.mockReset()
@@ -344,6 +346,7 @@ describe('DiscussionDetailPage', () => {
   it('surfaces the state indicator when the discussion fetch leaves an error state', async () => {
     state.fetchDiscussion.mockImplementation(async () => {
       state.discussionStore.error = 'community.error.loadFailed'
+      state.discussionStore.discussionError = 'community.error.loadFailed'
     })
     const wrapper = mount(DiscussionDetailPage, {
       global: {
@@ -359,9 +362,52 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
   })
 
+  it('keeps a loaded discussion visible when the community list fails before detail persistence finishes', async () => {
+    const persistence = Promise.withResolvers<void>()
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      state.discussionStore.currentDiscussion = {
+        id: 'discussion-1',
+        title: 'Loaded discussion',
+        tags: [],
+        author: { id: 'author-1', username: 'alice' },
+      }
+      await persistence.promise
+    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    state.discussionStore.error = 'community.error.fetchFailed'
+    persistence.resolve()
+    await flushPromises()
+
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.get('.discussion-title').text()).toBe('Loaded discussion')
+    expect(wrapper.find('.discussion-comment-list-stub').exists()).toBe(true)
+  })
+
+  it('keeps a missing discussion error visible when the community list switches to fallback data', async () => {
+    state.fetchDiscussion.mockImplementationOnce(async () => {
+      state.discussionStore.error = 'common.notFound'
+      state.discussionStore.discussionError = 'common.notFound'
+    })
+    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+
+    state.discussionStore.error = null
+    state.discussionStore.source = 'fallback'
+    await flushPromises()
+
+    const indicator = wrapper.getComponent('.state-indicator-stub')
+    expect(indicator.props()).toMatchObject({
+      description: 'common.notFound',
+      variant: 'not-found',
+    })
+  })
+
   async function renderFailedDiscussion() {
     state.fetchDiscussion.mockImplementationOnce(async () => {
       state.discussionStore.error = 'community.error.loadFailed'
+      state.discussionStore.discussionError = 'community.error.loadFailed'
     })
     const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
@@ -372,6 +418,7 @@ describe('DiscussionDetailPage', () => {
     const wrapper = await renderFailedDiscussion()
     state.fetchDiscussion.mockImplementationOnce(async () => {
       state.discussionStore.error = null
+      state.discussionStore.discussionError = null
     })
     await wrapper.get('.retry-discussion').trigger('click')
     await flushPromises()
@@ -424,6 +471,7 @@ describe('DiscussionDetailPage', () => {
     state.fetchDiscussion.mockReturnValueOnce(retry.promise).mockImplementationOnce(async () => {
       await current.promise
       state.discussionStore.error = null
+      state.discussionStore.discussionError = null
     })
     await wrapper.get('.retry-discussion').trigger('click')
     await flushPromises()

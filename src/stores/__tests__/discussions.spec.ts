@@ -199,9 +199,59 @@ describe('public discussion counts', () => {
     const store = useDiscussionsStore()
     await store.fetchDiscussion('one')
     expect(store.error).toBe('community.error.fetchFailed')
+    expect(store.discussionError).toBe('community.error.fetchFailed')
     await store.fetchDiscussion('one')
     expect(store.currentDiscussion?.id).toBe('one')
     expect(store.error).toBeNull()
+    expect(store.discussionError).toBeNull()
+  })
+
+  it('isolates the detail result from a list failure during snapshot persistence', async () => {
+    const list = Promise.withResolvers<never>()
+    const persistence = Promise.withResolvers<void>()
+    mocks.list.mockReturnValueOnce(list.promise)
+    mocks.get.mockResolvedValueOnce(discussion('one'))
+    mocks.setSnapshot.mockReturnValueOnce(persistence.promise)
+    const store = useDiscussionsStore()
+
+    const listRequest = store.fetchDiscussions(true)
+    const detailRequest = store.fetchDiscussion('one')
+    await vi.waitFor(() => expect(mocks.setSnapshot).toHaveBeenCalledOnce())
+    list.reject(new Error('list request failed'))
+    await expect(listRequest).resolves.toBe(false)
+    persistence.resolve()
+
+    await expect(detailRequest).resolves.toMatchObject({ id: 'one' })
+    expect(store.discussionError).toBeNull()
+    expect(store.error).toBe('community.error.fetchFailed')
+  })
+
+  it('preserves a missing detail error when a list refresh succeeds', async () => {
+    mocks.get.mockRejectedValueOnce(new ApiError('Discussion not found', 404))
+    mocks.list.mockResolvedValueOnce({ items: [discussion('other')], has_more: false })
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchDiscussion('missing')).resolves.toBeNull()
+    await expect(store.fetchDiscussions(true)).resolves.toBe(true)
+
+    expect(store.discussionError).toBe('common.notFound')
+    expect(store.error).toBeNull()
+    expect(store.currentDiscussion).toBeNull()
+    store.$reset()
+    expect(store.discussionError).toBeNull()
+  })
+
+  it('clears a previous detail error after loading a cached discussion', async () => {
+    mocks.get
+      .mockRejectedValueOnce(new ApiError('Discussion not found', 404))
+      .mockRejectedValueOnce(new Error('service unavailable'))
+    mocks.snapshot.mockResolvedValueOnce(discussion('one'))
+    const store = useDiscussionsStore()
+    await store.fetchDiscussion('missing')
+
+    await expect(store.fetchDiscussion('one')).resolves.toMatchObject({ id: 'one' })
+    expect(store.discussionError).toBeNull()
+    expect(store.source).toBe('cached')
   })
 
   it('clears the previous detail and identifies a missing discussion', async () => {

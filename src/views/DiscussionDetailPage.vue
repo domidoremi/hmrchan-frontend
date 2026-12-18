@@ -7,8 +7,8 @@
       </Button>
 
       <StateIndicator
-        v-if="error && !isUsingFallback"
-        :variant="discStore.error === 'common.notFound' ? 'not-found' : 'error'"
+        v-if="error"
+        :variant="discStore.discussionError === 'common.notFound' ? 'not-found' : 'error'"
         :description="error"
         @action="fetchDiscussion"
       />
@@ -147,7 +147,6 @@ const isDeleting = ref(false)
 let fetchDiscussionToken = 0
 let fetchDiscussionController: AbortController | null = null
 let deleteDiscussionController: AbortController | null = null
-const isUsingFallback = computed(() => discStore.source === 'fallback')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
@@ -205,8 +204,8 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value) {
     if (signal.aborted || requestToken !== fetchDiscussionToken) return
     await discStore.fetchDiscussion(targetDiscussionId, { signal })
     if (signal.aborted || requestToken !== fetchDiscussionToken) return
-    if (discStore.error) {
-      error.value = t(discStore.error)
+    if (discStore.discussionError) {
+      error.value = t(discStore.discussionError)
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
