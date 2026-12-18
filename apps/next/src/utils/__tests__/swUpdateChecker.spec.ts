@@ -124,6 +124,23 @@ async function prepareNativeActivation(controllerScriptUrl: string | null) {
   return { serviceWorker, reloadSpy }
 }
 
+function notifyPeerActivationComplete() {
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: '__hmrchan_app_update_message__',
+      newValue: JSON.stringify({
+        id: 'peer:activation-complete',
+        payload: {
+          type: 'activation-complete',
+          senderTabId: 'peer-tab',
+          timestamp: Date.now(),
+          mode: 'auto',
+        },
+      }),
+    })
+  )
+}
+
 describe('sw-update-checker', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -198,6 +215,28 @@ describe('sw-update-checker', () => {
     serviceWorker.dispatchEvent(new Event('controllerchange'))
     expect(reloadSpy).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['before', 'after'] as const)(
+    'keeps the idle reload when peer activation completes %s the local controller change',
+    async (order) => {
+      const scriptUrl = 'https://momichan.com/sw.js'
+      const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+      if (order === 'before') notifyPeerActivationComplete()
+
+      serviceWorker.controller = { scriptURL: scriptUrl }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      vi.advanceTimersByTime(5_000)
+      if (order === 'after') notifyPeerActivationComplete()
+
+      vi.advanceTimersByTime(9_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(20_000)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('does not reload on the first native controller claim', async () => {
     const { serviceWorker, reloadSpy } = await prepareNativeActivation(null)
@@ -278,6 +317,7 @@ describe('sw-update-checker', () => {
 
     serviceWorker.controller = { scriptURL: scriptUrl }
     serviceWorker.dispatchEvent(new Event('controllerchange'))
+    notifyPeerActivationComplete()
     vi.advanceTimersByTime(20_000)
 
     expect(reloadSpy).not.toHaveBeenCalled()

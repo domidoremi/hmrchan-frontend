@@ -259,8 +259,10 @@ function handleCoordinatorMessage(message: AppUpdateCoordinatorMessage): void {
 
     case 'activation-complete':
       lastKnownWaitingScriptUrl = null
-      clearUpdateUiState()
-      resetActivationState()
+      // Preserve any reload already scheduled by this tab's controllerchange.
+      dismissUpdateToast()
+      pendingActivationMode = null
+      pendingActivationScriptUrl = null
       break
 
     case 'toast-release':
