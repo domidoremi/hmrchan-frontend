@@ -15,6 +15,7 @@ const testState = vi.hoisted(() => {
     favoriteServiceGetFolders: vi.fn(),
     favoriteServiceGetTags: vi.fn(),
     favoriteServiceGetSummary: vi.fn(),
+    favoriteServiceRemove: vi.fn(),
     realFavoritesStore: null as ReturnType<typeof useRealFavoritesStore> | null,
     toastStore: {
       success: vi.fn(),
@@ -99,6 +100,7 @@ vi.mock('@/api/favoriteService', () => ({
     getFolders: testState.favoriteServiceGetFolders,
     getTags: testState.favoriteServiceGetTags,
     getSummary: testState.favoriteServiceGetSummary,
+    remove: testState.favoriteServiceRemove,
   },
 }))
 
@@ -243,6 +245,7 @@ describe('FavoritesPage', () => {
     testState.favoriteServiceGetFolders.mockReset()
     testState.favoriteServiceGetTags.mockReset()
     testState.favoriteServiceGetSummary.mockReset()
+    testState.favoriteServiceRemove.mockReset()
     vi.mocked(useInfiniteScroll).mockClear()
     testState.routerPush.mockReset()
     testState.toastStore.success.mockReset()
@@ -421,6 +424,104 @@ describe('FavoritesPage', () => {
       cleanup()
     }
   })
+
+  it.each([
+    {
+      label: 'favorites.allFolders',
+      value: 'Old folder',
+      requestParam: 'folder_name',
+      metadataResult: 'removed',
+    },
+    {
+      label: 'favorites.allTags',
+      value: 'old-tag',
+      requestParam: 'tag',
+      metadataResult: 'removed',
+    },
+    {
+      label: 'favorites.allFolders',
+      value: 'Old folder',
+      requestParam: 'folder_name',
+      metadataResult: 'failed',
+    },
+    { label: 'favorites.allTags', value: 'old-tag', requestParam: 'tag', metadataResult: 'failed' },
+  ])(
+    'keeps the $requestParam selection visible until cleared (metadata=$metadataResult)',
+    async ({ label, value, requestParam, metadataResult }) => {
+      const first = {
+        id: '01900000-0000-7000-8000-000000000010',
+        post_id: '01900000-0000-7000-8000-000000000001',
+        created_at: '2026-12-18T00:00:00Z',
+        folder_name: 'Old folder',
+        tags: ['old-tag'],
+      }
+      const second = {
+        id: '01900000-0000-7000-8000-000000000020',
+        post_id: '01900000-0000-7000-8000-000000000002',
+        created_at: first.created_at,
+      }
+      const folderMetadata = Promise.withResolvers<{
+        folders: { folder_name: string; count: number }[]
+      }>()
+      const tagMetadata = Promise.withResolvers<{ tag: string; count: number }[]>()
+      testState.favoriteServiceGetFolders
+        .mockResolvedValueOnce({ folders: [{ folder_name: first.folder_name, count: 1 }] })
+        .mockReturnValueOnce(folderMetadata.promise)
+      testState.favoriteServiceGetTags
+        .mockResolvedValueOnce([{ tag: first.tags[0], count: 1 }])
+        .mockReturnValueOnce(tagMetadata.promise)
+      testState.favoriteServiceList
+        .mockResolvedValueOnce({ items: [first, second], next_cursor: null, has_more: false })
+        .mockResolvedValueOnce({ items: [first], next_cursor: null, has_more: false })
+        .mockResolvedValueOnce({ items: [second], next_cursor: null, has_more: false })
+      testState.favoriteServiceRemove.mockResolvedValue(undefined)
+      const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+
+      try {
+        await flushPromises()
+        const select = () => wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`)
+        await select().setValue(value)
+        await flushPromises()
+        expect(testState.favoriteServiceList).toHaveBeenLastCalledWith(
+          expect.objectContaining({ [requestParam]: value }),
+          expect.any(Object)
+        )
+
+        await wrapper.get('button[title="favorites.remove"]').trigger('click')
+        await flushPromises()
+        expect(testState.favoriteServiceRemove).toHaveBeenCalledExactlyOnceWith(first.id)
+        expect(testState.favoriteServiceGetFolders).toHaveBeenCalledTimes(2)
+        expect(testState.favoriteServiceGetTags).toHaveBeenCalledTimes(2)
+        expect(select().element.value).toBe(value)
+        expect(store.items).toEqual([])
+
+        if (metadataResult === 'removed') {
+          folderMetadata.resolve({ folders: [] })
+          tagMetadata.resolve([])
+        } else {
+          folderMetadata.reject(new Error('Folders unavailable'))
+          tagMetadata.reject(new Error('Tags unavailable'))
+        }
+        await flushPromises()
+        expect(store.folders).toHaveLength(metadataResult === 'removed' ? 0 : 1)
+        expect(store.tags).toHaveLength(metadataResult === 'removed' ? 0 : 1)
+        expect(select().element.value).toBe(value)
+        expect(select().element.selectedOptions[0]?.textContent).toContain(value)
+        expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+
+        await select().setValue('')
+        await flushPromises()
+        expect(select().element.value).toBe('')
+        expect(testState.favoriteServiceList.mock.lastCall?.[0]).not.toHaveProperty(requestParam)
+        expect(store.items).toEqual([second])
+        expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      } finally {
+        folderMetadata.resolve({ folders: [] })
+        tagMetadata.resolve([])
+        cleanup()
+      }
+    }
+  )
 
   it('keeps a failed filter refresh in the full error state and retries from the first page', async () => {
     const previous = {

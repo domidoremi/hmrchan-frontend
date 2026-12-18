@@ -55,6 +55,15 @@
               >
                 <option value="">{{ $t('favorites.allFolders') }}</option>
                 <option
+                  v-if="
+                    selectedFolder &&
+                    !folders.some((folder) => folder.folder_name === selectedFolder)
+                  "
+                  :value="selectedFolder"
+                >
+                  {{ selectedFolder }}
+                </option>
+                <option
                   v-for="folder in folders"
                   :key="folder.folder_name"
                   :value="folder.folder_name"
@@ -69,6 +78,12 @@
                 :aria-label="$t('favorites.allTags')"
               >
                 <option value="">{{ $t('favorites.allTags') }}</option>
+                <option
+                  v-if="selectedTag && !tags.some((tag) => tag.tag === selectedTag)"
+                  :value="selectedTag"
+                >
+                  #{{ selectedTag }}
+                </option>
                 <option v-for="tag in tags" :key="tag.tag" :value="tag.tag">
                   #{{ tag.tag }} ({{ tag.count }})
                 </option>
