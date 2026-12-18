@@ -182,6 +182,30 @@ describe('ErrorBoundary recovery', () => {
     expect(wrapper.emitted('error')).toHaveLength(1)
   })
 
+  it('announces a dynamic failure once and removes the announcement after retry', async () => {
+    const shouldFail = ref(false)
+    const RecoverableChild = defineComponent({
+      setup: () => () => {
+        if (shouldFail.value) throw new Error('The preview could not be displayed')
+        return h('p', 'Preview content')
+      },
+    })
+    const { wrapper } = await renderBoundary(RecoverableChild)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+    shouldFail.value = true
+    await nextTick()
+
+    expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+    expect(wrapper.get('[role="alert"]').text()).toBe('The preview could not be displayed')
+
+    shouldFail.value = false
+    await wrapper.get('.error-actions button').trigger('click')
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('Preview content')
+  })
+
   it('keeps the current error when navigation is cancelled', async () => {
     const { wrapper, router } = await renderFailedRoute('/page/broken')
     router.beforeEach(() => false)

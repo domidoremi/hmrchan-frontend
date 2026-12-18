@@ -8,7 +8,7 @@
       </div>
 
       <h2 class="error-title">{{ headline }}</h2>
-      <p class="error-message">{{ errorMessage }}</p>
+      <p class="error-message" role="alert">{{ errorMessage }}</p>
 
       <div class="error-actions">
         <Button variant="primary" @click="retry">
