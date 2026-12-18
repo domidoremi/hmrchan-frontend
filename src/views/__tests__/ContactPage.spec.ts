@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContactMessageResponse } from '@/api/contactService'
 import englishMessages from '@/i18n/locales/en.json'
 import messages from '@/i18n/locales/zh-CN.json'
+import {
+  getActiveUpdateBlockerIds,
+  resetUpdateBlockersForTest,
+} from '@/utils/app-update/updateBlockers'
 import ContactPage from '../ContactPage.vue'
 
 enableAutoUnmount(afterEach)
@@ -50,12 +54,54 @@ async function fill(wrapper: ReturnType<typeof setup>) {
   await wrapper.get('#contact-message').setValue('A photo does not load.')
   await wrapper.get('input[value="bug"]').setValue(true)
 }
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetUpdateBlockersForTest()
+})
 describe('ContactPage', () => {
+  it.each(['name', 'email', 'subject', 'message'] as const)(
+    'protects a draft in %s until the field is cleared',
+    async (field) => {
+      const wrapper = setup()
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+      await wrapper.get('input[value="bug"]').setValue(true)
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+
+      const input = wrapper.get(`#contact-${field}`)
+      await input.setValue('   ')
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+      await input.setValue(field === 'email' ? 'reader@example.invalid' : 'Unsent draft')
+      expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+      await input.setValue('')
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
+
+  it('preserves a cached draft blocker until the page unmounts', async () => {
+    const { wrapper, visible, page } = setupCached()
+    await fill(page())
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+
+    visible.value = false
+    await nextTick()
+    expect(wrapper.text()).toBe('Other page')
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+
+    visible.value = true
+    await nextTick()
+    expect(page().get('#contact-message').element).toHaveProperty('value', 'A photo does not load.')
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    visible.value = false
+    await nextTick()
+    wrapper.unmount()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
   it('submits the selected category and message, then confirms success', async () => {
     mocks.sendMessage.mockResolvedValue({ success: true })
     const wrapper = setup()
     await fill(wrapper)
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.sendMessage).toHaveBeenCalledWith(
@@ -69,6 +115,8 @@ describe('ContactPage', () => {
     )
     expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.get('input[value="bug"]').element).toHaveProperty('checked', true)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     wrapper.unmount()
   })
   it('retains the message and exposes a retryable error when submission fails', async () => {
@@ -83,6 +131,7 @@ describe('ContactPage', () => {
     )
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
     wrapper.unmount()
   })
   it('keeps the message when the server declines submission', async () => {
@@ -96,6 +145,7 @@ describe('ContactPage', () => {
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe(
       'A photo does not load.'
     )
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
     wrapper.unmount()
   })
   it.each(['rejected request', 'declined response'] as const)(

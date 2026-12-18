@@ -94,6 +94,7 @@ import { PageHeroShell } from '@/components/appearance'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 const { t } = useI18n()
 const selectedTopic = ref('general')
 const topics = computed(() => [
@@ -106,6 +107,10 @@ const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
   hasError = ref(false)
+useUpdateBlocker(
+  'contact-form',
+  computed(() => isSubmitting.value || Object.values(form).some((value) => value.trim()))
+)
 let submissionController: AbortController | null = null
 function cancelSubmission() {
   submissionController?.abort()
