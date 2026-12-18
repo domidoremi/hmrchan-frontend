@@ -214,6 +214,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
+import { prefersReducedMotion } from '@/utils/performance'
 import { useRoute, useRouter } from 'vue-router'
 import { Fingerprint, History, Mail, Monitor, RefreshCw, Shield } from '@lucide/vue'
 import { useProfileSecurityData } from '@/views/profile-security/useProfileSecurityData'
@@ -377,7 +378,10 @@ async function syncPanelFromHash(hash: string, shouldScroll = false) {
   if (!shouldScroll || !changed) return
 
   await nextTick()
-  currentPanelElement()?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  currentPanelElement()?.scrollIntoView({
+    behavior: prefersReducedMotion() ? 'instant' : 'smooth',
+    block: 'start',
+  })
 }
 
 async function selectPanel(panelId: SecurityPanelId) {

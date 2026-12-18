@@ -469,6 +469,35 @@ describe('ProfileSecurityPage', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { reducedMotion: false, behavior: 'smooth' },
+    { reducedMotion: true, behavior: 'instant' },
+  ])(
+    'respects the motion preference when navigating between panel hashes (reduced: $reducedMotion)',
+    async ({ reducedMotion, behavior }) => {
+      const router = await createTestRouter('/profile/security#credentials')
+      const wrapper = mount(ProfileSecurityPage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      const panel = wrapper.get<HTMLElement>('[data-testid="profile-security-devices-section"]')
+      const scrollIntoView = vi.fn()
+      panel.element.scrollIntoView = scrollIntoView
+
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+      }))
+      try {
+        await router.push({ hash: '#devices' })
+        await flushPromises()
+        expect(panel.isVisible()).toBe(true)
+        expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior, block: 'start' })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+
   it('switches workspace when activity hash is requested', async () => {
     const router = await createTestRouter('/profile/security#activity')
     const wrapper = mount(ProfileSecurityPage, {
