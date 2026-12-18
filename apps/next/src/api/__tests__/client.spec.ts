@@ -937,6 +937,85 @@ describe('apiClient', () => {
     })
   })
 
+  it.each([
+    { name: 'Retry-After', retryAfter: '2', waitMs: 2000 },
+    { name: 'the default cooldown', retryAfter: undefined, waitMs: 5000 },
+  ])(
+    'holds a queued request for $name after an active request is rate-limited',
+    async ({ retryAfter, waitMs }) => {
+      vi.resetModules()
+      const { apiClient: isolatedApiClient } = await import('../client')
+      vi.useFakeTimers()
+      const responses = Array.from({ length: 4 }, () => Promise.withResolvers<Response>())
+      mockFetch.mockImplementation(async () => jsonResponse({ ok: true }))
+      for (const response of responses) mockFetch.mockReturnValueOnce(response.promise)
+      const config = { skipSecurity: true, skipErrorToast: true }
+      const active = responses.map((_, index) =>
+        isolatedApiClient
+          .get(`/rate-limit-active-${index}`, config)
+          .catch((error: unknown) => error)
+      )
+      const queued = isolatedApiClient.get('/rate-limit-queued', config)
+      const queuedOutcome = queued.catch((error: unknown) => error)
+
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mockFetch).toHaveBeenCalledTimes(4)
+        responses[0]?.resolve(
+          jsonResponse(
+            { error: { code: 'RATE_LIMITED', message: 'Too many requests' } },
+            { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} }
+          )
+        )
+
+        await vi.advanceTimersByTimeAsync(waitMs - 1)
+        expect(mockFetch).toHaveBeenCalledTimes(4)
+        await vi.advanceTimersByTimeAsync(1)
+        await expect(queued).resolves.toEqual({ ok: true })
+        expect(mockFetch).toHaveBeenCalledTimes(5)
+        await expect(active[0]).resolves.toMatchObject({ status: 429 })
+      } finally {
+        for (const response of responses) response.resolve(jsonResponse({ ok: true }))
+        await vi.advanceTimersByTimeAsync(waitMs)
+        await Promise.all([...active, queuedOutcome])
+      }
+    }
+  )
+
+  it('ignores a rate-limit response received after cancellation', async () => {
+    vi.resetModules()
+    const { apiClient: isolatedApiClient } = await import('../client')
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const config = { skipSecurity: true, skipErrorToast: true }
+    mockFetch.mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort())
+      return Promise.resolve(
+        jsonResponse(
+          { detail: 'Too many requests' },
+          { status: 429, headers: { 'Retry-After': '2' } }
+        )
+      )
+    })
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true }))
+    const cancelled = isolatedApiClient
+      .get('/cancelled-rate-limit', { ...config, signal: controller.signal })
+      .catch((error: unknown) => error)
+
+    await vi.advanceTimersByTimeAsync(0)
+    await expect(cancelled).resolves.toMatchObject({ name: 'ApiError', status: 408 })
+    const next = isolatedApiClient.get('/after-cancelled-rate-limit', config)
+    const nextOutcome = next.catch((error: unknown) => error)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      await expect(next).resolves.toEqual({ ok: true })
+    } finally {
+      await vi.runAllTimersAsync()
+      await nextOutcome
+    }
+  })
+
   describe('avatar upload contract', () => {
     const busyBody = {
       success: false,

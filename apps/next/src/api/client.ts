@@ -28,7 +28,6 @@ import {
   buildRequestUrl,
   fetchWithTransportGuards,
   parseSuccessfulResponse,
-  setRateLimitCooldown,
 } from './client/transport'
 import { applyRequestSecurityHeaders } from './client/request-security'
 import type { ApiResponse, CursorCollectionResponse, RequestConfig } from './client/types'
@@ -442,11 +441,6 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       signal: requestTimeout.signal,
     })
     requestTimeout.signal.throwIfAborted()
-    if (response.status === 429) {
-      const retryAfter = response.headers.get('Retry-After')
-      const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
-      setRateLimitCooldown(waitSeconds * 1000)
-    }
 
     if (isClientUpgradeRequired(response)) {
       triggerHardReloadGate()

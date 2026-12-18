@@ -82,7 +82,13 @@ export async function fetchWithTransportGuards(url: string, init: RequestInit): 
   try {
     await waitForRateLimit(init.signal)
     if (init.signal?.aborted) throw init.signal.reason
-    return await fetch(url, init)
+    const response = await fetch(url, init)
+    if (response.status === 429 && !init.signal?.aborted) {
+      const retryAfter = response.headers.get('Retry-After')
+      const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
+      setRateLimitCooldown(waitSeconds * 1000)
+    }
+    return response
   } finally {
     releaseSlot()
   }
