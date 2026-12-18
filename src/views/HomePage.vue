@@ -2511,7 +2511,6 @@ function scheduleHomeEnhancements(delay = 1800) {
   scheduleTask(
     async () => {
       if (!shouldScheduleHomeEnhancements({ hasWindow: true, scenesEnabled })) return
-      bindSceneInteractions()
       bindSceneProgressTracking()
 
       const scheduleDecision = resolveHomeEnhancementScheduleDecision({
@@ -2556,7 +2555,6 @@ function setHomeSceneLifecycleEnabled(
 
   if (!enabled) {
     cancelScheduledScenePaint()
-    unbindSceneInteractions()
     unbindSceneProgressTracking()
     unbindViewportSceneBlendTracking()
     disconnectSceneLayoutObserver()
@@ -2565,10 +2563,6 @@ function setHomeSceneLifecycleEnabled(
   }
 
   scheduleHomeEnhancements(enhancementDelay)
-}
-
-function clearSceneScrollTween() {
-  return
 }
 
 function clearBubbleBurstReplayFrame() {
@@ -2813,14 +2807,6 @@ function cancelScheduledScenePaint() {
   scenePaintFrame = null
 }
 
-function bindSceneInteractions() {
-  clearSceneScrollTween()
-}
-
-function unbindSceneInteractions() {
-  clearSceneScrollTween()
-}
-
 function cancelScheduledSceneSetup() {
   sceneSetupQueued = false
   if (typeof window === 'undefined' || sceneSetupFrame === null) return
@@ -2830,7 +2816,6 @@ function cancelScheduledSceneSetup() {
 
 function cleanupSceneTriggers(options: { preserveBubbleReveal?: boolean } = {}) {
   cancelScheduledSceneSetup()
-  clearSceneScrollTween()
   if (!options.preserveBubbleReveal) {
     resetBubbleRevealState()
   }
