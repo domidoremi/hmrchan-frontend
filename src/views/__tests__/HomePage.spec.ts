@@ -1,5 +1,6 @@
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -642,8 +643,7 @@ function buildAggregateWithTrendingAuthors() {
   return aggregate
 }
 
-async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
-  const { default: HomePage } = await import('../HomePage.vue')
+async function createHomeRouter() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -656,7 +656,12 @@ async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
 
   await router.push('/')
   await router.isReady()
+  return router
+}
 
+async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
+  const { default: HomePage } = await import('../HomePage.vue')
+  const router = await createHomeRouter()
   return shallowMount(HomePage, {
     global: {
       plugins: [router, i18n],
@@ -669,6 +674,55 @@ async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
       },
     },
   })
+}
+
+async function mountKeptAliveHomePage() {
+  const { default: HomePage } = await import('../HomePage.vue')
+  const router = await createHomeRouter()
+  const active = ref(true)
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(HomePage) : null) }),
+    }),
+    {
+      global: {
+        plugins: [router, i18n],
+        stubs: {
+          AppFooter: true,
+          HomeQuickNav: true,
+          PhotoBook: true,
+          SpatialGallery: true,
+          StoryDeckSection: true,
+          RouterLink: { template: '<a><slot /></a>' },
+        },
+      },
+    }
+  )
+  const setActive = async (value: boolean) => {
+    active.value = value
+    await nextTick()
+    await flushPromises()
+  }
+  await flushPromises()
+  return { wrapper, setActive }
+}
+
+function mockHomeAggregate(payload: HomeAggregateResponse) {
+  mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+    payload,
+    visibility: 'public',
+    etag: null,
+    source: 'aggregate',
+    reason: null,
+  })
+}
+
+function communitySupportResponse(items: HomeCommunityHighlight[]) {
+  return {
+    payload: { items, generated_at: '2026-03-20T00:00:00.000Z' },
+    visibility: 'public',
+    etag: null,
+  }
 }
 
 async function settleHomeMotion(ms = 96) {
@@ -1175,5 +1229,118 @@ describe('HomePage', () => {
     expect(wrapper.findComponent({ name: 'FeaturedRailSection' }).exists()).toBe(true)
     expect(mocks.getScheduleHighlights).not.toHaveBeenCalled()
     expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['before', 'after'] as const)(
+    'resumes interrupted support in KeepAlive and ignores an old response arriving %s the replacement',
+    async (order) => {
+      const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+      const fresh = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+      mockHomeAggregate(buildAggregateNeedingCommunityRefreshOnly())
+      mocks.getCommunityHighlights
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(fresh.promise)
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      const signal = mocks.getCommunityHighlights.mock.calls[0]![1].signal as AbortSignal
+      await setActive(false)
+      expect(signal.aborted).toBe(true)
+      await setActive(true)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+      expect(mocks.getScheduleHighlights).not.toHaveBeenCalled()
+
+      const staleItems = TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({
+        ...item,
+        title: 'Stale discussion',
+      }))
+      if (order === 'before') {
+        old.resolve(communitySupportResponse(staleItems))
+        await flushPromises()
+      }
+      expect(wrapper.text()).not.toContain('Stale discussion')
+      fresh.resolve(
+        communitySupportResponse(
+          TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Fresh discussion' }))
+        )
+      )
+      await flushPromises()
+      if (order === 'after') {
+        old.resolve(communitySupportResponse(staleItems))
+        await flushPromises()
+      }
+      expect(wrapper.text()).toContain('Fresh discussion')
+      expect(wrapper.text()).not.toContain('Stale discussion')
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each([false, true])(
+    'does not repeat completed support in KeepAlive when empty=%s',
+    async (empty) => {
+      mockHomeAggregate(buildAggregateNeedingSupportRefresh())
+      mocks.getCommunityHighlights.mockResolvedValueOnce(
+        communitySupportResponse(empty ? [] : structuredClone(TEST_COMMUNITY_HIGHLIGHTS))
+      )
+      const { setActive } = await mountKeptAliveHomePage()
+      expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps a completed sibling and resumes only unfinished support in KeepAlive', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    mockHomeAggregate(buildAggregateNeedingSupportRefresh())
+    mocks.getCommunityHighlights.mockReturnValueOnce(old.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    await setActive(false)
+    await setActive(true)
+    expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('Fixture stream')
+    expect(wrapper.text()).toContain('Fixture discussion')
+    old.resolve(
+      communitySupportResponse(
+        TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Stale discussion' }))
+      )
+    )
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale discussion')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+  })
+
+  it('retains a newer interrupted support request after an old request settles in KeepAlive', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    const fresh = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    mockHomeAggregate(buildAggregateNeedingCommunityRefreshOnly())
+    mocks.getCommunityHighlights.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    await setActive(false)
+    await setActive(true)
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+    const signal = mocks.getCommunityHighlights.mock.calls[1]![1].signal as AbortSignal
+    old.reject(new DOMException('aborted', 'AbortError'))
+    await flushPromises()
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('Fixture discussion')
+    fresh.resolve(
+      communitySupportResponse(
+        TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Stale replacement' }))
+      )
+    )
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale replacement')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
   })
 })

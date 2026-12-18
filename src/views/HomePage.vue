@@ -1094,7 +1094,6 @@ import {
   resolveHomeSupportRefreshKinds,
   resolveHomeSupportRefreshRunState,
   resolveHomeSupportRefreshTargets,
-  resolveHomeSupportRefreshUpdates,
   resolvePostsToolbarStatsClasses,
   resolveScheduleHighlightCompanionClasses,
   resolveScheduleHighlightLabel,
@@ -1103,8 +1102,6 @@ import {
   resolveScheduleHighlightRoute,
   shouldRenderHomeMediaSource,
   type HomeDataSource,
-  type HomeSupportRefreshKind,
-  type HomeSupportRefreshResult,
   type HomeSupportRefreshTargets,
 } from '@/views/homepage/homeSupportPolicy'
 import {
@@ -2255,6 +2252,8 @@ onActivated(() => {
     !isLoading.value
   ) {
     void fetchHomeData()
+  } else {
+    runHomeSupportRefresh()
   }
 })
 
@@ -2346,26 +2345,27 @@ async function refreshHomeSupportBlocks(
   signal: AbortSignal,
   targets: HomeSupportRefreshTargets
 ): Promise<void> {
-  const tasks = resolveHomeSupportRefreshKinds(targets).map(
-    async (kind: HomeSupportRefreshKind): Promise<HomeSupportRefreshResult> => {
-      if (kind === 'schedule') {
-        const result = await homeService.getScheduleHighlights(4, { signal, skipErrorToast: true })
-        return { kind, items: result.payload.items }
+  await Promise.allSettled(
+    resolveHomeSupportRefreshKinds(targets).map(async (kind) => {
+      try {
+        if (kind === 'schedule') {
+          const result = await homeService.getScheduleHighlights(4, {
+            signal,
+            skipErrorToast: true,
+          })
+          if (!signal.aborted) homeScheduleHighlights.value = result.payload.items
+        } else {
+          const result = await homeService.getCommunityHighlights(4, {
+            signal,
+            skipErrorToast: true,
+          })
+          if (!signal.aborted) homeCommunityHighlights.value = result.payload.items
+        }
+      } finally {
+        if (!signal.aborted) pendingHomeSupportRefresh[kind] = false
       }
-
-      const result = await homeService.getCommunityHighlights(4, { signal, skipErrorToast: true })
-      return { kind, items: result.payload.items }
-    }
+    })
   )
-
-  if (tasks.length === 0) return
-
-  const updates = resolveHomeSupportRefreshUpdates(await Promise.allSettled(tasks))
-
-  if (signal.aborted) return
-
-  if (updates.scheduleItems) homeScheduleHighlights.value = updates.scheduleItems
-  if (updates.communityItems) homeCommunityHighlights.value = updates.communityItems
 }
 
 function abortHomeSupportRefresh() {
@@ -2375,10 +2375,7 @@ function abortHomeSupportRefresh() {
 
 function runHomeSupportRefresh() {
   const refreshState = resolveHomeSupportRefreshRunState(pendingHomeSupportRefresh)
-  if (!refreshState.shouldRefresh) return
-
-  abortHomeSupportRefresh()
-  pendingHomeSupportRefresh = refreshState.nextPendingTargets
+  if (!refreshState.shouldRefresh || homeSupportRefreshController) return
 
   const controller = new AbortController()
   homeSupportRefreshController = controller
