@@ -263,11 +263,12 @@ describe('ClientChallengeDialog request lifecycle', () => {
   })
 
   it('keeps retry available after repeated script failures and completes a later attempt', async () => {
+    const TurnstileWidget = (await import('../TurnstileWidget.vue')).default
     vi.useFakeTimers()
     const selector = 'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
     const result = bridge.requestClientChallenge('fixture-site-key')
     const wrapper = mountDialog({ realWidget: true })
-    const widget = wrapper.getComponent('.turnstile-container')
+    const widget = wrapper.getComponent(TurnstileWidget)
     let onVerify: ((token: string) => void) | undefined
     const turnstile = {
       render: vi.fn<NonNullable<Window['turnstile']>['render']>((_container, options) => {
