@@ -1,9 +1,9 @@
-import { computed, nextTick, ref, watch, type ComputedRef } from 'vue'
+import { computed, nextTick, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { CalendarDay } from '@/views/schedule/schedulePageModel'
 import { readScheduleState } from '@/utils/browseState'
 
-export function useScheduleBrowseState() {
+export function useScheduleBrowseState(today: Readonly<Ref<Date>>) {
   const route = useRoute()
   const router = useRouter()
   const initial = readScheduleState(route.query)
@@ -12,6 +12,17 @@ export function useScheduleBrowseState() {
   const activeCategory = ref(initial.category)
   const selectedDay = ref<CalendarDay | null>(null)
   const plannerView = ref(initial.view)
+
+  function isBrowsedMonth(date: Date) {
+    return date.getFullYear() === currentYear.value && date.getMonth() === currentMonth.value
+  }
+
+  function resolvePlannerDate() {
+    const selected = selectedDay.value?.fullDate
+    if (selected && isBrowsedMonth(selected)) return selected
+    if (isBrowsedMonth(today.value)) return today.value
+    return new Date(currentYear.value, currentMonth.value, 1)
+  }
 
   function connectCalendar(
     buildDay: (date: Date) => CalendarDay,
@@ -51,6 +62,21 @@ export function useScheduleBrowseState() {
         })
       }
     )
+    watch(
+      () => route.fullPath,
+      () => {
+        if (route.name !== 'schedule' || plannerView.value === 'month' || !selectedDay.value) return
+        if (!isBrowsedMonth(selectedDay.value.fullDate)) {
+          const day = selectedDay.value
+          currentYear.value = day.fullDate.getFullYear()
+          currentMonth.value = day.fullDate.getMonth()
+          selectedDay.value = buildDay(day.fullDate)
+          // An explicit planner date takes priority over a conflicting month in the address.
+          void router.replace({ query: { ...route.query, month: day.key.slice(0, 7) } })
+        }
+      },
+      { immediate: true }
+    )
     return computed(
       () =>
         calendarDays.value.find((day) => day.key === selectedDay.value?.key)?.key ??
@@ -59,5 +85,13 @@ export function useScheduleBrowseState() {
     )
   }
 
-  return { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar }
+  return {
+    currentYear,
+    currentMonth,
+    activeCategory,
+    selectedDay,
+    plannerView,
+    connectCalendar,
+    resolvePlannerDate,
+  }
 }

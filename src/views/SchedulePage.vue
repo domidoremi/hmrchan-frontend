@@ -805,8 +805,9 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const eventsSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
+const browse = useScheduleBrowseState(today)
 const { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar } =
-  useScheduleBrowseState()
+  browse
 const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
 const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
@@ -885,22 +886,11 @@ const selectedDayLabel = computed(() => {
   )
 })
 
-const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? resolvePlannerDate())
-
-function isBrowsedMonth(date: Date) {
-  return date.getFullYear() === currentYear.value && date.getMonth() === currentMonth.value
-}
-
-function resolvePlannerDate() {
-  const selected = selectedDay.value?.fullDate
-  if (selected && isBrowsedMonth(selected)) return selected
-  if (isBrowsedMonth(today.value)) return today.value
-  return new Date(currentYear.value, currentMonth.value, 1)
-}
+const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? browse.resolvePlannerDate())
 
 function selectDefaultPlannerDay() {
   if (!selectedDay.value && plannerView.value !== 'month') {
-    selectedDay.value = buildCalendarDay(resolvePlannerDate())
+    selectedDay.value = buildCalendarDay(browse.resolvePlannerDate())
   }
 }
 
@@ -1129,7 +1119,7 @@ function selectDay(day: CalendarDay) {
 }
 
 function setPlannerView(view: PlannerView) {
-  if (view !== 'month') selectedDay.value = buildCalendarDay(resolvePlannerDate())
+  if (view !== 'month') selectedDay.value = buildCalendarDay(browse.resolvePlannerDate())
   plannerView.value = view
 }
 
@@ -1485,20 +1475,6 @@ async function fetchEvents(signal?: AbortSignal) {
 }
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
-
-watch(
-  () => route.fullPath,
-  () => {
-    if (route.name !== 'schedule' || plannerView.value === 'month' || !selectedDay.value) return
-    if (!isBrowsedMonth(selectedDay.value.fullDate)) {
-      const date = selectedDay.value
-      jumpToDate(date.fullDate)
-      // An explicit planner date takes priority over a conflicting month in the address.
-      void router.replace({ query: { ...route.query, month: date.key.slice(0, 7) } })
-    }
-  },
-  { immediate: true }
-)
 
 useScheduleCalendarRequest(currentYear, currentMonth, fetchEvents)
 
