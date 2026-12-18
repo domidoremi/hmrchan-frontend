@@ -402,11 +402,23 @@ export const useFavoritesStore = defineStore('favorites', () => {
     data: { folder_name?: string | null; notes?: string | null }
   ) {
     const sessionVersion = restoreSessionVersion
+    const folderAtStart = currentFolder.value
+    const tagAtStart = currentTag.value
     try {
       const res = await favoriteService.update(assertUuidV7String(favoriteId, 'favorite id'), data)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       const idx = items.value.findIndex((f) => f.id === favoriteId)
-      if (idx !== -1) items.value[idx] = res
+      if (idx !== -1) {
+        if (matchesCurrentFilters(res)) items.value[idx] = res
+        else items.value.splice(idx, 1)
+      }
+      if (
+        fetchFavoritesController ||
+        currentFolder.value !== folderAtStart ||
+        currentTag.value !== tagAtStart
+      ) {
+        void fetchFavorites(true)
+      }
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.updateFailed' }
