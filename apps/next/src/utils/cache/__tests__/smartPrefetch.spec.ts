@@ -46,7 +46,10 @@ describe('popular content prefetch', () => {
 
   it('does not queue a second post when the session changes while the first is running', async () => {
     let current = true
-    mocks.readHistory.mockResolvedValue([recentPost('first'), recentPost('second')])
+    mocks.readHistory.mockResolvedValue([
+      { ...recentPost('first'), accessCount: 4, lastAccess: Date.now() - 1000 },
+      recentPost('second'),
+    ])
     mocks.prefetchDetail.mockImplementationOnce(async () => {
       current = false
     })
