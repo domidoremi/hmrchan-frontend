@@ -544,7 +544,7 @@ async function reload() {
 
 watch(
   () => ({ open: props.isOpen, id: props.postId }),
-  ({ open, id }) => {
+  ({ open, id }, previous) => {
     if (!open) return
     onWatcherCleanup(() => {
       abortReloadRequest()
@@ -558,7 +558,7 @@ watch(
 
     activeMediaIndex.value = 0
 
-    if (typeof document !== 'undefined') {
+    if (!previous?.open && typeof document !== 'undefined') {
       returnFocusTarget.value =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
     }

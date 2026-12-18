@@ -395,6 +395,70 @@ describe('PostPreviewModal', () => {
     trigger.remove()
   })
 
+  it.each(['close', 'unmount'] as const)(
+    'restores the original trigger after switching posts and %s',
+    async (dismissal) => {
+      previewModalMocks.loadMock.mockImplementation((id: string) =>
+        Promise.resolve({ data: createDetailPost(id, 'live', 0), fromCache: false })
+      )
+      const trigger = document.createElement('button')
+      document.body.appendChild(trigger)
+      trigger.focus()
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+      try {
+        await flushPromises()
+        const closeButton = wrapper.get<HTMLButtonElement>('.post-preview-close-icon').element
+        closeButton.focus()
+        expect(document.activeElement).toBe(closeButton)
+
+        await wrapper.setProps({
+          postId: 'post-2',
+          initialPost: createInitialPost({ id: 'post-2' }),
+        })
+        await flushPromises()
+        expect(wrapper.get('.post-preview-heading').text()).toBe('post-2 live title')
+
+        if (dismissal === 'close') {
+          await wrapper.setProps({ isOpen: false })
+          await nextTick()
+        } else {
+          wrapper.unmount()
+        }
+
+        expect(document.activeElement).toBe(trigger)
+      } finally {
+        wrapper.unmount()
+        trigger.remove()
+      }
+    }
+  )
+
+  it('returns focus to the current opener on every preview opening', async () => {
+    previewModalMocks.loadMock.mockImplementation((id: string) =>
+      Promise.resolve({ data: createDetailPost(id, 'live', 0), fromCache: false })
+    )
+    const triggers = [document.createElement('button'), document.createElement('button')]
+    document.body.append(...triggers)
+    const wrapper = createWrapper(createInitialPost(), null, false)
+
+    try {
+      for (const [index, trigger] of triggers.entries()) {
+        trigger.focus()
+        await wrapper.setProps({ isOpen: true, postId: `post-${index + 1}` })
+        await flushPromises()
+        expect(document.activeElement).toBe(wrapper.get('.post-preview-panel').element)
+
+        await wrapper.setProps({ isOpen: false })
+        await nextTick()
+        expect(document.activeElement).toBe(trigger)
+      }
+    } finally {
+      wrapper.unmount()
+      triggers.forEach((trigger) => trigger.remove())
+    }
+  })
+
   it('restores trigger focus when history closes a preview mounted with v-if and v-model', async () => {
     const wrapper = createConditionalPreviewHost()
     const trigger = wrapper.get<HTMLButtonElement>('.preview-trigger').element
