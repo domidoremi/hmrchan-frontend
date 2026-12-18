@@ -41,7 +41,7 @@ function resolveMode(
 function nativeScrollTo(target: number | string | HTMLElement, options: ScrollToOptions = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-  const behavior: ScrollBehavior = options.immediate ? 'auto' : 'smooth'
+  const behavior: ScrollBehavior = options.immediate ? 'instant' : 'smooth'
   const offset = options.offset ?? 0
 
   if (typeof target === 'number') {
@@ -269,14 +269,15 @@ export function scrollWithSmoothScroll(
   target: number | string | HTMLElement,
   options: ScrollToOptions = {}
 ) {
+  const immediate = options.immediate || prefersReducedMotion()
   if (!lenis || activeMode === 'disabled') {
-    nativeScrollTo(target, options)
+    nativeScrollTo(target, { ...options, immediate })
     return
   }
 
   lenis.scrollTo(target, {
     offset: options.offset ?? 0,
-    immediate: options.immediate ?? false,
+    immediate,
     lock: options.lock ?? false,
   })
 }
