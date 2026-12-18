@@ -1,5 +1,11 @@
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
-import { ref } from 'vue'
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  shallowMount,
+  type VueWrapper,
+} from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PostListItem } from '@/api/postService'
 
@@ -93,7 +99,7 @@ async function render() {
   return shallowMount(ExplorePage, { global: { mocks: { $t: (key: string) => key } } })
 }
 
-const visibleIds = (wrapper: Awaited<ReturnType<typeof render>>) =>
+const visibleIds = (wrapper: VueWrapper) =>
   wrapper.findAllComponents({ name: 'PostCard' }).map((card) => card.props('post').id)
 
 enableAutoUnmount(afterEach)
@@ -187,5 +193,157 @@ describe('explore request lifecycle', () => {
       ready.resolve()
       await vi.dynamicImportSettled()
     }
+  })
+})
+
+async function renderKeptAlive() {
+  const { default: ExplorePage } = await import('../ExplorePage.vue')
+  const active = ref(true)
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (active.value ? h(ExplorePage) : null) }),
+    }),
+    { global: { mocks: { $t: (key: string) => key } } }
+  )
+  const setActive = async (value: boolean) => {
+    active.value = value
+    await nextTick()
+    await flushPromises()
+  }
+  return { wrapper, setActive }
+}
+
+function result(ids: string[], cursor: string | null = null) {
+  return {
+    data: ids.map(post),
+    total: ids.length,
+    meta: { next_cursor: cursor, has_more: cursor !== null },
+    source: 'network',
+  }
+}
+
+describe('explore KeepAlive requests', () => {
+  it.each(['before', 'after'] as const)(
+    'restarts an interrupted first page and ignores the old response resolving %s the replacement',
+    async (order) => {
+      const old = Promise.withResolvers<ReturnType<typeof result>>()
+      const fresh = Promise.withResolvers<ReturnType<typeof result>>()
+      mocks.getPublicPostList.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+      const { wrapper, setActive } = await renderKeptAlive()
+      expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+      const signal = mocks.getPublicPostList.mock.calls[0]![2].signal as AbortSignal
+
+      await setActive(false)
+      expect(signal.aborted).toBe(true)
+      await setActive(true)
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(mocks.getPublicPostList.mock.calls[1]![0]).toEqual({ cursor: null, limit: 24 })
+
+      if (order === 'before') {
+        old.resolve(result(['stale'], 'stale-cursor'))
+        await flushPromises()
+      }
+      expect(visibleIds(wrapper)).toEqual([])
+      fresh.resolve(result(['fresh'], 'fresh-cursor'))
+      await flushPromises()
+      if (order === 'after') {
+        old.resolve(result(['stale'], 'stale-cursor'))
+        await flushPromises()
+      }
+      expect(visibleIds(wrapper)).toEqual(['fresh'])
+      expect(wrapper.getComponent({ name: 'LoadMoreSection' }).props('hasMore')).toBe(true)
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each([{ ids: [] }, { ids: ['loaded'] }])(
+    'does not refetch a completed first page containing $ids',
+    async ({ ids }) => {
+      mocks.getPublicPostList.mockResolvedValueOnce(result(ids))
+      const { wrapper, setActive } = await renderKeptAlive()
+      await flushPromises()
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+      expect(visibleIds(wrapper)).toEqual(ids)
+    }
+  )
+
+  it('restarts an interrupted page-size reset while retaining the existing cards', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof result>>()
+    const fresh = Promise.withResolvers<ReturnType<typeof result>>()
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result(['existing'], 'old-cursor'))
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise)
+    const { wrapper, setActive } = await renderKeptAlive()
+    await flushPromises()
+    pageSize.value = 12
+    await flushPromises()
+    const signal = mocks.getPublicPostList.mock.calls[1]![2].signal as AbortSignal
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+    expect(mocks.getPublicPostList.mock.calls[2]![0]).toEqual({ cursor: null, limit: 12 })
+    expect(visibleIds(wrapper)).toEqual(['existing'])
+    fresh.resolve(result(['replacement'], 'new-cursor'))
+    await flushPromises()
+    old.resolve(result(['stale']))
+    await flushPromises()
+    expect(visibleIds(wrapper)).toEqual(['replacement'])
+    expect(wrapper.getComponent({ name: 'LoadMoreSection' }).props('hasMore')).toBe(true)
+  })
+
+  it('defers page-size changes while inactive and reloads once using the latest size', async () => {
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result(['existing'], 'old-cursor'))
+      .mockResolvedValueOnce(result(['replacement']))
+    const { wrapper, setActive } = await renderKeptAlive()
+    await flushPromises()
+    await setActive(false)
+    pageSize.value = 12
+    await flushPromises()
+    pageSize.value = 16
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+    await setActive(true)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    expect(mocks.getPublicPostList.mock.calls[1]![0]).toEqual({ cursor: null, limit: 16 })
+    expect(visibleIds(wrapper)).toEqual(['replacement'])
+    await setActive(false)
+    await setActive(true)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains cards and cursor after interrupted pagination without restarting the first page', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof result>>()
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result(['existing'], 'next-cursor'))
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(result(['next']))
+    const { wrapper, setActive } = await renderKeptAlive()
+    await flushPromises()
+    wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+    await flushPromises()
+    const signal = mocks.getPublicPostList.mock.calls[1]![2].signal as AbortSignal
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    expect(visibleIds(wrapper)).toEqual(['existing'])
+    old.resolve(result(['stale']))
+    await flushPromises()
+    expect(visibleIds(wrapper)).toEqual(['existing'])
+    const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+    expect(more.props('loading')).toBe(false)
+    expect(more.props('hasMore')).toBe(true)
+    more.vm.$emit('load-more')
+    await flushPromises()
+    expect(mocks.getPublicPostList.mock.calls[2]![0]).toEqual({ cursor: 'next-cursor', limit: 24 })
+    expect(visibleIds(wrapper)).toEqual(['existing', 'next'])
   })
 })

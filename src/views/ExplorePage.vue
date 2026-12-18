@@ -327,6 +327,7 @@ const nextCursor = ref<string | null>(null)
 const hasMoreFromCursor = ref(false)
 
 const total = ref(0)
+let resumeResetOnActivation = false
 let fetchPostsToken = 0
 let fetchPostsController: AbortController | null = null
 let exploreFallbackModulePromise: Promise<typeof import('@/fallbacks/exploreFallback')> | null =
@@ -572,18 +573,16 @@ function loadPublicFallbackModule() {
   return publicFallbackModulePromise
 }
 
-async function fetchPosts(reset = true, signal?: AbortSignal) {
+async function fetchPosts(reset = true) {
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
-  const controller = signal ? null : new AbortController()
-  const requestSignal = signal ?? controller?.signal
+  const controller = new AbortController()
+  const requestSignal = controller.signal
 
-  if (controller) {
-    if (reset) {
-      abortFetchPostsRequest()
-    }
-    fetchPostsController = controller
+  if (reset) {
+    abortFetchPostsRequest()
   }
+  fetchPostsController = controller
 
   if (reset) {
     isLoading.value = true
@@ -847,10 +846,13 @@ function updateCachedColumnHeights() {
 const handleCardHeightChange = throttleRAF(() => {})
 
 watch(pageSize, () => {
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
+  onWatcherCleanup(abortFetchPostsRequest)
   if (posts.value.length === 0 && !isLoading.value) return
-  void fetchPosts(true, controller.signal)
+  if (!isActive) {
+    resumeResetOnActivation = true
+    return
+  }
+  void fetchPosts()
 })
 
 watch([activeEditorialFilter, feedSearch, feedSort, feedLayout], async () => {
@@ -897,6 +899,10 @@ onActivated(() => {
       returnPostId = null
     })
   isActive = true
+  if (resumeResetOnActivation) {
+    resumeResetOnActivation = false
+    void fetchPosts()
+  }
   attachGlobalListeners()
   if (masonryContainerRef.value) {
     attachResizeObserver(masonryContainerRef.value)
@@ -904,6 +910,7 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
+  resumeResetOnActivation ||= isLoading.value
   isActive = false
   abortFetchPostsRequest()
   fetchPostsToken += 1
