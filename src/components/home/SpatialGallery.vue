@@ -17,10 +17,7 @@
       class="spatial-gallery__stage"
       tabindex="0"
       :aria-label="t('spatial.gallery')"
-      @keydown.left.prevent="step(-1)"
-      @keydown.right.prevent="step(1)"
-      @keydown.home.prevent="active = 0"
-      @keydown.end.prevent="active = items.length - 1"
+      @keydown="handleNavigationKey"
       @pointerdown="startDrag"
       @pointermove="moveDrag"
       @pointerup="finishDrag"
@@ -88,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { CSSProperties } from 'vue'
@@ -139,6 +136,43 @@ function cardStyle(index: number): CSSProperties {
     pointerEvents: visible ? 'auto' : 'none',
     transitionDuration: gesture?.horizontal ? '0ms' : undefined,
   }
+}
+
+async function handleNavigationKey(event: KeyboardEvent) {
+  switch (event.key) {
+    case 'ArrowLeft':
+      step(-1)
+      break
+    case 'ArrowRight':
+      step(1)
+      break
+    case 'Home':
+      active.value = 0
+      break
+    case 'End':
+      active.value = props.items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  const currentStage = stage.value
+  const sourceCard =
+    event.target instanceof Element
+      ? event.target.closest<HTMLButtonElement>('.spatial-gallery__card')
+      : null
+  if (!currentStage || !sourceCard || currentStage.ownerDocument.activeElement !== sourceCard)
+    return
+  await nextTick()
+  if (
+    stage.value !== currentStage ||
+    !currentStage.isConnected ||
+    currentStage.ownerDocument.activeElement !== sourceCard
+  )
+    return
+  currentStage
+    .querySelector<HTMLButtonElement>('.spatial-gallery__card.is-current')
+    ?.focus({ preventScroll: true })
 }
 
 function step(direction: number) {
