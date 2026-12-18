@@ -77,7 +77,9 @@ export function useSearchPageState() {
   const toastStore = useToastStore()
   const { isAuthenticated } = storeToRefs(authStore)
 
-  const routeQuery = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const routeQuery = computed(() =>
+    typeof route.query['q'] === 'string' ? route.query['q'].trim() : ''
+  )
   const isActive = ref(true)
   // The current route can change before KeepAlive calls the deactivation hook.
   const isSearchPageActive = computed(() => isActive.value && route.name === 'search')

@@ -229,6 +229,53 @@ describe('useSearchPageState', () => {
     void state
   })
 
+  it.each([false, true])(
+    'shows discovery for whitespace-only query routes (authenticated: %s)',
+    async (authenticated) => {
+      routeState.query = { q: ' \t\u3000 ' }
+      authState.value = authenticated
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+
+        expect(state.query.value).toBe('')
+        expect(mocks.searchPosts).not.toHaveBeenCalled()
+        expect(mocks.searchAuthors).not.toHaveBeenCalled()
+        expect(mocks.listPosts).toHaveBeenCalledTimes(1)
+        expect(mocks.getSearchHistory).toHaveBeenCalledTimes(authenticated ? 1 : 0)
+        expect(mocks.getStats).toHaveBeenCalledTimes(authenticated ? 1 : 0)
+        expect(mocks.recordSearch).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('trims surrounding query whitespace and reuses results when only that whitespace changes', async () => {
+    routeState.query = { q: '  midnight blue  ' }
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.query.value).toBe('midnight blue')
+      for (const request of [mocks.searchPosts, mocks.searchAuthors]) {
+        expect(request).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ q: 'midnight blue' }),
+          expect.anything()
+        )
+      }
+
+      routeState.query = { q: 'midnight blue' }
+      await flushAsync()
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+      expect(mocks.listPosts).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['posts', 'authors'] as const)(
     'retries only the interrupted %s search on activation',
     async (tab) => {
