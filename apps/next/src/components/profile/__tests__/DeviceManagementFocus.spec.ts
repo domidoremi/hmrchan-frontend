@@ -151,10 +151,12 @@ describe('DeviceManagement keyboard focus', () => {
     }
   )
 
-  it.each(['Enter', 'save button'])(
+  it.each(['Enter', 'save button', 'blurred save button'])(
     'returns focus after saving via %s refreshes and reorders the list',
     async (saveWith) => {
+      const rename = Promise.withResolvers<{ success: boolean }>()
       const refresh = Promise.withResolvers<DeviceListResponse>()
+      deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
       deviceMocks.getDevices.mockReturnValueOnce(refresh.promise)
       const input = await openEditor(1)
       await input.setValue('Renamed phone')
@@ -169,15 +171,29 @@ describe('DeviceManagement keyboard focus', () => {
       }
       await flushPromises()
 
+      const saveButton = wrapper.get<HTMLButtonElement>('button[aria-label="common.save"]')
+      expect(saveButton.element.disabled).toBe(true)
+      expect(saveButton.attributes('aria-busy')).toBe('true')
+      if (saveWith === 'blurred save button') saveButton.element.blur()
+      // Browsers may release focus when the save button becomes disabled.
+      const pendingFocusTargets =
+        saveWith === 'Enter'
+          ? [input.element]
+          : saveWith === 'blurred save button'
+            ? [document.body]
+            : [saveButton.element, document.body]
+      expect(pendingFocusTargets).toContain(document.activeElement)
+
+      rename.resolve({ success: true })
+      await flushPromises()
+
       expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(otherDevice.id, 'Renamed phone')
       expect(deviceMocks.getDevices).toHaveBeenCalledTimes(2)
       expect(wrapper.get('.device-name-input').element).toBe(input.element)
       expect(wrapper.find('.device-loading').exists()).toBe(false)
-      expect(document.activeElement).toBe(
-        saveWith === 'Enter'
-          ? input.element
-          : wrapper.get('button[aria-label="common.save"]').element
-      )
+      expect(saveButton.element.disabled).toBe(true)
+      expect(saveButton.attributes('aria-busy')).toBe('true')
+      expect(pendingFocusTargets).toContain(document.activeElement)
 
       refresh.resolve({ items: [{ ...otherDevice, device_name: 'Renamed phone' }, currentDevice] })
       await flushPromises()
