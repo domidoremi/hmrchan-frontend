@@ -171,9 +171,13 @@ describe('DeviceManagement keyboard focus', () => {
 
       expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(otherDevice.id, 'Renamed phone')
       expect(deviceMocks.getDevices).toHaveBeenCalledTimes(2)
-      expect(wrapper.find('.device-name-input').exists()).toBe(false)
-      expect(wrapper.find('.device-loading').exists()).toBe(true)
-      expect(document.activeElement).toBe(document.body)
+      expect(wrapper.get('.device-name-input').element).toBe(input.element)
+      expect(wrapper.find('.device-loading').exists()).toBe(false)
+      expect(document.activeElement).toBe(
+        saveWith === 'Enter'
+          ? input.element
+          : wrapper.get('button[aria-label="common.save"]').element
+      )
 
       refresh.resolve({ items: [{ ...otherDevice, device_name: 'Renamed phone' }, currentDevice] })
       await flushPromises()
@@ -194,7 +198,7 @@ describe('DeviceManagement keyboard focus', () => {
       input.element.focus()
       await input.trigger('keydown', { key: 'Enter' })
       await flushPromises()
-      expect(wrapper.find('.device-loading').exists()).toBe(true)
+      expect(wrapper.find('.device-loading').exists()).toBe(false)
 
       outsideButton.focus()
       if (target === 'body') outsideButton.blur()
@@ -206,7 +210,7 @@ describe('DeviceManagement keyboard focus', () => {
     }
   )
 
-  it('does not claim focus from a different device action removed by the refresh', async () => {
+  it('does not claim focus from a different device action during refresh', async () => {
     const rename = Promise.withResolvers<{ success: boolean }>()
     const refresh = Promise.withResolvers<DeviceListResponse>()
     deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
@@ -214,15 +218,17 @@ describe('DeviceManagement keyboard focus', () => {
     const input = await openEditor()
     input.element.focus()
     await input.trigger('keydown', { key: 'Enter' })
-    wrapper.get<HTMLButtonElement>('.btn-trust').element.focus()
+    const trustButton = wrapper.get<HTMLButtonElement>('.btn-trust')
+    trustButton.element.focus()
 
     rename.resolve({ success: true })
     await flushPromises()
-    expect(wrapper.find('.device-loading').exists()).toBe(true)
+    expect(wrapper.find('.device-loading').exists()).toBe(false)
+    expect(document.activeElement).toBe(trustButton.element)
     refresh.resolve({ items: devices })
     await flushPromises()
 
-    expect(document.activeElement).toBe(document.body)
+    expect(document.activeElement).toBe(trustButton.element)
   })
 
   it('does not reclaim focus after the input is explicitly blurred while saving', async () => {
@@ -334,6 +340,52 @@ describe('DeviceManagement keyboard focus', () => {
       expect(deviceMocks.getDevices).toHaveBeenCalledTimes(2)
       expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Newer draft')
       expect(document.activeElement).toBe(nextInput.element)
+    }
+  )
+
+  it.each(['success', 'failure'])(
+    'preserves another device editor throughout an earlier rename refresh (%s)',
+    async (outcome) => {
+      const rename = Promise.withResolvers<{ success: boolean }>()
+      const refresh = Promise.withResolvers<DeviceListResponse>()
+      deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+      deviceMocks.getDevices.mockReturnValueOnce(refresh.promise)
+      const input = await openEditor()
+      await input.setValue('Renamed Mac')
+      await input.trigger('keydown', { key: 'Enter' })
+      await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
+      const nextInput = await openEditor(1)
+      const draft = 'New phone draft'
+      await nextInput.setValue(draft)
+      nextInput.element.focus()
+      expect(deviceMocks.getDevices).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(nextInput.element)
+
+      rename.resolve({ success: true })
+      await flushPromises()
+
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith(
+        currentDevice.id,
+        'Renamed Mac'
+      )
+      expect(deviceMocks.getDevices).toHaveBeenCalledTimes(2)
+      const pendingInput = wrapper.element.querySelector<HTMLInputElement>('.device-name-input')
+      expect.soft(pendingInput).toBe(nextInput.element)
+      expect.soft(pendingInput?.value).toBe(draft)
+      expect.soft(document.activeElement).toBe(nextInput.element)
+
+      if (outcome === 'success') {
+        refresh.resolve({ items: [otherDevice, { ...currentDevice, device_name: 'Renamed Mac' }] })
+      } else {
+        refresh.reject(new Error('Device refresh unavailable'))
+      }
+      await flushPromises()
+
+      expect(wrapper.find('state-indicator-stub').exists()).toBe(outcome === 'failure')
+      const refreshedInput = wrapper.element.querySelector<HTMLInputElement>('.device-name-input')
+      expect.soft(refreshedInput).toBe(nextInput.element)
+      expect.soft(refreshedInput?.value).toBe(draft)
+      expect.soft(document.activeElement).toBe(nextInput.element)
     }
   )
 

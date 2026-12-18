@@ -538,10 +538,13 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()
     expect(sessionManagement.fetchSessions).not.toHaveBeenCalled()
     expect(wrapper.findAll('.device-card')).toHaveLength(2)
+    const currentCard = wrapper.get('.device-card').element
 
     sessionManagement.fetchFailed.value = true
     await flushPromises()
-    expect(wrapper.find('.device-card').exists()).toBe(false)
+    expect(wrapper.findAll('.device-card')).toHaveLength(2)
+    expect(wrapper.get('.device-card').element).toBe(currentCard)
+    expect(wrapper.text()).toContain('devices.error.fetchFailed')
     await wrapper.get('.state-indicator button').trigger('click')
     expect(sessionManagement.fetchSessions).toHaveBeenCalledTimes(1)
     expect(deviceMocks.fetchSessions).not.toHaveBeenCalled()

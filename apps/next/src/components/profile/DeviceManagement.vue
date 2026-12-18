@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, ref, shallowReactive, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUpdate,
+  onMounted,
+  onScopeDispose,
+  onUpdated,
+  ref,
+  shallowReactive,
+  watch,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -54,6 +64,7 @@ let disposed = false
 let editRevision = 0
 let focusRevision = 0
 let focusDocument: Document | undefined
+let editorFocusBeforeUpdate: HTMLElement | null = null
 
 watch(
   [editingSessionId, editingDeviceName],
@@ -75,6 +86,21 @@ onMounted(() => {
   if (props.sessionManagement === undefined && props.sessions === undefined) {
     sessionManagement.fetchSessions()
   }
+})
+
+onBeforeUpdate(() => {
+  const editor = editingSessionId.value
+    ? getDeviceElement(editingSessionId.value, '.device-name-edit')
+    : undefined
+  const activeElement = focusDocument?.activeElement
+  editorFocusBeforeUpdate =
+    activeElement instanceof HTMLElement && editor?.contains(activeElement) ? activeElement : null
+})
+
+onUpdated(() => {
+  const target = editorFocusBeforeUpdate
+  editorFocusBeforeUpdate = null
+  if (focusDocument?.activeElement === focusDocument?.body) focusVisibleElement(target)
 })
 
 function getDeviceElement(sessionId: string, selector: string) {
@@ -113,27 +139,30 @@ async function focusDeviceElement(sessionId: string, selector: string) {
     activeElement === previousFocus ||
     (previousFocus && !previousFocus.isConnected && activeElement === focusDocument?.body)
   ) {
-    const target = getDeviceElement(sessionId, selector)
-    const trap = getTopFocusTrap()
+    focusVisibleElement(getDeviceElement(sessionId, selector))
+  }
+}
+
+function focusVisibleElement(target: HTMLElement | null | undefined) {
+  const trap = getTopFocusTrap()
+  if (
+    !target?.isConnected ||
+    target.closest('[hidden], [inert]') ||
+    (trap && !trap.container.contains(target))
+  ) {
+    return
+  }
+  for (let element: HTMLElement | null = target; element; element = element.parentElement) {
+    const style = getComputedStyle(element)
     if (
-      !target?.isConnected ||
-      target.closest('[hidden], [inert]') ||
-      (trap && !trap.container.contains(target))
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse'
     ) {
       return
     }
-    for (let element: HTMLElement | null = target; element; element = element.parentElement) {
-      const style = getComputedStyle(element)
-      if (
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.visibility === 'collapse'
-      ) {
-        return
-      }
-    }
-    target.focus()
   }
+  target.focus()
 }
 
 function startDeviceNameEditing(session: Device) {
@@ -164,12 +193,16 @@ async function saveDeviceName(sessionId: Device['id']) {
     const success = await updateDeviceName(sessionId, editingDeviceName.value)
     if (success && !disposed && revision === editRevision) {
       const editor = getDeviceElement(sessionId, '.device-name-edit')
-      // Refreshing sessions can remove the focused editor before the save resolves.
+      // Saving can disable the focused button before the refreshed list is rendered.
       const restoreFocus =
         Boolean(editor?.contains(focusDocument?.activeElement ?? null)) ||
         (ownedFocus &&
           focus === focusRevision &&
-          Boolean(previousFocus && !previousFocus.isConnected) &&
+          Boolean(
+            previousFocus &&
+            (!previousFocus.isConnected ||
+              (previousFocus instanceof HTMLButtonElement && previousFocus.disabled))
+          ) &&
           focusDocument?.activeElement === focusDocument?.body)
       cancelDeviceNameEditing(restoreFocus)
     }
@@ -247,18 +280,18 @@ function getLocationText(session: Device): string {
 
 <template>
   <div ref="deviceManagementRef" class="device-management" data-testid="profile-devices-management">
-    <div v-if="isLoading" class="device-loading">
+    <div v-if="isLoading && sessions.length === 0" class="device-loading">
       <div v-for="i in 3" :key="i" class="skeleton-card" />
     </div>
 
     <StateIndicator
-      v-else-if="fetchFailed"
+      v-if="fetchFailed"
       variant="error"
       :description="t('devices.error.fetchFailed')"
       @action="sessionManagement.fetchSessions"
     />
 
-    <div v-else class="device-list">
+    <div v-if="sessions.length > 0 || (!isLoading && !fetchFailed)" class="device-list">
       <div
         v-for="session in sessions"
         :key="session.id"
