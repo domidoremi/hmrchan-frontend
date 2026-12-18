@@ -51,14 +51,14 @@ const selectClass = computed(() => [
 
 <style scoped>
 .ui-select {
+  --ui-select-highlight: none;
+
   width: 100%;
   box-sizing: border-box;
   min-block-size: var(--ui-control-height-md);
   border-radius: var(--ui-radius-input, var(--radius));
   border: 1px solid var(--glass-border);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.72)),
-    var(--glass-bg-light);
+  background-color: var(--glass-bg-light);
   color: var(--color-foreground);
   font-size: var(--text-sm);
   line-height: var(--appearance-ui-line-height);
@@ -69,11 +69,16 @@ const selectClass = computed(() => [
   transition-timing-function: var(--ease-out);
   background-image:
     linear-gradient(45deg, transparent 50%, var(--color-muted-foreground) 50%),
-    linear-gradient(135deg, var(--color-muted-foreground) 50%, transparent 50%);
+    linear-gradient(135deg, var(--color-muted-foreground) 50%, transparent 50%),
+    var(--ui-select-highlight);
   background-position:
     calc(100% - 1.125rem) 50%,
-    calc(100% - 0.8125rem) 50%;
-  background-size: 0.375rem 0.375rem;
+    calc(100% - 0.8125rem) 50%,
+    0 0;
+  background-size:
+    0.375rem 0.375rem,
+    0.375rem 0.375rem,
+    100% 100%;
   background-repeat: no-repeat;
 }
 
@@ -89,11 +94,16 @@ const selectClass = computed(() => [
 }
 
 .ui-select:focus {
+  --ui-select-highlight: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.98),
+    rgba(255, 255, 255, 0.78)
+  );
+
   outline: none;
   border-color: var(--color-ring);
   box-shadow: 0 0 0 3px rgba(var(--color-primary-rgb), 0.12);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0.78)), var(--glass-bg);
+  background-color: var(--glass-bg);
 }
 
 .ui-select--sm {
@@ -128,9 +138,11 @@ const selectClass = computed(() => [
 
 .ui-select--disabled,
 .ui-select:disabled {
+  --ui-select-highlight: none;
+
   opacity: 0.5;
   cursor: not-allowed;
-  background: var(--glass-bg-subtle);
+  background-color: var(--glass-bg-subtle);
 }
 
 @media (max-width: 768px) {
@@ -141,9 +153,14 @@ const selectClass = computed(() => [
 
 @media (hover: hover) and (pointer: fine) {
   .ui-select:hover:not(:disabled) {
+    --ui-select-highlight: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.96),
+      rgba(255, 255, 255, 0.74)
+    );
+
     border-color: var(--glass-border-strong);
-    background:
-      linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.74)), var(--glass-bg);
+    background-color: var(--glass-bg);
   }
 }
 </style>
