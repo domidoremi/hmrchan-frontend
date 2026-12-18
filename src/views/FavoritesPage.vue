@@ -385,7 +385,7 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     return bootstrapPromise
   }
 
-  bootstrapPromise = (async () => {
+  const promise = (async () => {
     const runId = nextBootstrapRunId()
     isBootstrapping.value = true
 
@@ -400,11 +400,14 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     }
     return favStore.fetchFavorites(reset)
   })().finally(() => {
-    isBootstrapping.value = false
-    bootstrapPromise = null
+    if (bootstrapPromise === promise) {
+      isBootstrapping.value = false
+      bootstrapPromise = null
+    }
   })
 
-  return bootstrapPromise
+  bootstrapPromise = promise
+  return promise
 }
 
 async function loadMore(): Promise<boolean> {
