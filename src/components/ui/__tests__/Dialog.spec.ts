@@ -48,6 +48,16 @@ function dispatchTouchEvent(
   target.dispatchEvent(event)
 }
 
+function dispatchPointerEvent(target: Element, type: string) {
+  target.dispatchEvent(
+    new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0 })
+  )
+}
+
+function dispatchClick(target: Element, detail = 1) {
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+}
+
 async function flushAnimationFrame() {
   await vi.runAllTimersAsync()
 }
@@ -103,6 +113,79 @@ describe('Dialog', () => {
 
     expect(wrapper.emitted('close')).toBeTruthy()
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
+  })
+
+  it.each([
+    { start: '.ui-dialog__content', end: '.ui-dialog-overlay' },
+    { start: '.ui-dialog-overlay', end: '.ui-dialog__content' },
+  ])('keeps the dialog open for a pointer gesture from $start to $end', async ({ start, end }) => {
+    const wrapper = createWrapper({ isOpen: true }, '<textarea>Unsaved notes</textarea>')
+    await flushAnimationFrame()
+    const overlay = wrapper.get('.ui-dialog-overlay')
+    dispatchPointerEvent(wrapper.get(start).element, 'pointerdown')
+    dispatchPointerEvent(wrapper.get(end).element, 'pointerup')
+    // Uncaptured clicks target the common ancestor of the down and up targets.
+    dispatchClick(overlay.element)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+
+    dispatchPointerEvent(overlay.element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+  })
+
+  it('preserves non-pointer backdrop activation and the closeOnOverlay option', async () => {
+    const wrapper = createWrapper({ isOpen: true, closeOnOverlay: false })
+    const overlay = wrapper.get('.ui-dialog-overlay')
+    dispatchPointerEvent(overlay.element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await wrapper.setProps({ closeOnOverlay: true })
+    dispatchPointerEvent(wrapper.get('.ui-dialog__content').element, 'pointerdown')
+    dispatchClick(overlay.element, 0)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('discards interrupted pointer gestures on cancellation and reopening', async () => {
+    const wrapper = createWrapper({ isOpen: true })
+    dispatchPointerEvent(wrapper.get('.ui-dialog__content').element, 'pointerdown')
+    dispatchPointerEvent(wrapper.get('.ui-dialog-overlay').element, 'pointercancel')
+    dispatchClick(wrapper.get('.ui-dialog-overlay').element)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+
+    dispatchPointerEvent(wrapper.get('.ui-dialog__content').element, 'pointerdown')
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    dispatchClick(wrapper.get('.ui-dialog-overlay').element)
+    expect(wrapper.emitted('close')).toHaveLength(2)
+  })
+
+  it('only dismisses the inner teleported dialog for a complete backdrop click', async () => {
+    const outer = createWrapper({ isOpen: true }, '<button>Open details</button>', {
+      teleport: true,
+    })
+    await flushAnimationFrame()
+    const inner = createWrapper({ isOpen: true }, '<textarea>Unsaved notes</textarea>', {
+      teleport: true,
+    })
+    await flushAnimationFrame()
+    const page = new DOMWrapper(document.body)
+    const overlay = page.findAll('.ui-dialog-overlay')[1]!
+    dispatchPointerEvent(overlay.get('.ui-dialog__content').element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(inner.emitted('close')).toBeUndefined()
+    expect(outer.emitted('close')).toBeUndefined()
+
+    dispatchPointerEvent(overlay.element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(inner.emitted('close')).toHaveLength(1)
+    expect(outer.emitted('close')).toBeUndefined()
   })
 
   it('keeps focus in the top dialog and returns it to each opener in order', async () => {
