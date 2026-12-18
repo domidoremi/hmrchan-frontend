@@ -278,6 +278,84 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps one favorite when a refresh includes an addition before its confirmation', async () => {
+    const store = useFavoritesStore()
+    const favorite = {
+      id: postId(10),
+      post_id: postId(1),
+      created_at: '2026-11-07',
+    } as FavoriteResponse
+    const addition = Promise.withResolvers<FavoriteResponse>()
+    store.total = 7
+    favoriteServiceMocks.create.mockReturnValueOnce(addition.promise)
+    const adding = store.addFavorite(favorite.post_id)
+    expect(favoriteServiceMocks.create).toHaveBeenCalledTimes(1)
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [favorite],
+      has_more: false,
+      next_cursor: null,
+    })
+    favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    await nextTick()
+    expect(store.items).toEqual([favorite])
+    expect(store.total).toBe(7)
+    addition.resolve(favorite)
+    expect(await adding).toMatchObject({ success: true })
+
+    expect({ items: store.items, total: store.total }).toEqual({
+      items: [favorite],
+      total: 8,
+    })
+  })
+
+  it.each(['folder', 'tag'] as const)(
+    'keeps a pending addition outside a newly selected %s filter',
+    async (filter) => {
+      const store = useFavoritesStore()
+      const favorite = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+        folder_name: 'Other',
+        tags: ['other'],
+      } as FavoriteResponse
+      const matching = {
+        ...favorite,
+        id: postId(20),
+        post_id: postId(2),
+        folder_name: 'Tour',
+        tags: ['live'],
+      }
+      const addition = Promise.withResolvers<FavoriteResponse>()
+      store.total = 7
+      favoriteServiceMocks.create.mockReturnValueOnce(addition.promise)
+      const adding = store.addFavorite(favorite.post_id)
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [matching],
+        has_more: false,
+        next_cursor: null,
+      })
+      favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
+
+      store.setFilter(filter === 'folder' ? { folder: 'Tour' } : { tag: 'live' })
+      await nextTick()
+      expect(store.items).toEqual([matching])
+      expect(store.total).toBe(7)
+      addition.resolve(favorite)
+      expect(await adding).toMatchObject({ success: true })
+      const checked = await store.getFavoriteStatus(favorite.post_id)
+
+      expect({ items: store.items, total: store.total, checked }).toEqual({
+        items: [matching],
+        total: 8,
+        checked: true,
+      })
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([
     ['add', 'resolve', 8],
     ['remove', 'reject', 6],

@@ -270,6 +270,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return (await getFavoriteStatus(postId)) ?? false
   }
 
+  function matchesCurrentFilters(favorite: FavoriteResponse): boolean {
+    return (
+      (currentFolder.value === undefined || currentFolder.value === favorite.folder_name) &&
+      (currentTag.value === undefined || favorite.tags?.includes(currentTag.value) === true)
+    )
+  }
+
   async function addFavorite(
     postId: string,
     options?: { folder_name?: string; notes?: string },
@@ -285,7 +292,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
-      items.value.unshift(res)
+      const alreadyPresent = items.value.some((item) => item.post_id === res.post_id)
+      if (!alreadyPresent && matchesCurrentFilters(res)) items.value.unshift(res)
       adjustTotal(1)
       rememberCheckedPost(postId, true)
       return { success: true, data: res }
@@ -317,10 +325,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
       const alreadyPresent = items.value.some((item) => item.post_id === restored.post_id)
-      const matchesFolder =
-        currentFolder.value === undefined || currentFolder.value === restored.folder_name
-      const matchesTag = currentTag.value === undefined || restored.tags?.includes(currentTag.value)
-      if (!alreadyPresent && matchesFolder && matchesTag) {
+      if (!alreadyPresent && matchesCurrentFilters(restored)) {
         items.value.splice(Math.min(position, items.value.length), 0, {
           ...restored,
           ...(restored.post || !original.post ? {} : { post: original.post }),
