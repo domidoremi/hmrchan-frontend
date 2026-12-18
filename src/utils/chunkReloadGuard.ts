@@ -82,3 +82,33 @@ export function claimChunkReload(readStorage: () => Pick<Storage, 'getItem' | 's
     return false
   }
 }
+
+const CHUNK_ERROR_RE =
+  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error ?? '')
+}
+
+export function createChunkErrorRecovery(options: {
+  canReload: () => boolean
+  readStorage: () => Pick<Storage, 'getItem' | 'setItem'>
+  reload: (reason: string) => void
+}) {
+  function recover(error: unknown, source: string): boolean {
+    const message = toErrorMessage(error)
+    if (!CHUNK_ERROR_RE.test(message) || !options.canReload()) return false
+    if (!claimChunkReload(options.readStorage)) return false
+    options.reload(`${source}: ${message}`)
+    return true
+  }
+
+  return {
+    recover,
+    onPreloadError(event: Event) {
+      const preloadEvent = event as Event & { payload?: unknown }
+      if (recover(preloadEvent.payload, 'vite:preloadError')) event.preventDefault()
+    },
+  }
+}
