@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { createApp, defineComponent, h, nextTick, shallowReactive, type App } from 'vue'
+import {
+  createApp,
+  defineComponent,
+  h,
+  KeepAlive,
+  nextTick,
+  ref,
+  shallowReactive,
+  type App,
+  type Ref,
+} from 'vue'
 import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
 import * as performanceUtils from '@/utils/performance'
@@ -35,7 +45,8 @@ function mountPostCard(
     showContent?: boolean
     showExcerpt?: boolean
     preloadLargeImageOnHover?: boolean
-  } = {}
+  } = {},
+  active?: Ref<boolean>
 ) {
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
@@ -58,11 +69,12 @@ function mountPostCard(
           emitted.push([postId, thumbnailSrc])
         }
 
-        return () =>
+        const card = () =>
           h(PostCard, {
             ...cardProps,
             onClick: handleClick,
           })
+        return () => (active ? h(KeepAlive, () => (active.value ? card() : null)) : card())
       },
     })
   )
@@ -165,6 +177,177 @@ describe('PostCard', () => {
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1)
     const thirdCard = mountPostCard(post)
     expect(thirdCard.host.querySelector('.post-image')).not.toBeNull()
+  })
+
+  it.each([false, true])(
+    'recovers failed card images online without clearing shared cooldowns (original: %s)',
+    async (preferOriginalImage) => {
+      const addListener = vi.spyOn(window, 'addEventListener')
+      const removeListener = vi.spyOn(window, 'removeEventListener')
+      const mediaId = '123e4567-e89b-12d3-a456-426614174101'
+      const post = createPost({
+        thumbnail_url: `/api/v1/media/${mediaId}/thumbnail`,
+        media_type: 'image',
+        media_count: 1,
+      })
+      const { host, setProps } = mountPostCard(post, { preferOriginalImage })
+      const firstImage = host.querySelector<HTMLImageElement>('.post-image')!
+      const firstSource = firstImage.getAttribute('src')
+
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('.post-image')).toBe(firstImage)
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(0)
+
+      firstImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      const fallbackSource = expect.stringContaining(`/api/v1/media/${mediaId}/thumbnail`)
+      expect(host.querySelector('.post-image')?.getAttribute('src') ?? null).toEqual(
+        preferOriginalImage ? fallbackSource : null
+      )
+      if (preferOriginalImage) {
+        host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+        await nextTick()
+      }
+      expect(host.querySelector('.post-image')).toBeNull()
+      expect(thumbnailCache.isFailureCoolingDown(mediaId, 'large')).toBe(true)
+      const firstRetry = addListener.mock.calls.find(([type]) => type === 'online')?.[1]
+      const blocked = preferOriginalImage ? undefined : mountPostCard(post)
+      expect(blocked?.host.querySelector('.post-image') ?? null).toBeNull()
+
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      const recoveredImage = host.querySelector<HTMLImageElement>('.post-image')!
+      expect(recoveredImage).not.toBeNull()
+      expect(recoveredImage.getAttribute('src')).toBe(firstSource)
+      expect(recoveredImage).not.toBe(firstImage)
+      expect(thumbnailCache.isFailureCoolingDown(mediaId, 'large')).toBe(true)
+      expect(firstRetry).toEqual(expect.any(Function))
+      expect(removeListener).toHaveBeenCalledWith('online', firstRetry)
+      expect(blocked?.host.querySelector('.post-image') ?? null).toBeNull()
+      const anotherBlocked = preferOriginalImage ? undefined : mountPostCard(post)
+      expect(anotherBlocked?.host.querySelector('.post-image') ?? null).toBeNull()
+
+      firstImage.dispatchEvent(new Event('error'))
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('.post-image')).toBe(recoveredImage)
+      recoveredImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      if (preferOriginalImage) {
+        host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+        await nextTick()
+      }
+      expect(host.querySelector('.post-image')).toBeNull()
+      const retries = addListener.mock.calls.filter(([type]) => type === 'online')
+      expect(retries).toHaveLength(2)
+
+      await setProps({ post: { ...post, thumbnail_url: '/replacement.jpg' } })
+      const replacement = host.querySelector('.post-image')
+      expect(replacement?.getAttribute('src')).toBe('/replacement.jpg')
+      expect(removeListener).toHaveBeenCalledWith('online', retries[1]?.[1])
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('.post-image')).toBe(replacement)
+    }
+  )
+
+  it.each(['/healthy.jpg', null])(
+    'keeps healthy or absent media unchanged across activation (%s)',
+    async (thumbnailUrl) => {
+      const addListener = vi.spyOn(window, 'addEventListener')
+      const active = ref(true)
+      const { host } = mountPostCard(createPost({ thumbnail_url: thumbnailUrl }), {}, active)
+      const image = host.querySelector('.post-image')
+      image?.dispatchEvent(new Event('load'))
+      await nextTick()
+
+      active.value = false
+      await nextTick()
+      window.dispatchEvent(new Event('online'))
+      active.value = true
+      await nextTick()
+
+      expect(host.querySelector('.post-image')).toBe(image)
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(0)
+    }
+  )
+
+  it('recovers cached cards on activation and releases inactive or unmounted retry listeners', async () => {
+    const addListener = vi.spyOn(window, 'addEventListener')
+    const removeListener = vi.spyOn(window, 'removeEventListener')
+    const active = ref(true)
+    const { host } = mountPostCard(createPost({ thumbnail_url: '/offline.jpg' }), {}, active)
+    host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
+    const firstRetry = addListener.mock.calls.find(([type]) => type === 'online')?.[1]
+
+    active.value = false
+    await nextTick()
+    window.dispatchEvent(new Event('online'))
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('.post-image')?.getAttribute('src')).toBe('/offline.jpg')
+    expect(firstRetry).toEqual(expect.any(Function))
+    expect(removeListener).toHaveBeenCalledWith('online', firstRetry)
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+
+    const image = host.querySelector('.post-image')!
+    active.value = false
+    await nextTick()
+    image.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('.post-image')?.getAttribute('src')).toBe('/offline.jpg')
+
+    host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    const retries = addListener.mock.calls.filter(([type]) => type === 'online')
+    expect(retries).toHaveLength(2)
+    const entry = mountedApps.pop()
+    expect(entry).toBeDefined()
+    entry?.app.unmount()
+    entry?.host.remove()
+    expect(removeListener).toHaveBeenCalledWith('online', retries[1]?.[1])
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
+  })
+
+  it('ignores a pending quality probe after a failed card retries', async () => {
+    const probe = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => probe.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const mediaId = '123e4567-e89b-12d3-a456-426614174102'
+    const { host } = mountPostCard(
+      createPost({ thumbnail_url: `/api/v1/media/${mediaId}/thumbnail`, media_count: 1 })
+    )
+    const firstImage = host.querySelector<HTMLImageElement>('.post-image')!
+    for (const [property, value] of Object.entries({
+      naturalWidth: 200,
+      naturalHeight: 200,
+      clientWidth: 400,
+      clientHeight: 400,
+    })) {
+      Object.defineProperty(firstImage, property, { value })
+    }
+    firstImage.dispatchEvent(new Event('load'))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    firstImage.dispatchEvent(new Event('error'))
+    await nextTick()
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    const recoveredImage = host.querySelector('.post-image')
+    expect(recoveredImage?.getAttribute('src')).toContain('/thumbnail?size=large')
+
+    probe.resolve(new Response(null, { headers: { 'Content-Type': 'image/jpeg' } }))
+    await flushPromises()
+    expect(host.querySelector('.post-image')).toBe(recoveredImage)
+    expect(recoveredImage?.getAttribute('src')).toContain('/thumbnail?size=large')
+    expect(recoveredImage?.classList.contains('is-loaded')).toBe(false)
   })
 
   it('updates displayed metadata and the platform fallback when the post changes', async () => {

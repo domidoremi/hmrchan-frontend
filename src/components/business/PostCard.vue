@@ -123,6 +123,8 @@ import {
   ref,
   computed,
   watch,
+  onActivated,
+  onDeactivated,
   onWatcherCleanup,
   onRenderTracked,
   onRenderTriggered,
@@ -208,6 +210,7 @@ const imageRevision = ref(0)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
 const qualityUpgradePending = ref(false)
+const isActive = ref(true)
 
 const emit = defineEmits<{
   click: [postId: string, thumbnailSrc: string | null]
@@ -269,6 +272,9 @@ const thumbnailSrc = computed(() => {
 })
 
 const activeImageSrc = computed(() => highQualitySrc.value || thumbnailSrc.value)
+const needsImageRecovery = computed(
+  () => !activeImageSrc.value && resolvedMedia.value.imageCandidates.length > 0
+)
 
 // media_count alone does not prove renderable media: text-only posts can carry a
 // metadata-only record in file_count, so a positive count without a resolvable
@@ -342,33 +348,62 @@ watch(
       String(props.preferOriginalImage),
     ].join(':'),
   () => {
-    const resolved = resolvedMedia.value
-    imageCandidates.value = props.preferOriginalImage
-      ? resolved.imageCandidates
-      : resolved.posterUrl
-        ? [resolved.posterUrl]
-        : resolved.imageCandidates
+    resetImageSources()
     // Different posts can share a URL. Invalidate pending probes and restart image loading.
     onWatcherCleanup(() => {
       imageRevision.value++
     })
-    highQualitySrc.value = null
-    qualityUpgradeAttempted.value = false
-    qualityUpgradePending.value = false
-    isImageLoaded.value = false
-    naturalDimensions.value = null
-    hasPreloadedLargeImage = false
-
-    if (props.preferOriginalImage && resolved.kind === 'unknown') {
-      void resolvePreferredOriginalSource()
-    }
-
-    if (props.priority && thumbnailSrc.value) {
-      void warmDecodedImage(thumbnailSrc.value)
-    }
   },
   { immediate: true }
 )
+
+function resetImageSources() {
+  const resolved = resolvedMedia.value
+  imageCandidates.value = props.preferOriginalImage
+    ? resolved.imageCandidates
+    : resolved.posterUrl
+      ? [resolved.posterUrl]
+      : resolved.imageCandidates
+  highQualitySrc.value = null
+  qualityUpgradeAttempted.value = false
+  qualityUpgradePending.value = false
+  isImageLoaded.value = false
+  naturalDimensions.value = null
+  hasPreloadedLargeImage = false
+
+  if (props.preferOriginalImage && resolved.kind === 'unknown') {
+    void resolvePreferredOriginalSource()
+  }
+
+  if (props.priority && thumbnailSrc.value) {
+    void warmDecodedImage(thumbnailSrc.value)
+  }
+}
+
+function retryFailedImage() {
+  if (!needsImageRecovery.value) return
+  imageRevision.value++
+  resetImageSources()
+}
+
+watch(
+  [needsImageRecovery, isActive],
+  ([failed, active], _, onCleanup) => {
+    if (!failed || !active) return
+    window.addEventListener('online', retryFailedImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryFailedImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryFailedImage()
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
 
 async function resolvePreferredOriginalSource(): Promise<void> {
   const revision = imageRevision.value

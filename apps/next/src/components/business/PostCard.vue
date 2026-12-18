@@ -129,6 +129,8 @@ import {
   ref,
   computed,
   watch,
+  onActivated,
+  onDeactivated,
   onWatcherCleanup,
   onRenderTracked,
   onRenderTriggered,
@@ -209,6 +211,8 @@ const props = withDefaults(defineProps<PostCardProps>(), {
 
 const imageFit = computed(() => props.imageFit)
 const thumbnailFailed = ref(false)
+const retryThumbnailLocally = ref(false)
+const isActive = ref(true)
 const preferredOriginalSrc = ref<string | null>(null)
 const postImage = useTemplateRef<HTMLImageElement>('postImage')
 const imageRevision = ref(0)
@@ -276,7 +280,7 @@ const thumbnailSrc = computed(() => {
   const rawSize = effectiveThumbnailSize.value || 'medium'
   const size = rawSize
 
-  if (mediaId) {
+  if (mediaId && !retryThumbnailLocally.value) {
     const cached = thumbnailCache.get(mediaId, size)
     if (cached) return cached
     if (thumbnailCache.isFailureCoolingDown(mediaId, size)) return null
@@ -285,7 +289,7 @@ const thumbnailSrc = computed(() => {
   const optimized =
     normalizeToThumbnailUrl(props.post.thumbnail_url, rawSize) || props.post.thumbnail_url
 
-  if (mediaId) {
+  if (mediaId && !retryThumbnailLocally.value) {
     thumbnailCache.set(mediaId, optimized, size)
   }
 
@@ -362,25 +366,57 @@ watch(
     onWatcherCleanup(() => {
       imageRevision.value++
     })
-    thumbnailFailed.value = false
-    preferredOriginalSrc.value = null
-    highQualitySrc.value = null
-    qualityUpgradeAttempted.value = false
-    qualityUpgradePending.value = false
-    isImageLoaded.value = false
-    shouldRenderImage.value = true
-    naturalDimensions.value = null
-
-    if (props.preferOriginalImage) {
-      void resolvePreferredOriginalSource()
-    }
-
-    if (props.priority && thumbnailSrc.value) {
-      void warmDecodedImage(thumbnailSrc.value)
-    }
+    retryThumbnailLocally.value = false
+    resetImageState()
   },
   { immediate: true }
 )
+
+function resetImageState() {
+  thumbnailFailed.value = false
+  preferredOriginalSrc.value = null
+  highQualitySrc.value = null
+  qualityUpgradeAttempted.value = false
+  qualityUpgradePending.value = false
+  isImageLoaded.value = false
+  shouldRenderImage.value = true
+  naturalDimensions.value = null
+
+  if (props.preferOriginalImage) {
+    void resolvePreferredOriginalSource()
+  }
+
+  if (props.priority && thumbnailSrc.value) {
+    void warmDecodedImage(thumbnailSrc.value)
+  }
+}
+
+function retryFailedImage() {
+  if (!thumbnailFailed.value) return
+  imageRevision.value++
+  // Retry this card without clearing another instance's thumbnail cooldown.
+  retryThumbnailLocally.value = true
+  resetImageState()
+}
+
+watch(
+  [thumbnailFailed, isActive],
+  ([failed, active], _, onCleanup) => {
+    if (!failed || !active) return
+    window.addEventListener('online', retryFailedImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryFailedImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryFailedImage()
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
 
 async function resolvePreferredOriginalSource(): Promise<void> {
   const revision = imageRevision.value
