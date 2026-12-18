@@ -9,6 +9,8 @@ import { useToastStore } from '@/stores/toast'
 import { useI18n } from 'vue-i18n'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
 import { parseServerDate } from '@/utils/date'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 function deduplicateByDevice(devices: Device[]): Device[] {
   const byFingerprint = new Map<string, Device>()
@@ -62,6 +64,7 @@ export function useSessionManagement() {
   let sessionsRequestToken = 0
   let sessionsRefresh: Promise<void> | null = null
   let isDisposed = false
+  let sessionVersion = 0
 
   const otherSessionsCount = computed(() => sessions.value.filter((s) => !s.is_current).length)
 
@@ -70,15 +73,34 @@ export function useSessionManagement() {
     sessionsController = null
   }
 
+  function isSessionCurrent(version: number) {
+    return !isDisposed && version === sessionVersion
+  }
+
+  function resetSessionState() {
+    sessionVersion += 1
+    sessionsRequestToken += 1
+    abortFetchSessions()
+    sessionsRefresh = null
+    sessions.value = []
+    isLoading.value = false
+    isRevoking.value = false
+    revokingSessionIds.value.clear()
+    trustingSessionIds.value.clear()
+    savingSessionIds.value.clear()
+  }
+
   async function fetchSessions() {
     if (isDisposed) return
+    const requestSessionVersion = sessionVersion
     let refresh = loadSessions()
     sessionsRefresh = refresh
     // Callers must keep their operation pending while a newer read replaces this one.
     while (true) {
       await refresh
       const latestRefresh = sessionsRefresh
-      if (isDisposed || !latestRefresh || latestRefresh === refresh) return
+      if (!isSessionCurrent(requestSessionVersion) || !latestRefresh || latestRefresh === refresh)
+        return
       refresh = latestRefresh
     }
   }
@@ -144,34 +166,36 @@ export function useSessionManagement() {
       return
     }
 
+    const operationSessionVersion = sessionVersion
     revokingSessionIds.value.add(sessionId)
     try {
       await deviceService.revokeDevice(sessionId)
-      if (isDisposed) return
+      if (!isSessionCurrent(operationSessionVersion)) return
       toastStore.success(t('devices.success.revoked'))
       await fetchSessions()
     } catch (error) {
-      if (isDisposed || isVerificationCancelledError(error)) return
+      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeFailed'))
     } finally {
-      revokingSessionIds.value.delete(sessionId)
+      if (operationSessionVersion === sessionVersion) revokingSessionIds.value.delete(sessionId)
     }
   }
 
   async function revokeAllOthers() {
     if (isDisposed || isRevoking.value || !confirm(t('devices.confirm.revokeAll'))) return
 
+    const operationSessionVersion = sessionVersion
     isRevoking.value = true
     try {
       await deviceService.revokeAllDevices()
-      if (isDisposed) return
+      if (!isSessionCurrent(operationSessionVersion)) return
       toastStore.success(t('devices.success.revokedAll'))
       await fetchSessions()
     } catch (error) {
-      if (isDisposed || isVerificationCancelledError(error)) return
+      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeAllFailed'))
     } finally {
-      isRevoking.value = false
+      if (operationSessionVersion === sessionVersion) isRevoking.value = false
     }
   }
 
@@ -184,6 +208,7 @@ export function useSessionManagement() {
     }
 
     const wasTrusted = session.is_trusted
+    const operationSessionVersion = sessionVersion
     trustingSessionIds.value.add(session.id)
     try {
       if (wasTrusted) {
@@ -191,14 +216,14 @@ export function useSessionManagement() {
       } else {
         await deviceService.trustDevice(session.id)
       }
-      if (isDisposed) return
+      if (!isSessionCurrent(operationSessionVersion)) return
       toastStore.success(wasTrusted ? t('devices.success.untrusted') : t('devices.success.trusted'))
       await fetchSessions()
     } catch (error) {
-      if (isDisposed || isVerificationCancelledError(error)) return
+      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
     } finally {
-      trustingSessionIds.value.delete(session.id)
+      if (operationSessionVersion === sessionVersion) trustingSessionIds.value.delete(session.id)
     }
   }
 
@@ -210,26 +235,31 @@ export function useSessionManagement() {
       return false
     }
 
+    const operationSessionVersion = sessionVersion
     savingSessionIds.value.add(sessionId)
     try {
       await deviceService.updateDeviceName(sessionId, deviceName.trim())
-      if (isDisposed) return false
+      if (!isSessionCurrent(operationSessionVersion)) return false
       toastStore.success(t('devices.success.nameUpdated'))
       await fetchSessions()
-      return !isDisposed
+      return isSessionCurrent(operationSessionVersion)
     } catch {
-      if (isDisposed) return false
+      if (!isSessionCurrent(operationSessionVersion)) return false
       toastStore.error(t('devices.error.updateNameFailed'))
       return false
     } finally {
-      savingSessionIds.value.delete(sessionId)
+      if (operationSessionVersion === sessionVersion) savingSessionIds.value.delete(sessionId)
     }
   }
 
   if (getCurrentScope()) {
+    const unsubscribeSessionScope = subscribeAuthSessionScope(resetSessionState)
+    const unregisterSessionReset = registerPrivateSessionReset(resetSessionState)
     onScopeDispose(() => {
       isDisposed = true
       abortFetchSessions()
+      unsubscribeSessionScope()
+      unregisterSessionReset()
     })
   }
 
