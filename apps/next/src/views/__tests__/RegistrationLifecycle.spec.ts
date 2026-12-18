@@ -363,6 +363,34 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(transport.post.mock.calls.some((row) => row[0] === '/auth/register')).toBe(false)
   })
 
+  it('expires code resend cooldown after a delayed timer callback and restarts it on resend', async () => {
+    const wrapper = await registrationForm()
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.resend-btn').trigger('click')
+    await flushPromises()
+    expect(transport.post.mock.calls.map((row) => row[0])).toEqual([
+      '/client/verify',
+      '/email/send-registration-code',
+    ])
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps code resend disabled during the final partial second after a delay', async () => {
+    const wrapper = await registrationForm()
+    vi.setSystemTime(Date.now() + 58_500)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    expect(transport.post).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
   it('ignores a resend challenge after changing email', async () => {
     const wrapper = await registrationForm()
     await vi.advanceTimersByTimeAsync(60000)

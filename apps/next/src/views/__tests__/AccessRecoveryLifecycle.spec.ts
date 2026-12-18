@@ -285,6 +285,33 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
   })
 
+  it('expires reset-link cooldown after a delayed timer callback and restarts it on resend', async () => {
+    const wrapper = mountPage('forgot')
+    await submitForgot(wrapper)
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+    await button(wrapper, 'email.resend').trigger('click')
+    await flushPromises()
+    expect(transport.post).toHaveBeenCalledTimes(2)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps reset-link resend disabled during the final partial second after a delay', async () => {
+    const wrapper = mountPage('forgot')
+    await submitForgot(wrapper)
+    vi.setSystemTime(Date.now() + 58_500)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    expect(transport.post).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+  })
+
   it('shows resend loading and suppresses duplicates after the cooldown', async () => {
     const wrapper = mountPage('forgot')
     await submitForgot(wrapper)
