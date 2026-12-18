@@ -186,6 +186,105 @@ describe('EmailVerifyDialog', () => {
     expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
   })
 
+  it.each(['resolve', 'reject'] as const)(
+    'keeps resend disabled until a pending verification %s',
+    async (outcome) => {
+      const pending = Promise.withResolvers<{ success: boolean; message: string }>()
+      vi.mocked(authService.verifyEmailCode).mockReturnValueOnce(pending.promise)
+      const wrapper = await openCodeEntry()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const resend = wrapper.get<HTMLButtonElement>('.resend-btn')
+
+      expect(resend.text()).toBe('emailCode.resend')
+      expect(resend.element.disabled).toBe(true)
+      await resend.trigger('click')
+      expect(authService.sendEmailCode).toHaveBeenCalledOnce()
+      expect(authService.verifyEmailCode).toHaveBeenCalledOnce()
+
+      if (outcome === 'resolve') pending.resolve({ success: true, message: 'verified' })
+      else pending.reject(new Error('Verification failed'))
+      await flushPromises()
+
+      expect(resend.element.disabled).toBe(false)
+      expect(wrapper.find('.verify-error').exists()).toBe(outcome === 'reject')
+      expect(wrapper.emitted('verified')).toEqual(
+        outcome === 'resolve' ? [['verified']] : undefined
+      )
+      await resend.trigger('click')
+      await flushPromises()
+      expect(authService.sendEmailCode).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each(['resolve', 'reject'] as const)(
+    'pauses code entry until a pending resend %s',
+    async (outcome) => {
+      const wrapper = mountDialog({ isOpen: true, autoSend: true })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await wrapper.get('input').setValue('12345')
+      const pending = Promise.withResolvers<{ message: string }>()
+      vi.mocked(authService.sendEmailCode).mockReturnValueOnce(pending.promise)
+      await wrapper.get('.resend-btn').trigger('click')
+
+      expect(wrapper.findAll('input').every((node) => node.element.disabled)).toBe(true)
+      expect(verifyButton(wrapper).element.disabled).toBe(true)
+      expect(authService.verifyEmailCode).not.toHaveBeenCalled()
+      expect(authService.sendEmailCode).toHaveBeenCalledTimes(2)
+
+      if (outcome === 'resolve') pending.resolve({ message: 'sent' })
+      else pending.reject(new Error('Resend failed'))
+      await flushPromises()
+
+      expect(wrapper.findAll('input').every((node) => !node.element.disabled)).toBe(true)
+      expect(verifyButton(wrapper).element.disabled).toBe(true)
+      expect(
+        wrapper
+          .findAll('input')
+          .map((node) => node.element.value)
+          .join('')
+      ).toBe('12345')
+      vi.mocked(authService.verifyEmailCode).mockResolvedValueOnce({ success: true, message: 'ok' })
+      await wrapper.findAll('input')[5]!.setValue('6')
+      await flushPromises()
+      expect(authService.verifyEmailCode).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ verification_code: '123456' }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.emitted('verified')).toEqual([['ok']])
+    }
+  )
+
+  it.each(['resolve', 'reject'] as const)(
+    'pauses retrying a completed code until a pending resend %s',
+    async (outcome) => {
+      const wrapper = mountDialog({ isOpen: true, autoSend: true })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await wrapper.get('input').setValue('123456')
+      await flushPromises()
+      expect(verifyButton(wrapper).element.disabled).toBe(false)
+      const pending = Promise.withResolvers<{ message: string }>()
+      vi.mocked(authService.sendEmailCode).mockReturnValueOnce(pending.promise)
+      await wrapper.get('.resend-btn').trigger('click')
+
+      expect(verifyButton(wrapper).element.disabled).toBe(true)
+      await verifyButton(wrapper).trigger('click')
+      expect(authService.verifyEmailCode).toHaveBeenCalledOnce()
+
+      if (outcome === 'resolve') pending.resolve({ message: 'sent' })
+      else pending.reject(new Error('Resend failed'))
+      await flushPromises()
+
+      expect(verifyButton(wrapper).element.disabled).toBe(false)
+      vi.mocked(authService.verifyEmailCode).mockResolvedValueOnce({ success: true, message: 'ok' })
+      await verifyButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+      expect(wrapper.emitted('verified')).toEqual([['ok']])
+    }
+  )
+
   it('sends once with the final payload when multiple verification props change together', async () => {
     const wrapper = mountDialog({ autoSend: true })
     await wrapper.setProps({ isOpen: true })

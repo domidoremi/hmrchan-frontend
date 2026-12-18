@@ -32,14 +32,19 @@
         <EmailCodeInput
           ref="codeInputRef"
           v-model="currentCode"
-          :disabled="isVerifying"
+          :disabled="isVerifying || isSending"
           :error="codeError"
           @complete="handleCodeComplete"
         />
 
         <p v-if="errorMessage" class="verify-error">{{ errorMessage }}</p>
 
-        <Button full-width :loading="isVerifying" :disabled="!codeReady" @click="verifyCode">
+        <Button
+          full-width
+          :loading="isVerifying"
+          :disabled="!codeReady || isSending"
+          @click="verifyCode"
+        >
           {{ $t('emailCode.verifyButton') }}
         </Button>
 
@@ -47,7 +52,7 @@
           <button
             type="button"
             class="resend-btn"
-            :disabled="resendCooldown > 0 || isSending"
+            :disabled="resendCooldown > 0 || isSending || isVerifying"
             @click="sendCode"
           >
             <span v-if="isSending" class="spinner spinner-xs" />
@@ -181,7 +186,7 @@ function resetState() {
 }
 
 async function sendCode() {
-  if (!props.isOpen) return
+  if (!props.isOpen || isVerifying.value) return
   abortSendCodeRequest()
   const controller = new AbortController()
   sendCodeController = controller
@@ -231,7 +236,7 @@ function handleCodeComplete() {
 }
 
 async function verifyCode() {
-  if (!props.isOpen || !codeReady.value || isVerifying.value) return
+  if (!props.isOpen || !codeReady.value || isVerifying.value || isSending.value) return
 
   abortVerifyCodeRequest()
   const controller = new AbortController()
