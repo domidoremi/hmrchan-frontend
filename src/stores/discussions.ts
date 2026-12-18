@@ -19,10 +19,16 @@ import {
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 
 const DISCUSSIONS_LIST_SNAPSHOT_SCOPE = 'community/discussions'
 const DISCUSSION_DETAIL_SNAPSHOT_SCOPE = 'community/discussion'
 const DISCUSSION_COMMENTS_SNAPSHOT_SCOPE = 'community/discussion-comments'
+type DiscussionFeedPage = {
+  items: Discussion[]
+  next_cursor?: string | null
+  has_more: boolean
+}
 
 export const useDiscussionsStore = defineStore('discussions', () => {
   const items = ref<Discussion[]>([])
@@ -43,6 +49,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   let fetchDiscussionToken = 0
   let fetchDiscussionsController: AbortController | null = null
   let fetchDiscussionsToken = 0
+  const seenCursors = new Set<string>()
   let fetchCommentsController: AbortController | null = null
   let fetchCommentsToken = 0
 
@@ -89,59 +96,40 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         limit: pageSize.value,
         cursor: reset ? null : nextCursor.value,
       }
-
-      const res = await discussionService.list(params, {
-        signal: controller.signal,
-        skipErrorToast: true,
-      })
-      if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
-
-      if (reset) {
-        items.value = res.items
-      } else {
-        const existingIds = new Set(items.value.map((d) => d.id))
-        const newItems = res.items.filter((d) => !existingIds.has(d.id))
-        items.value = [...items.value, ...newItems]
-      }
-
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
-      total.value = hasMoreState.value ? null : items.value.length
-      source.value = 'live'
-      await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, res)
-      return true
-    } catch (err) {
-      if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
-
-      if (isServiceUnavailableError(err)) {
-        const params: ListDiscussionsParams = {
-          limit: pageSize.value,
-          cursor: reset ? null : nextCursor.value,
-        }
-        const cachedRes = await getPublicSnapshot<{
-          items: Discussion[]
-          next_cursor?: string | null
-          has_more: boolean
-        }>(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params)
+      let res: DiscussionFeedPage
+      let responseSource: PublicPageDataSource = 'live'
+      try {
+        res = await discussionService.list(params, {
+          signal: controller.signal,
+          skipErrorToast: true,
+        })
+      } catch (err) {
         if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
-        const fallbackRes = cachedRes ?? getFallbackDiscussionsCursor(params)
-
-        if (reset) {
-          items.value = fallbackRes.items
-        } else {
-          const existingIds = new Set(items.value.map((d) => d.id))
-          const newItems = fallbackRes.items.filter((d) => !existingIds.has(d.id))
-          items.value = [...items.value, ...newItems]
-        }
-
-        nextCursor.value = fallbackRes.next_cursor ?? null
-        hasMoreState.value = Boolean(fallbackRes.has_more && fallbackRes.next_cursor)
-        total.value = hasMoreState.value ? null : items.value.length
-        source.value = cachedRes ? 'cached' : 'fallback'
-        error.value = null
-        return true
+        if (!isServiceUnavailableError(err)) throw err
+        const cachedRes = await getPublicSnapshot<DiscussionFeedPage>(
+          DISCUSSIONS_LIST_SNAPSHOT_SCOPE,
+          params
+        )
+        if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
+        res = cachedRes ?? getFallbackDiscussionsCursor(params)
+        responseSource = cachedRes ? 'cached' : 'fallback'
       }
+      if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
 
+      const next = readFeedCursor(res, reset ? undefined : seenCursors)
+      items.value = mergeById(reset ? [] : items.value, res.items)
+      if (reset || !next) seenCursors.clear()
+      if (next) seenCursors.add(next)
+      nextCursor.value = next
+      hasMoreState.value = next !== null
+      total.value = hasMoreState.value ? null : items.value.length
+      source.value = responseSource
+      if (responseSource === 'live') {
+        await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, res)
+      }
+      return true
+    } catch {
+      if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
       error.value = 'community.error.fetchFailed'
       return false
     } finally {
@@ -406,6 +394,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     items.value = []
     total.value = null
     nextCursor.value = null
+    seenCursors.clear()
     hasMoreState.value = false
     isLoading.value = false
     error.value = null

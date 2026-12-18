@@ -203,7 +203,7 @@
             <div class="spinner" />
           </div>
           <StateIndicator
-            v-else-if="error && !isUsingRecentFallback"
+            v-else-if="error"
             variant="error"
             title-tag="h2"
             :description="error"
@@ -430,7 +430,6 @@ const error = computed(() => (discStore.error ? t(discStore.error) : null))
 const total = computed(() => discStore.total)
 const hasMore = computed(() => discStore.hasMore)
 const isLoadingMore = computed(() => discStore.isLoading && discStore.items.length > 0)
-const isUsingRecentFallback = computed(() => discStore.source === 'fallback')
 
 // Discussion search (local state - not in store)
 const searchQuery = ref('')

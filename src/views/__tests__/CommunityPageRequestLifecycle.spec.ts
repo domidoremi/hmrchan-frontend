@@ -1,4 +1,5 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Discussion } from '@/api'
 import { getPublicSnapshot } from '@/utils/cache'
@@ -104,6 +105,34 @@ beforeEach(() => {
 })
 
 describe('community request lifecycle', () => {
+  it('shows a fallback pagination error and retries the recent feed from its first page', async () => {
+    const discussionState = reactive(mocks.discussionState)
+    discussionState.items = [discussion('fallback-discussion')]
+    discussionState.hasMore = true
+    discussionState.source = 'fallback'
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(true)
+
+      discussionState.error = 'community.error.fetchFailed'
+      await nextTick()
+
+      const errorState = wrapper
+        .findAllComponents({ name: 'StateIndicator' })
+        .find((state) => state.props('description') === 'community.error.fetchFailed')
+      expect(errorState).toBeDefined()
+      expect(errorState!.props('variant')).toBe('error')
+      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+
+      errorState!.vm.$emit('action')
+      await flushPromises()
+      expect(mocks.discussionState.fetchDiscussions).toHaveBeenCalledExactlyOnceWith(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('ignores an older search snapshot after a newer query completes', async () => {
     vi.useFakeTimers()
     const staleSnapshot = Promise.withResolvers<{
