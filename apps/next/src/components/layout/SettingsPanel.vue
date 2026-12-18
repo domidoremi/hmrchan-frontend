@@ -162,14 +162,26 @@
         </div>
 
         <div class="toggle-list">
-          <button type="button" class="toggle-btn" @click="toggleHeroSection">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.showHeroSection"
+            :aria-labelledby="`${displayId}-hero-title`"
+            :aria-describedby="`${displayId}-hero-description`"
+            @click="toggleHeroSection"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Layers" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleHeroSection') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.heroSectionDesc') }}</span>
+                <span :id="`${displayId}-hero-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleHeroSection')
+                }}</span>
+                <span :id="`${displayId}-hero-description`" class="toggle-btn-desc">{{
+                  $t('settings.heroSectionDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.showHeroSection }">
@@ -177,14 +189,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleAnimations">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableAnimations"
+            :aria-labelledby="`${displayId}-animations-title`"
+            :aria-describedby="`${displayId}-animations-description`"
+            @click="toggleAnimations"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="Sparkles" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleAnimations') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.animationsDesc') }}</span>
+                <span :id="`${displayId}-animations-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleAnimations')
+                }}</span>
+                <span :id="`${displayId}-animations-description`" class="toggle-btn-desc">{{
+                  $t('settings.animationsDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableAnimations }">
@@ -192,14 +216,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleSwipeNavigation">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableSwipeNavigation"
+            :aria-labelledby="`${displayId}-swipe-title`"
+            :aria-describedby="`${displayId}-swipe-description`"
+            @click="toggleSwipeNavigation"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Smartphone" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleSwipeNavigation') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.swipeNavigationDesc') }}</span>
+                <span :id="`${displayId}-swipe-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleSwipeNavigation')
+                }}</span>
+                <span :id="`${displayId}-swipe-description`" class="toggle-btn-desc">{{
+                  $t('settings.swipeNavigationDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableSwipeNavigation }">
@@ -494,6 +530,7 @@ const { isSavingPreferences, resetPreferences, replacePreferences } = usePrefere
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)
 const { settings } = storeToRefs(settingsStore)
+const displayId = useId()
 const privacyId = useId()
 const visibleSettingsCategories = computed<{ id: SettingsCategory; label: string }[]>(() => {
   const allCategories = [

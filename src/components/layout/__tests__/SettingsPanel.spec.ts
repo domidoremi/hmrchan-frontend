@@ -343,10 +343,10 @@ describe('SettingsPanel', () => {
     expect(wrapper.find('[role="tablist"], [role="tabpanel"]').exists()).toBe(false)
     expect(panel.attributes('aria-labelledby')).toBeUndefined()
 
-    const switches = panel.findAll('[role="switch"]')
-    expect(switches).toHaveLength(keys.length)
+    const switches = keys.map((key) => findButtonByText(wrapper, `settings.${key}`))
     for (const [index, control] of switches.entries()) {
       const key = keys[index]
+      expect(control.attributes('role')).toBe('switch')
       const labelId = control.attributes('aria-labelledby')
       const descriptionId = control.attributes('aria-describedby')
       expect(control.get(`[id="${labelId}"]`).text()).toBe(`settings.${key}`)
@@ -364,6 +364,40 @@ describe('SettingsPanel', () => {
       'true',
       'true',
       'true',
+    ])
+  })
+
+  it('exposes display settings as named switches and updates their accessible state', async () => {
+    const wrapper = createWrapper({
+      embedded: true,
+      showHeader: false,
+      allowedCategories: ['experience'],
+    })
+    const switches = [
+      { title: 'toggleHeroSection', description: 'heroSectionDesc' },
+      { title: 'toggleAnimations', description: 'animationsDesc' },
+      { title: 'toggleSwipeNavigation', description: 'swipeNavigationDesc' },
+    ].map(({ title, description }) => {
+      const control = findButtonByText(wrapper, `settings.${title}`)
+      expect(control.attributes('role')).toBe('switch')
+      expect(control.attributes('aria-checked')).toBe('true')
+      const labelId = control.attributes('aria-labelledby')
+      const descriptionId = control.attributes('aria-describedby')
+      expect(control.get(`[id="${labelId}"]`).text()).toBe(`settings.${title}`)
+      expect(control.get(`[id="${descriptionId}"]`).text()).toBe(`settings.${description}`)
+      return control
+    })
+
+    Object.assign(settingsStoreState.settings, {
+      showHeroSection: false,
+      enableAnimations: false,
+      enableSwipeNavigation: false,
+    })
+    await flushPromises()
+    expect(switches.map((control) => control.attributes('aria-checked'))).toEqual([
+      'false',
+      'false',
+      'false',
     ])
   })
 
