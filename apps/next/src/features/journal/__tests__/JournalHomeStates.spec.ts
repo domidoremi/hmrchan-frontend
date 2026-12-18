@@ -2,7 +2,7 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { mount } from '@vue/test-utils'
 import { routerKey } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, toRaw } from 'vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import ArchivePreview from '../editions/ArchivePreview.vue'
@@ -287,5 +287,61 @@ it('switches reduced-motion previews without waiting for an animation frame', as
     wrapper.unmount()
     frame.mockRestore()
     delete document.body.dataset['motion']
+  }
+})
+
+it('keeps a leaving preview favorite action attached to its displayed record', async () => {
+  const previousMotion = document.body.dataset['motion']
+  document.body.dataset['motion'] = 'full'
+  const frames: FrameRequestCallback[] = []
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.push(callback)
+    return frames.length
+  })
+  const first: JournalPost = {
+    id: 'first',
+    title: 'First photograph',
+    text: 'First photograph',
+    image: null,
+    author: '',
+    authorId: null,
+    avatar: '',
+    time: '',
+    likes: null,
+    platform: 'x',
+    type: '文字',
+    tags: [],
+  }
+  const second = { ...first, id: 'second', title: 'Second photograph' }
+  const wrapper = mount(ArchivePreview, {
+    props: { post: first, saved: false },
+    global: { ...global, stubs: { ...global.stubs, transition: false } },
+  })
+  try {
+    const firstSave = wrapper.get('.preview-actions button:nth-child(2)')
+    await firstSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[0]?.[0])).toBe(first)
+
+    await wrapper.setProps({ post: second, saved: true })
+    const leaving = wrapper.get('.preview-face')
+    expect(leaving.attributes('data-post')).toBe(first.id)
+    expect(leaving.classes()).toContain('archive-preview-leave-active')
+    expect(firstSave.attributes('aria-pressed')).toBe('false')
+    await firstSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[1]?.[0])).toBe(first)
+
+    frames.shift()?.(0)
+    frames.shift()?.(16)
+    await nextTick()
+    expect(wrapper.get('.preview-face').attributes('data-post')).toBe(second.id)
+    const secondSave = wrapper.get('.preview-actions button:nth-child(2)')
+    expect(secondSave.attributes('aria-pressed')).toBe('true')
+    await secondSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[2]?.[0])).toBe(second)
+  } finally {
+    wrapper.unmount()
+    frame.mockRestore()
+    if (previousMotion === undefined) delete document.body.dataset['motion']
+    else document.body.dataset['motion'] = previousMotion
   }
 })
