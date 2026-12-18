@@ -369,7 +369,8 @@ describe('DeviceManagement keyboard focus', () => {
         'Renamed Mac'
       )
       expect(deviceMocks.getDevices).toHaveBeenCalledTimes(2)
-      const pendingInput = wrapper.element.querySelector<HTMLInputElement>('.device-name-input')
+      const deviceRoot: Element = wrapper.element
+      const pendingInput = deviceRoot.querySelector<HTMLInputElement>('.device-name-input')
       expect.soft(pendingInput).toBe(nextInput.element)
       expect.soft(pendingInput?.value).toBe(draft)
       expect.soft(document.activeElement).toBe(nextInput.element)
@@ -382,7 +383,7 @@ describe('DeviceManagement keyboard focus', () => {
       await flushPromises()
 
       expect(wrapper.find('state-indicator-stub').exists()).toBe(outcome === 'failure')
-      const refreshedInput = wrapper.element.querySelector<HTMLInputElement>('.device-name-input')
+      const refreshedInput = deviceRoot.querySelector<HTMLInputElement>('.device-name-input')
       expect.soft(refreshedInput).toBe(nextInput.element)
       expect.soft(refreshedInput?.value).toBe(draft)
       expect.soft(document.activeElement).toBe(nextInput.element)
