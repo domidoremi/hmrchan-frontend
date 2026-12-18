@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 
 import type { useToastStore } from '@/stores/toast'
+import { AppUpdateCoordinator } from '../app-update/coordinator'
 import {
   resetUpdateBlockersForTest,
   setUpdateBlockerActive,
@@ -126,7 +127,14 @@ async function prepareNativeActivation(controllerScriptUrl: string | null) {
   swUpdateChecker.setReloadPageForSwActivationForTest(reloadSpy)
   swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
   await flushMicrotasks()
-  return { serviceWorker, reloadSpy }
+  return { serviceWorker, reloadSpy, registration }
+}
+
+function announceWaitingWorker(registration: MockRegistration): MockWaitingWorker {
+  const worker = { scriptURL: 'https://momichan.com/sw-v2.js', postMessage: vi.fn() }
+  registration.waiting = worker
+  window.dispatchEvent(new CustomEvent('sw-update-available'))
+  return worker
 }
 
 describe('sw-update-checker', () => {
@@ -186,6 +194,199 @@ describe('sw-update-checker', () => {
     await flushMicrotasks()
     expect(registration.update).toHaveBeenCalledTimes(3)
   })
+
+  it.each([
+    { mode: 'auto' as const, activationCalls: [[{ type: 'SKIP_WAITING' }]], promptCount: 0 },
+    { mode: 'prompt' as const, activationCalls: [], promptCount: 1 },
+  ])(
+    'handles a worker installed after the initial check on a $mode route',
+    async ({ mode, activationCalls, promptCount }) => {
+      setRoute(mode === 'auto' ? '/explore' : '/contact', mode)
+      const { registration } = await prepareNativeActivation('https://momichan.com/sw-v1.js')
+      expect(registration.update).toHaveBeenCalledOnce()
+      expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+      const worker = announceWaitingWorker(registration)
+      await flushMicrotasks()
+
+      expect(worker.postMessage.mock.calls).toEqual(activationCalls)
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(promptCount)
+    }
+  )
+
+  it('handles an installed worker when another update request would fail offline', async () => {
+    const { registration } = await prepareNativeActivation('https://momichan.com/sw-v1.js')
+    registration.update.mockRejectedValue(new TypeError('offline'))
+
+    const worker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+
+    expect(registration.update).toHaveBeenCalledOnce()
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+  })
+
+  it('defers an installation notification until the service worker is ready', async () => {
+    const ready = Promise.withResolvers<MockRegistration>()
+    const registration: MockRegistration = {
+      waiting: null,
+      update: vi.fn().mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(
+      registration,
+      'https://momichan.com/sw-v1.js'
+    )
+    serviceWorker.ready = ready.promise
+    vi.stubGlobal('navigator', { serviceWorker })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+
+    const worker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+    expect(serviceWorker.getRegistration).not.toHaveBeenCalled()
+    expect(registration.update).not.toHaveBeenCalled()
+    expect(worker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+    ready.resolve(registration)
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(serviceWorker.getRegistration).toHaveBeenCalledOnce()
+    expect(registration.update).not.toHaveBeenCalled()
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+  })
+
+  it('retains an installation event while another update check is in progress', async () => {
+    setRoute('/contact', 'prompt')
+    const checking = Promise.withResolvers<void>()
+    const registration: MockRegistration = {
+      waiting: null,
+      update: vi.fn().mockReturnValueOnce(checking.promise).mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(
+      registration,
+      'https://momichan.com/sw-v1.js'
+    )
+    vi.stubGlobal('navigator', { serviceWorker })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledOnce()
+
+    const worker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledOnce()
+    expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+    checking.reject(new DOMException('Update already in progress', 'InvalidStateError'))
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(registration.update).toHaveBeenCalledOnce()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    expect(mocks.toastStore.info).toHaveBeenCalledOnce()
+    expect(worker.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('subscribes once to installation notifications after restarting', async () => {
+    const { registration, serviceWorker } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const checksBeforeDispose = serviceWorker.getRegistration.mock.calls.length
+    swUpdateChecker.disposeSwUpdateChecker()
+    const disposedWorker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(checksBeforeDispose)
+    expect(disposedWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+    registration.waiting = null
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    const checksBeforeEvent = serviceWorker.getRegistration.mock.calls.length
+    const worker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(checksBeforeEvent + 1)
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    expect(mocks.toastStore.info).not.toHaveBeenCalled()
+  })
+
+  it('ignores a previous check after restarting without releasing the current check', async () => {
+    const previousCheck = Promise.withResolvers<void>()
+    const previous: MockRegistration = {
+      waiting: null,
+      update: vi.fn().mockReturnValue(previousCheck.promise),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    vi.stubGlobal('navigator', {
+      serviceWorker: new MockServiceWorkerContainer(previous, 'https://momichan.com/sw-v1.js'),
+    })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(previous.update).toHaveBeenCalledOnce()
+    swUpdateChecker.disposeSwUpdateChecker()
+
+    const currentCheck = Promise.withResolvers<void>()
+    const current: MockRegistration = {
+      waiting: null,
+      update: vi.fn().mockReturnValueOnce(currentCheck.promise).mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const currentServiceWorker = new MockServiceWorkerContainer(
+      current,
+      'https://momichan.com/sw-v1.js'
+    )
+    vi.stubGlobal('navigator', { serviceWorker: currentServiceWorker })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(current.update).toHaveBeenCalledOnce()
+
+    const previousWorker = { scriptURL: 'https://momichan.com/sw-old.js', postMessage: vi.fn() }
+    previous.waiting = previousWorker
+    previousCheck.resolve()
+    await flushMicrotasks()
+    expect(previousWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+    const worker = announceWaitingWorker(current)
+    await flushMicrotasks()
+    expect(current.update).toHaveBeenCalledOnce()
+    expect(worker.postMessage).not.toHaveBeenCalled()
+
+    currentCheck.reject(new DOMException('Update already in progress', 'InvalidStateError'))
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(current.update).toHaveBeenCalledOnce()
+    expect(currentServiceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+  })
+
+  it.each(['auto', 'prompt'] as const)(
+    'leaves an installed update to the other leader on a %s route',
+    async (mode) => {
+      setRoute(mode === 'auto' ? '/explore' : '/contact', mode)
+      const leader = new AppUpdateCoordinator()
+      leader.start()
+      try {
+        expect(leader.isLeader()).toBe(true)
+        const { registration } = await prepareNativeActivation('https://momichan.com/sw-v1.js')
+        const worker = announceWaitingWorker(registration)
+        await flushMicrotasks()
+
+        expect(worker.postMessage).not.toHaveBeenCalled()
+        expect(mocks.toastStore.info).not.toHaveBeenCalled()
+      } finally {
+        swUpdateChecker.disposeSwUpdateChecker()
+        leader.stop()
+      }
+    }
+  )
 
   it('shows a prompt toast on protected routes instead of auto activating', async () => {
     setRoute('/login', 'prompt')

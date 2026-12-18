@@ -28,11 +28,15 @@ import {
   subscribeToUpdateBlockers,
 } from './app-update/updateBlockers'
 import { reportClientError, reportClientEvent } from './clientReporter'
+import { onSWUpdate } from './cache/swRegister'
 
 const SW_UPDATE_DEBUG = import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true'
 
 let isInitialized = false
 let isChecking = false
+let readyToCheck = false
+let installationCheckPending = false
+let installationCleanup: (() => void) | null = null
 let checkIntervalId: ReturnType<typeof setInterval> | null = null
 let visibilityHandler: (() => void) | null = null
 let controllerChangeHandler: (() => void) | null = null
@@ -456,24 +460,30 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
 }
 
 async function checkForUpdates(showToast: boolean): Promise<void> {
-  if (isChecking || !('serviceWorker' in navigator)) return
+  if (!readyToCheck || isChecking || !('serviceWorker' in navigator)) return
   isChecking = true
+  const token = initToken
+  const checkInstalledWorker = installationCheckPending
+  installationCheckPending = false
 
   try {
     const registration =
       (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-    if (!registration) return
+    if (token !== initToken || !registration) return
     if (!registration.active && !registration.installing && !registration.waiting) return
 
-    try {
-      await registration.update()
-    } catch (error) {
-      if (isInvalidStateError(error)) {
-        logDebug('Update already in progress')
-        return
+    if (!checkInstalledWorker) {
+      try {
+        await registration.update()
+      } catch (error) {
+        if (isInvalidStateError(error)) {
+          logDebug('Update already in progress')
+          return
+        }
+        throw error
       }
-      throw error
     }
+    if (token !== initToken) return
 
     if (!registration.waiting) {
       if (!pendingActivationMode) {
@@ -509,12 +519,16 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       }
     }
   } catch (error) {
+    if (token !== initToken) return
     if (SW_UPDATE_DEBUG) {
       console.error('[SW Update] Check failed:', error)
     }
     reportClientError('sw.update.check_failed', error)
   } finally {
-    isChecking = false
+    if (token === initToken) {
+      isChecking = false
+      if (installationCheckPending) void checkForUpdates(showToastEnabled)
+    }
   }
 }
 
@@ -591,6 +605,8 @@ export function disposeSwUpdateChecker(): void {
 
   interactionCleanup?.()
   interactionCleanup = null
+  installationCleanup?.()
+  installationCleanup = null
   blockerCleanup?.()
   blockerCleanup = null
   routeWatchStop?.()
@@ -604,6 +620,8 @@ export function disposeSwUpdateChecker(): void {
   resetActivationState()
   isInitialized = false
   isChecking = false
+  readyToCheck = false
+  installationCheckPending = false
   lastKnownWaitingScriptUrl = null
   lastPromptDowngradeKey = null
   lastAutoReloadBlockedKey = null
@@ -638,6 +656,10 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
 
   attachInteractionTracking()
   attachReactiveReevaluation(showToast)
+  installationCleanup = onSWUpdate(() => {
+    installationCheckPending = true
+    void checkForUpdates(showToastEnabled)
+  })
 
   navigator.serviceWorker.ready
     .then(() => {
@@ -688,6 +710,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
       }
 
       navigator.serviceWorker.addEventListener('controllerchange', controllerChangeHandler)
+      readyToCheck = true
 
       checkIntervalId = setInterval(() => {
         void checkForUpdates(showToast)
