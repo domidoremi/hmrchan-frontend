@@ -1,6 +1,6 @@
-import { flushPromises, shallowMount } from '@vue/test-utils'
-import { nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Discussion } from '@/api'
 import { getPublicSnapshot } from '@/utils/cache'
 import CommunityPage from '../CommunityPage.vue'
@@ -69,22 +69,54 @@ function discussion(id: string): Discussion {
   }
 }
 
-function setup() {
-  return shallowMount(CommunityPage, {
-    global: {
-      mocks: { $t: (key: string) => key },
-      stubs: {
-        PageHeroShell: {
-          template: '<div><slot name="heading" /><slot name="actions" /><slot /></div>',
-        },
-        PageToolbar: { template: '<div><slot /></div>' },
-        ControlButton: {
-          emits: ['click'],
-          template: '<button class="tab-btn" @click="$emit(\'click\')"><slot /></button>',
-        },
-      },
+const globalOptions = {
+  mocks: { $t: (key: string) => key },
+  stubs: {
+    Button: true,
+    LoadMoreSection: true,
+    StateIndicator: true,
+    Skeleton: true,
+    ThumbnailImage: true,
+    Avatar: true,
+    DiscussionComposer: true,
+    ReferencedPostPreview: true,
+    AnimatedIcon: true,
+    PageHeroShell: {
+      template: '<div><slot name="heading" /><slot name="actions" /><slot /></div>',
     },
-  })
+    PageToolbar: { template: '<div><slot /></div>' },
+    ControlButton: {
+      emits: ['click'],
+      template: '<button class="tab-btn" @click="$emit(\'click\')"><slot /></button>',
+    },
+  },
+}
+
+function setup() {
+  return shallowMount(CommunityPage, { global: globalOptions })
+}
+
+function setupKeptAlive() {
+  const active = ref(true)
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (active.value ? h(CommunityPage) : null) }),
+    }),
+    { global: globalOptions }
+  )
+  const setActive = async (value: boolean) => {
+    active.value = value
+    await nextTick()
+    await flushPromises()
+  }
+  return { wrapper, setActive }
+}
+
+async function enterSearch(wrapper: VueWrapper, query = 'reader') {
+  await wrapper.get('.discussion-search-input').setValue(query)
+  await vi.advanceTimersByTimeAsync(350)
+  await flushPromises()
 }
 
 beforeEach(() => {
@@ -242,6 +274,189 @@ describe('community request lifecycle', () => {
       await flushPromises()
 
       expect(wrapper.findAll('.topic-title').map((title) => title.text())).toEqual(['Fresh topic'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
+describe('community search KeepAlive lifecycle', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('preserves completed search results and their cursor when returning', async () => {
+    mocks.discussionSearch
+      .mockResolvedValueOnce({
+        items: [discussion('first')],
+        next_cursor: 'next-search-page',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ items: [discussion('second')], has_more: false })
+    const { wrapper, setActive } = setupKeptAlive()
+    try {
+      await enterSearch(wrapper)
+      await setActive(false)
+      await setActive(true)
+
+      expect(mocks.discussionSearch).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('.discussion-title').text()).toBe('first')
+      const pagination = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(pagination.props('hasMore')).toBe(true)
+      pagination.vm.$emit('load-more')
+      await flushPromises()
+
+      expect(mocks.discussionSearch).toHaveBeenNthCalledWith(
+        2,
+        'reader',
+        { limit: 20, cursor: 'next-search-page' },
+        { signal: expect.any(AbortSignal) }
+      )
+      expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+        'first',
+        'second',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not repeat a completed empty search when returning', async () => {
+    mocks.discussionSearch.mockResolvedValue({ items: [], has_more: false })
+    const { wrapper, setActive } = setupKeptAlive()
+    try {
+      await enterSearch(wrapper)
+      await setActive(false)
+      await setActive(true)
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(mocks.discussionSearch).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.loading-state').exists()).toBe(false)
+      expect(wrapper.find('.discussion-title').exists()).toBe(false)
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).props('variant')).toBe('empty')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['before', 'after'] as const)(
+    'resumes an interrupted search and ignores its old response %s the replacement',
+    async (order) => {
+      const oldSearch = Promise.withResolvers<{ items: Discussion[]; has_more: boolean }>()
+      const replacement = Promise.withResolvers<{ items: Discussion[]; has_more: boolean }>()
+      mocks.discussionSearch
+        .mockReturnValueOnce(oldSearch.promise)
+        .mockReturnValueOnce(replacement.promise)
+      const { wrapper, setActive } = setupKeptAlive()
+      try {
+        await enterSearch(wrapper)
+        const signal = mocks.discussionSearch.mock.calls[0]![2].signal as AbortSignal
+        await setActive(false)
+        expect(signal.aborted).toBe(true)
+        await setActive(true)
+        expect(mocks.discussionSearch).toHaveBeenCalledTimes(2)
+
+        if (order === 'before') {
+          oldSearch.resolve({ items: [discussion('stale')], has_more: false })
+          await flushPromises()
+        }
+        expect(wrapper.find('.discussion-title').exists()).toBe(false)
+        expect(wrapper.find('.loading-state').exists()).toBe(true)
+        replacement.resolve({ items: [discussion('fresh')], has_more: false })
+        await flushPromises()
+        if (order === 'after') {
+          oldSearch.resolve({ items: [discussion('stale')], has_more: false })
+          await flushPromises()
+        }
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual(['fresh'])
+        expect(wrapper.find('.loading-state').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('resumes a search whose debounce was interrupted without requesting while inactive', async () => {
+    mocks.discussionSearch.mockResolvedValue({ items: [discussion('fresh')], has_more: false })
+    const { wrapper, setActive } = setupKeptAlive()
+    try {
+      await wrapper.get('.discussion-search-input').setValue('latest query')
+      await vi.advanceTimersByTimeAsync(100)
+      await setActive(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(mocks.discussionSearch).not.toHaveBeenCalled()
+
+      await setActive(true)
+      expect(mocks.discussionSearch).toHaveBeenCalledExactlyOnceWith(
+        'latest query',
+        { limit: 20, cursor: null },
+        { signal: expect.any(AbortSignal) }
+      )
+      await vi.advanceTimersByTimeAsync(500)
+      expect(mocks.discussionSearch).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('.discussion-title').text()).toBe('fresh')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('aborts interrupted pagination and retains its cards and cursor for retry', async () => {
+    const oldPage = Promise.withResolvers<{ items: Discussion[]; has_more: boolean }>()
+    mocks.discussionSearch
+      .mockResolvedValueOnce({
+        items: [discussion('first')],
+        next_cursor: 'next-search-page',
+        has_more: true,
+      })
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValueOnce({ items: [discussion('second')], has_more: false })
+    const { wrapper, setActive } = setupKeptAlive()
+    try {
+      await enterSearch(wrapper)
+      wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+      await flushPromises()
+      const signal = mocks.discussionSearch.mock.calls[1]![2]?.signal as AbortSignal | undefined
+      expect(signal).toBeInstanceOf(AbortSignal)
+      await setActive(false)
+      expect(signal?.aborted).toBe(true)
+      await setActive(true)
+
+      expect(mocks.discussionSearch).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.discussion-title').text()).toBe('first')
+      const pagination = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(pagination.props('hasMore')).toBe(true)
+      expect(pagination.props('loading')).toBe(false)
+      pagination.vm.$emit('load-more')
+      await flushPromises()
+      expect(mocks.discussionSearch.mock.calls[2]![1]).toEqual({
+        limit: 20,
+        cursor: 'next-search-page',
+      })
+      oldPage.resolve({ items: [discussion('stale')], has_more: false })
+      await flushPromises()
+      expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+        'first',
+        'second',
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('consumes a pending debounce when the current query is retried immediately', async () => {
+    mocks.discussionSearch
+      .mockRejectedValueOnce(new Error('search failed'))
+      .mockResolvedValue({ items: [discussion('fresh')], has_more: false })
+    const { wrapper } = setupKeptAlive()
+    try {
+      await enterSearch(wrapper, 'earlier query')
+      await wrapper.get('.discussion-search-input').setValue('latest query')
+      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(350)
+
+      expect(mocks.discussionSearch).toHaveBeenCalledTimes(2)
+      expect(mocks.discussionSearch.mock.calls[1]![0]).toBe('latest query')
+      expect(wrapper.get('.discussion-title').text()).toBe('fresh')
     } finally {
       wrapper.unmount()
     }
