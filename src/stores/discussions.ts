@@ -40,6 +40,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const source = ref<PublicPageDataSource>('live')
 
   const currentDiscussion = ref<Discussion | null>(null)
+  const discussionError = ref<string | null>(null)
   const currentComments = ref<DiscussionComment[]>([])
   const commentsTotal = ref(0)
   const commentsNextCursor = ref<string | null>(null)
@@ -168,6 +169,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
       currentDiscussion.value = discussion
       error.value = null
+      discussionError.value = null
       source.value = 'live'
       await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id }, discussion)
       return currentDiscussion.value
@@ -187,6 +189,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
           currentDiscussion.value = fallbackDiscussion
           source.value = cachedDiscussion ? 'cached' : 'fallback'
           error.value = null
+          discussionError.value = null
           return currentDiscussion.value
         }
       }
@@ -197,6 +200,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         err instanceof ApiError && err.status === 404
           ? 'common.notFound'
           : 'community.error.fetchFailed'
+      discussionError.value = error.value
       return null
     } finally {
       if (
@@ -400,6 +404,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     error.value = null
     source.value = 'live'
     currentDiscussion.value = null
+    discussionError.value = null
     currentComments.value = []
     commentsTotal.value = 0
     commentsNextCursor.value = null
@@ -418,6 +423,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     source,
     hasMore,
     currentDiscussion,
+    discussionError,
     currentComments,
     commentsTotal,
     commentsLoading,
