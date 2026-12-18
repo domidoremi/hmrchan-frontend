@@ -234,6 +234,118 @@ describe('Author directory pagination', () => {
     }
   })
 
+  it.each([
+    { cachedPage: 'continuation', cursor: 'cached-cursor', retry: 'manual' },
+    { cachedPage: 'final page', cursor: undefined, retry: 'manual' },
+    { cachedPage: 'continuation', cursor: 'cached-cursor', retry: 'reactivation' },
+  ] as const)(
+    'retains the cached $cachedPage after a resumed refresh fails and retries by $retry',
+    async ({ cursor, retry }) => {
+      const interrupted = Promise.withResolvers<Page>()
+      const resumed = Promise.withResolvers<Page>()
+      const retried = Promise.withResolvers<Page>()
+      getAuthorsCache.mockResolvedValueOnce({
+        data: [author('cached')],
+        meta: { next_cursor: cursor ?? null, has_more: cursor !== undefined },
+      })
+      listAuthors
+        .mockReturnValueOnce(interrupted.promise)
+        .mockReturnValueOnce(resumed.promise)
+        .mockReturnValueOnce(retried.promise)
+        .mockResolvedValueOnce(page([author('next')]))
+      const isActive = ref(true)
+      const host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () => (isActive.value ? h(AuthorsPage) : null),
+          }),
+      })
+      const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
+      const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+
+      try {
+        await flushPromises()
+        const cachedCard = wrapper.get('.authors-grid article').element
+        expect(authorNames()).toEqual(['cached'])
+        expect(listAuthors).toHaveBeenCalledOnce()
+        const firstSignal = listAuthors.mock.calls[0]?.[1].signal as AbortSignal
+
+        isActive.value = false
+        await flushPromises()
+        expect(firstSignal.aborted).toBe(true)
+        isActive.value = true
+        await flushPromises()
+        expect(listAuthors).toHaveBeenCalledTimes(2)
+        expect(listAuthors.mock.lastCall?.[0]).toEqual({ cursor: null, limit: 24 })
+        expect(getAuthorsCache).toHaveBeenCalledOnce()
+        expect(wrapper.get('.authors-grid article').element).toBe(cachedCard)
+        const pendingButtons = wrapper.findAll<HTMLButtonElement>('.load-more-btn')
+        const expectedButtons = cursor ? [{ disabled: true, ariaBusy: 'true' }] : []
+        expect
+          .soft(
+            pendingButtons.map((button) => ({
+              disabled: button.element.disabled,
+              ariaBusy: button.attributes('aria-busy'),
+            }))
+          )
+          .toEqual(expectedButtons)
+
+        resumed.reject(new Error('First page temporarily unavailable'))
+        await flushPromises()
+        expect(authorNames()).toEqual(['cached'])
+        expect(wrapper.get('.authors-grid article').element).toBe(cachedCard)
+        expect.soft(wrapper.find('.state-indicator--error').exists()).toBe(true)
+        expect.soft(wrapper.find('.load-more-btn').exists()).toBe(cursor !== undefined)
+        const sentinel = wrapper.find('.scroll-sentinel')
+        if (sentinel.exists()) {
+          intersect(sentinel.element)
+          await flushPromises()
+          intersect(sentinel.element)
+          await flushPromises()
+        }
+        expect(listAuthors).toHaveBeenCalledTimes(2)
+
+        if (retry === 'manual') {
+          await wrapper
+            .get('.state-indicator--error .state-indicator__actions button')
+            .trigger('click')
+        } else {
+          isActive.value = false
+          await flushPromises()
+          isActive.value = true
+        }
+        await flushPromises()
+        expect(listAuthors).toHaveBeenCalledTimes(3)
+        expect(listAuthors.mock.lastCall?.[0]).toEqual({ cursor: null, limit: 24 })
+        expect(authorNames()).toEqual(['cached'])
+
+        retried.resolve(page([author('fresh')], 'fresh-cursor'))
+        await flushPromises()
+        expect(authorNames()).toEqual(['fresh'])
+        expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+        expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+          null,
+          null,
+          null,
+          'fresh-cursor',
+        ])
+        expect(authorNames()).toEqual(['fresh', 'next'])
+
+        interrupted.resolve(page([author('stale')], 'stale-cursor'))
+        await flushPromises()
+        expect(authorNames()).toEqual(['fresh', 'next'])
+        expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      } finally {
+        interrupted.resolve(page([author('stale')]))
+        resumed.resolve(page([author('resumed')]))
+        retried.resolve(page([author('fresh')]))
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
     const staleSnapshot = Promise.withResolvers<Page>()
     const freshAuthors = page([author('fresh')])

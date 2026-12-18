@@ -27,7 +27,7 @@
         @action="fetchAuthors"
       />
 
-      <template v-else>
+      <template v-if="!error || isUsingFallback || authors.length > 0">
         <div v-if="isLoading && authors.length === 0" class="authors-grid">
           <div v-for="i in 8" :key="i" class="author-skeleton-card page-list-card">
             <Skeleton variant="avatar" width="64px" height="64px" />
@@ -57,7 +57,7 @@
             v-if="hasMore"
             :count="authors.length"
             :has-more="hasMore"
-            :loading="isLoadingMore"
+            :loading="isLoading || isLoadingMore"
             :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
@@ -160,9 +160,9 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     isLoading.value = true
     if (!hadData) {
       authors.value = []
+      nextCursor.value = null
+      seenCursors.clear()
     }
-    nextCursor.value = null
-    seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
     isLoadingMore.value = true
@@ -232,7 +232,6 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
 
-    needsFirstPageRefresh = false
     if (isServiceUnavailableError(err) && authors.value.length === 0) {
       const cachedSnapshot = await getPublicSnapshot<{
         items: AuthorListItem[]
@@ -248,11 +247,12 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       })
       applyAuthorsPage(fallbackResult.items, cursorState.nextCursor, true)
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
+      needsFirstPageRefresh = false
       error.value = null
       return true
     }
 
-    if (authors.value.length === 0) {
+    if (needsFirstPageRefresh) {
       if (err instanceof ApiError) {
         error.value = err.message
       } else {
@@ -285,6 +285,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     hasMore.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
+    !error.value &&
     !paginationFailed.value,
 })
 
