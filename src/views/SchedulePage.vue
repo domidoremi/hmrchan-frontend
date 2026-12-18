@@ -805,8 +805,9 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const eventsSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
+const browse = useScheduleBrowseState(today)
 const { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar } =
-  useScheduleBrowseState()
+  browse
 const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
 const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
@@ -885,7 +886,13 @@ const selectedDayLabel = computed(() => {
   )
 })
 
-const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? today.value)
+const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? browse.resolvePlannerDate())
+
+function selectDefaultPlannerDay() {
+  if (!selectedDay.value && plannerView.value !== 'month') {
+    selectedDay.value = buildCalendarDay(browse.resolvePlannerDate())
+  }
+}
 
 function buildCalendarDay(date: Date): CalendarDay {
   return buildScheduleCalendarDay({
@@ -907,7 +914,15 @@ const weekDays = computed(() => {
 
 const plannerPeriodLabel = computed(() => {
   if (plannerView.value === 'month') return monthLabel.value
-  if (plannerView.value === 'day') return selectedDayLabel.value || t('schedule.today')
+  if (plannerView.value === 'day') {
+    return (
+      selectedDayLabel.value ||
+      plannerAnchorDate.value.toLocaleDateString(
+        locale.value === 'zh-CN' ? 'zh-CN' : locale.value,
+        { month: 'long', day: 'numeric', weekday: 'long' }
+      )
+    )
+  }
 
   const first = weekDays.value[0]
   const last = weekDays.value[weekDays.value.length - 1]
@@ -1104,14 +1119,12 @@ function selectDay(day: CalendarDay) {
 }
 
 function setPlannerView(view: PlannerView) {
+  if (view !== 'month') selectedDay.value = buildCalendarDay(browse.resolvePlannerDate())
   plannerView.value = view
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
-  }
 }
 
 function selectPlannerDay(day: CalendarDay) {
-  selectedDay.value = buildCalendarDay(day.fullDate)
+  jumpToDate(day.fullDate)
 }
 
 function handleDateJumpInput(event: Event) {
@@ -1418,9 +1431,7 @@ async function fetchEvents(signal?: AbortSignal) {
   if (import.meta.env.VITE_ENABLE_SCHEDULE_API === 'false') {
     events.value = getFallbackScheduleCalendar({ start, end })
     eventsSource.value = 'fallback'
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
+    selectDefaultPlannerDay()
     isLoading.value = false
     return
   }
@@ -1431,9 +1442,7 @@ async function fetchEvents(signal?: AbortSignal) {
     events.value = result
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
+    selectDefaultPlannerDay()
   } catch (err) {
     if (signal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
 
@@ -1454,9 +1463,7 @@ async function fetchEvents(signal?: AbortSignal) {
         eventsSource.value = 'fallback'
       }
       error.value = null
-      if (!selectedDay.value && plannerView.value !== 'month') {
-        selectedDay.value = buildCalendarDay(new Date())
-      }
+      selectDefaultPlannerDay()
     } else {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
@@ -1491,11 +1498,7 @@ watch(
   },
   { immediate: true }
 )
-watch(plannerView, () => {
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
-  }
-})
+watch(plannerView, selectDefaultPlannerDay, { immediate: true })
 
 onMounted(() => {
   scheduleStore.markVisited()

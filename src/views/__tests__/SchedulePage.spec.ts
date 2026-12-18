@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
+import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 
@@ -130,6 +131,7 @@ describe('SchedulePage', () => {
     toastStore.success.mockReset()
     toastStore.error.mockReset()
     vi.mocked(isServiceUnavailableError).mockReset()
+    vi.mocked(getFallbackScheduleCalendar).mockReset().mockReturnValue([])
     vi.mocked(getPublicSnapshot).mockReset()
     vi.mocked(setPublicSnapshot).mockReset()
     vi.mocked(applyPageMeta).mockClear()
@@ -202,6 +204,286 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.planner-shell').exists()).toBe(true)
     expect(wrapper.findAll('.agenda-spotlight')).toHaveLength(3)
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
+  })
+
+  describe('planner dates', () => {
+    const plannerStubs = {
+      PageHeroShell: { template: '<header><slot name="actions" /></header>' },
+      ControlGroup: { template: '<div><slot /></div>' },
+      PageToolbar: { template: '<div><slot /></div>' },
+    }
+    const octoberEvent: ScheduleCalendarItem = {
+      id: 'october-event',
+      title: 'October live',
+      start: new Date(2026, 9, 1, 12).toISOString(),
+      allDay: false,
+      category: 'live',
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(2026, 6, 15, 12))
+      scheduleApi.calendar.mockResolvedValue([octoberEvent])
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      vi.useRealTimers()
+    })
+
+    function expectPlannerDate(
+      { wrapper, router }: Awaited<ReturnType<typeof mountSchedule>>,
+      date: string
+    ) {
+      const view = router.currentRoute.value.query.view
+      expect(router.currentRoute.value.query).toMatchObject({ month: date.slice(0, 7), date })
+      expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(date)
+      expect(wrapper.get('.day-events-header h2').text()).toBe(
+        new Date(`${date}T12:00:00`).toLocaleDateString('en', {
+          month: 'long',
+          day: 'numeric',
+          weekday: 'long',
+        })
+      )
+      if (view === 'week') {
+        expect(wrapper.get('.planner-week-day.is-selected .planner-week-day__date').text()).toBe(
+          String(Number(date.slice(-2)))
+        )
+      } else {
+        expect(wrapper.get('.planner-day-focus__title').text()).toBe(
+          wrapper.get('.day-events-header h2').text()
+        )
+      }
+    }
+
+    it.each([
+      ['week', ''],
+      ['day', ''],
+      ['week', '&date=2026-07-20'],
+      ['day', '&date=2026-07-20'],
+    ] as const)(
+      'keeps the browsed month when switching to %s after month navigation with %s',
+      async (view, dateQuery) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=month&month=2026-07${dateQuery}`,
+          plannerStubs
+        )
+        const { wrapper } = mounted
+        try {
+          for (let index = 0; index < 3; index++) {
+            await wrapper.get('.month-nav-btn[aria-label="schedule.nextMonth"]').trigger('click')
+            await flushPromises()
+          }
+          const viewButton = wrapper
+            .findAll('.planner-view-switch button')
+            .find((button) => button.text() === `schedule.view.${view}`)!
+          await viewButton.trigger('click')
+          await flushPromises()
+
+          expectPlannerDate(mounted, '2026-10-01')
+          expect(wrapper.get('.day-events .event-title').text()).toBe('October live')
+          expect(scheduleApi.calendar).toHaveBeenCalledTimes(4)
+          expect(scheduleApi.calendar.mock.calls.at(-1)?.[0]).toEqual({
+            start: new Date(2026, 8, 1).toISOString(),
+            end: new Date(2026, 10, 30).toISOString(),
+          })
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['week', '&date=2026-07-20', '2026-07-20'],
+      ['day', '', '2026-07-15'],
+    ] as const)(
+      'uses an existing date or today within the browsed month when switching to %s',
+      async (view, dateQuery, expectedDate) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=month&month=2026-07${dateQuery}`,
+          plannerStubs
+        )
+        try {
+          const viewButton = mounted.wrapper
+            .findAll('.planner-view-switch button')
+            .find((button) => button.text() === `schedule.view.${view}`)!
+          await viewButton.trigger('click')
+          await flushPromises()
+          expectPlannerDate(mounted, expectedDate)
+          expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['week', '2026-10', '', 'live'],
+      ['day', '2026-07', '&date=2026-10-01', 'live'],
+      ['week', '2026-10', '', 'disabled'],
+      ['day', '2026-10', '', 'fallback'],
+    ] as const)(
+      'initializes a direct %s address for %s with %s and %s data',
+      async (view, month, dateQuery, source) => {
+        if (source === 'disabled') vi.stubEnv('VITE_ENABLE_SCHEDULE_API', 'false')
+        if (source === 'fallback') {
+          vi.mocked(isServiceUnavailableError).mockReturnValue(true)
+          scheduleApi.calendar.mockRejectedValue(new ApiError('unavailable', 503))
+        }
+        vi.mocked(getFallbackScheduleCalendar).mockReturnValue([octoberEvent])
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=${month}${dateQuery}`,
+          plannerStubs
+        )
+        try {
+          expectPlannerDate(mounted, '2026-10-01')
+          expect(mounted.wrapper.get('.day-events .event-title').text()).toBe('October live')
+          expect(scheduleApi.calendar).toHaveBeenCalledTimes(source === 'disabled' ? 0 : 1)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it('keeps an explicitly selected adjacent-month week day when switching to day view', async () => {
+      const mounted = await mountSchedule(
+        '/schedule?view=week&month=2026-10&date=2026-10-01',
+        plannerStubs
+      )
+      try {
+        await mounted.wrapper.get('.planner-week-day').trigger('click')
+        await flushPromises()
+        const dayButton = mounted.wrapper
+          .findAll('.planner-view-switch button')
+          .find((button) => button.text() === 'schedule.view.day')!
+        await dayButton.trigger('click')
+        await flushPromises()
+
+        expectPlannerDate(mounted, '2026-09-27')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+        expect(scheduleApi.calendar.mock.calls.at(-1)?.[0]).toEqual({
+          start: new Date(2026, 7, 1).toISOString(),
+          end: new Date(2026, 9, 31).toISOString(),
+        })
+      } finally {
+        mounted.wrapper.unmount()
+      }
+    })
+
+    it('uses an explicit date when restoring a conflicting address in the same planner view', async () => {
+      const mounted = await mountSchedule(
+        '/schedule?view=day&month=2026-07&date=2026-07-20',
+        plannerStubs
+      )
+      try {
+        await mounted.router.replace('/schedule?view=day&month=2026-07&date=2026-10-01')
+        await flushPromises()
+
+        expectPlannerDate(mounted, '2026-10-01')
+        expect(mounted.wrapper.get('.day-events .event-title').text()).toBe('October live')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+        expect(scheduleApi.calendar.mock.calls.at(-1)?.[0]).toEqual({
+          start: new Date(2026, 8, 1).toISOString(),
+          end: new Date(2026, 10, 30).toISOString(),
+        })
+      } finally {
+        mounted.wrapper.unmount()
+      }
+    })
+
+    it('keeps a date-free planner in its browsed month when its calendar request fails', async () => {
+      const mounted = await mountSchedule(
+        '/schedule?view=day&month=2026-07&date=2026-07-20',
+        plannerStubs
+      )
+      try {
+        scheduleApi.calendar.mockRejectedValueOnce(new ApiError('not found', 404))
+        await mounted.router.replace('/schedule?view=day&month=2026-10')
+        await flushPromises()
+
+        expect(mounted.router.currentRoute.value.query).toEqual({
+          view: 'day',
+          month: '2026-10',
+        })
+        expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+        expect(
+          mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value
+        ).toBe('2026-10-01')
+        expect(mounted.wrapper.get('.month-nav-title').text()).toBe('Thursday, October 1')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+      } finally {
+        mounted.wrapper.unmount()
+      }
+    })
+
+    it.each([
+      ['week', 'Sep 27 - Oct 3'],
+      ['day', 'Thursday, October 1'],
+    ])(
+      'keeps the browsed month without reopening a closed selection in the %s view',
+      async (view, expectedPeriod) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=2026-10&date=2026-10-20`,
+          plannerStubs
+        )
+        try {
+          await mounted.wrapper.get('.day-events-header .close-btn').trigger('click')
+          await flushPromises()
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+          expect(mounted.wrapper.get('.month-nav-title').text()).toBe(expectedPeriod)
+
+          await mounted.wrapper
+            .get<HTMLInputElement>('.schedule-hero__date-input')
+            .setValue('2026-10-20')
+          await flushPromises()
+          expectPlannerDate(mounted, '2026-10-20')
+
+          await mounted.router.push(`/schedule?view=${view}&month=2026-10`)
+          await flushPromises()
+
+          expect(mounted.router.currentRoute.value.query).toEqual({ view, month: '2026-10' })
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+          expect(mounted.wrapper.find('.planner-week-day.is-selected').exists()).toBe(false)
+          expect(
+            mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value
+          ).toBe('2026-10-01')
+          expect(mounted.wrapper.get('.month-nav-title').text()).toBe(expectedPeriod)
+          expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['live', 'cached', 'fallback'] as const)(
+      'restores a cleared planner date in the browsed month after %s data loads',
+      async (source) => {
+        const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+        scheduleApi.calendar.mockReturnValueOnce(pending.promise)
+        vi.mocked(isServiceUnavailableError).mockReturnValue(true)
+        vi.mocked(getFallbackScheduleCalendar).mockReturnValue([octoberEvent])
+        if (source === 'cached') {
+          vi.mocked(getPublicSnapshot).mockResolvedValueOnce([octoberEvent])
+        }
+        const mounted = await mountSchedule(
+          '/schedule?view=week&month=2026-10&date=2026-10-20',
+          plannerStubs
+        )
+        try {
+          await mounted.wrapper.get('.day-events-header .close-btn').trigger('click')
+          await flushPromises()
+          if (source === 'live') pending.resolve([octoberEvent])
+          else pending.reject(new ApiError('unavailable', 503))
+          await flushPromises()
+
+          expectPlannerDate(mounted, '2026-10-01')
+          expect(mounted.wrapper.get('.day-events .event-title').text()).toBe('October live')
+          expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
   })
 
   it.each(['month', 'week'])(
