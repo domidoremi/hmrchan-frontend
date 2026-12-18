@@ -167,7 +167,10 @@ export function normalizeMetaDescription(description?: string | null): string | 
   const normalized = description?.replace(/\s+/g, ' ').trim()
   if (!normalized) return undefined
   if (normalized.length <= DESCRIPTION_MAX_LENGTH) return normalized
-  return `${normalized.slice(0, DESCRIPTION_MAX_LENGTH - 1).trimEnd()}…`
+  let end = DESCRIPTION_MAX_LENGTH - 1
+  const boundaryCodePoint = normalized.codePointAt(end - 1)
+  if (boundaryCodePoint !== undefined && boundaryCodePoint > 0xffff) end -= 1
+  return `${normalized.slice(0, end).trimEnd()}…`
 }
 
 export function applyPageMeta(input: PageMetaInput = {}): void {
