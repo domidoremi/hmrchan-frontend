@@ -361,13 +361,13 @@ async function fetchFavoriteMetadata() {
 async function ensureFavoritesSessionReady(runId = bootstrapRunId): Promise<boolean> {
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
 
-  if (!ready) {
-    isProtectedDataReady.value = false
-    favStore.$reset()
+  if (!isBootstrapRunActive(runId)) {
     return false
   }
 
-  if (!isBootstrapRunActive(runId)) {
+  if (!ready) {
+    isProtectedDataReady.value = false
+    favStore.$reset()
     return false
   }
 
