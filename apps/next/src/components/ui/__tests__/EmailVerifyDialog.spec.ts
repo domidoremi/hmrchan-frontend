@@ -159,6 +159,33 @@ describe('EmailVerifyDialog', () => {
     expect(wrapper.get<HTMLButtonElement>('.resend-btn').element.disabled).toBe(true)
   })
 
+  it('expires cooldown after a delayed timer callback and restarts it on resend', async () => {
+    const wrapper = mountDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.resend-btn').trigger('click')
+    await flushPromises()
+    expect(authService.sendEmailCode).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps resend disabled during the final partial second after a delay', async () => {
+    const wrapper = mountDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+    vi.setSystemTime(Date.now() + 58_500)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    expect(authService.sendEmailCode).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
   it('sends once with the final payload when multiple verification props change together', async () => {
     const wrapper = mountDialog({ autoSend: true })
     await wrapper.setProps({ isOpen: true })

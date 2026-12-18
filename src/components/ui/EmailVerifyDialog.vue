@@ -137,10 +137,11 @@ const maskedEmail = computed(() => {
 const codeReady = computed(() => currentCode.value.length === 6)
 
 function startCooldown() {
+  const deadline = Date.now() + 60_000
   resendCooldown.value = 60
   if (cooldownTimer) clearInterval(cooldownTimer)
   cooldownTimer = setInterval(() => {
-    resendCooldown.value--
+    resendCooldown.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
     if (resendCooldown.value <= 0 && cooldownTimer) {
       clearInterval(cooldownTimer)
       cooldownTimer = null
