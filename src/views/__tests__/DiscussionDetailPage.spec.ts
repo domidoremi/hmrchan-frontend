@@ -553,6 +553,39 @@ describe('DiscussionDetailPage', () => {
       })
     }
 
+    it('keeps the confirmation closed during deletion and allows retry after failure', async () => {
+      const pendingDeletion = Promise.withResolvers<void>()
+      state.deleteDiscussion
+        .mockReturnValueOnce(pendingDeletion.promise)
+        .mockResolvedValueOnce(undefined)
+      const wrapper = mountDetail()
+      await flushPromises()
+
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+
+      expect(wrapper.get<HTMLButtonElement>('.action-danger').element.disabled).toBe(true)
+      expect(wrapper.find('.confirm-dialog-confirm-stub').exists()).toBe(false)
+      await wrapper.get('.action-danger').trigger('click')
+      expect(wrapper.find('.confirm-dialog-confirm-stub').exists()).toBe(false)
+      expect(state.deleteDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
+
+      pendingDeletion.reject(new Error('Deletion failed'))
+      await flushPromises()
+
+      expect(wrapper.get<HTMLButtonElement>('.action-danger').element.disabled).toBe(false)
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(state.replaceSpy).not.toHaveBeenCalled()
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+      await flushPromises()
+
+      expect(state.deleteDiscussion).toHaveBeenCalledTimes(2)
+      expect(state.deleteDiscussion).toHaveBeenLastCalledWith('discussion-1')
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+      expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+    })
+
     it.each(['success', 'failure'] as const)(
       'handles the current deletion result (%s)',
       async (outcome) => {
@@ -651,10 +684,10 @@ describe('DiscussionDetailPage', () => {
       previousDeletion.resolve()
       await flushPromises()
       expect(state.replaceSpy).not.toHaveBeenCalled()
+      expect(wrapper.get<HTMLButtonElement>('.action-danger').element.disabled).toBe(true)
       await wrapper.get('.action-danger').trigger('click')
-      expect(wrapper.get<HTMLButtonElement>('.confirm-dialog-confirm-stub').element.disabled).toBe(
-        true
-      )
+      expect(wrapper.find('.confirm-dialog-confirm-stub').exists()).toBe(false)
+      expect(state.deleteDiscussion).toHaveBeenCalledTimes(2)
 
       currentDeletion.resolve()
       await flushPromises()

@@ -80,6 +80,7 @@
                 variant="ghost"
                 size="sm"
                 class="action-danger"
+                :disabled="isDeleting"
                 @click="showDeleteDialog = true"
               >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
