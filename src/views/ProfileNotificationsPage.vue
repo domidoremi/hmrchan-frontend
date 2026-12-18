@@ -193,7 +193,11 @@
                     :label="`${row.label} ${$t('profile.notificationInApp')}`"
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="
+                      notifStore.isPreferencesLoading ||
+                      Boolean(notifStore.preferencesError) ||
+                      notifStore.savingPreferences[row.category]
+                    "
                     @update:model-value="handleInboxPreferenceChange(row.category, $event)"
                   />
                 </label>
@@ -204,7 +208,11 @@
                     :label="`${row.label} ${$t('profile.notificationEmail')}`"
                     :model-value="row.preference.email_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="
+                      notifStore.isPreferencesLoading ||
+                      Boolean(notifStore.preferencesError) ||
+                      notifStore.savingPreferences[row.category]
+                    "
                     @update:model-value="handleEmailPreferenceChange(row.category, $event)"
                   />
                 </label>

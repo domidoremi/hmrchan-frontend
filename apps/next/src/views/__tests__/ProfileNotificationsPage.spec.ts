@@ -221,6 +221,12 @@ describe('ProfileNotificationsPage', () => {
     testState.store.preferencesLoaded = false
     testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
+    testState.store.preferencesByCategory.interaction = {
+      category: 'interaction',
+      inbox_enabled: true,
+      email_enabled: false,
+    }
+    testState.store.savingPreferences = { interaction: false, security: false, system: false }
     testState.store.streamError = null
     testState.store.streamState = 'live'
 
@@ -342,6 +348,73 @@ describe('ProfileNotificationsPage', () => {
     }
     expect(testState.store.savePreferences).toHaveBeenCalledTimes(6)
     expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps loaded preference switches disabled until a failed refresh is retried successfully', async () => {
+    const wrapper = await mountPreferencesPage(true)
+    const controls = wrapper.findAll<HTMLButtonElement>('button[role="switch"]')
+    expect(controls).toHaveLength(6)
+
+    notifications.isPreferencesLoading = true
+    notifications.savingPreferences.security = true
+    await flushPromises()
+
+    for (const control of controls) {
+      expect(control.element.disabled).toBe(true)
+      await control.trigger('click')
+    }
+    expect(testState.store.savePreferences).not.toHaveBeenCalled()
+
+    notifications.isPreferencesLoading = false
+    notifications.preferencesError = 'notification.error.preferencesFailed'
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('notification.error.preferencesFailed')
+    for (const control of controls) {
+      expect(control.element.disabled).toBe(true)
+      await control.trigger('click')
+    }
+    expect(testState.store.savePreferences).not.toHaveBeenCalled()
+
+    const refresh = Promise.withResolvers<boolean>()
+    testState.store.fetchPreferences.mockImplementationOnce(async () => {
+      notifications.isPreferencesLoading = true
+      notifications.preferencesError = null
+      const refreshed = await refresh.promise
+      notifications.preferencesByCategory.interaction = {
+        category: 'interaction',
+        inbox_enabled: false,
+        email_enabled: false,
+      }
+      notifications.isPreferencesLoading = false
+      return refreshed
+    })
+    await getPageAction(wrapper, 'common.refresh').trigger('click')
+    await flushPromises()
+
+    expect(testState.store.fetchPreferences).toHaveBeenLastCalledWith(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(controls.every((control) => control.element.disabled)).toBe(true)
+
+    refresh.resolve(true)
+    await flushPromises()
+
+    expect(controls.map((control) => control.element.disabled)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+    expect(controls.slice(0, 2).map((control) => control.attributes('aria-checked'))).toEqual([
+      'false',
+      'false',
+    ])
+    await controls[0]!.trigger('click')
+    expect(testState.store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', {
+      inbox_enabled: true,
+    })
   })
 
   it('keeps default preferences hidden through the first load and a failed read until retry succeeds', async () => {
