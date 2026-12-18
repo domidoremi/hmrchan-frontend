@@ -15,6 +15,56 @@ afterEach(() => {
 })
 
 describe('smooth scroll bridge lifecycle', () => {
+  it.each(['wheel', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' ', 'Spacebar'])(
+    'stays disabled before the first %j input and starts after being enabled again',
+    async (input) => {
+      const construct = vi.fn()
+      vi.doMock('lenis', () => ({
+        default: class {
+          raf = vi.fn()
+          destroy = vi.fn()
+          constructor() {
+            construct()
+          }
+        },
+      }))
+      vi.doMock('@/utils/performance', () => ({ prefersReducedMotion: () => false }))
+      const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+      const { useSmoothScroll } = await import('../useSmoothScroll')
+      const enabled = ref(true)
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            useSmoothScroll(enabled, ref('normal'))
+            return () => null
+          },
+        })
+      )
+      wrappers.push(wrapper)
+      const dispatchInput = () =>
+        window.dispatchEvent(
+          input === 'wheel' ? new Event('wheel') : new KeyboardEvent('keydown', { key: input })
+        )
+      expect(construct).not.toHaveBeenCalled()
+      expect(requestFrame).not.toHaveBeenCalled()
+
+      enabled.value = false
+      await nextTick()
+      dispatchInput()
+      await flushPromises()
+      expect.soft(construct).not.toHaveBeenCalled()
+      expect.soft(requestFrame).not.toHaveBeenCalled()
+
+      enabled.value = true
+      await nextTick()
+      dispatchInput()
+      await flushPromises()
+      expect(construct).toHaveBeenCalledOnce()
+      expect(requestFrame).toHaveBeenCalledOnce()
+    }
+  )
+
   it.each(['Tab', 'ArrowDown'])('keeps waiting after a non-scroll key event: %s', async (key) => {
     const construct = vi.fn()
     vi.doMock('lenis', () => ({

@@ -298,12 +298,12 @@ export function useSmoothScroll(
 ) {
   const sync = () => {
     const nextMode = resolveMode(enableAnimations.value, animationIntensity.value)
-    if (nextMode === activeMode) return
-
     if (nextMode === 'disabled') {
       destroyLenis()
       return
     }
+
+    if (nextMode === activeMode) return
 
     desiredMode = nextMode
 
