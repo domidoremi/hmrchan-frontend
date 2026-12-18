@@ -157,6 +157,7 @@ describe('ProfileFavoritesTab', () => {
     state.favoritesStore.removeFavorite.mockResolvedValue({ success: true })
     state.favoritesStore.restoreFavorite.mockReset()
     state.favoritesStore.restoreFavorite.mockResolvedValue({ success: true })
+    state.toastStore.success.mockReset()
     state.toastStore.info.mockReset()
     state.toastStore.error.mockReset()
     state.authStore.user.id = 'alice'
@@ -404,9 +405,54 @@ describe('ProfileFavoritesTab', () => {
     await action.onClick()
     await action.onClick()
     expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledTimes(1)
-    expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledWith(original, 0)
+    expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledWith(original, 0, {
+      skipErrorToast: true,
+    })
     wrapper.unmount()
   })
+
+  it.each(['unsuccessful result', 'rejected request'] as const)(
+    'keeps the same undo action retryable after %s',
+    async (failure) => {
+      const message = failure === 'unsuccessful result' ? 'common.error' : 'Restore failed'
+      if (failure === 'unsuccessful result') {
+        state.favoritesStore.restoreFavorite.mockResolvedValueOnce({ success: false })
+      } else {
+        state.favoritesStore.restoreFavorite.mockRejectedValueOnce(new Error(message))
+      }
+      state.favoritesStore.restoreFavorite.mockResolvedValueOnce({ success: true })
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        const original = state.favoritesStore.items[0]
+        await wrapper.find('.remove-btn').trigger('click')
+        await flushPromises()
+        const action = state.toastStore.info.mock.calls[0]![2].action
+
+        await expect(action.onClick()).rejects.toThrow(message)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+
+        await expect(action.onClick()).resolves.toBeUndefined()
+        expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledTimes(2)
+        for (const call of [1, 2]) {
+          expect(state.favoritesStore.restoreFavorite).toHaveBeenNthCalledWith(call, original, 0, {
+            skipErrorToast: true,
+          })
+        }
+        expect(state.toastStore.info).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('spatial.favoriteRestored')
+
+        await action.onClick()
+        expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('does not restore a prior account favorite after switching users', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
