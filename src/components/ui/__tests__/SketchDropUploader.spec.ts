@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { getTopFocusTrap, useFocusTrap } from '@/composables/useFocusTrap'
 import Uploader from '../SketchDropUploader.vue'
 import type { UploadQueueItem } from '@/types'
 
@@ -22,12 +23,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountUploader(uploadFn?: Upload) {
+function mountUploader(uploadFn?: Upload, options: { realTransitions?: boolean } = {}) {
   let queue: UploadQueueItem[] = []
+  const host = document.createElement('div')
+  document.body.append(host)
   const queueChange = vi.fn((items: UploadQueueItem[]) => {
     queue = items
   })
   const wrapper = mount(Uploader, {
+    attachTo: host,
     props: {
       title: '',
       description: '',
@@ -37,12 +41,16 @@ function mountUploader(uploadFn?: Upload) {
       onQueueChange: queueChange,
     },
     global: {
+      stubs: { TransitionGroup: !options.realTransitions },
       plugins: [
         createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
       ],
     },
   })
-  live.push(() => wrapper.unmount())
+  live.push(() => {
+    wrapper.unmount()
+    host.remove()
+  })
   async function select(...files: File[]) {
     const input = wrapper.get('input[type=file]')
     Object.defineProperty(input.element, 'files', { configurable: true, value: files })
@@ -51,6 +59,146 @@ function mountUploader(uploadFn?: Upload) {
   }
   return { wrapper, select, queueChange, queue: () => queue }
 }
+
+it.each([0, 1, 2])(
+  'keeps removal focus on a neighboring file after removing index %i',
+  async (index) => {
+    const app = mountUploader()
+    await app.select(png('first'), png('second'), png('third'))
+    const buttons = app.wrapper.findAll<HTMLButtonElement>('li button')
+    const source = buttons[index]!
+    source.element.focus()
+    expect(document.activeElement).toBe(source.element)
+
+    await source.trigger('click')
+
+    expect(app.queue()).toHaveLength(2)
+    expect(document.activeElement === buttons[index === 2 ? 1 : index + 1]!.element).toBe(true)
+  }
+)
+
+it('returns focus to file selection after removing the last file', async () => {
+  const app = mountUploader()
+  await app.select(png('only'))
+  const source = app.wrapper.get<HTMLButtonElement>('li button')
+  source.element.focus()
+
+  await source.trigger('click')
+
+  expect(app.queue()).toEqual([])
+  expect(document.activeElement === app.wrapper.get('.sketch-uploader__dropzone').element).toBe(
+    true
+  )
+})
+
+it('skips a neighboring row that is still leaving after a rapid second removal', async () => {
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn(() => 1)
+  )
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const app = mountUploader(undefined, { realTransitions: true })
+  await app.select(png('first'), png('second'), png('third'))
+  const buttons = app.wrapper.findAll<HTMLButtonElement>('li button')
+  buttons[1]!.element.focus()
+
+  await buttons[1]!.trigger('click')
+
+  expect(app.queue().map((item) => item.name)).toEqual(['first.png', 'third.png'])
+  expect(buttons[1]!.element.closest('li')?.classList.contains('upload-item-leave-active')).toBe(
+    true
+  )
+  expect(buttons[1]!.element.isConnected).toBe(true)
+  expect(document.activeElement === buttons[2]!.element).toBe(true)
+
+  await buttons[2]!.trigger('click')
+
+  expect(app.queue().map((item) => item.name)).toEqual(['first.png'])
+  expect(document.activeElement === buttons[0]!.element).toBe(true)
+})
+
+it.each(['success', 'failure'] as const)(
+  'restores removal focus after a delayed remote deletion %s',
+  async (outcome) => {
+    const pending = Promise.withResolvers<void>()
+    const remove = vi
+      .fn<(item: UploadQueueItem) => Promise<void>>()
+      .mockReturnValue(pending.promise)
+    const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+    await app.select(png('first'), png('second'))
+    await app.wrapper.setProps({ deleteFn: remove })
+    const buttons = app.wrapper.findAll<HTMLButtonElement>('li button')
+    const source = buttons[0]!
+    source.element.focus()
+    await source.trigger('click')
+    expect(source.element.disabled).toBe(true)
+    // Browsers can move focus to the body when the pending button becomes disabled.
+    source.element.blur()
+
+    if (outcome === 'success') pending.resolve()
+    else pending.reject(new Error('deletion failed'))
+    await flushPromises()
+
+    expect(app.queue().map((item) => item.name)).toEqual(['second.png'])
+    expect(document.activeElement === buttons[1]!.element).toBe(true)
+  }
+)
+
+it('preserves focus moved outside the uploader while a deletion is pending', async () => {
+  const pending = Promise.withResolvers<void>()
+  const remove = vi.fn<(item: UploadQueueItem) => Promise<void>>().mockReturnValue(pending.promise)
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.select(png('first'), png('second'))
+  await app.wrapper.setProps({ deleteFn: remove })
+  const source = app.wrapper.get<HTMLButtonElement>('li button')
+  source.element.focus()
+  await source.trigger('click')
+  const other = document.createElement('input')
+  app.wrapper.element.after(other)
+  other.focus()
+
+  pending.resolve()
+  await flushPromises()
+
+  expect(app.queue()).toHaveLength(1)
+  expect(document.activeElement).toBe(other)
+})
+
+it('does not restore focus behind a modal opened during a pending deletion', async () => {
+  const pending = Promise.withResolvers<void>()
+  const remove = vi.fn<(item: UploadQueueItem) => Promise<void>>().mockReturnValue(pending.promise)
+  const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
+  await app.select(png('first'), png('second'))
+  await app.wrapper.setProps({ deleteFn: remove })
+  const source = app.wrapper.get<HTMLButtonElement>('li button')
+  source.element.focus()
+  await source.trigger('click')
+  source.element.blur()
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const modal = mount(
+    defineComponent({
+      setup() {
+        const root = ref<HTMLElement | null>(null)
+        useFocusTrap(root, true, { autoFocus: false, restoreFocus: false })
+        return () => h('div', { ref: root, role: 'dialog' }, [h('button', 'Modal action')])
+      },
+    }),
+    { attachTo: host }
+  )
+  live.push(() => {
+    modal.unmount()
+    host.remove()
+  })
+  expect(getTopFocusTrap()?.container === modal.element).toBe(true)
+
+  pending.resolve()
+  await flushPromises()
+
+  expect(app.queue()).toHaveLength(1)
+  expect(document.activeElement === document.body).toBe(true)
+})
 
 it('keeps the IDs of two concurrent uploads when the second finishes first', async () => {
   const a = Promise.withResolvers<{ id: string }>(),
@@ -318,12 +466,16 @@ it.each(['resolve', 'reject'] as const)(
     const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
     await app.select(png('old'))
     await app.wrapper.setProps({ deleteFn: remove })
-    await app.wrapper.get('li.is-success button').trigger('click')
+    const source = app.wrapper.get<HTMLButtonElement>('li.is-success button')
+    source.element.focus()
+    await source.trigger('click')
 
     app.wrapper.vm.clear()
     await app.select(png('fresh'))
     const freshQueue = app.queue()
     const queueEvents = app.queueChange.mock.calls.length
+    const freshButton = app.wrapper.get<HTMLButtonElement>('li.is-success button')
+    freshButton.element.focus()
 
     if (outcome === 'resolve') pending.resolve()
     else pending.reject(new Error('old deletion failed'))
@@ -335,6 +487,7 @@ it.each(['resolve', 'reject'] as const)(
     expect(app.wrapper.emitted('error')).toBeUndefined()
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
     expect(app.wrapper.get<HTMLButtonElement>('li.is-success button').element.disabled).toBe(false)
+    expect(document.activeElement === freshButton.element).toBe(true)
   }
 )
 
@@ -348,7 +501,9 @@ it.each(['resolve', 'reject'] as const)(
     const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
     await app.select(png('uploaded'))
     await app.wrapper.setProps({ deleteFn: remove })
-    await app.wrapper.get('li.is-success button').trigger('click')
+    const source = app.wrapper.get<HTMLButtonElement>('li.is-success button')
+    source.element.focus()
+    await source.trigger('click')
 
     app.wrapper.unmount()
     const queueEvents = app.queueChange.mock.calls.length

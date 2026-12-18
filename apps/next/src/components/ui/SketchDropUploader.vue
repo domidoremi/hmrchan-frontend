@@ -1,5 +1,5 @@
 <template>
-  <section class="sketch-uploader surface-paper-sketch" :data-mode="mode">
+  <section ref="rootRef" class="sketch-uploader surface-paper-sketch" :data-mode="mode">
     <input
       ref="inputRef"
       type="file"
@@ -105,11 +105,12 @@
           </button>
           <button
             type="button"
-            class="sketch-uploader__action"
+            class="sketch-uploader__action sketch-uploader__remove"
+            :data-upload-id="item.id"
             :disabled="disabled || removingIds.has(item.id)"
             :aria-busy="removingIds.has(item.id)"
             :aria-label="`${t('common.remove')}: ${item.name}`"
-            @click="removeItem(item.id)"
+            @click="removeItem(item.id, $event)"
           >
             <LoaderCircle v-if="removingIds.has(item.id)" :size="16" class="is-spinning" />
             <Trash2 v-else :size="16" />
@@ -121,7 +122,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowReactive, shallowRef, useTemplateRef } from 'vue'
+import {
+  computed,
+  nextTick,
+  onUnmounted,
+  ref,
+  shallowReactive,
+  shallowRef,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -136,6 +145,7 @@ import {
   X,
 } from '@lucide/vue'
 import type { UploadQueueItem, UploadSurfaceMode } from '@/types'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 
 interface UploadResponseShape {
   id?: string
@@ -182,6 +192,7 @@ const emit = defineEmits<{
 }>()
 
 const items = shallowRef<UploadQueueItem[]>([])
+const rootRef = useTemplateRef<HTMLElement>('rootRef')
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const isDragActive = ref(false)
 const controllers = new Map<string, AbortController>()
@@ -400,10 +411,48 @@ function retryUpload(itemId: string) {
   void startUpload(itemId)
 }
 
-async function removeItem(itemId: string) {
+function prepareRemovalFocus(event: MouseEvent) {
+  const container = rootRef.value
+  const source = event.currentTarget
+  if (
+    !(source instanceof HTMLButtonElement) ||
+    source !== document.activeElement ||
+    !container?.contains(source)
+  )
+    return
+
+  const dialog = getTopFocusTrap()?.container
+  if (dialog && !dialog.contains(source)) return
+  const ownsFocus = () =>
+    getTopFocusTrap()?.container === dialog &&
+    (document.activeElement === source || document.activeElement === document.body)
+
+  return async () => {
+    if (!container.contains(source) || !ownsFocus()) return
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.sketch-uploader__remove')
+    )
+    const index = buttons.indexOf(source)
+    const candidates = [...buttons.slice(index + 1), ...buttons.slice(0, index).reverse()]
+    await nextTick()
+    if (!container.isConnected || props.disabled || !ownsFocus()) return
+    const currentIds = new Set(items.value.map((item) => item.id))
+    const target =
+      candidates.find(
+        (button) =>
+          currentIds.has(button.dataset['uploadId'] ?? '') &&
+          container.contains(button) &&
+          !button.disabled
+      ) ?? container.querySelector<HTMLButtonElement>('.sketch-uploader__dropzone:not(:disabled)')
+    target?.focus()
+  }
+}
+
+async function removeItem(itemId: string, event: MouseEvent) {
   if (props.disabled || removingIds.has(itemId)) return
   const item = items.value.find((entry) => entry.id === itemId)
   if (!item) return
+  const restoreFocus = prepareRemovalFocus(event)
 
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)
@@ -431,6 +480,7 @@ async function removeItem(itemId: string) {
   cleanupPreview(item)
   updateQueue(items.value.filter((entry) => entry.id !== itemId))
   emit('removed', itemId)
+  await restoreFocus?.()
 }
 
 function clear() {
