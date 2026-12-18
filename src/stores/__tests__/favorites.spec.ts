@@ -369,6 +369,257 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  describe('editing filtered favorites', () => {
+    let store: ReturnType<typeof useFavoritesStore>
+    let favorite: FavoriteResponse
+    let other: FavoriteResponse
+
+    function pendingList() {
+      return Promise.withResolvers<{
+        items: FavoriteResponse[]
+        has_more: boolean
+        next_cursor: string | null
+      }>()
+    }
+
+    beforeEach(async () => {
+      store = useFavoritesStore()
+      favorite = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+        folder_name: 'Selected',
+        tags: ['live'],
+        notes: 'Original notes',
+      } as FavoriteResponse
+      other = { ...favorite, id: postId(20), post_id: postId(2), notes: 'Untouched' }
+      store.currentFolder = 'Selected'
+      store.currentTag = 'live'
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [favorite, other],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      favoriteServiceMocks.getSummary.mockResolvedValue({ total: 7 })
+      if (!(await store.fetchFavorites(true))) throw new Error('Failed to load favorite fixtures')
+    })
+
+    it.each(['Other', null])(
+      'removes an edited favorite outside the current folder (%j) without changing pagination or total',
+      async (folder_name) => {
+        const updated = { ...favorite, folder_name, notes: 'Edited notes' }
+        favoriteServiceMocks.update.mockResolvedValueOnce(updated)
+
+        expect(
+          await store.updateFavorite(favorite.id, { folder_name, notes: updated.notes })
+        ).toEqual({
+          success: true,
+          data: updated,
+        })
+
+        expect({
+          items: store.items,
+          total: store.total,
+          cursor: store.nextCursor,
+          hasMore: store.hasMore,
+        }).toEqual({ items: [other], total: 7, cursor: 'page-2', hasMore: true })
+      }
+    )
+
+    it.each([
+      { change: 'notes', data: { folder_name: 'Selected', notes: 'Edited notes' } },
+      {
+        change: 'folder without a folder filter',
+        data: { folder_name: 'Other', notes: 'Edited notes' },
+      },
+    ])('updates $change while preserving the rest of the list', async ({ change, data }) => {
+      if (change === 'folder without a folder filter') store.currentFolder = undefined
+      const updated = { ...favorite, ...data }
+      favoriteServiceMocks.update.mockResolvedValueOnce(updated)
+
+      expect(await store.updateFavorite(favorite.id, data)).toEqual({
+        success: true,
+        data: updated,
+      })
+
+      expect(store.items).toEqual([updated, other])
+      expect(store.total).toBe(7)
+      expect(store.nextCursor).toBe('page-2')
+      expect(store.hasMore).toBe(true)
+    })
+
+    it.each([
+      { read: 'refresh', data: { folder_name: 'Selected', notes: 'Edited notes' } },
+      { read: 'next page', data: { folder_name: 'Other', notes: 'Edited notes' } },
+    ])('protects a successful edit from an older $read response', async ({ read, data }) => {
+      const page = pendingList()
+      const replacement = pendingList()
+      favoriteServiceMocks.list
+        .mockReturnValueOnce(page.promise)
+        .mockReturnValueOnce(replacement.promise)
+      const reading = read === 'refresh' ? store.fetchFavorites(true) : store.loadMore()
+      const updated = { ...favorite, ...data }
+      const expected = read === 'refresh' ? [updated, other] : [other]
+      favoriteServiceMocks.update.mockResolvedValueOnce(updated)
+
+      expect(await store.updateFavorite(favorite.id, data)).toEqual({
+        success: true,
+        data: updated,
+      })
+      expect.soft(store.items).toEqual(expected)
+
+      const fresh = { ...other, id: postId(30), post_id: postId(3) }
+      replacement.resolve({
+        items: [...expected, fresh],
+        has_more: true,
+        next_cursor: 'replacement-page-2',
+      })
+      await replacement.promise
+      await nextTick()
+
+      page.resolve({ items: [favorite, other], has_more: false, next_cursor: null })
+      await reading
+
+      expect(store.items).toEqual([...expected, fresh])
+      expect(store.total).toBe(7)
+      expect(store.nextCursor).toBe('replacement-page-2')
+      expect(store.hasMore).toBe(true)
+      expect(store.isLoading).toBe(false)
+      expect(store.error).toBeNull()
+      expect(store.hasPaginationError).toBe(false)
+    })
+
+    it.each(['refresh', 'next page'] as const)(
+      'keeps the original rows and lets a valid %s finish after an edit fails',
+      async (read) => {
+        const page = pendingList()
+        const edit = Promise.withResolvers<FavoriteResponse>()
+        favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+        favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
+        const reading = read === 'refresh' ? store.fetchFavorites(true) : store.loadMore()
+        const signal = favoriteServiceMocks.list.mock.lastCall?.[1]?.signal as
+          AbortSignal | undefined
+        const updating = store.updateFavorite(favorite.id, { folder_name: 'Other' })
+
+        edit.reject(new Error('Offline'))
+        expect(await updating).toEqual({ success: false, error: 'favorite.error.updateFailed' })
+        expect(store.items).toEqual([favorite, other])
+        expect(store.total).toBe(7)
+        expect(store.nextCursor).toBe('page-2')
+        expect(signal?.aborted).toBe(false)
+        expect(store.isLoading).toBe(true)
+
+        const added = { ...other, id: postId(30), post_id: postId(3) }
+        page.resolve({
+          items: read === 'refresh' ? [favorite, other, added] : [added],
+          has_more: true,
+          next_cursor: 'page-3',
+        })
+        expect(await reading).toBe(true)
+        expect(store.items).toEqual([favorite, other, added])
+        expect(store.nextCursor).toBe('page-3')
+        expect(store.error).toBeNull()
+      }
+    )
+
+    it.each(['folder', 'tag'] as const)(
+      'finishes loading the new %s filter when an earlier edit succeeds',
+      async (filter) => {
+        const edit = Promise.withResolvers<FavoriteResponse>()
+        const page = pendingList()
+        const replacement = pendingList()
+        favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
+        const updating = store.updateFavorite(favorite.id, { notes: 'Edited notes' })
+        favoriteServiceMocks.list
+          .mockReturnValueOnce(page.promise)
+          .mockReturnValueOnce(replacement.promise)
+        store.setFilter(
+          filter === 'folder'
+            ? { folder: 'Other', tag: 'live' }
+            : { folder: 'Selected', tag: 'saved' }
+        )
+        expect(store.items).toEqual([])
+
+        edit.resolve({ ...favorite, notes: 'Edited notes' })
+        expect(await updating).toMatchObject({ success: true })
+        expect(store.isLoading).toBe(true)
+
+        const matching = {
+          ...other,
+          folder_name: filter === 'folder' ? 'Other' : 'Selected',
+          tags: [filter === 'folder' ? 'live' : 'saved'],
+        }
+        const response = { items: [matching], has_more: true, next_cursor: 'filtered-page-2' }
+        replacement.resolve(response)
+        await replacement.promise
+        await nextTick()
+        page.resolve(response)
+        await page.promise
+        await nextTick()
+
+        expect(store.items).toEqual([matching])
+        expect(store.nextCursor).toBe('filtered-page-2')
+        expect(store.total).toBe(7)
+        expect(store.isLoading).toBe(false)
+        expect(store.error).toBeNull()
+      }
+    )
+
+    it('loads a moved favorite into a new folder whose earlier response omitted it', async () => {
+      const edit = Promise.withResolvers<FavoriteResponse>()
+      const replacement = pendingList()
+      const updated = { ...favorite, folder_name: 'Other', notes: 'Edited notes' }
+      const matching = { ...other, folder_name: 'Other' }
+      favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
+      const updating = store.updateFavorite(favorite.id, {
+        folder_name: 'Other',
+        notes: 'Edited notes',
+      })
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({ items: [matching], has_more: false, next_cursor: null })
+        .mockReturnValueOnce(replacement.promise)
+
+      store.setFilter({ folder: 'Other', tag: 'live' })
+      await nextTick()
+      expect(store.items).toEqual([matching])
+      expect(store.isLoading).toBe(false)
+
+      edit.resolve(updated)
+      expect(await updating).toEqual({ success: true, data: updated })
+      replacement.resolve({ items: [updated, matching], has_more: false, next_cursor: null })
+      await replacement.promise
+      await nextTick()
+
+      expect(store.items).toEqual([updated, matching])
+      expect(store.currentFolder).toBe('Other')
+      expect(store.currentTag).toBe('live')
+      expect(store.total).toBe(7)
+      expect(store.isLoading).toBe(false)
+      expect(store.error).toBeNull()
+    })
+
+    it('ignores an old session edit without interrupting the new session list load', async () => {
+      const edit = Promise.withResolvers<FavoriteResponse>()
+      favoriteServiceMocks.update.mockReturnValueOnce(edit.promise)
+      const updating = store.updateFavorite(favorite.id, { notes: 'Edited notes' })
+      store.$reset()
+      const page = pendingList()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const reading = store.fetchFavorites(true)
+      const signal = favoriteServiceMocks.list.mock.lastCall?.[1]?.signal as AbortSignal | undefined
+
+      edit.resolve({ ...favorite, notes: 'Old session edit' })
+      expect(await updating).toEqual({ success: false })
+      expect(signal?.aborted).toBe(false)
+      expect(store.items).toEqual([])
+
+      page.resolve({ items: [other], has_more: false, next_cursor: null })
+      expect(await reading).toBe(true)
+      expect(store.items).toEqual([other])
+      expect(store.error).toBeNull()
+    })
+  })
+
   describe.each([false, true])(
     'when the late refresh includes the new favorite: %s',
     (included) => {
