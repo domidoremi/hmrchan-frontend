@@ -438,6 +438,21 @@ describe('SettingsPanel', () => {
     ])
   })
 
+  it('forwards the active language choice while another language is loading', async () => {
+    const pending = Promise.withResolvers<void>()
+    panelMocks.setLocale.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper({ embedded: true })
+    try {
+      await findButtonByText(wrapper, '日本語').trigger('click')
+      await wrapper.get('.lang-btn[aria-pressed="true"]').trigger('click')
+      expect(panelMocks.setLocale.mock.calls.map(([code]) => code)).toEqual(['ja', 'en'])
+    } finally {
+      pending.resolve()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it('emits close and wires user actions to stores and sync helpers', async () => {
     const wrapper = createWrapper({
       embedded: true,

@@ -621,7 +621,6 @@ function setTheme(value: Theme) {
 }
 
 async function changeLocale(code: SupportedLocale) {
-  if (code === locale.value) return
   await setLocale(code)
 }
 
