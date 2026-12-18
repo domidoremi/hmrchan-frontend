@@ -253,6 +253,7 @@ import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
 import { prefetchPostDetail } from '@/utils/prefetch'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
@@ -291,6 +292,12 @@ const emit = defineEmits<{
 
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
 const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
+
+useFocusTrap(panelRef, () => props.isOpen, {
+  autoFocus: false,
+  restoreFocus: false,
+  escapeDeactivates: false,
+})
 
 const sheetDragY = ref(0)
 const isSheetDragging = ref(false)

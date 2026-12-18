@@ -6,6 +6,7 @@ import PostPreviewModal from '../PostPreviewModal.vue'
 import type { PostDetailResponse, PostListItem } from '@/api'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { postCache } from '@/utils/cache'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 
 const previewModalMocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -208,6 +209,203 @@ describe('PostPreviewModal', () => {
     }
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+  })
+
+  describe('keyboard focus containment', () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let frameId = 0
+
+    beforeEach(() => {
+      frames.clear()
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+        frames.set(++frameId, callback)
+        return frameId
+      })
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+        frames.delete(id)
+      })
+      vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+        this: HTMLElement
+      ) {
+        return this.isConnected && getComputedStyle(this).display !== 'none'
+          ? this.parentElement
+          : null
+      })
+      previewModalMocks.loadMock.mockResolvedValue({
+        data: createDetailPost('post-1', 'live', 0),
+        fromCache: false,
+      })
+    })
+
+    async function flushFrame() {
+      await nextTick()
+      for (const [id, callback] of [...frames]) {
+        if (frames.delete(id)) callback(0)
+      }
+      await nextTick()
+    }
+
+    function pressTab(shiftKey = false) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      })
+      document.activeElement?.dispatchEvent(event)
+      return event
+    }
+
+    it.each([
+      {
+        layout: 'mobile',
+        start: '.post-preview-panel',
+        shiftKey: false,
+        target: '.post-preview-handle',
+      },
+      {
+        layout: 'mobile',
+        start: '.post-preview-panel',
+        shiftKey: true,
+        target: '.post-preview-cta',
+      },
+      {
+        layout: 'mobile',
+        start: '.post-preview-cta',
+        shiftKey: false,
+        target: '.post-preview-handle',
+      },
+      {
+        layout: 'mobile',
+        start: '.post-preview-handle',
+        shiftKey: true,
+        target: '.post-preview-cta',
+      },
+      {
+        layout: 'desktop',
+        start: '.post-preview-panel',
+        shiftKey: false,
+        target: '.post-preview-close-icon',
+      },
+      {
+        layout: 'desktop',
+        start: '.post-preview-panel',
+        shiftKey: true,
+        target: '.post-preview-cta',
+      },
+      {
+        layout: 'desktop',
+        start: '.post-preview-cta',
+        shiftKey: false,
+        target: '.post-preview-close-icon',
+      },
+      {
+        layout: 'desktop',
+        start: '.post-preview-close-icon',
+        shiftKey: true,
+        target: '.post-preview-cta',
+      },
+    ])(
+      'cycles Tab on $layout from $start (shift=$shiftKey)',
+      async ({ layout, start, shiftKey, target }) => {
+        const wrapper = createWrapper(createInitialPost(), 'post-1')
+        await flushPromises()
+        // Model the desktop breakpoint, where the drag handle is hidden.
+        if (layout === 'desktop')
+          wrapper.get<HTMLElement>('.post-preview-handle').element.style.display = 'none'
+        wrapper.get<HTMLElement>(start).element.focus()
+
+        const event = pressTab(shiftKey)
+
+        expect(document.activeElement === wrapper.get(target).element).toBe(true)
+        expect(event.defaultPrevented).toBe(true)
+      }
+    )
+
+    it('returns focus to the preview after focus moves to the background', async () => {
+      const background = document.createElement('button')
+      document.body.append(background)
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.post-preview-panel').element)
+
+      background.focus()
+      await flushFrame()
+
+      expect(document.activeElement === wrapper.get('.post-preview-handle').element).toBe(true)
+    })
+
+    it.each(['close', 'unmount'] as const)(
+      'releases Tab and pending focus recovery after %s',
+      async (dismissal) => {
+        const trigger = document.createElement('button')
+        document.body.append(trigger)
+        trigger.focus()
+        const wrapper = createWrapper(createInitialPost(), 'post-1')
+        await flushPromises()
+        trigger.focus()
+
+        if (dismissal === 'close') await wrapper.setProps({ isOpen: false })
+        else wrapper.unmount()
+        await flushFrame()
+
+        expect(document.activeElement).toBe(trigger)
+        expect(pressTab().defaultPrevented).toBe(false)
+      }
+    )
+
+    it('yields focus to a nested trap and resumes after it closes', async () => {
+      const wrapper = createWrapper(createInitialPost(), 'post-1')
+      await flushPromises()
+      const closeButton = wrapper.get<HTMLButtonElement>('.post-preview-close-icon').element
+      closeButton.focus()
+      const nested = mount(
+        defineComponent({
+          setup() {
+            const container = ref<HTMLElement | null>(null)
+            useFocusTrap(container, () => true)
+            return { container }
+          },
+          template:
+            '<section ref="container" tabindex="-1"><button class="nested-first">First</button><button class="nested-last">Last</button></section>',
+        }),
+        { attachTo: document.body }
+      )
+      wrappers.push(nested)
+      await flushFrame()
+      expect(document.activeElement).toBe(nested.get('.nested-first').element)
+      nested.get<HTMLButtonElement>('.nested-last').element.focus()
+
+      const event = pressTab()
+      await flushFrame()
+
+      expect(event.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(nested.get('.nested-first').element)
+      nested.unmount()
+      await flushFrame()
+      expect(document.activeElement).toBe(closeButton)
+      wrapper.get<HTMLButtonElement>('.post-preview-cta').element.focus()
+      expect(pressTab().defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('.post-preview-handle').element)
+    })
+
+    it('leaves Tab and focus inside another open native dialog', async () => {
+      createWrapper(createInitialPost(), 'post-1')
+      await flushPromises()
+      const dialog = document.createElement('dialog')
+      dialog.open = true
+      const control = document.createElement('button')
+      dialog.append(control)
+      document.body.append(dialog)
+      control.focus()
+      await flushFrame()
+
+      const event = pressTab()
+      await flushFrame()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(control)
+    })
   })
 
   it.each([
