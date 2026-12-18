@@ -217,6 +217,7 @@ async function start() {
 }
 async function rerender() {
   removeWidget()
+  updateStatus('idle')
   await start()
 }
 onMounted(start)

@@ -41,7 +41,7 @@ beforeEach(async () => {
 
 afterEach(() => bridge.dismissClientChallenge())
 
-function mountDialog() {
+function mountDialog({ realWidget = false } = {}) {
   return mount(ClientChallengeDialog, {
     global: {
       plugins: [
@@ -56,13 +56,15 @@ function mountDialog() {
           props: ['disabled'],
           template: '<button :disabled="disabled"><slot /></button>',
         },
-        TurnstileWidget: {
-          props: ['siteKey'],
-          emits: ['verify', 'expire', 'error'],
-          methods: { rerender: challengeMocks.rerender },
-          template:
-            '<button class="widget" :data-site-key="siteKey" @click="$emit(\'verify\', \'fixture-token\')">Verify</button>',
-        },
+        TurnstileWidget: realWidget
+          ? false
+          : {
+              props: ['siteKey'],
+              emits: ['verify', 'expire', 'error'],
+              methods: { rerender: challengeMocks.rerender },
+              template:
+                '<button class="widget" :data-site-key="siteKey" @click="$emit(\'verify\', \'fixture-token\')">Verify</button>',
+            },
       },
     },
   })
@@ -258,5 +260,63 @@ describe('ClientChallengeDialog request lifecycle', () => {
     await flushPromises()
 
     expect(await result).toBe(true)
+  })
+
+  it('keeps retry available after repeated script failures and completes a later attempt', async () => {
+    vi.useFakeTimers()
+    const selector = 'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
+    const result = bridge.requestClientChallenge('fixture-site-key')
+    const wrapper = mountDialog({ realWidget: true })
+    const widget = wrapper.getComponent('.turnstile-container')
+    let onVerify: ((token: string) => void) | undefined
+    const turnstile = {
+      render: vi.fn<NonNullable<Window['turnstile']>['render']>((_container, options) => {
+        onVerify = options['callback'] as (token: string) => void
+        return 'widget-1'
+      }),
+      execute: vi.fn(),
+      reset: vi.fn(),
+      remove: vi.fn(),
+      getResponse: vi.fn(() => undefined),
+    }
+
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const script = document.querySelector(selector)
+        expect(script).not.toBeNull()
+        script!.dispatchEvent(new Event('error'))
+        await flushPromises()
+
+        expect(widget.emitted('error')).toHaveLength(attempt)
+        expect(widget.attributes('data-status')).toBe('error')
+        expect(wrapper.get('.field-error').text()).toBe('auth.error.turnstileFailed')
+        expect(actionButton(wrapper, 'common.retry').element.disabled).toBe(false)
+        expect(bridge.clientChallengeState.isOpen.value).toBe(true)
+        expect(challengeMocks.verify).not.toHaveBeenCalled()
+        await actionButton(wrapper, 'common.retry').trigger('click')
+        await flushPromises()
+      }
+
+      window.turnstile = turnstile
+      await vi.advanceTimersByTimeAsync(50)
+      expect(turnstile.render).toHaveBeenCalledOnce()
+      expect(turnstile.execute).toHaveBeenCalledOnce()
+      expect(widget.emitted('error')).toHaveLength(2)
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      onVerify?.('fixture-token')
+      await flushPromises()
+
+      expect(widget.emitted('verify')).toEqual([['fixture-token']])
+      expect(challengeMocks.verify).toHaveBeenCalledExactlyOnceWith('fixture-token', {
+        signal: expect.any(AbortSignal),
+      })
+      expect(await result).toBe(true)
+      expect(bridge.clientChallengeState.isOpen.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+      document.querySelectorAll(selector).forEach((script) => script.remove())
+      delete window.turnstile
+      vi.useRealTimers()
+    }
   })
 })

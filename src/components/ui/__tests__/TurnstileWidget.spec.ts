@@ -293,6 +293,24 @@ describe('TurnstileWidget', () => {
     wrapper.unmount()
   })
 
+  it('reports an auto-executed challenge failure only once', async () => {
+    const turnstile = createTurnstileApi()
+    turnstile.api.execute.mockRejectedValueOnce(new Error('Current execution failed'))
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute', autoExecute: true },
+    })
+    try {
+      await flushPromises()
+      expect(turnstile.api.execute).toHaveBeenCalledOnce()
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+      expect(wrapper.emitted('verify')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('ignores callbacks and cancellation from a previous challenge after retry', async () => {
     const turnstile = createTurnstileApi()
     turnstile.api.execute.mockImplementation(() => {})
