@@ -207,6 +207,29 @@ describe('dialog keyboard boundaries', () => {
     expect(tab(heading, { shiftKey: true }).defaultPrevented).toBe(true)
     expect(document.activeElement.id).toBe('detail')
   })
+  it.each([
+    { isComposing: true, keyCode: 9 },
+    { isComposing: false, keyCode: 229 },
+  ])('leaves composing Tab with the reply input ($isComposing, $keyCode)', (options) => {
+    runtime.UI.openDialog(
+      '<h2 id="dialog-title">Discussion</h2><form><input id="reply"><button disabled>Reply</button></form>',
+      'discussion-dialog',
+      { key: 'discussion:one' }
+    )
+    for (const element of dialog.querySelectorAll('button,input'))
+      element.getClientRects = () => (element.hidden ? [] : [{ width: 20, height: 20 }])
+    const reply = body.querySelector('#reply')
+    reply.focus()
+
+    const event = tab(reply, options)
+
+    expect(document.activeElement).toBe(reply)
+    expect(event.defaultPrevented).toBe(false)
+    expect(tab(reply).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(dialog.querySelector('[data-close]'))
+    expect(tab(document.activeElement, { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(reply)
+  })
   it('keeps browser shortcuts and closed-dialog events available', () => {
     showActions()
     const detail = body.querySelector('#detail')
