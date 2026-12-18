@@ -320,6 +320,21 @@ describe('discussion drafts', () => {
       'thumbnail_url'
     )
   })
+  it('restores all selected post references after saving more than five', () => {
+    const state = setup()
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      title: `Referenced post ${index + 1}`,
+    }))
+    state.fields.selectedPosts.value = references
+    vi.advanceTimersByTime(350)
+    expect(state.draft.status.value).toBe('saved')
+    mounted.pop()?.unmount()
+
+    const reopened = setup()
+    expect(reopened.fields.selectedPosts.value).toEqual(references)
+    expect(reopened.draft.status.value).toBe('saved')
+  })
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()
     expect(decodeDiscussionDraft('x'.repeat(60001))).toBeNull()
