@@ -5,7 +5,10 @@
         v-if="isOpen"
         class="ui-dialog-overlay"
         :style="overlayStyle"
-        @click.self="handleOverlayClick"
+        @pointerdown.capture="onOverlayPointerDown"
+        @pointerup.capture="onOverlayPointerUp"
+        @pointercancel.capture="resetOverlayPointerGesture"
+        @click="handleOverlayClick"
       >
         <div
           ref="dialogRef"
@@ -208,7 +211,36 @@ function close() {
   emit('update:isOpen', false)
 }
 
-function handleOverlayClick() {
+let overlayPointerGesture: {
+  pointerId: number
+  startedOnOverlay: boolean
+  endedOnOverlay: boolean
+} | null = null
+
+function onOverlayPointerDown(event: PointerEvent) {
+  overlayPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnOverlay: event.target === event.currentTarget,
+    endedOnOverlay: false,
+  }
+}
+
+function onOverlayPointerUp(event: PointerEvent) {
+  if (overlayPointerGesture?.pointerId === event.pointerId) {
+    overlayPointerGesture.endedOnOverlay = event.target === event.currentTarget
+  }
+}
+
+function resetOverlayPointerGesture() {
+  overlayPointerGesture = null
+}
+
+function handleOverlayClick(event: MouseEvent) {
+  const gesture = overlayPointerGesture
+  resetOverlayPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // A cross-boundary pointer click can target the backdrop as its common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnOverlay || !gesture.endedOnOverlay)) return
   if (props.closeOnOverlay) {
     close()
   }
@@ -217,6 +249,7 @@ function handleOverlayClick() {
 watch(
   () => props.isOpen,
   (isOpen, wasOpen) => {
+    resetOverlayPointerGesture()
     if (isOpen && !wasOpen) lockBodyScroll()
     if (!isOpen && wasOpen) {
       // Keep the backdrop over the page while the slot content fades out.
