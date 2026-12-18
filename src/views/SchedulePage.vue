@@ -885,7 +885,24 @@ const selectedDayLabel = computed(() => {
   )
 })
 
-const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? today.value)
+const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? resolvePlannerDate())
+
+function isBrowsedMonth(date: Date) {
+  return date.getFullYear() === currentYear.value && date.getMonth() === currentMonth.value
+}
+
+function resolvePlannerDate() {
+  const selected = selectedDay.value?.fullDate
+  if (selected && isBrowsedMonth(selected)) return selected
+  if (isBrowsedMonth(today.value)) return today.value
+  return new Date(currentYear.value, currentMonth.value, 1)
+}
+
+function selectDefaultPlannerDay() {
+  if (!selectedDay.value && plannerView.value !== 'month') {
+    selectedDay.value = buildCalendarDay(resolvePlannerDate())
+  }
+}
 
 function buildCalendarDay(date: Date): CalendarDay {
   return buildScheduleCalendarDay({
@@ -907,7 +924,15 @@ const weekDays = computed(() => {
 
 const plannerPeriodLabel = computed(() => {
   if (plannerView.value === 'month') return monthLabel.value
-  if (plannerView.value === 'day') return selectedDayLabel.value || t('schedule.today')
+  if (plannerView.value === 'day') {
+    return (
+      selectedDayLabel.value ||
+      plannerAnchorDate.value.toLocaleDateString(
+        locale.value === 'zh-CN' ? 'zh-CN' : locale.value,
+        { month: 'long', day: 'numeric', weekday: 'long' }
+      )
+    )
+  }
 
   const first = weekDays.value[0]
   const last = weekDays.value[weekDays.value.length - 1]
@@ -1104,14 +1129,12 @@ function selectDay(day: CalendarDay) {
 }
 
 function setPlannerView(view: PlannerView) {
+  if (view !== 'month') selectedDay.value = buildCalendarDay(resolvePlannerDate())
   plannerView.value = view
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
-  }
 }
 
 function selectPlannerDay(day: CalendarDay) {
-  selectedDay.value = buildCalendarDay(day.fullDate)
+  jumpToDate(day.fullDate)
 }
 
 function handleDateJumpInput(event: Event) {
@@ -1418,9 +1441,7 @@ async function fetchEvents(signal?: AbortSignal) {
   if (import.meta.env.VITE_ENABLE_SCHEDULE_API === 'false') {
     events.value = getFallbackScheduleCalendar({ start, end })
     eventsSource.value = 'fallback'
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
+    selectDefaultPlannerDay()
     isLoading.value = false
     return
   }
@@ -1431,9 +1452,7 @@ async function fetchEvents(signal?: AbortSignal) {
     events.value = result
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
+    selectDefaultPlannerDay()
   } catch (err) {
     if (signal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
 
@@ -1454,9 +1473,7 @@ async function fetchEvents(signal?: AbortSignal) {
         eventsSource.value = 'fallback'
       }
       error.value = null
-      if (!selectedDay.value && plannerView.value !== 'month') {
-        selectedDay.value = buildCalendarDay(new Date())
-      }
+      selectDefaultPlannerDay()
     } else {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
@@ -1468,6 +1485,20 @@ async function fetchEvents(signal?: AbortSignal) {
 }
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
+
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.name !== 'schedule' || plannerView.value === 'month' || !selectedDay.value) return
+    if (!isBrowsedMonth(selectedDay.value.fullDate)) {
+      const date = selectedDay.value
+      jumpToDate(date.fullDate)
+      // An explicit planner date takes priority over a conflicting month in the address.
+      void router.replace({ query: { ...route.query, month: date.key.slice(0, 7) } })
+    }
+  },
+  { immediate: true }
+)
 
 useScheduleCalendarRequest(currentYear, currentMonth, fetchEvents)
 
@@ -1491,11 +1522,7 @@ watch(
   },
   { immediate: true }
 )
-watch(plannerView, () => {
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
-  }
-})
+watch(plannerView, selectDefaultPlannerDay, { immediate: true })
 
 onMounted(() => {
   scheduleStore.markVisited()
