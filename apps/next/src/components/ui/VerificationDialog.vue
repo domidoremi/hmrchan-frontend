@@ -19,6 +19,7 @@
             class="input-with-icon"
             autocomplete="current-password"
             :placeholder="$t('auth.passwordPlaceholder')"
+            :aria-describedby="errorMessage ? errorId : undefined"
             @keydown.enter="handlePasswordEnter"
           />
           <button
@@ -33,7 +34,7 @@
         </div>
       </div>
 
-      <p v-if="errorMessage" class="field-error">
+      <p v-if="errorMessage" :id="errorId" class="field-error" role="alert">
         {{ errorMessage }}
       </p>
     </div>
@@ -57,7 +58,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'VerificationDialog' })
 
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -80,6 +81,7 @@ const showPassword = ref(false)
 const requests = useAuthEntryAttempt()
 const isSubmitting = requests.busy
 const errorMessage = ref('')
+const errorId = `verification-error-${useId()}`
 
 const isOpen = computed(() => verificationDialogState.isOpen.value)
 const currentRequest = computed(() => verificationDialogState.currentRequest.value)

@@ -209,10 +209,16 @@ describe('VerificationDialog request lifecycle', () => {
   it('shows a current request error and permits retrying', async () => {
     verificationMocks.verify.mockRejectedValueOnce(new ApiError('Try again', 503))
     const wrapper = mountDialog()
+    expect(wrapper.get('input').attributes('aria-describedby')).toBeUndefined()
     await submit(wrapper)
     await flushPromises()
 
-    expect(wrapper.get('.field-error').text()).toBe('Try again')
+    const error = wrapper.get('[role="alert"]')
+    expect(error.text()).toBe('Try again')
+    expect(error.attributes('id')).toBeTruthy()
+    expect(wrapper.get('input').attributes('aria-describedby')?.split(' ')).toContain(
+      error.attributes('id')
+    )
     expect(confirmButton(wrapper).element.disabled).toBe(false)
     expect(verificationMocks.resolve).not.toHaveBeenCalled()
     expect(verificationMocks.clearSession).not.toHaveBeenCalled()
@@ -222,6 +228,8 @@ describe('VerificationDialog request lifecycle', () => {
     await flushPromises()
     expect(verificationMocks.resolve).toHaveBeenCalledTimes(1)
     expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('input').attributes('aria-describedby')).toBeUndefined()
   })
 
   describe.each([
