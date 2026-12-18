@@ -190,6 +190,37 @@ describe('SchedulePage', () => {
     expect(wrapper.find('[data-testid=\"state-indicator\"]').exists()).toBe(false)
   })
 
+  it.each([
+    { width: 768, reducedMotion: false, behavior: 'smooth' },
+    { width: 768, reducedMotion: true, behavior: 'instant' },
+    { width: 769, reducedMotion: true, behavior: null },
+  ])(
+    'respects the motion preference on detail entry at width $width (reduced: $reducedMotion)',
+    async ({ width, reducedMotion, behavior }) => {
+      const requestFrame = vi.fn<typeof requestAnimationFrame>().mockReturnValue(1)
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('requestAnimationFrame', requestFrame)
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+      }))
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule()
+        const scrollIntoView = vi.fn()
+        mounted.wrapper.get<HTMLElement>('.schedule-detail-shell').element.scrollIntoView =
+          scrollIntoView
+        for (const [callback] of requestFrame.mock.calls) callback(0)
+
+        expect(requestFrame).toHaveBeenCalledTimes(behavior ? 1 : 0)
+        expect(scrollIntoView.mock.calls).toEqual(behavior ? [[{ block: 'start', behavior }]] : [])
+      } finally {
+        mounted?.wrapper.unmount()
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+
   it('does not render unsafe backend-provided schedule links', async () => {
     scheduleApi.getById.mockResolvedValueOnce({
       ...(await scheduleApi.getById()),

@@ -737,6 +737,7 @@ import { ApiError } from '@/api'
 import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
+import { prefersReducedMotion } from '@/utils/performance'
 import {
   isServiceUnavailableError,
   type PublicPageDataSource,
@@ -1301,7 +1302,7 @@ function scrollDetailPanelIntoView() {
     window.requestAnimationFrame(() => {
       detailPanelRef.value?.scrollIntoView({
         block: 'start',
-        behavior: 'smooth',
+        behavior: prefersReducedMotion() ? 'instant' : 'smooth',
       })
     })
   })
