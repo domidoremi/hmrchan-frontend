@@ -443,6 +443,7 @@ const searchHasMore = ref(false)
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let searchRequestToken = 0
 let searchController: AbortController | null = null
+let resumeSearchOnActivation = false
 
 type HotTopicCard = {
   id: string
@@ -581,7 +582,7 @@ async function fetchDiscussions(): Promise<boolean> {
 async function loadMore(): Promise<boolean> {
   if (searchQuery.value.trim()) {
     if (!searchHasMore.value || isSearching.value || isSearchingMore.value) return false
-    return searchDiscussions(searchQuery.value.trim(), undefined, undefined, false)
+    return searchDiscussions(searchQuery.value.trim(), false)
   }
   if (!hasMore.value || isLoading.value) return false
   return discStore.loadMore()
@@ -663,6 +664,7 @@ async function fetchHotTopics() {
 function clearSearch() {
   searchController?.abort()
   searchController = null
+  resumeSearchOnActivation = false
   searchQuery.value = ''
   searchResults.value = []
   isSearching.value = false
@@ -672,9 +674,11 @@ function clearSearch() {
   searchNextCursor.value = null
   searchHasMore.value = false
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = null
 }
 
 function cleanupCommunityTransientState() {
+  resumeSearchOnActivation ||= Boolean(searchDebounceTimer) || isSearching.value
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer)
     searchDebounceTimer = null
@@ -684,35 +688,34 @@ function cleanupCommunityTransientState() {
   searchRequestToken += 1
   isSearching.value = false
   isSearchingMore.value = false
-  searchNextCursor.value = null
-  searchHasMore.value = false
   hotTopicsRequestToken += 1
   hotTopicsController?.abort()
   hotTopicsController = null
   isLoadingHot.value = false
 }
 
-async function searchDiscussions(
-  q: string,
-  signal?: AbortSignal,
-  requestToken?: number,
-  reset = true
-): Promise<boolean> {
-  const token = requestToken ?? ++searchRequestToken
+async function searchDiscussions(q: string, reset = true): Promise<boolean> {
+  if (!isPageActive.value) return false
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+  searchController?.abort()
+  const controller = new AbortController()
+  searchController = controller
+  const { signal } = controller
+  const token = ++searchRequestToken
   const requestCursor = reset ? null : searchNextCursor.value
   if (reset) {
+    resumeSearchOnActivation = false
     isSearching.value = true
     searchError.value = null
   } else {
     isSearchingMore.value = true
   }
   try {
-    const res = await discussionService.search(
-      q,
-      { limit: 20, cursor: requestCursor },
-      signal ? { signal } : undefined
-    )
-    if (signal?.aborted || token !== searchRequestToken) return false
+    const res = await discussionService.search(q, { limit: 20, cursor: requestCursor }, { signal })
+    if (signal.aborted || token !== searchRequestToken) return false
     if (reset) {
       searchResults.value = res.items
     } else {
@@ -733,7 +736,7 @@ async function searchDiscussions(
     return true
   } catch (err: unknown) {
     if (
-      signal?.aborted ||
+      signal.aborted ||
       (err instanceof DOMException && err.name === 'AbortError') ||
       token !== searchRequestToken
     ) {
@@ -746,7 +749,7 @@ async function searchDiscussions(
         next_cursor?: string | null
         has_more: boolean
       }>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, snapshotKey)
-      if (signal?.aborted || token !== searchRequestToken) return false
+      if (signal.aborted || token !== searchRequestToken) return false
       const fallbackRes = searchFallbackDiscussionsCursor(q, {
         limit: 20,
         cursor: requestCursor,
@@ -774,7 +777,7 @@ async function searchDiscussions(
       isSearching.value = false
       isSearchingMore.value = false
     }
-    if (searchController?.signal === signal) {
+    if (searchController === controller) {
       searchController = null
     }
   }
@@ -787,37 +790,36 @@ watch(
       clearTimeout(searchDebounceTimer)
       searchDebounceTimer = null
     }
+    searchController?.abort()
+    searchController = null
+    searchRequestToken += 1
+    isSearching.value = false
+    isSearchingMore.value = false
+    searchNextCursor.value = null
+    searchHasMore.value = false
+    resumeSearchOnActivation = Boolean(query)
 
     if (!query) {
-      searchController?.abort()
-      searchController = null
-      searchRequestToken += 1
       searchResults.value = []
-      isSearching.value = false
-      isSearchingMore.value = false
       searchError.value = null
       searchSource.value = 'live'
-      searchNextCursor.value = null
-      searchHasMore.value = false
       return
     }
 
-    searchController?.abort()
-    const controller = new AbortController()
-    searchController = controller
-    const requestToken = ++searchRequestToken
-
-    searchDebounceTimer = setTimeout(() => {
-      void searchDiscussions(query, controller.signal, requestToken)
-    }, 350)
+    if (isPageActive.value) {
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null
+        void searchDiscussions(query)
+      }, 350)
+    }
 
     onWatcherCleanup(() => {
       if (searchDebounceTimer) {
         clearTimeout(searchDebounceTimer)
         searchDebounceTimer = null
       }
-      if (searchController === controller) searchController = null
-      controller.abort()
+      searchController?.abort()
+      searchController = null
     })
   }
 )
@@ -848,6 +850,9 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
+  if (resumeSearchOnActivation && searchQuery.value.trim()) {
+    void searchDiscussions(searchQuery.value.trim())
+  }
   if (activeTab.value === 'recent' && discStore.items.length === 0) {
     void discStore.fetchDiscussions(true)
   }
