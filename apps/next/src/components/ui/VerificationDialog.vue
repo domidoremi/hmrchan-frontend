@@ -19,7 +19,7 @@
             class="input-with-icon"
             autocomplete="current-password"
             :placeholder="$t('auth.passwordPlaceholder')"
-            @keyup.enter="submitVerification"
+            @keydown.enter="handlePasswordEnter"
           />
           <button
             type="button"
@@ -131,6 +131,11 @@ watch(
   },
   { immediate: true, flush: 'sync' }
 )
+
+function handlePasswordEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  void submitVerification()
+}
 
 async function submitVerification() {
   const request = currentRequest.value

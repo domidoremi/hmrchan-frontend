@@ -100,12 +100,87 @@ describe('VerificationDialog request lifecycle', () => {
   it.each(['', '   '])('does not submit an empty password %j via Enter', async (password) => {
     const wrapper = mountDialog()
     await wrapper.get('input').setValue(password)
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     await wrapper.get('input').trigger('keyup', { key: 'Enter' })
     await flushPromises()
 
     expect(confirmButton(wrapper).element.disabled).toBe(true)
     expect(verificationMocks.verify).not.toHaveBeenCalled()
     expect(verificationMocks.resolve).not.toHaveBeenCalled()
+  })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'does not submit a composing Enter with %j',
+    async (composition) => {
+      verificationMocks.verify.mockResolvedValue({ verification_token: 'fixture-token' })
+      const wrapper = mountDialog()
+      await wrapper.get('.password-toggle').trigger('click')
+      const input = wrapper.get('input')
+      expect(input.attributes('type')).toBe('text')
+      await input.setValue('fixture value')
+      const events = ['keydown', 'keyup'].map(
+        (type) =>
+          new KeyboardEvent(type, {
+            key: 'Enter',
+            bubbles: true,
+            cancelable: true,
+            ...composition,
+          })
+      )
+      for (const event of events) input.element.dispatchEvent(event)
+      await flushPromises()
+
+      expect(verificationMocks.verify).not.toHaveBeenCalled()
+      expect(verificationMocks.resolve).not.toHaveBeenCalled()
+      expect(events.every((event) => !event.defaultPrevented)).toBe(true)
+      expect(input.element.value).toBe('fixture value')
+
+      await input.trigger('keydown', { key: 'Enter' })
+      await input.trigger('keyup', { key: 'Enter' })
+      await flushPromises()
+      expect(verificationMocks.verify).toHaveBeenCalledExactlyOnceWith(
+        'fixture value',
+        'export_data',
+        undefined,
+        { skipErrorToast: true, signal: expect.any(AbortSignal) }
+      )
+      expect(verificationMocks.resolve).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('does not submit when releasing Enter after composition ends', async () => {
+    verificationMocks.verify.mockResolvedValue({ verification_token: 'fixture-token' })
+    const wrapper = mountDialog()
+    await wrapper.get('.password-toggle').trigger('click')
+    const input = wrapper.get('input')
+    await input.setValue('fixture value')
+    await input.trigger('compositionstart')
+    input.element.value = 'composed fixture value'
+    await input.trigger('input')
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await input.trigger('compositionend')
+    await input.trigger('keyup', { key: 'Enter', isComposing: false })
+    await flushPromises()
+
+    expect(verificationMocks.verify).not.toHaveBeenCalled()
+    expect(verificationMocks.resolve).not.toHaveBeenCalled()
+    expect(input.element.value).toBe('composed fixture value')
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(verificationMocks.verify).toHaveBeenCalledExactlyOnceWith(
+      'composed fixture value',
+      'export_data',
+      undefined,
+      { skipErrorToast: true, signal: expect.any(AbortSignal) }
+    )
+    expect(verificationMocks.resolve).toHaveBeenCalledTimes(1)
+
+    await input.trigger('keydown', { key: 'Enter', repeat: true })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(verificationMocks.verify).toHaveBeenCalledTimes(1)
   })
 
   it('resolves the current verification with its response metadata', async () => {
