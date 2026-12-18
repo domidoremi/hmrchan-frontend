@@ -372,6 +372,42 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each([
+    {
+      boundary: 'month',
+      start: new Date(2026, 5, 30, 22, 30),
+      end: new Date(2026, 6, 1, 0, 30),
+      labels: ['Tue, June 30 at 10:30 PM', 'Wed, July 1 at 12:30 AM'],
+    },
+    {
+      boundary: 'year',
+      start: new Date(2026, 11, 31, 23, 30),
+      end: new Date(2027, 0, 1, 1, 30),
+      labels: ['Thu, December 31 at 11:30 PM', 'Fri, January 1 at 01:30 AM'],
+    },
+    {
+      boundary: 'same day',
+      start: new Date(2026, 6, 1, 10, 30),
+      end: new Date(2026, 6, 1, 12, 30),
+      labels: ['Wed, July 1 at 10:30 AM', '12:30 PM'],
+    },
+  ])(
+    'shows local timed-event dates across the $boundary boundary',
+    async ({ start, end, labels }) => {
+      scheduleApi.getById.mockResolvedValueOnce({
+        ...raceDetail('event-1', 'Local time live', 1),
+        start_date: start.toISOString(),
+        end_date: end.toISOString(),
+      })
+
+      const { wrapper } = await mountSchedule()
+      const when = wrapper.get('.schedule-detail-fact .detail-row-content')
+      expect(when.findAll('span:not(.detail-separator)').map((label) => label.text())).toEqual(
+        labels
+      )
+    }
+  )
+
   it('returns to /schedule when the detail rail is closed', async () => {
     const { wrapper, router } = await mountSchedule()
 

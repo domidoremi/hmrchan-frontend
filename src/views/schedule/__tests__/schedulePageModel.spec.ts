@@ -445,6 +445,36 @@ describe('schedulePageModel', () => {
     ).toContain('10:00')
   })
 
+  it.each([
+    ['month', new Date(2026, 5, 30, 23, 30), new Date(2026, 6, 1, 0, 30)],
+    ['year', new Date(2026, 11, 31, 23, 30), new Date(2027, 0, 1, 0, 30)],
+  ] as const)('keeps the end date when local times cross a %s boundary', (_, start, end) => {
+    expect(isSameScheduleDate(start.toISOString(), end.toISOString())).toBe(false)
+  })
+
+  it('omits the repeated date when morning and evening belong to the same local day', () => {
+    const start = new Date(2026, 6, 1, 0, 30)
+    const end = new Date(2026, 6, 1, 23, 30)
+
+    expect(isSameScheduleDate(start.toISOString(), end.toISOString())).toBe(true)
+  })
+
+  it('compares the local day when explicit offsets have different source dates', () => {
+    const start = new Date(2026, 6, 1, 10)
+    const end = new Date(2026, 6, 1, 11)
+    const offsetStart = new Date(start.getTime() + 14 * 60 * 60 * 1000)
+      .toISOString()
+      .replace('Z', '+14:00')
+    const offsetEnd = new Date(end.getTime() - 12 * 60 * 60 * 1000)
+      .toISOString()
+      .replace('Z', '-12:00')
+
+    expect(new Date(offsetStart)).toEqual(start)
+    expect(new Date(offsetEnd)).toEqual(end)
+    expect(offsetStart.slice(0, 10)).not.toBe(offsetEnd.slice(0, 10))
+    expect(isSameScheduleDate(offsetStart, offsetEnd)).toBe(true)
+  })
+
   it('resolves schedule detail content helpers', () => {
     expect(hasScheduleDetailLinks(null)).toBe(false)
     expect(hasScheduleDetailLinks({ event_url: 'https://example.com' } as never)).toBe(true)
