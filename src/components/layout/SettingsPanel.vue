@@ -128,6 +128,7 @@
           class="update-strategy-options"
           role="radiogroup"
           :aria-label="$t('settings.appUpdateTitle')"
+          @keydown="handleRadioGroupKeydown"
         >
           <button
             v-for="opt in appUpdateStrategyOptions"
@@ -139,6 +140,7 @@
             }"
             role="radio"
             :aria-checked="settings.appUpdateStrategy === opt.value"
+            :tabindex="settings.appUpdateStrategy === opt.value ? 0 : -1"
             @click="setAppUpdateStrategy(opt.value)"
           >
             <span class="update-strategy-option__icon">
@@ -491,6 +493,7 @@ import { setLocale, type SupportedLocale } from '@/i18n'
 import { usePreferencesSync } from '@/composables/usePreferencesSync'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
+import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
 import type { Theme } from '@/types'
 import type { AnimationIntensity, AppUpdateStrategy } from '@/stores/settings'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'

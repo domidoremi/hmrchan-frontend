@@ -266,6 +266,43 @@ describe('SettingsPanel', () => {
     expect(settingsStoreState.setAppUpdateStrategy).toHaveBeenCalledWith('public-idle-refresh')
   })
 
+  it('navigates update strategies with arrow keys and one tab stop', async () => {
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['system'] }, document.body)
+    try {
+      const strategies = wrapper.findAll<HTMLButtonElement>('[role="radio"]')
+      const expectSelection = (index: number) => {
+        expect(document.activeElement).toBe(strategies[index]!.element)
+        expect(strategies[index]!.attributes('aria-checked')).toBe('true')
+        expect(strategies.map((strategy) => strategy.attributes('tabindex'))).toEqual(
+          strategies.map((_, itemIndex) => (itemIndex === index ? '0' : '-1'))
+        )
+      }
+      const press = async (key: string, nextIndex: number, value: string) => {
+        settingsStoreState.setAppUpdateStrategy.mockImplementationOnce(() => {
+          settingsStoreState.settings.appUpdateStrategy = value
+        })
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.activeElement?.dispatchEvent(event)
+        await flushPromises()
+        expect(event.defaultPrevented).toBe(true)
+        expect(settingsStoreState.setAppUpdateStrategy).toHaveBeenLastCalledWith(value)
+        expectSelection(nextIndex)
+      }
+
+      strategies[0]!.element.focus()
+      expectSelection(0)
+      await press('ArrowRight', 1, 'public-idle-refresh')
+      await press('ArrowDown', 2, 'aggressive-idle-refresh')
+      await press('ArrowRight', 0, 'prompt-only')
+      await press('ArrowLeft', 2, 'aggressive-idle-refresh')
+      await press('Home', 0, 'prompt-only')
+      await press('End', 2, 'aggressive-idle-refresh')
+      await press('ArrowUp', 1, 'public-idle-refresh')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('supports external scroll shell and category switching', async () => {
     const wrapper = createWrapper({
       externalScroll: true,
