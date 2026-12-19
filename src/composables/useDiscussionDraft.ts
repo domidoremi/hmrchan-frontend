@@ -75,7 +75,6 @@ export function decodeDiscussionDraft(
                 'title' in post &&
                 typeof post.title === 'string'
             )
-            .slice(0, 5)
             .map((post: PostReference) => ({
               id: post.id.slice(0, 100),
               title: post.title.slice(0, 200),

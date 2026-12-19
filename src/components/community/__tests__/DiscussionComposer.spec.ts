@@ -409,6 +409,38 @@ describe('discussion publishing with a saved draft', () => {
     return { wrapper, field }
   }
 
+  it('restores all references selected across more than five mention searches', async () => {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper()
+    const field = wrapper.get<HTMLTextAreaElement>('textarea')
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      title: `Referenced post ${index + 1}`,
+    }))
+    for (const [index, reference] of references.entries()) {
+      mocks.searchPosts.mockResolvedValueOnce({ items: [reference] })
+      const nextText = `${field.element.value}@query-${index + 1}`
+      field.element.value = nextText
+      field.element.setSelectionRange(nextText.length, nextText.length)
+      await field.trigger('input')
+      await vi.advanceTimersByTimeAsync(300)
+      await wrapper.get('.mention-item').trigger('click')
+    }
+    expect(wrapper.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+    const content = field.element.value
+    await vi.advanceTimersByTimeAsync(350)
+    expect(wrapper.get('.draft-strip').text()).toContain('spatial.draftSaved')
+    wrapper.unmount()
+
+    const reopened = makeWrapper()
+    expect(reopened.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+    expect(reopened.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+  })
+
   it('does not replace subsequent text when clicking a suggestion after moving the caret', async () => {
     const { wrapper, field } = await showSuggestion()
     field.element.setSelectionRange(13, 13)
