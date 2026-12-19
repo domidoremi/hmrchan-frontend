@@ -548,7 +548,14 @@ const mfaErrorKey = ref('')
 const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
-const emailError = ref('')
+type EmailErrorState = { kind: 'key'; key: string } | { kind: 'message'; message: string } | null
+
+const emailErrorState = ref<EmailErrorState>(null)
+const emailError = computed(() => {
+  const error = emailErrorState.value
+  if (!error) return ''
+  return error.kind === 'key' ? t(error.key) : error.message
+})
 const serverPasswordErrors = ref<string[]>([])
 type TurnstileWidgetHandle = {
   reset: () => void
@@ -638,7 +645,7 @@ watch(
   () => {
     cancelRegistrationRequests()
     setRegisterToken()
-    emailError.value = ''
+    emailErrorState.value = null
   },
   { flush: 'sync' }
 )
@@ -652,7 +659,7 @@ if (isAuthenticated.value) {
 }
 
 function clearInlineErrors() {
-  emailError.value = ''
+  emailErrorState.value = null
   riskErrorKey.value = ''
   mfaErrorKey.value = ''
 }
@@ -796,14 +803,12 @@ function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
   const validation = validateMainstreamEmailDomain(email.value)
 
   if (!validation.valid) {
-    const message =
-      validation.reason === 'domain'
-        ? t('auth.error.mainstreamEmailOnly')
-        : t('auth.error.invalidEmail')
+    const messageKey =
+      validation.reason === 'domain' ? 'auth.error.mainstreamEmailOnly' : 'auth.error.invalidEmail'
 
-    emailError.value = message
+    emailErrorState.value = { kind: 'key', key: messageKey }
     if (showToast) {
-      toastStore.warning(message)
+      toastStore.warning(t(messageKey))
     }
 
     return {
@@ -812,7 +817,7 @@ function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
     }
   }
 
-  emailError.value = ''
+  emailErrorState.value = null
   return {
     valid: true,
     normalizedEmail: validation.normalizedEmail,
@@ -1023,7 +1028,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
 async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {}) {
   formRequests.cancel()
   if (!GOOGLE_AUTH_ENABLED) {
-    emailError.value = t('auth.error.googleLoginFailed')
+    emailErrorState.value = { kind: 'key', key: 'auth.error.googleLoginFailed' }
     return
   }
 
@@ -1074,7 +1079,7 @@ async function requestRegistrationCode(resend: boolean) {
   clearInlineErrors()
   if (!email.value.trim()) {
     if (resend) toastStore.warning(t('auth.emailRequired'))
-    else emailError.value = t('auth.emailRequired')
+    else emailErrorState.value = { kind: 'key', key: 'auth.emailRequired' }
     return
   }
   const validation = validateRegistrationEmail({ showToast: resend })
@@ -1117,9 +1122,11 @@ async function requestRegistrationCode(resend: boolean) {
       } else if (error.status === 429) {
         toastStore.error(t('emailCode.tooManyRequests'))
       } else if (!resend && (error.code === 'EMAIL_EXISTS' || error.status === 409)) {
-        emailError.value = t('auth.error.emailExists')
+        emailErrorState.value = { kind: 'key', key: 'auth.error.emailExists' }
       } else if (!resend && error.status === 400) {
-        emailError.value = error.message || t('error.badRequest')
+        emailErrorState.value = error.message
+          ? { kind: 'message', message: error.message }
+          : { kind: 'key', key: 'error.badRequest' }
       } else {
         toastStore.error(error.message)
       }
