@@ -298,6 +298,22 @@ export function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+export function getPreferredScrollBehavior(): ScrollBehavior {
+  if (typeof document === 'undefined') return 'smooth'
+  const root = document.documentElement
+  const motion = root.dataset['motion']
+  const journalMotion = document.body.dataset['motion']
+  if (
+    motion === 'none' ||
+    motion === 'reduced' ||
+    journalMotion === 'reduced' ||
+    (journalMotion !== 'full' && prefersReducedMotion())
+  ) {
+    return 'instant'
+  }
+  return root.dataset['smoothScroll'] ? 'auto' : 'smooth'
+}
+
 export function getAnimationDuration(defaultMs: number): number {
   return prefersReducedMotion() ? 0 : defaultMs
 }

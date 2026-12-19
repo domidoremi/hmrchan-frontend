@@ -22,7 +22,7 @@ defineOptions({ name: 'NextPostFab' })
 
 import { ref, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ChevronsDown } from '@lucide/vue'
-import { throttleRAF } from '@/utils/performance'
+import { getPreferredScrollBehavior, throttleRAF } from '@/utils/performance'
 
 const props = withDefaults(
   defineProps<{
@@ -69,19 +69,20 @@ function scrollToNextPost() {
     .sort((a, b) => a.top - b.top)
 
   const next = cardEntries.find((c) => c.top > viewportCenterDocY + 10)
+  const behavior = getPreferredScrollBehavior()
 
   if (next) {
     const cardCenterDocY = next.top + next.height / 2
     const targetScrollTop = Math.max(0, cardCenterDocY - viewCenter)
     window.scrollBy({
       top: targetScrollTop - scrollTop,
-      behavior: 'smooth',
+      behavior,
     })
   } else {
     // No next card found, scroll down
     window.scrollBy({
       top: viewHeight * 0.75,
-      behavior: 'smooth',
+      behavior,
     })
   }
 }
