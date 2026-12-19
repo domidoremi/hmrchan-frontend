@@ -24,6 +24,54 @@ async function loadSettings() {
 }
 
 describe('useVideoSettings', () => {
+  it.each([null, 42, true, {}, '', 'unsupported'])(
+    'restores default subtitle choices for an invalid saved value %j',
+    async (value) => {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ subtitleShadow: value, subtitleAlign: value, volume: 0.35 })
+      )
+      const { settings } = await loadSettings()
+
+      expect(settings.value).toMatchObject({
+        subtitleShadow: 'none',
+        subtitleAlign: 'center',
+        volume: 0.35,
+      })
+    }
+  )
+
+  it.each([
+    { subtitleShadow: 'none', subtitleAlign: 'center' },
+    { subtitleShadow: 'outline', subtitleAlign: 'left' },
+    { subtitleShadow: 'drop-shadow', subtitleAlign: 'right' },
+    { subtitleShadow: 'raised', subtitleAlign: 'center' },
+  ])('preserves supported saved subtitle choices %j', async (stored) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored))
+    const { settings } = await loadSettings()
+
+    expect(settings.value).toMatchObject(stored)
+  })
+
+  it.each([
+    {
+      stored: { subtitleShadow: 'unsupported', subtitleAlign: 'left' },
+      expected: { subtitleShadow: 'none', subtitleAlign: 'left' },
+    },
+    {
+      stored: { subtitleShadow: 'outline', subtitleAlign: 'unsupported' },
+      expected: { subtitleShadow: 'outline', subtitleAlign: 'center' },
+    },
+  ])(
+    'keeps the valid subtitle choice when the other is invalid (%j)',
+    async ({ stored, expected }) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored))
+      const { settings } = await loadSettings()
+
+      expect(settings.value).toMatchObject(expected)
+    }
+  )
+
   it.each(['false', null, {}, 0, 1])(
     'does not enable mute or loop for invalid saved booleans %j',
     async (value) => {

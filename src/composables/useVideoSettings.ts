@@ -101,6 +101,13 @@ function loadSettings(): VideoSettings {
       parsed?.subtitleBgColor,
       defaultSettings.subtitleBgColor
     ),
+    subtitleShadow:
+      (['none', 'outline', 'drop-shadow', 'raised'] as const).find(
+        (preset) => preset === parsed?.subtitleShadow
+      ) ?? defaultSettings.subtitleShadow,
+    subtitleAlign:
+      (['left', 'center', 'right'] as const).find((align) => align === parsed?.subtitleAlign) ??
+      defaultSettings.subtitleAlign,
   }
 }
 
