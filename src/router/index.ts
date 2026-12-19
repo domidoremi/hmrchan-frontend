@@ -25,6 +25,7 @@ import {
   getLinkedCommentId,
 } from './commentAnchor'
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
+import { listenForScrollIntent } from './scrollIntent'
 import {
   buildLoginRedirect,
   getContractResourceRouteId,
@@ -572,8 +573,7 @@ const router = createRouter({
         const finish = (restore: boolean) => {
           cancelAnimationFrame(frame)
           window.clearTimeout(timeout)
-          window.removeEventListener('wheel', cancel)
-          window.removeEventListener('touchmove', cancel)
+          stopListening()
           cancelSavedScroll = undefined
           resolve(restore ? { left: targetLeft, top: targetTop, behavior: 'auto' } : false)
         }
@@ -592,8 +592,7 @@ const router = createRouter({
         }
 
         cancelSavedScroll = cancel
-        window.addEventListener('wheel', cancel, { passive: true })
-        window.addEventListener('touchmove', cancel, { passive: true })
+        const stopListening = listenForScrollIntent(cancel)
         const timeout = window.setTimeout(() => finish(true), maxWaitMs)
         frame = requestAnimationFrame(check)
       })
