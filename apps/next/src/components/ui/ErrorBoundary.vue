@@ -74,7 +74,10 @@ const hasError = ref(false)
 const errorMessage = ref('')
 const errorDetails = ref('')
 const timestamp = ref('')
-const copyLabel = ref(t('error.copyReport'))
+const copyLabelKey = ref<'error.copyReport' | 'error.copySuccess' | 'error.copyFailed'>(
+  'error.copyReport'
+)
+const copyLabel = computed(() => t(copyLabelKey.value))
 let errorVersion = 0
 
 const isDev = computed(() => import.meta.env.DEV)
@@ -119,7 +122,7 @@ function resetError() {
   errorMessage.value = ''
   errorDetails.value = ''
   timestamp.value = ''
-  copyLabel.value = t('error.copyReport')
+  copyLabelKey.value = 'error.copyReport'
 }
 
 function retry() {
@@ -140,7 +143,7 @@ async function copyReport() {
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
   const success = await copyToClipboard(report)
   if (version !== errorVersion) return
-  copyLabel.value = t(success ? 'error.copySuccess' : 'error.copyFailed')
+  copyLabelKey.value = success ? 'error.copySuccess' : 'error.copyFailed'
 }
 </script>
 
