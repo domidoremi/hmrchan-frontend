@@ -109,6 +109,83 @@ describe('MFA method keyboard and accessible relationships', () => {
     expect(wrapper.get('label').attributes('for')).toBe(wrapper.get('input').attributes('id'))
   })
 
+  it.each([
+    { isComposing: true, keyCode: 13 },
+    { isComposing: false, keyCode: 229 },
+  ])('does not submit a code for IME Enter with %o', async (keyboardState) => {
+    state.completeMfaLogin.mockResolvedValue({ status: 'error', error: 'invalid-code' })
+    const wrapper = mountMfa(['backup_code'])
+    const input = wrapper.get('input')
+    await input.setValue('partial-backup')
+    await input.trigger('keydown', { key: 'Enter', ...keyboardState })
+    await input.trigger('keyup', { key: 'Enter', ...keyboardState })
+    await flushPromises()
+
+    expect(state.completeMfaLogin).not.toHaveBeenCalled()
+    expect(wrapper.emitted('resolved')).toBeUndefined()
+  })
+
+  it('does not submit the keyup that confirms an input method candidate', async () => {
+    state.completeMfaLogin.mockResolvedValue({ status: 'error', error: 'invalid-code' })
+    const wrapper = mountMfa(['backup_code'])
+    const input = wrapper.get<HTMLInputElement>('input')
+    await input.setValue('partial-backup')
+    await input.trigger('compositionstart')
+    input.element.value = 'confirmed-backup'
+    await input.trigger('input')
+    await input.trigger('keydown', { key: 'Enter', isComposing: true, keyCode: 229 })
+    await input.trigger('compositionend')
+    await input.trigger('keyup', { key: 'Enter', isComposing: false, keyCode: 13 })
+    await flushPromises()
+
+    expect(state.completeMfaLogin).not.toHaveBeenCalled()
+    expect(wrapper.emitted('resolved')).toBeUndefined()
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(state.completeMfaLogin).toHaveBeenCalledExactlyOnceWith(
+      'fixture-token',
+      'confirmed-backup',
+      { signal: expect.any(AbortSignal) }
+    )
+  })
+
+  it.each(['totp', 'backup_code'])(
+    'submits %s once for a deliberate Enter press',
+    async (method) => {
+      const result = { status: 'error', error: 'invalid-code' }
+      state.completeMfaLogin.mockResolvedValue(result)
+      const wrapper = mountMfa([method])
+      const input = wrapper.get('input')
+      await input.setValue('  123456  ')
+      await input.trigger('keydown', { key: 'Enter' })
+      await input.trigger('keyup', { key: 'Enter' })
+      await flushPromises()
+
+      expect(state.completeMfaLogin).toHaveBeenCalledExactlyOnceWith('fixture-token', '123456', {
+        signal: expect.any(AbortSignal),
+      })
+      expect(wrapper.emitted('resolved')).toEqual([[result]])
+    }
+  )
+
+  it('ignores held Enter while preserving button submission', async () => {
+    state.completeMfaLogin.mockResolvedValue({ status: 'error', error: 'invalid-code' })
+    const wrapper = mountMfa(['totp'])
+    const input = wrapper.get('input')
+    await input.setValue('123456')
+    await input.trigger('keydown', { key: 'Enter', repeat: true })
+    await input.trigger('keyup', { key: 'Enter', repeat: true })
+    await flushPromises()
+    expect(state.completeMfaLogin).not.toHaveBeenCalled()
+    expect(wrapper.emitted('resolved')).toBeUndefined()
+
+    await wrapper.get('.action-group button').trigger('click')
+    await flushPromises()
+    expect(state.completeMfaLogin).toHaveBeenCalledOnce()
+  })
+
   it('does not switch methods or dispatch another verification while pending', async () => {
     let complete!: (result: { status: 'error'; error: string }) => void
     state.completeMfaLogin.mockReturnValueOnce(
