@@ -55,6 +55,66 @@ describe('post navigation cache', () => {
     expect(getPostNavigationSummary('second')).toBeNull()
   })
 
+  it.each([-1, 0.5, 1.5, 2, null, '0'])(
+    'rejects a restored navigation index that is not a valid array position (%s)',
+    (index) => {
+      sessionStorage.setItem(
+        'post-navigation-context',
+        JSON.stringify({ ids: ['first', 'second'], index, timestamp: Date.now() })
+      )
+
+      expect(getPostNavigationContext()).toBeNull()
+    }
+  )
+
+  it.each([
+    { ids: [] },
+    { ids: ['first', ''] },
+    { ids: ['first', '   '] },
+    { ids: ['first', null] },
+    { ids: ['first', 42] },
+    { ids: ['first', {}] },
+  ])('rejects a restored list with unusable post IDs ($ids)', ({ ids }) => {
+    sessionStorage.setItem(
+      'post-navigation-context',
+      JSON.stringify({ ids, index: 0, timestamp: Date.now() })
+    )
+
+    expect(getPostNavigationContext()).toBeNull()
+  })
+
+  it.each([42, { page: 'search' }, ['search']])(
+    'keeps usable navigation while ignoring an invalid optional source (%j)',
+    (source) => {
+      const timestamp = Date.now()
+      sessionStorage.setItem(
+        'post-navigation-context',
+        JSON.stringify({ ids: ['first', 'second'], index: 0, source, timestamp })
+      )
+
+      expect(getPostNavigationContext()).toEqual({
+        ids: ['first', 'second'],
+        index: 0,
+        timestamp,
+      })
+    }
+  )
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.5, -1, 2])(
+    'preserves the current cache when an invalid index update is requested (%s)',
+    (index) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(60_000)
+      storePostNavigationContext(posts, 'first', 'search')
+      const original = sessionStorage.getItem('post-navigation-context')
+      clock.mockReturnValue(61_000)
+
+      updatePostNavigationIndex(index)
+
+      expect(sessionStorage.getItem('post-navigation-context')).toBe(original)
+      expect(getPostNavigationContext()?.index).toBe(0)
+    }
+  )
+
   it('invalidates the previous list when writing the new navigation context fails', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     storePostNavigationContext([{ id: 'a' }, { id: 'b' }], 'b', 'author')

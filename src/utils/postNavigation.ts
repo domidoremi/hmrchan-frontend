@@ -230,8 +230,20 @@ export function getPostNavigationContext(): PostNavigationContext | null {
     const raw = sessionStorage.getItem(STORAGE_KEY)
     if (!raw) return null
 
-    const parsed = JSON.parse(raw) as Partial<PostNavigationContext>
-    if (!Array.isArray(parsed.ids) || typeof parsed.index !== 'number') return null
+    const parsed = JSON.parse(raw) as {
+      ids?: unknown
+      index?: unknown
+      source?: unknown
+      timestamp?: unknown
+    } | null
+    if (
+      !parsed ||
+      !Array.isArray(parsed.ids) ||
+      !parsed.ids.every((id): id is string => typeof id === 'string' && !!id.trim()) ||
+      typeof parsed.index !== 'number' ||
+      !Number.isInteger(parsed.index)
+    )
+      return null
 
     if (parsed.ids.length === 0 || parsed.index < 0 || parsed.index >= parsed.ids.length) {
       return null
@@ -244,9 +256,9 @@ export function getPostNavigationContext(): PostNavigationContext | null {
     }
 
     return {
-      ids: parsed.ids as string[],
+      ids: parsed.ids,
       index: parsed.index,
-      ...(parsed.source ? { source: parsed.source } : {}),
+      ...(typeof parsed.source === 'string' && parsed.source ? { source: parsed.source } : {}),
       timestamp,
     }
   } catch (error) {
@@ -268,6 +280,7 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
 }
 
 export function updatePostNavigationIndex(nextIndex: number): void {
+  if (!Number.isInteger(nextIndex)) return
   const context = getPostNavigationContext()
   if (!context) return
 
