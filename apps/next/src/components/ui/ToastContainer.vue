@@ -123,8 +123,13 @@ const collapsed = ref(false),
   acting = ref(false),
   dock = ref<'top' | 'bottom'>('top')
 const announcement = ref(''),
-  urgentAnnouncement = ref(''),
-  actionError = ref('')
+  urgentMessage = ref(''),
+  actionFailed = ref(false),
+  urgentActionFailed = ref(false)
+const actionError = computed(() => (actionFailed.value ? t('toast.actionFailed') : ''))
+const urgentAnnouncement = computed(() =>
+  urgentActionFailed.value ? t('toast.actionFailed') : urgentMessage.value
+)
 let returnTarget: HTMLElement | null = null
 let focusGeneration = 0
 let mounted = false
@@ -252,7 +257,7 @@ async function handleAction() {
       (actionHadFocus && (!document.activeElement || document.activeElement === document.body)))
   let failed = false
   acting.value = true
-  actionError.value = ''
+  actionFailed.value = false
   toastStore.pauseTimer(toast.id, 'action')
   try {
     await toast.action.onClick()
@@ -266,8 +271,8 @@ async function handleAction() {
   } catch {
     failed = true
     if (mounted && current.value?.id === toast.id) {
-      actionError.value = t('toast.actionFailed')
-      urgentAnnouncement.value = actionError.value
+      actionFailed.value = true
+      urgentActionFailed.value = true
     }
   } finally {
     if (mounted && current.value?.id === toast.id) {
@@ -321,18 +326,19 @@ function protectFocusedControl(event?: FocusEvent) {
 async function activateCurrent(id: string | undefined) {
   collapsed.value = false
   acting.value = false
-  actionError.value = ''
+  actionFailed.value = false
   dock.value = 'top'
   placementShift.value = 0
   announcement.value = ''
-  urgentAnnouncement.value = ''
+  urgentMessage.value = ''
+  urgentActionFailed.value = false
   syncPortal()
   await nextTick()
   if (id !== current.value?.id || !mounted) return
   toastStore.setVisibleToasts(id ? [id] : [])
   if (!current.value) return
   const message = [current.value.title, current.value.message].filter(Boolean).join('。')
-  if (current.value.type === 'error') urgentAnnouncement.value = message
+  if (current.value.type === 'error') urgentMessage.value = message
   else announcement.value = message
   protectFocusedControl()
   await nextTick()
