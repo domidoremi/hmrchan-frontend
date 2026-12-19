@@ -132,7 +132,7 @@ beforeEach(() => {
   mocks.discussionState.loadMore.mockResolvedValue(false)
   mocks.discussionSearch.mockReset()
   mocks.trending.mockResolvedValue({ items: [] })
-  mocks.getSnapshot.mockResolvedValue(undefined)
+  mocks.getSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.setSnapshot.mockResolvedValue(undefined)
 })
 
@@ -274,6 +274,89 @@ describe('community request lifecycle', () => {
       await flushPromises()
 
       expect(wrapper.findAll('.topic-title').map((title) => title.text())).toEqual(['Fresh topic'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
+describe.each(['live', 'cached'] as const)('community %s search pagination', (source) => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function respondWith(
+    pages: Array<{ items: Discussion[]; next_cursor?: string | null; has_more: boolean }>
+  ) {
+    if (source === 'live') {
+      pages.forEach((page) => mocks.discussionSearch.mockResolvedValueOnce(page))
+    } else {
+      mocks.discussionSearch.mockRejectedValue(new Error('service unavailable'))
+      pages.forEach((page) => mocks.getSnapshot.mockResolvedValueOnce(page))
+    }
+  }
+
+  it.each(['page-two', 'page-three'])(
+    'rejects repeated cursor %s and restarts the query when retried',
+    async (repeated) => {
+      respondWith([
+        { items: [discussion('first')], next_cursor: 'page-two', has_more: true },
+        { items: [discussion('second')], next_cursor: 'page-three', has_more: true },
+        { items: [discussion('invalid')], next_cursor: repeated, has_more: true },
+        { items: [discussion('refreshed')], next_cursor: 'page-two', has_more: true },
+        { items: [discussion('last')], next_cursor: 'page-two', has_more: false },
+      ])
+      const wrapper = setup()
+      try {
+        await enterSearch(wrapper)
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'first',
+          'second',
+        ])
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+
+        const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(errorState.props('variant')).toBe('error')
+        expect(errorState.props('description')).toBe('common.error')
+        expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+
+        errorState.vm.$emit('action')
+        await flushPromises()
+        expect(mocks.discussionSearch.mock.calls[3]?.[1]).toEqual({ limit: 20, cursor: null })
+        expect(wrapper.get('.discussion-title').text()).toBe('refreshed')
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+        expect(mocks.discussionSearch.mock.calls[4]?.[1]).toEqual({ limit: 20, cursor: 'page-two' })
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'refreshed',
+          'last',
+        ])
+        expect(wrapper.getComponent({ name: 'LoadMoreSection' }).props('hasMore')).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([undefined, '   '])('rejects a missing or blank cursor %j', async (next_cursor) => {
+    respondWith([{ items: [discussion('invalid')], next_cursor, has_more: true }])
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const savedPages = mocks.setSnapshot.mock.calls.length
+      await enterSearch(wrapper)
+
+      const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+      expect(errorState.props('variant')).toBe('error')
+      expect(errorState.props('description')).toBe('common.error')
+      expect(wrapper.find('.discussion-title').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+      expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
     } finally {
       wrapper.unmount()
     }
