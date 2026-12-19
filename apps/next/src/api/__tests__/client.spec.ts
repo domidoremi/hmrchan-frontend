@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiClient } from '../client'
+import { handleTransportError } from '../client/error-mapping'
 import { userService } from '../userService'
 import {
   clearAuthRuntimeSession,
@@ -136,7 +137,39 @@ describe('ApiError', () => {
     expect(error.status).toBe(500)
     expect(error.code).toBeUndefined()
     expect(error.details).toBeUndefined()
+    expect(error.messageKey).toBeUndefined()
   })
+
+  it.each([
+    {
+      name: 'timeout',
+      error: Object.assign(new Error('aborted'), { name: 'AbortError' }),
+      status: 408,
+      messageKey: 'error.timeout',
+    },
+    {
+      name: 'fetch',
+      error: new TypeError('fetch failed'),
+      status: 503,
+      messageKey: 'error.serviceUnavailable',
+    },
+    {
+      name: 'body-read',
+      error: new SyntaxError('Unexpected end of JSON input'),
+      status: 0,
+      messageKey: 'error.networkError',
+    },
+  ])(
+    'keeps a translation key for $name transport errors',
+    async ({ error, status, messageKey }) => {
+      await expect(handleTransportError(error, true)).rejects.toMatchObject({
+        name: 'ApiError',
+        message: messageKey,
+        status,
+        messageKey,
+      })
+    }
+  )
 })
 
 describe('apiClient', () => {
@@ -1114,6 +1147,7 @@ describe('apiClient', () => {
         await expect(apiClient.get('/feed', { skipErrorToast })).rejects.toMatchObject({
           name: 'ApiError',
           message: 'error.networkError',
+          messageKey: 'error.networkError',
           status: 0,
         })
         expect(mockToastError).toHaveBeenCalledTimes(skipErrorToast ? 0 : 1)
@@ -1140,6 +1174,7 @@ describe('apiClient', () => {
         ).rejects.toMatchObject({
           name: 'ApiError',
           message: 'error.networkError',
+          messageKey: 'error.networkError',
           status: 0,
         })
       }

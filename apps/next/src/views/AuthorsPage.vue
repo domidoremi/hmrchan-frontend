@@ -77,7 +77,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorsPage' })
 
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
@@ -108,7 +108,14 @@ const { t } = useI18n()
 const authors = ref<AuthorListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = requestError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
@@ -177,7 +184,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
 
-  error.value = null
+  requestError.value = null
 
   const params = buildAuthorsListParams({
     cursor: reset ? null : nextCursor.value,
@@ -241,16 +248,12 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more, true)
       authors.value = mergeUniqueAuthorsById([], fallbackResult.items)
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
-      error.value = null
+      requestError.value = null
       return true
     }
 
     if (authors.value.length === 0) {
-      if (err instanceof ApiError) {
-        error.value = err.message
-      } else {
-        error.value = t('common.error')
-      }
+      requestError.value = err instanceof ApiError ? err : 'common.error'
     }
 
     return false
