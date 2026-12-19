@@ -1,7 +1,14 @@
 <template>
   <Teleport to="body">
     <Transition name="confirm-dialog">
-      <div v-if="isOpen" class="confirm-dialog-overlay" @click.self="handleBackdropClick">
+      <div
+        v-if="isOpen"
+        class="confirm-dialog-overlay"
+        @pointerdown.capture="onBackdropPointerDown"
+        @pointerup.capture="onBackdropPointerUp"
+        @pointercancel.capture="resetBackdropPointerGesture"
+        @click="handleBackdropClick"
+      >
         <div
           ref="contentRef"
           class="confirm-dialog"
@@ -169,7 +176,37 @@ function handleCancel() {
   emit('update:isOpen', false)
 }
 
-function handleBackdropClick() {
+let backdropPointerGesture: {
+  pointerId: number
+  startedOnBackdrop: boolean
+  endedOnBackdrop: boolean
+} | null = null
+
+function onBackdropPointerDown(event: PointerEvent) {
+  backdropPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnBackdrop: event.target === event.currentTarget,
+    endedOnBackdrop: false,
+  }
+}
+
+function onBackdropPointerUp(event: PointerEvent) {
+  if (backdropPointerGesture?.pointerId === event.pointerId) {
+    backdropPointerGesture.endedOnBackdrop = event.target === event.currentTarget
+  }
+}
+
+function resetBackdropPointerGesture() {
+  backdropPointerGesture = null
+}
+
+function handleBackdropClick(event: MouseEvent) {
+  const gesture = backdropPointerGesture
+  resetBackdropPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // Cross-boundary pointer clicks can target the backdrop as their common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnBackdrop || !gesture.endedOnBackdrop))
+    return
   if (props.closeOnBackdrop) {
     handleCancel()
   }
@@ -178,6 +215,7 @@ function handleBackdropClick() {
 watch(
   () => props.isOpen,
   (isOpen, wasOpen) => {
+    resetBackdropPointerGesture()
     if (isOpen && !wasOpen) lockBodyScroll()
     if (!isOpen && wasOpen) {
       contentRef.value?.setAttribute('inert', '')
