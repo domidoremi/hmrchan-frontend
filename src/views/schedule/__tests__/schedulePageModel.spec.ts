@@ -455,6 +455,16 @@ describe('schedulePageModel', () => {
     expect(resolveScheduleTodayTransition(2026, 3, today)).toBe('month-slide-left')
   })
 
+  it.each([
+    [2025, 11, new Date(2026, 0, 3), 'month-slide-left'],
+    [2026, 0, new Date(2025, 11, 3), 'month-slide-right'],
+  ] as const)(
+    'resolves cross-year today transition from year %i, month %i',
+    (year, month, today, expected) => {
+      expect(resolveScheduleTodayTransition(year, month, today)).toBe(expected)
+    }
+  )
+
   it('formats all-day and timed event labels', () => {
     expect(
       formatEventDateTimeLabel({

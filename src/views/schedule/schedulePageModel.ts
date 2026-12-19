@@ -475,7 +475,10 @@ export function resolveScheduleTodayTransition(
   currentMonth: number,
   today = new Date()
 ): ScheduleMonthTransitionName {
-  if (today.getMonth() < currentMonth || today.getFullYear() < currentYear) {
+  if (
+    today.getFullYear() < currentYear ||
+    (today.getFullYear() === currentYear && today.getMonth() < currentMonth)
+  ) {
     return 'month-slide-right'
   }
   return 'month-slide-left'
