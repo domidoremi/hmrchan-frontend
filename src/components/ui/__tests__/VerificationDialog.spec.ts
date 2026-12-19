@@ -49,6 +49,36 @@ beforeEach(() => {
 afterEach(closeVerificationDialog)
 
 describe('VerificationDialog request lifecycle', () => {
+  it.each([
+    { name: 'leading spaces', value: '  fixture-value' },
+    { name: 'trailing spaces', value: 'fixture-value  ' },
+    { name: 'surrounding spaces', value: '  fixture-value  ' },
+    { name: 'Unicode whitespace', value: '\u3000fixture-value\u00a0' },
+  ])('preserves $name in the submitted credential', async ({ value }) => {
+    const wrapper = renderVerification()
+    await wrapper.get('input').setValue(value)
+    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+      value,
+      'export_data',
+      undefined,
+      expect.objectContaining({ skipErrorToast: true })
+    )
+    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
+  })
+
+  it.each(['', '   ', '\u3000\u00a0'])('does not submit blank input %j', async (value) => {
+    const wrapper = renderVerification()
+    await wrapper.get('input').setValue(value)
+    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).not.toHaveBeenCalled()
+    expect(mocks.resolveVerification).not.toHaveBeenCalled()
+  })
+
   it('submits the current action once and resolves the current result', async () => {
     const pending = Promise.withResolvers<{ verification_token: string; verified: boolean }>()
     mocks.verifyIdentity.mockReturnValueOnce(pending.promise)
