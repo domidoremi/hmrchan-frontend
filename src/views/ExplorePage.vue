@@ -431,7 +431,7 @@ watch(
   { immediate: true }
 )
 
-const lastVisibleCount = ref(0)
+let lastVisiblePosts: PostListItem[] = []
 const isActive = ref(true)
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
@@ -788,7 +788,7 @@ const handleContainerResize = throttleRAF((width: number) => {
     initColumns()
     redistribute(masonryVisiblePosts.value, colWidth)
     updateCachedColumnHeights()
-    lastVisibleCount.value = masonryVisiblePosts.value.length
+    lastVisiblePosts = masonryVisiblePosts.value
   }
 })
 
@@ -825,22 +825,21 @@ function applyVisiblePosts(reset = false) {
   const current = masonryVisiblePosts.value
   if (current.length === 0) {
     initColumns()
-    lastVisibleCount.value = 0
+    lastVisiblePosts = []
     cachedColumnHeights.value = []
     return
   }
 
-  if (reset || lastVisibleCount.value === 0 || current.length < lastVisibleCount.value) {
+  const canAppend = lastVisiblePosts.every((post, index) => post === current[index])
+  if (reset || lastVisiblePosts.length === 0 || !canAppend) {
     updateMasonryLayout(current, true)
-    lastVisibleCount.value = current.length
-    return
+  } else {
+    const newItems = current.slice(lastVisiblePosts.length)
+    if (newItems.length > 0) {
+      updateMasonryLayout(newItems, false)
+    }
   }
-
-  const newItems = current.slice(lastVisibleCount.value)
-  if (newItems.length > 0) {
-    updateMasonryLayout(newItems, false)
-    lastVisibleCount.value = current.length
-  }
+  lastVisiblePosts = current
 }
 
 function updateCachedColumnHeights() {
