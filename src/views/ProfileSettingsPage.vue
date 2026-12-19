@@ -521,7 +521,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, useTemplateRef } from 'vue'
+import { ref, computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -578,7 +578,14 @@ const profile = ref<UserProfile | null>(null)
 // ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
-const error = ref<string | null>(null)
+const profileError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = profileError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const isDeletionStatusLoading = ref(false)
 const isExportingData = ref(false)
 const isDeletingAccount = ref(false)
@@ -676,7 +683,7 @@ function cancelSettingsReads() {
 function clearAccountSettingsState() {
   profile.value = null
   form.value = { username: '', full_name: '', bio: '' }
-  error.value = null
+  profileError.value = null
   isLoading.value = false
   deletionStatus.value = null
   isDeletionStatusLoading.value = false
@@ -712,7 +719,7 @@ async function fetchProfile() {
   const avatarAtStart = avatarRevision
 
   isLoading.value = true
-  error.value = null
+  profileError.value = null
 
   try {
     const data = await userService.getProfile({
@@ -740,11 +747,7 @@ async function fetchProfile() {
     ) {
       return
     }
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    profileError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (requestToken === profileFetchToken) {
       isLoading.value = false
