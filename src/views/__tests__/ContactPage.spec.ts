@@ -8,7 +8,10 @@ import {
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import en from '@/i18n/locales/en.json'
+import ja from '@/i18n/locales/ja.json'
 import messages from '@/i18n/locales/zh-CN.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
 import ContactPage from '../ContactPage.vue'
 
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
@@ -170,6 +173,54 @@ describe('ContactPage', () => {
     )
     wrapper.unmount()
   })
+  it.each(['rejected', 'declined'] as const)(
+    'retranslates a %s submission failure without changing the draft, focus or request',
+    async (outcome) => {
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      mocks.sendMessage.mockReturnValueOnce(pending.promise)
+      const translations = { en, ja, 'zh-CN': messages, 'zh-TW': zhTW }
+      const i18n = createI18n({ legacy: false, locale: 'en', messages: translations })
+      const wrapper = mount(ContactPage, {
+        attachTo: document.body,
+        global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } },
+      })
+      await fill(wrapper)
+      await wrapper.get('form').trigger('submit')
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+      if (outcome === 'rejected') pending.reject(new Error('unavailable'))
+      else pending.resolve({ success: false })
+      await flushPromises()
+      const alert = wrapper.get('[role="alert"]')
+      expect(alert.text()).toBe(ja.contact.error)
+      const subject = wrapper.get<HTMLInputElement>('#contact-subject').element
+      subject.focus()
+      for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'en'] as const) {
+        i18n.global.locale.value = locale
+        await nextTick()
+        expect(wrapper.get('[role="alert"]').element).toBe(alert.element)
+        expect(alert.text()).toBe(translations[locale].contact.error)
+        expect(document.activeElement).toBe(subject)
+      }
+      expect(wrapper.get<HTMLInputElement>('#contact-name').element.value).toBe('Test reader')
+      expect(wrapper.get<HTMLInputElement>('#contact-email').element.value).toBe(
+        'reader@example.invalid'
+      )
+      expect(subject.value).toBe('Image display')
+      expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe(
+        'A photo does not load.'
+      )
+      expect(wrapper.get<HTMLInputElement>('input[value="bug"]').element.checked).toBe(true)
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      mocks.sendMessage.mockResolvedValueOnce({ success: true })
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe(en.contact.success)
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    }
+  )
   it('prevents duplicate requests while a submission is pending', async () => {
     let finish: ((value: { success: boolean }) => void) | undefined
     mocks.sendMessage.mockImplementation(

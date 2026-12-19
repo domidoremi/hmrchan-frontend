@@ -64,7 +64,9 @@
             @focus="revealMessageOnFocus"
           />
         </div>
-        <p v-if="error" class="contact-result contact-result--error" role="alert">{{ error }}</p>
+        <p v-if="error" class="contact-result contact-result--error" role="alert">
+          {{ $t('contact.error') }}
+        </p>
         <p v-else-if="submitted" class="contact-result" role="status">
           {{ $t('contact.success') }}
         </p>
@@ -104,7 +106,7 @@ const topics = computed(() => [
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
-  error = ref('')
+  error = ref(false)
 let pendingFocusController: AbortController | null = null
 let submissionController: AbortController | null = null
 function cancelPendingSubmission() {
@@ -158,7 +160,7 @@ async function handleSubmit(event: Event) {
   }
   isSubmitting.value = true
   submitted.value = false
-  error.value = ''
+  error.value = false
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
     const response = await contactService.sendMessage(
@@ -174,7 +176,7 @@ async function handleSubmit(event: Event) {
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
     if (!isCurrent()) return
-    error.value = t('contact.error')
+    error.value = true
   } finally {
     if (isCurrent()) {
       isSubmitting.value = false
