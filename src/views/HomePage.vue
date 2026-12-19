@@ -1045,7 +1045,7 @@ import {
   type HomeScheduleHighlight,
 } from '@/api/homeService'
 import type { PostListItem } from '@/api/postService'
-import { prefersReducedMotion, throttleRAF } from '@/utils/performance'
+import { throttleRAF } from '@/utils/performance'
 import { isFilteredAuthor } from '@/config/filters'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -1214,6 +1214,7 @@ let gsapModule: GsapModule['default'] | null = null
 let scrollTriggerModule: ScrollTriggerModule['ScrollTrigger'] | null = null
 let scrollTriggerReadyPromise: Promise<boolean> | null = null
 let homeEnhancementsDisposed = false
+let homeRuntimeActive = true
 const BUBBLE_EXIT_DURATION_MS = 420
 const BUBBLE_POINTER_ATTACK_MS = 220
 const BUBBLE_POINTER_RELEASE_MS = 360
@@ -1267,8 +1268,9 @@ const router = useRouter()
 const settingsStore = useSettingsStore()
 const { settings } = storeToRefs(settingsStore)
 const { t, locale } = useI18n()
+const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 const shouldAnimate = computed(() =>
-  shouldUseHomeAnimations(settings.value.enableAnimations, prefersReducedMotion())
+  shouldUseHomeAnimations(settings.value.enableAnimations, prefersReducedMotion.value)
 )
 const noGlassBackdropStyle = HOME_NO_GLASS_BACKDROP_STYLE
 const initialHomeAggregate = createEmptyHomeAggregate()
@@ -1424,7 +1426,7 @@ function disconnectBubbleStageLayoutObserver() {
   bubbleStageResizeObserver = null
 }
 function observeBubbleStageLayout() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !homeRuntimeActive) return
   disconnectBubbleStageLayoutObserver()
   refreshBubbleLayoutTier()
   if (shouldUseHomeBubbleCanvasScene()) {
@@ -1523,7 +1525,13 @@ function stopBubbleCanvasScene() {
 function renderBubbleCanvasFrame(timestamp: number) {
   const canvas = bubbleCanvasRef.value
   const stage = bubbleStageRef.value
-  if (typeof window === 'undefined' || !canvas || !stage) {
+  if (
+    typeof window === 'undefined' ||
+    !homeRuntimeActive ||
+    !canvas ||
+    !stage ||
+    !shouldUseHomeBubbleCanvasScene()
+  ) {
     stopBubbleCanvasScene()
     return
   }
@@ -1601,6 +1609,7 @@ function renderBubbleCanvasFrame(timestamp: number) {
 
 function startBubbleCanvasScene() {
   if (
+    !homeRuntimeActive ||
     homeScrollPerformanceActive.value ||
     !shouldStartHomeBubbleCanvasScene({
       hasWindow: typeof window !== 'undefined',
@@ -1731,7 +1740,7 @@ function measureBubbleMotionAnchors() {
 }
 
 function scheduleBubbleMotionMeasurement() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !homeRuntimeActive) return
 
   clearBubbleMotionMeasureFrame()
   bubbleMotionMeasureFrame = window.requestAnimationFrame(() => {
@@ -1853,6 +1862,7 @@ function buildBubblePointerState(): BubblePointerState {
 }
 
 function shouldRunBubbleMotionLoop(): boolean {
+  if (!homeRuntimeActive) return false
   return shouldRunBubbleMotionLoopPolicy({
     hasWindow: typeof window !== 'undefined',
     lightweightViewport: isLightweightHomeViewport(),
@@ -1950,6 +1960,7 @@ let featuredRailTrigger: ScrollTriggerInstance | null = null
 let sceneSetupFrame: number | null = null
 let scenePaintFrame: number | null = null
 let sceneSetupQueued = false
+let sceneSetupGeneration = 0
 let scenesEnabled = false
 let sceneResizeObserver: ResizeObserver | null = null
 let bubbleStageResizeObserver: ResizeObserver | null = null
@@ -2129,6 +2140,7 @@ function applyBubbleRevealAction(action: BubbleRevealLifecycleAction) {
 }
 
 function activateHomeSceneEnhancements(delay = HOME_SCENE_ACTIVATION_DELAY_MS) {
+  if (!homeRuntimeActive) return
   const decision = resolveHomeSceneActivationDecision({
     disposed: homeEnhancementsDisposed,
     scenePrimed: sceneEnhancementsPrimed,
@@ -2143,6 +2155,7 @@ function activateHomeSceneEnhancements(delay = HOME_SCENE_ACTIVATION_DELAY_MS) {
 }
 
 function activateHomeBubbleEnhancements() {
+  if (!homeRuntimeActive) return
   if (
     !shouldActivateHomeBubbleEnhancements({
       disposed: homeEnhancementsDisposed,
@@ -2167,7 +2180,7 @@ function activateHomeBubbleEnhancements() {
 }
 
 function observeDeferredHomeEnhancements() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !homeRuntimeActive) return
 
   disconnectDeferredHomeEnhancementObserver()
   const postsElement = resolveSectionElement(postsSectionRef.value)
@@ -2236,8 +2249,10 @@ watch(isPreviewOpen, (open) => {
 })
 
 onActivated(() => {
+  homeRuntimeActive = true
   observeHomeSections()
   void nextTick(() => {
+    if (!homeRuntimeActive) return
     observeDeferredHomeEnhancements()
     if (sceneEnhancementsPrimed) {
       setHomeSceneLifecycleEnabled(true, 0)
@@ -2258,6 +2273,7 @@ onActivated(() => {
 })
 
 function deactivateHomeRuntime() {
+  homeRuntimeActive = false
   setHomeSceneLifecycleEnabled(false)
   abortHomeRequest()
   cancelPublicHomePrewarm()
@@ -2521,7 +2537,7 @@ function scheduleHomeEnhancements(delay = 1800) {
       if (scheduleDecision.mode === 'viewport-progress') {
         runAfterNextPaint(() => {
           scheduleSceneProgressUpdate()
-          if (scheduleDecision.bindViewportBlend) {
+          if (shouldUseHomeSectionBlendEffects()) {
             bindViewportSceneBlendTracking()
             scheduleViewportSceneBlendUpdate()
           }
@@ -2530,11 +2546,16 @@ function scheduleHomeEnhancements(delay = 1800) {
       }
 
       const ready = await ensureScrollTriggerReady()
-      if (!ready || !shouldScheduleHomeEnhancements({ hasWindow: true, scenesEnabled })) return
+      if (
+        !ready ||
+        !shouldScheduleHomeEnhancements({ hasWindow: true, scenesEnabled }) ||
+        !shouldUseHomeScrollScrubScenes()
+      )
+        return
       observeSceneLayout()
       scheduleSceneSetup()
       runAfterNextPaint(() => {
-        if (scheduleDecision.bindViewportBlend) {
+        if (shouldUseHomeSectionBlendEffects()) {
           bindViewportSceneBlendTracking()
           scheduleViewportSceneBlendUpdate()
           window.dispatchEvent(new Event('scroll'))
@@ -2552,11 +2573,13 @@ function setHomeSceneLifecycleEnabled(
   scenesEnabled = enabled
   setRailNavbarLock(enabled && shouldUseHomeSectionBlendEffects())
   setHomeFooterBlend(enabled && shouldUseHomeSectionBlendEffects())
+  if (!enabled || !shouldUseHomeSectionBlendEffects()) {
+    unbindViewportSceneBlendTracking()
+  }
 
   if (!enabled) {
     cancelScheduledScenePaint()
     unbindSceneProgressTracking()
-    unbindViewportSceneBlendTracking()
     disconnectSceneLayoutObserver()
     cleanupSceneTriggers()
     return
@@ -2815,6 +2838,7 @@ function cancelScheduledSceneSetup() {
 }
 
 function cleanupSceneTriggers(options: { preserveBubbleReveal?: boolean } = {}) {
+  sceneSetupGeneration += 1
   cancelScheduledSceneSetup()
   if (!options.preserveBubbleReveal) {
     resetBubbleRevealState()
@@ -2874,13 +2898,21 @@ function observeSceneLayout() {
 
 async function setupSceneTriggers() {
   cleanupSceneTriggers({ preserveBubbleReveal: true })
+  const setupGeneration = sceneSetupGeneration
   syncSceneProgressFromViewport()
 
   if (typeof window === 'undefined' || !scenesEnabled) return
   if (!shouldUseHomeScrollScrubScenes()) return
 
   const ready = await ensureScrollTriggerReady()
-  if (!ready || !scrollTriggerModule || !scenesEnabled) return
+  if (
+    !ready ||
+    !scrollTriggerModule ||
+    !scenesEnabled ||
+    !shouldUseHomeScrollScrubScenes() ||
+    setupGeneration !== sceneSetupGeneration
+  )
+    return
 
   const featuredElement = resolveSectionElement(featuredSectionRef.value)
   if (featuredElement && railSlideCount.value > 1 && !isCompactHomeViewport()) {
@@ -2922,11 +2954,14 @@ async function setupSceneTriggers() {
 }
 
 function scheduleSceneSetup() {
-  if (typeof window === 'undefined' || !scenesEnabled || sceneSetupQueued) return
+  if (typeof window === 'undefined' || !scenesEnabled) return
   if (!shouldUseHomeScrollScrubScenes()) {
+    cleanupSceneTriggers({ preserveBubbleReveal: true })
+    disconnectSceneLayoutObserver()
     scheduleSceneProgressUpdate()
     return
   }
+  if (sceneSetupQueued) return
   sceneSetupQueued = true
   void nextTick(() => {
     if (typeof window === 'undefined' || !scenesEnabled) {
@@ -3063,10 +3098,17 @@ watch(
     shouldAnimate,
   ],
   () => {
+    if (!homeRuntimeActive) return
     syncBubbleRevealLifecycle()
     if (bubbleEnhancementsPrimed) {
       void nextTick(() => {
+        if (!homeRuntimeActive) return
         scheduleBubbleMotionMeasurement()
+        if (scenesEnabled && shouldUseHomeBubbleCanvasScene()) {
+          startBubbleCanvasScene()
+        } else {
+          stopBubbleCanvasScene()
+        }
       })
     }
     if (!scenesEnabled) return
@@ -3074,6 +3116,10 @@ watch(
   },
   { immediate: true }
 )
+
+watch(shouldAnimate, () => {
+  if (scenesEnabled) setHomeSceneLifecycleEnabled(true, 0)
+})
 
 watch(
   [
@@ -3083,7 +3129,7 @@ watch(
     () => bubbleItems.value.map((bubble) => bubble.id).join('|'),
   ],
   () => {
-    if (!bubbleEnhancementsPrimed) return
+    if (!homeRuntimeActive || !bubbleEnhancementsPrimed) return
     void nextTick(() => {
       scheduleBubbleMotionMeasurement()
     })
