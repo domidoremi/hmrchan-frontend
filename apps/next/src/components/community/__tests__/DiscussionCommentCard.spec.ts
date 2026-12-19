@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive, toRefs } from 'vue'
+import { h, reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -162,22 +162,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   default: {
     props: ['loading'],
     template: '<button class="button-stub"><slot /></button>',
-  },
-}))
-
-vi.mock('@/components/ui/Select.vue', () => ({
-  default: {
-    props: ['modelValue'],
-    emits: ['update:modelValue'],
-    template: `
-      <select
-        class="select-stub"
-        :value="modelValue"
-        @change="$emit('update:modelValue', $event.target.value)"
-      >
-        <slot />
-      </select>
-    `,
   },
 }))
 
@@ -548,6 +532,69 @@ describe('DiscussionCommentCard', () => {
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(state.toastStore.error).not.toHaveBeenCalled()
     if (change !== 'unmount') wrapper.unmount()
+  })
+
+  it('associates report labels with unique native controls across card instances', async () => {
+    const comments = [
+      createComment({ id: 'report-comment-1' }),
+      createComment({ id: 'report-comment-2' }),
+    ]
+    const wrapper = mount(
+      {
+        setup: () => () =>
+          h(
+            'div',
+            comments.map((comment) =>
+              h(DiscussionCommentCard, { comment, discussionId: 'discussion-1' })
+            )
+          ),
+      },
+      {
+        attachTo: document.body,
+        global: {
+          directives: { clickOutside: {} },
+          mocks: { $t: (key: string) => key },
+        },
+      }
+    )
+
+    try {
+      const cards = wrapper.findAllComponents(DiscussionCommentCard)
+      expect(cards).toHaveLength(2)
+      const controlIds: string[] = []
+      for (const card of cards) {
+        await card.get('.menu-btn').trigger('click')
+        await card.findAll('.menu-item').at(-1)!.trigger('click')
+        const dialog = card.get('.dialog-stub')
+        const reason = dialog.get<HTMLSelectElement>('select').element
+        const description = dialog.get<HTMLTextAreaElement>('textarea').element
+        const labels = dialog.findAll<HTMLLabelElement>('label')
+        expect(labels).toHaveLength(2)
+        expect(reason.id).not.toBe('')
+        expect(description.id).not.toBe('')
+        expect(labels[0]!.element.control).toBe(reason)
+        expect(labels[1]!.element.control).toBe(description)
+        expect(Array.from(reason.labels ?? [])).toEqual([labels[0]!.element])
+        expect(Array.from(description.labels ?? [])).toEqual([labels[1]!.element])
+        controlIds.push(reason.id, description.id)
+      }
+      expect(new Set(controlIds).size).toBe(4)
+
+      const firstCard = cards[0]!
+      await firstCard.get('.dialog-stub .button-stub').trigger('click')
+      expect(firstCard.find('.dialog-stub').exists()).toBe(false)
+      await firstCard.get('.menu-btn').trigger('click')
+      await firstCard.findAll('.menu-item').at(-1)!.trigger('click')
+      const reopened = firstCard.get('.dialog-stub')
+      const reason = reopened.get<HTMLSelectElement>('select').element
+      const description = reopened.get<HTMLTextAreaElement>('textarea').element
+      expect([reason.id, description.id]).toEqual(controlIds.slice(0, 2))
+      const labels = reopened.findAll<HTMLLabelElement>('label')
+      expect(labels[0]!.element.control).toBe(reason)
+      expect(labels[1]!.element.control).toBe(description)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('shares, deletes, reports, and propagates request failures', async () => {
