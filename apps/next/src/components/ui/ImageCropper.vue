@@ -62,6 +62,46 @@
 
         <div class="cropper-controls">
           <label class="control-label">
+            {{ $t('profile.cropHorizontalPosition') }}
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :aria-label="$t('profile.cropHorizontalPosition')"
+              :disabled="!imageReady || imageSize.width <= cropBox.size"
+              :value="cropPosition.x"
+              @input="updateCropPosition($event, 'x')"
+            />
+          </label>
+          <label class="control-label">
+            {{ $t('profile.cropVerticalPosition') }}
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :aria-label="$t('profile.cropVerticalPosition')"
+              :disabled="!imageReady || imageSize.height <= cropBox.size"
+              :value="cropPosition.y"
+              @input="updateCropPosition($event, 'y')"
+            />
+          </label>
+          <label class="control-label">
+            {{ $t('profile.cropSize') }}
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :aria-label="$t('profile.cropSize')"
+              :aria-valuetext="cropSizeText"
+              :disabled="!imageReady || maxCropSize === minCropSize"
+              :value="cropSizePercent"
+              @input="updateCropSize"
+            />
+          </label>
+          <label class="control-label">
             {{ $t('profile.zoom') }}
             <input
               type="range"
@@ -133,6 +173,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { X, Circle, Square } from '@lucide/vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import Button from './Button.vue'
@@ -158,6 +199,7 @@ const emit = defineEmits<{
 const containerRef = useTemplateRef<HTMLDivElement>('containerRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const dialogRef = useTemplateRef<HTMLElement>('dialogRef')
+const { n } = useI18n()
 const titleId = `${useId()}-title`
 const shape = ref<'circle' | 'square'>('circle')
 const imageReady = ref(false)
@@ -173,6 +215,25 @@ const imageOffset = ref({ x: 0, y: 0 })
 const cropBox = ref({ x: 0, y: 0, size: 150 })
 const zoom = ref(1)
 const rotation = ref(0)
+const maxCropSize = computed(() => Math.min(imageSize.value.width, imageSize.value.height))
+const minCropSize = ref(0)
+const cropPosition = computed(() => {
+  const { x, y, size } = cropBox.value
+  const { width, height } = imageSize.value
+  return {
+    x: width > size ? (x / (width - size)) * 100 : 0,
+    y: height > size ? (y / (height - size)) * 100 : 0,
+  }
+})
+const cropSizePercent = computed(() => {
+  const range = maxCropSize.value - minCropSize.value
+  return range > 0 ? ((cropBox.value.size - minCropSize.value) / range) * 100 : 100
+})
+const cropSizeText = computed(() =>
+  imageReady.value
+    ? n(cropBox.value.size / maxCropSize.value, { style: 'percent', maximumFractionDigits: 0 })
+    : undefined
+)
 
 let gesture: {
   touchId: number | null
@@ -251,9 +312,12 @@ function updateLayout() {
   if (previousWidth > 0) {
     const ratio = displayWidth / previousWidth
     const { x, y, size } = cropBox.value
+    minCropSize.value *= ratio
     cropBox.value = { x: x * ratio, y: y * ratio, size: size * ratio }
   } else {
-    const size = Math.min(Math.min(displayWidth, displayHeight) * 0.8, 200)
+    const maxSize = Math.min(displayWidth, displayHeight)
+    minCropSize.value = Math.min(50, maxSize)
+    const size = Math.max(minCropSize.value, Math.min(maxSize * 0.8, 200))
     cropBox.value = { x: (displayWidth - size) / 2, y: (displayHeight - size) / 2, size }
   }
   imageSize.value = { width: displayWidth, height: displayHeight }
@@ -269,6 +333,7 @@ function invalidateCrop() {
 function clearImage() {
   loadedImage = null
   imageSize.value = { width: 0, height: 0 }
+  minCropSize.value = 0
   imageReady.value = false
   cropFailed.value = false
   invalidateCrop()
@@ -335,9 +400,7 @@ function onMouseMove(e: MouseEvent | TouchEvent) {
 
     let newSize = box.size + delta
 
-    const maxSize = Math.min(imageSize.value.width, imageSize.value.height)
-    const minSize = Math.min(50, maxSize)
-    newSize = Math.max(minSize, Math.min(newSize, maxSize))
+    newSize = Math.max(minCropSize.value, Math.min(newSize, maxCropSize.value))
 
     if (handle.includes('w')) {
       newX = box.x + box.size - newSize
@@ -437,6 +500,26 @@ function updateZoom(event: Event) {
   const value = Number((event.target as HTMLInputElement).value)
   if (!Number.isNaN(value)) {
     zoom.value = value
+  }
+}
+
+function updateCropPosition(event: Event, axis: 'x' | 'y') {
+  if (!imageReady.value) return
+  onMouseUp()
+  const ratio = (event.target as HTMLInputElement).valueAsNumber / 100
+  const dimension = imageSize.value[axis === 'x' ? 'width' : 'height']
+  cropBox.value[axis] = (dimension - cropBox.value.size) * ratio
+}
+
+function updateCropSize(event: Event) {
+  if (!imageReady.value) return
+  onMouseUp()
+  const ratio = (event.target as HTMLInputElement).valueAsNumber / 100
+  const size = minCropSize.value + (maxCropSize.value - minCropSize.value) * ratio
+  cropBox.value = {
+    x: Math.min(cropBox.value.x, imageSize.value.width - size),
+    y: Math.min(cropBox.value.y, imageSize.value.height - size),
+    size,
   }
 }
 

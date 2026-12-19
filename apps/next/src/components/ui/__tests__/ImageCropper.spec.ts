@@ -25,6 +25,9 @@ const i18n = createI18n({
         circleShape: 'Circle',
         cropAvatar: 'Crop avatar',
         cropFailed: 'Could not crop. Try again.',
+        cropHorizontalPosition: 'Horizontal position',
+        cropVerticalPosition: 'Vertical position',
+        cropSize: 'Crop size',
         rotate: 'Rotate',
         squareShape: 'Square',
         zoom: 'Zoom',
@@ -99,7 +102,18 @@ async function loadImage(
   return image.element
 }
 
-const cropChanges = ['shape', 'zoom', 'rotation', 'reset', 'drag', 'resize', 'output size'] as const
+const cropChanges = [
+  'shape',
+  'zoom',
+  'rotation',
+  'reset',
+  'drag',
+  'resize',
+  'output size',
+  'horizontal position',
+  'vertical position',
+  'crop size',
+] as const
 
 async function changeCrop(
   wrapper: ReturnType<typeof createWrapper>,
@@ -115,6 +129,12 @@ async function changeCrop(
     await wrapper.get('.control-actions button').trigger('click')
   } else if (change === 'output size') {
     await wrapper.setProps({ outputSize: 128 })
+  } else if (change === 'horizontal position') {
+    await wrapper.get('input[aria-label="Horizontal position"]').setValue('75')
+  } else if (change === 'vertical position') {
+    await wrapper.get('input[aria-label="Vertical position"]').setValue('75')
+  } else if (change === 'crop size') {
+    await wrapper.get('input[aria-label="Crop size"]').setValue('75')
   } else {
     const target = change === 'drag' ? '.crop-overlay' : '.resize-handle.se'
     await wrapper.get(target).trigger('mousedown', { clientX: 200, clientY: 150 })
@@ -184,6 +204,192 @@ describe('ImageCropper', () => {
 
     expect(canvasContext.drawImage).not.toHaveBeenCalled()
     expect(toBlob).not.toHaveBeenCalled()
+  })
+
+  describe('native crop adjustment controls', () => {
+    const labels = ['Horizontal position', 'Vertical position', 'Crop size'] as const
+
+    it('labels native sliders and disables them until an image is ready', async () => {
+      const wrapper = createWrapper()
+      for (const label of labels) {
+        const input = wrapper.get<HTMLInputElement>(`input[aria-label="${label}"]`)
+        expect(input.attributes()).toMatchObject({ type: 'range', min: '0', max: '100', step: '1' })
+        expect(input.element.labels?.[0]?.textContent).toContain(label)
+        expect(input.element.disabled).toBe(true)
+      }
+
+      await loadImage(wrapper)
+      for (const label of labels) {
+        expect(wrapper.get<HTMLInputElement>(`input[aria-label="${label}"]`).element.disabled).toBe(
+          false
+        )
+      }
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Horizontal position"]').element.value
+      ).toBe('50')
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Vertical position"]').element.value
+      ).toBe('50')
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="Crop size"]').element.value).toBe(
+        '60'
+      )
+      expect(wrapper.get('input[aria-label="Crop size"]').attributes('aria-valuetext')).toBe('67%')
+    })
+
+    it.each([
+      { x: '0', y: '0', left: 0, top: 0 },
+      { x: '100', y: '100', left: 200, top: 100 },
+      { x: '25', y: '75', left: 50, top: 75 },
+    ])('selects and exports the region at ($x%, $y%)', async ({ x, y, left, top }) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await wrapper.get('input[aria-label="Horizontal position"]').setValue(x)
+      await wrapper.get('input[aria-label="Vertical position"]').setValue(y)
+
+      const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+      expect(overlay.style.left).toBe(`${left}px`)
+      expect(overlay.style.top).toBe(`${top}px`)
+      await confirmButton(wrapper).trigger('click')
+      expect(canvasContext.translate).toHaveBeenNthCalledWith(1, -left, -top)
+    })
+
+    it('uses the same minimum and maximum crop size as dragging and clamps the position', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await wrapper.get('input[aria-label="Crop size"]').setValue('0')
+      const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+      expect(overlay.style.width).toBe('50px')
+      await wrapper.get('input[aria-label="Horizontal position"]').setValue('100')
+      await wrapper.get('input[aria-label="Vertical position"]').setValue('100')
+      await wrapper.get('input[aria-label="Crop size"]').setValue('100')
+
+      expect(overlay.style.width).toBe('300px')
+      expect(overlay.style.left).toBe('100px')
+      expect(overlay.style.top).toBe('0px')
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Vertical position"]').element.disabled
+      ).toBe(true)
+      await confirmButton(wrapper).trigger('click')
+      expect(canvasContext.scale).toHaveBeenNthCalledWith(1, 256 / 300, 256 / 300)
+      expect(canvasContext.translate).toHaveBeenNthCalledWith(1, -100, -0)
+    })
+
+    it('updates all three slider values after dragging and resizing the crop', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await changeCrop(wrapper, 'drag')
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Horizontal position"]').element.value
+      ).toBe('60')
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Vertical position"]').element.value
+      ).toBe('70')
+      await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 200, clientY: 150 })
+      document.dispatchEvent(
+        new MouseEvent('mousemove', { buttons: 1, clientX: 150, clientY: 150 })
+      )
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await nextTick()
+
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="Crop size"]').element.value).toBe(
+        '40'
+      )
+      expect(
+        Number(
+          wrapper.get<HTMLInputElement>('input[aria-label="Horizontal position"]').element.value
+        )
+      ).toBeCloseTo(48)
+      expect(
+        Number(wrapper.get<HTMLInputElement>('input[aria-label="Vertical position"]').element.value)
+      ).toBeCloseTo((70 / 150) * 100)
+    })
+
+    it('keeps the same selectable image region when a smaller viewport scales the crop', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await wrapper.get('input[aria-label="Crop size"]').setValue('0')
+      await wrapper.get('input[aria-label="Horizontal position"]').setValue('100')
+      await wrapper.get('input[aria-label="Vertical position"]').setValue('100')
+      vi.spyOn(wrapper.get('.crop-container').element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 200, 150)
+      )
+      notifyResize?.()
+      await nextTick()
+
+      const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+      expect(overlay.style.width).toBe('25px')
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="Crop size"]').element.value).toBe('0')
+      await wrapper.get('input[aria-label="Crop size"]').setValue('50')
+      await wrapper.get('input[aria-label="Crop size"]').setValue('0')
+      expect(overlay.style.width).toBe('25px')
+      await wrapper.get('.resize-handle.se').trigger('mousedown', { clientX: 100, clientY: 100 })
+      document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 0, clientY: 0 }))
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await nextTick()
+      expect(overlay.style.width).toBe('25px')
+      await confirmButton(wrapper).trigger('click')
+      expect(canvasContext.scale).toHaveBeenNthCalledWith(1, 256 / 25, 256 / 25)
+    })
+
+    it.each([
+      { width: 32, height: 24, size: 24 },
+      { width: 24, height: 32, size: 24 },
+      { width: 80, height: 60, size: 50 },
+    ])(
+      'starts a $width by $height image within the existing size bounds',
+      async ({ width, height, size }) => {
+        const wrapper = createWrapper()
+        await loadImage(wrapper, { width, height })
+        const overlay = wrapper.get<HTMLElement>('.crop-overlay').element
+        expect(overlay.style.width).toBe(`${size}px`)
+        expect(
+          wrapper.get<HTMLInputElement>('input[aria-label="Crop size"]').element.disabled
+        ).toBe(Math.min(width, height) <= 50)
+        await wrapper.get('input[aria-label="Horizontal position"]').setValue('100')
+        await wrapper.get('input[aria-label="Vertical position"]').setValue('100')
+        const left = (400 - width) / 2 + width - size
+        const top = (300 - height) / 2 + height - size
+        expect(overlay.style.left).toBe(`${left}px`)
+        expect(overlay.style.top).toBe(`${top}px`)
+        await confirmButton(wrapper).trigger('click')
+        expect(canvasContext.translate).toHaveBeenNthCalledWith(1, -left, -top)
+      }
+    )
+
+    it('disables adjustment after a source change or error and resets values for the new image', async () => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await wrapper.get('input[aria-label="Horizontal position"]').setValue('100')
+      await wrapper.setProps({ imageSrc: imageB })
+      for (const label of labels) {
+        expect(wrapper.get<HTMLInputElement>(`input[aria-label="${label}"]`).element.disabled).toBe(
+          true
+        )
+      }
+      await loadImage(wrapper)
+      expect(
+        wrapper.get<HTMLInputElement>('input[aria-label="Horizontal position"]').element.value
+      ).toBe('50')
+      await wrapper.get('img').trigger('error')
+      for (const label of labels) {
+        expect(wrapper.get<HTMLInputElement>(`input[aria-label="${label}"]`).element.disabled).toBe(
+          true
+        )
+      }
+    })
+
+    it.each(labels)('ends an old pointer gesture when changing %s', async (label) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      await wrapper.get('.crop-overlay').trigger('mousedown', { clientX: 200, clientY: 150 })
+      await wrapper.get(`input[aria-label="${label}"]`).setValue('75')
+      const selected = wrapper.get('.crop-overlay').attributes('style')
+      document.dispatchEvent(
+        new MouseEvent('mousemove', { buttons: 1, clientX: 220, clientY: 170 })
+      )
+      await nextTick()
+      expect(wrapper.get('.crop-overlay').attributes('style')).toBe(selected)
+    })
   })
 
   it('waits for the replacement image to load before exporting its current dimensions', async () => {
