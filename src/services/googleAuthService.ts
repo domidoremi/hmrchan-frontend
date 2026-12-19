@@ -181,6 +181,14 @@ function shouldAcceptGooglePopupMessage(
   return message.requestId === expectedRequestId
 }
 
+function clearStoredGooglePopupResult(): void {
+  try {
+    localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+  } catch {
+    // Storage cleanup must not interrupt popup messaging or timeout handling.
+  }
+}
+
 function subscribeToGooglePopupRelay(
   handler: (message: GooglePopupMessage) => void,
   expectedRequestId?: string
@@ -211,10 +219,10 @@ function subscribeToGooglePopupRelay(
 
     try {
       if (!handleRelayEnvelope(JSON.parse(event.newValue))) {
-        localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+        clearStoredGooglePopupResult()
       }
     } catch {
-      localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+      clearStoredGooglePopupResult()
     }
   }
 
@@ -237,18 +245,18 @@ function readGooglePopupRelayEnvelope(): GooglePopupRelayEnvelope | null {
 
     const parsed = JSON.parse(raw) as Partial<GooglePopupRelayEnvelope>
     if (!isGooglePopupRelayEnvelope(parsed)) {
-      localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+      clearStoredGooglePopupResult()
       return null
     }
 
     if (!isFreshGooglePopupRelayEnvelope(parsed)) {
-      localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+      clearStoredGooglePopupResult()
       return null
     }
 
     return parsed
   } catch {
-    localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+    clearStoredGooglePopupResult()
     return null
   }
 }
@@ -257,10 +265,10 @@ function readStoredGooglePopupResult(expectedRequestId?: string): GooglePopupMes
   const envelope = readGooglePopupRelayEnvelope()
   if (!envelope) return null
   if (!shouldAcceptGooglePopupMessage(envelope.payload, expectedRequestId)) {
-    localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+    clearStoredGooglePopupResult()
     return null
   }
-  localStorage.removeItem(GOOGLE_AUTH_POPUP_RELAY_STORAGE_KEY)
+  clearStoredGooglePopupResult()
   return envelope.payload
 }
 

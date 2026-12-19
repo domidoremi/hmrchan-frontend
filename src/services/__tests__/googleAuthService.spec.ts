@@ -444,6 +444,163 @@ describe('googleAuthService', () => {
     expect(localStorage.getItem(GOOGLE_POPUP_RELAY_STORAGE_KEY)).toBeNull()
   })
 
+  describe('when relay storage is unavailable', () => {
+    function denyStorage(access: 'getter' | 'operations') {
+      const deny = () => {
+        throw new DOMException('Storage is unavailable', 'SecurityError')
+      }
+      if (access === 'getter') {
+        vi.spyOn(globalThis, 'localStorage', 'get').mockImplementation(deny)
+      } else {
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementation(deny)
+        vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(deny)
+      }
+    }
+
+    function trackWaitCleanup() {
+      vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel as unknown as typeof BroadcastChannel)
+      const closeRelay = vi.spyOn(FakeBroadcastChannel.prototype, 'close')
+      const removeListener = vi.spyOn(window, 'removeEventListener')
+      return () => {
+        expect(vi.getTimerCount()).toBe(0)
+        expect(closeRelay).toHaveBeenCalledTimes(1)
+        expect(removeListener).toHaveBeenCalledWith('message', expect.any(Function))
+        expect(removeListener).toHaveBeenCalledWith('storage', expect.any(Function))
+      }
+    }
+
+    it.each(['getter', 'operations'] as const)(
+      'still completes an opened popup when storage %s throws',
+      async (access) => {
+        const expectCleanup = trackWaitCleanup()
+        denyStorage(access)
+        const popup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window
+        vi.spyOn(window, 'open').mockReturnValue(popup)
+        const result = openGoogleAuthPopupFlow('login', '/profile', { timeoutMs: 1000 })
+        expect(result.status).toBe('opened')
+        if (result.status !== 'opened') return
+        const settled = result.promise.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error })
+        )
+        const message = {
+          type: 'google-auth-result',
+          requestId: result.requestId,
+          status: 'success',
+          handoffCode: 'storage-handoff',
+        }
+        try {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              origin: window.location.origin,
+              source: popup,
+              data: message,
+            })
+          )
+          expect(await settled).toEqual({ value: message })
+          expectCleanup()
+        } finally {
+          result.dispose()
+        }
+      }
+    )
+
+    it('still times out and releases popup resources when storage throws', async () => {
+      const expectCleanup = trackWaitCleanup()
+      denyStorage('operations')
+      const popup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window
+      const pending = waitForGooglePopupResult(popup, {
+        requestId: 'storage-timeout',
+        timeoutMs: 1000,
+      })
+      const settled = pending.promise.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      )
+      try {
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(await settled).toEqual({
+          value: {
+            type: 'google-auth-result',
+            requestId: 'storage-timeout',
+            status: 'error',
+            error: 'popup_closed',
+          },
+        })
+        expect(popup.close).toHaveBeenCalledTimes(1)
+        expectCleanup()
+      } finally {
+        pending.dispose()
+      }
+    })
+
+    it('replays a matching stored result even when removing it fails', async () => {
+      const message = {
+        type: 'google-auth-result' as const,
+        requestId: 'read-only-storage',
+        status: 'success' as const,
+        handoffCode: 'stored-handoff',
+      }
+      publishGooglePopupResult(message)
+      const expectCleanup = trackWaitCleanup()
+      vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new DOMException('Storage is unavailable', 'SecurityError')
+      })
+      const popup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window
+      const pending = waitForGooglePopupResult(popup, {
+        requestId: message.requestId,
+        timeoutMs: 1000,
+      })
+      try {
+        await expect(pending.promise).resolves.toEqual(message)
+        expectCleanup()
+      } finally {
+        pending.dispose()
+      }
+    })
+
+    it('ignores a corrupt relay event whose storage cleanup fails and accepts the popup result', async () => {
+      const expectCleanup = trackWaitCleanup()
+      const popup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window
+      const pending = waitForGooglePopupResult(popup, {
+        requestId: 'storage-event',
+        timeoutMs: 1000,
+      })
+      vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new DOMException('Storage is unavailable', 'SecurityError')
+      })
+      const onError = vi.fn((event: ErrorEvent) => event.preventDefault())
+      window.addEventListener('error', onError)
+      try {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: GOOGLE_POPUP_RELAY_STORAGE_KEY,
+            newValue: 'not-json',
+          })
+        )
+        const message = {
+          type: 'google-auth-result',
+          requestId: 'storage-event',
+          status: 'success',
+          handoffCode: 'event-handoff',
+        }
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: window.location.origin,
+            source: popup,
+            data: message,
+          })
+        )
+        await expect(pending.promise).resolves.toEqual(message)
+        expect(onError).not.toHaveBeenCalled()
+        expectCleanup()
+      } finally {
+        pending.dispose()
+        window.removeEventListener('error', onError)
+      }
+    })
+  })
+
   it('removes malformed, stale, and mismatched stored relay results', async () => {
     const popup = { close: vi.fn(), focus: vi.fn() } as unknown as Window
 
