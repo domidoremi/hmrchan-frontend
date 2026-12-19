@@ -2,7 +2,7 @@
   <template v-if="journal">
     <div class="compose-heading">
       <span class="eyebrow">COMMUNITY / NEW NOTE</span>
-      <h2 id="dialog-title">发起讨论</h2>
+      <h2 id="dialog-title">{{ t('community.newDiscussion') }}</h2>
     </div>
     <form id="discussion-form" class="form-stack" @submit.prevent="handleSubmit">
       <label class="field compose-title"
@@ -13,7 +13,7 @@
           v-model="title"
           class="composer-title-input"
           name="title"
-          placeholder="聊点什么？"
+          :placeholder="t('community.discussionTitle')"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
           :aria-invalid="titleTooLong || undefined"
@@ -34,7 +34,7 @@
           v-model="content"
           class="composer-textarea"
           name="body"
-          placeholder="写在这里"
+          :placeholder="t('community.discussionPlaceholder')"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
           :aria-invalid="contentTooLong || undefined"
