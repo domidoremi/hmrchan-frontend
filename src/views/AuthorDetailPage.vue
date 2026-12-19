@@ -88,7 +88,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onBeforeUnmount } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
@@ -119,22 +119,33 @@ const authorId = computed(() =>
   route.name === 'author-detail' ? (route.params['id'] as string) : ''
 )
 
+type AuthorRequestError = ApiError | 'common.error' | null
+
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsCursor = ref<string | null>(null)
 const hasMorePosts = ref(false)
 const needsPostsRefresh = ref(false)
 const isLoadingMore = ref(false)
-const postsError = ref('')
+const postsRequestError = shallowRef<AuthorRequestError>(null)
+const postsError = computed(() => resolveRequestError(postsRequestError.value) ?? '')
 let paginationController: AbortController | null = null
 const seenPostCursors = new Set<string>()
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<AuthorRequestError>(null)
+const error = computed(() => resolveRequestError(requestError.value))
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 let liveAuthorId = ''
 let authorController: AbortController | null = null
 const AUTHOR_DETAIL_SNAPSHOT_SCOPE = 'author/detail'
+
+function resolveRequestError(failure: AuthorRequestError): string | null {
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+}
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
@@ -198,7 +209,7 @@ async function loadMorePosts() {
   const controller = new AbortController()
   paginationController = controller
   isLoadingMore.value = true
-  postsError.value = ''
+  postsRequestError.value = null
   try {
     const requestCursor = postsCursor.value
     const response = await authorService.listAuthorPosts(
@@ -210,7 +221,7 @@ async function loadMorePosts() {
     const nextCursor = response.next_cursor ?? null
     const responseHasMore = Boolean(response.has_more)
     if (responseHasMore && (!nextCursor?.trim() || seenPostCursors.has(nextCursor))) {
-      postsError.value = t('common.error')
+      postsRequestError.value = 'common.error'
       return
     }
 
@@ -220,7 +231,7 @@ async function loadMorePosts() {
     if (hasMorePosts.value && nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
     if (!controller.signal.aborted)
-      postsError.value = err instanceof ApiError ? err.message : t('common.error')
+      postsRequestError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (paginationController === controller) {
       isLoadingMore.value = false
@@ -257,9 +268,9 @@ async function fetchAuthor() {
 
   liveAuthorId = ''
   isLoading.value = true
-  error.value = null
+  requestError.value = null
   dataSource.value = 'live'
-  postsError.value = ''
+  postsRequestError.value = null
   hasMorePosts.value = false
   needsPostsRefresh.value = false
   postsCursor.value = null
@@ -321,7 +332,7 @@ async function fetchAuthor() {
         posts.value = mergeById([], cachedSnapshot.posts)
         applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)
         dataSource.value = 'cached'
-        error.value = null
+        requestError.value = null
         syncAuthorMeta(targetAuthorId, cachedSnapshot.author)
         return
       }
@@ -335,17 +346,13 @@ async function fetchAuthor() {
         author.value = fallbackAuthor
         posts.value = mergeById([], fallbackPosts.items)
         dataSource.value = 'fallback'
-        error.value = null
+        requestError.value = null
         syncAuthorMeta(targetAuthorId, fallbackAuthor)
         return
       }
     }
 
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    requestError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     controller.abort()
     if (authorController === controller) {
