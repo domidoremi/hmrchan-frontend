@@ -113,6 +113,20 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
   })
 }
 
+async function dispatchHandlePointer(
+  handle: Element,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  clientY = 100
+) {
+  const event = new MouseEvent(type, { bubbles: true, clientY })
+  Object.defineProperties(event, {
+    pointerId: { value: 1 },
+    pointerType: { value: 'touch' },
+  })
+  handle.dispatchEvent(event)
+  await nextTick()
+}
+
 describe('PostPreviewModal', () => {
   beforeEach(() => {
     getPost.mockReset().mockResolvedValue(createDetail())
@@ -299,6 +313,80 @@ describe('PostPreviewModal', () => {
       await wrapper.setProps({ isOpen: false })
       await wrapper.setProps({ isOpen: true })
       await wrapper.get('.post-preview-close-icon').trigger('click')
+      expect(back).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      back.mockRestore()
+    }
+  })
+
+  it('keeps handle tap-to-close available when the pointer does not drag', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+
+    try {
+      const handle = wrapper.get('.post-preview-handle')
+      await dispatchHandlePointer(handle.element, 'pointerdown')
+      await dispatchHandlePointer(handle.element, 'pointerup')
+      handle.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      expect(back).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      back.mockRestore()
+    }
+  })
+
+  it.each(['pointer click', 'no click', 'pointer cancel'] as const)(
+    'allows keyboard activation of the handle after a short drag with %s',
+    async (completion) => {
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+      const wrapper = createWrapper(createInitialPost())
+
+      try {
+        const handle = wrapper.get('.post-preview-handle')
+        await dispatchHandlePointer(handle.element, 'pointerdown')
+        await dispatchHandlePointer(handle.element, 'pointermove', 120)
+        expect(wrapper.get('.post-preview-sheet').attributes('style')).toContain(
+          '--sheet-drag-y: 20px'
+        )
+        await dispatchHandlePointer(
+          handle.element,
+          completion === 'pointer cancel' ? 'pointercancel' : 'pointerup'
+        )
+        expect(wrapper.get('.post-preview-sheet').attributes('style')).toContain(
+          '--sheet-drag-y: 0px'
+        )
+        if (completion === 'pointer click') {
+          handle.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        }
+        expect(back).not.toHaveBeenCalled()
+
+        handle.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+        expect(back).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        back.mockRestore()
+      }
+    }
+  )
+
+  it('allows keyboard handle activation after reopening a dragged-closed preview', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const wrapper = createWrapper(createInitialPost())
+
+    try {
+      const handle = wrapper.get('.post-preview-handle')
+      await dispatchHandlePointer(handle.element, 'pointerdown')
+      await dispatchHandlePointer(handle.element, 'pointermove', 400)
+      await dispatchHandlePointer(handle.element, 'pointerup')
+      expect(back).toHaveBeenCalledOnce()
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      await wrapper.setProps({ isOpen: false })
+      await wrapper.setProps({ isOpen: true })
+
+      wrapper
+        .get('.post-preview-handle')
+        .element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
       expect(back).toHaveBeenCalledTimes(2)
     } finally {
       wrapper.unmount()
