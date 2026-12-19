@@ -1,4 +1,10 @@
 import { normalizeHttpUrl } from '@/utils/security'
+import {
+  isBrowseDateInRange,
+  MAX_BROWSE_YEAR,
+  MIN_BROWSE_YEAR,
+  parseLocalDate,
+} from '@/utils/browseState'
 import type {
   ScheduleCalendarItem,
   ScheduleCategory,
@@ -380,7 +386,10 @@ export function resolveSchedulePlannerStepTarget(
   if (view === 'month') return null
 
   const offsetDays = view === 'week' ? 7 * direction : direction
-  return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + offsetDays)
+  const target = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + offsetDays)
+  if (target.getFullYear() < MIN_BROWSE_YEAR) return new Date(MIN_BROWSE_YEAR, 0, 1)
+  if (target.getFullYear() > MAX_BROWSE_YEAR) return new Date(MAX_BROWSE_YEAR, 11, 31)
+  return target
 }
 
 export function resolveScheduleDateJumpValue({
@@ -399,15 +408,9 @@ export function resolveScheduleDateJumpValue({
 }
 
 export function parseScheduleDateJumpValue(value: string | null | undefined): Date | null {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
-
-  const parsed = new Date(`${value}T00:00:00`)
-  const [year, month, day] = value.split('-').map(Number) as [number, number, number]
-  return parsed.getFullYear() === year &&
-    parsed.getMonth() === month - 1 &&
-    parsed.getDate() === day
-    ? parsed
-    : null
+  const parsed = parseLocalDate(value)
+  if (parsed) parsed.setHours(0, 0, 0, 0)
+  return parsed
 }
 
 export function resolveScheduleAgendaJumpTargetDate({
@@ -421,7 +424,7 @@ export function resolveScheduleAgendaJumpTargetDate({
 }): Date | null {
   const targetDate =
     target === 'today' ? now : upcomingEvent ? parseScheduleEventStart(upcomingEvent) : null
-  if (!targetDate || Number.isNaN(targetDate.getTime())) return null
+  if (!targetDate || !isBrowseDateInRange(targetDate)) return null
 
   return targetDate
 }
@@ -456,9 +459,10 @@ export function resolveScheduleMonthStep(
   year: number
   month: number
   transition: ScheduleMonthTransitionName
-} {
+} | null {
   const transition = direction > 0 ? 'month-slide-left' : 'month-slide-right'
   const next = new Date(year, month + direction, 1)
+  if (!isBrowseDateInRange(next)) return null
   return {
     year: next.getFullYear(),
     month: next.getMonth(),

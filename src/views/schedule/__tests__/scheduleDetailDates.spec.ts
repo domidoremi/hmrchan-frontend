@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ScheduleResponse } from '@/api/scheduleService'
-import { resolveScheduleDetailDates } from '../scheduleDetailDates'
+import { resolveScheduleDetailDates, scheduleReturnQuery } from '../scheduleDetailDates'
 
 const tokyoMarker = {
   version: 1,
@@ -110,5 +110,40 @@ describe('resolveScheduleDetailDates', () => {
         metadata: null,
       })
     ).toEqual({ start: tokyoEvent.start_date, end: null, civil: false })
+  })
+})
+
+describe('scheduleReturnQuery', () => {
+  const current = { month: '2026-07', date: '2026-07-02', view: 'month', category: 'live' }
+
+  it.each([
+    { start: '1969-12-31', end: null, civil: true },
+    { start: '2101-01-01', end: null, civil: true },
+    { start: '2100-12-31T16:00:00Z', end: null, civil: false },
+  ])('keeps the browsed month when the return day is out of range: $start', (dates) => {
+    expect(scheduleReturnQuery(current, dates)).toEqual({
+      month: '2026-07',
+      calendar: 'month',
+      category: 'live',
+    })
+    expect(current).toEqual({
+      month: '2026-07',
+      date: '2026-07-02',
+      view: 'month',
+      category: 'live',
+    })
+  })
+
+  it.each([
+    [{ start: '1970-01-01', end: null, civil: true }, '1970-01', '1'],
+    [{ start: '2100-12-31', end: null, civil: true }, '2100-12', '31'],
+    [{ start: '1969-12-31T16:00:00Z', end: null, civil: false }, '1970-01', '1'],
+  ] as const)('accepts supported source and Taipei dates: %o', (dates, month, day) => {
+    expect(scheduleReturnQuery(current, dates)).toEqual({
+      month,
+      day,
+      calendar: 'month',
+      category: 'live',
+    })
   })
 })

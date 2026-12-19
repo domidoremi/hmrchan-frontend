@@ -353,7 +353,26 @@ describe('schedulePageModel', () => {
     })
   })
 
-  it('parses schedule date jump input values', () => {
+  it.each([
+    ['week', -1, new Date(1970, 0, 4), '1970-01-01'],
+    ['week', 1, new Date(2100, 11, 26), '2100-12-31'],
+    ['day', -1, new Date(1970, 0, 1), '1970-01-01'],
+    ['day', 1, new Date(2100, 11, 31), '2100-12-31'],
+  ] as const)(
+    'keeps %s steps inside the supported dates in direction %s',
+    (view, direction, anchor, expected) => {
+      expect(resolveSchedulePlannerStepTarget(view, direction, anchor)).toEqual(
+        new Date(`${expected}T00:00:00`)
+      )
+    }
+  )
+
+  it('stops month navigation at either supported year boundary', () => {
+    expect(resolveScheduleMonthStep(1970, 0, -1)).toBeNull()
+    expect(resolveScheduleMonthStep(2100, 11, 1)).toBeNull()
+  })
+
+  it('parses schedule date jump input values at local midnight within the browse range', () => {
     expect(formatCalendarDateKey(parseScheduleDateJumpValue('2026-05-20') as Date)).toBe(
       '2026-05-20'
     )
@@ -361,6 +380,10 @@ describe('schedulePageModel', () => {
     expect(parseScheduleDateJumpValue(undefined)).toBeNull()
     expect(parseScheduleDateJumpValue('not-a-date')).toBeNull()
     expect(parseScheduleDateJumpValue('2026-02-31')).toBeNull()
+    expect(parseScheduleDateJumpValue('1969-12-31')).toBeNull()
+    expect(parseScheduleDateJumpValue('2101-01-01')).toBeNull()
+    expect(parseScheduleDateJumpValue('1970-01-01')).toEqual(new Date(1970, 0, 1))
+    expect(parseScheduleDateJumpValue('2100-12-31')).toEqual(new Date(2100, 11, 31))
   })
 
   it('resolves agenda jump target dates with invalid-event protection', () => {
@@ -385,6 +408,12 @@ describe('schedulePageModel', () => {
       resolveScheduleAgendaJumpTargetDate({
         target: 'next',
         upcomingEvent: { start: 'not-a-date', allDay: false },
+      })
+    ).toBeNull()
+    expect(
+      resolveScheduleAgendaJumpTargetDate({
+        target: 'next',
+        upcomingEvent: { start: '2101-01-01', allDay: true },
       })
     ).toBeNull()
   })

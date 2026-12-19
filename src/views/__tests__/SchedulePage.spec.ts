@@ -237,7 +237,9 @@ describe('SchedulePage', () => {
     ) {
       const view = router.currentRoute.value.query.view
       expect(router.currentRoute.value.query).toMatchObject({ month: date.slice(0, 7), date })
-      expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(date)
+      expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+        view === 'month' ? `${date.slice(0, 7)}-01` : date
+      )
       expect(wrapper.get('.day-events-header h2').text()).toBe(
         new Date(`${date}T12:00:00`).toLocaleDateString('en', {
           month: 'long',
@@ -245,7 +247,11 @@ describe('SchedulePage', () => {
           weekday: 'long',
         })
       )
-      if (view === 'week') {
+      if (view === 'month') {
+        expect(wrapper.get('.calendar-cell--selected .day-number').text()).toBe(
+          String(Number(date.slice(-2)))
+        )
+      } else if (view === 'week') {
         expect(wrapper.get('.planner-week-day.is-selected .planner-week-day__date').text()).toBe(
           String(Number(date.slice(-2)))
         )
@@ -255,6 +261,160 @@ describe('SchedulePage', () => {
         )
       }
     }
+
+    it.each([
+      ['1970-01-02', '1970-01-01', '1969-12-31'],
+      ['2100-12-30', '2100-12-31', '2101-01-01'],
+    ])(
+      'accepts boundary date %s to %s and restores the input after rejecting %s',
+      async (initialDate, boundaryDate, outsideDate) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=day&month=${initialDate.slice(0, 7)}&date=${initialDate}&category=live`,
+          plannerStubs
+        )
+        try {
+          const input = mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input')
+          expect(input.attributes('min')).toBe('1970-01-01')
+          expect(input.attributes('max')).toBe('2100-12-31')
+          await input.setValue(boundaryDate)
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+
+          input.element.value = outsideDate
+          await input.trigger('input')
+          expect(mounted.router.currentRoute.value.query.date).toBe(boundaryDate)
+          expect(input.element.value).toBe(outsideDate)
+          await input.trigger('change')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+          expect(mounted.router.currentRoute.value.query.category).toBe('live')
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['1970-01-01', 'prevMonth', 'nextMonth'],
+      ['2100-12-01', 'nextMonth', 'prevMonth'],
+    ])('disables outward month navigation at %s', async (date, outward, inward) => {
+      const mounted = await mountSchedule(
+        `/schedule?view=month&month=${date.slice(0, 7)}&date=${date}`,
+        plannerStubs
+      )
+      try {
+        const outwardButton = mounted.wrapper.get<HTMLButtonElement>(
+          `.month-nav-btn[aria-label="schedule.${outward}"]`
+        )
+        expect(outwardButton.element.disabled).toBe(true)
+        expect(
+          mounted.wrapper.get<HTMLButtonElement>(`.month-nav-btn[aria-label="schedule.${inward}"]`)
+            .element.disabled
+        ).toBe(false)
+        await outwardButton.trigger('click')
+        await flushPromises()
+        expectPlannerDate(mounted, date)
+      } finally {
+        mounted.wrapper.unmount()
+      }
+    })
+
+    it.each([
+      ['week', '1970-01-05', '1970-01-01', 'prevMonth'],
+      ['week', '2100-12-27', '2100-12-31', 'nextMonth'],
+      ['day', '1970-01-02', '1970-01-01', 'prevMonth'],
+      ['day', '2100-12-30', '2100-12-31', 'nextMonth'],
+    ])(
+      'lets the %s planner step from %s to boundary %s before disabling %s',
+      async (view, initialDate, boundaryDate, outward) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=${initialDate.slice(0, 7)}&date=${initialDate}`,
+          plannerStubs
+        )
+        try {
+          const outwardButton = mounted.wrapper.get<HTMLButtonElement>(
+            `.month-nav-btn[aria-label="schedule.${outward}"]`
+          )
+          expect(outwardButton.element.disabled).toBe(false)
+          await outwardButton.trigger('click')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+          expect(outwardButton.element.disabled).toBe(true)
+
+          await outwardButton.trigger('click')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['month', '1970-01-01', 'first'],
+      ['month', '2100-12-01', 'last'],
+      ['week', '1970-01-01', 'first'],
+      ['week', '2100-12-31', 'last'],
+    ])(
+      'keeps the %s selection at %s when its %s date cell is outside the supported range',
+      async (view, date, side) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=${date.slice(0, 7)}&date=${date}`,
+          plannerStubs
+        )
+        try {
+          const cells = mounted.wrapper.findAll<HTMLButtonElement>(
+            view === 'month' ? '.calendar-cell' : '.planner-week-day'
+          )
+          const outsideCell = side === 'first' ? cells[0]! : cells.at(-1)!
+          expect(outsideCell.element.disabled).toBe(true)
+          outsideCell.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+          await flushPromises()
+          expectPlannerDate(mounted, date)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['1969-12-31', '2101-01-01'])(
+      'shows a detail dated %s without writing its date into the browse address',
+      async (date) => {
+        const title = `Outside detail ${date}`
+        scheduleApi.getById.mockResolvedValue({
+          ...raceDetail('outside-detail', title, 20),
+          start_date: new Date(`${date}T12:00:00`).toISOString(),
+        })
+        const mounted = await mountSchedule(
+          '/schedule/outside-detail?view=month&month=2026-07&date=2026-07-20&category=live',
+          plannerStubs
+        )
+        try {
+          expect(mounted.wrapper.get('.schedule-detail-article__title').text()).toBe(title)
+          expect(mounted.router.currentRoute.value.query).toEqual({
+            view: 'month',
+            month: '2026-07',
+            date: '2026-07-20',
+            category: 'live',
+          })
+
+          await mounted.wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+          await flushPromises()
+          expect(mounted.router.currentRoute.value.name).toBe('schedule')
+          expect(mounted.router.currentRoute.value.query).toEqual({
+            calendar: 'month',
+            month: '2026-07',
+            category: 'live',
+          })
+          expect(
+            mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value
+          ).toMatch(/^2026-07-\d{2}$/)
+          expect(mounted.wrapper.find('.schedule-detail-shell').exists()).toBe(false)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
 
     it.each([
       ['week', ''],
