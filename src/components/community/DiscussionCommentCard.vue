@@ -186,7 +186,12 @@
         </Select>
 
         <label class="report-label">{{ $t('comment.reportDescriptionLabel') }}</label>
-        <Textarea v-model="reportDescription" size="sm" :maxlength="200" />
+        <Textarea
+          v-model="reportDescription"
+          size="sm"
+          :maxlength="200"
+          @input="reportDescriptionRevision++"
+        />
       </div>
 
       <template #footer>
@@ -289,6 +294,7 @@ const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
 const reportReason = ref('spam')
 const reportDescription = ref('')
+const reportDescriptionRevision = ref(0)
 const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>('replyFormRef')
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
@@ -579,6 +585,7 @@ async function submitReport() {
   if (!attempt) return
   const reason = reportReason.value
   const description = reportDescription.value
+  const descriptionRevision = reportDescriptionRevision.value
   try {
     await discussionService.reportComment(String(props.comment.id), reason, description, {
       signal: attempt.signal,
@@ -586,7 +593,11 @@ async function submitReport() {
     })
     if (!attempt.isCurrent()) return
     toastStore.success(t('comment.reportSubmitted'))
-    if (reportReason.value === reason && reportDescription.value === description) {
+    if (
+      reportReason.value === reason &&
+      reportDescription.value === description &&
+      reportDescriptionRevision.value === descriptionRevision
+    ) {
       showReportDialog.value = false
       reportDescription.value = ''
     }

@@ -153,20 +153,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/Textarea.vue', () => ({
-  default: {
-    props: ['modelValue'],
-    emits: ['update:modelValue'],
-    template: `
-      <textarea
-        class="textarea-stub"
-        :value="modelValue"
-        @input="$emit('update:modelValue', $event.target.value)"
-      />
-    `,
-  },
-}))
-
 vi.mock('@/components/ui/Select.vue', () => ({
   default: {
     props: ['modelValue'],
@@ -189,6 +175,7 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 
 import CommentCard from '../CommentCard.vue'
 import Button from '@/components/ui/Button.vue'
+import Textarea from '@/components/ui/Textarea.vue'
 
 function createComment(overrides: Partial<Comment> = {}): Comment {
   return {
@@ -742,6 +729,50 @@ describe('CommentCard', () => {
     expect(state.reportComment).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.dialog-stub').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('keeps an unconfirmed report description open when the submitted report succeeds', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    try {
+      await wrapper.get('.menu-btn').trigger('click')
+      await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+      await wrapper.get('textarea').setValue('Original description')
+      await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+      const description = wrapper.get<HTMLTextAreaElement>('textarea')
+      await description.trigger('compositionstart')
+      description.element.value = 'Original description 新草稿'
+      description.element.dispatchEvent(
+        new InputEvent('input', {
+          data: '新草稿',
+          inputType: 'insertCompositionText',
+          isComposing: true,
+          bubbles: true,
+        })
+      )
+      await wrapper.vm.$nextTick()
+      expect(wrapper.getComponent(Textarea).props('modelValue')).toBe('Original description')
+
+      pending.resolve({ success: true })
+      await flushPromises()
+
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
+      expect(wrapper.find('.dialog-stub').exists()).toBe(true)
+      expect(wrapper.get('textarea').element).toBe(description.element)
+      expect(description.element.value).toBe('Original description 新草稿')
+      expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(false)
+
+      await description.trigger('compositionend')
+      expect(wrapper.getComponent(Textarea).props('modelValue')).toBe('Original description 新草稿')
+      await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+      await flushPromises()
+      expect(state.reportComment).toHaveBeenCalledTimes(2)
+      expect(state.reportComment.mock.calls[1]?.[2]).toBe('Original description 新草稿')
+      expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['reason', 'description'] as const)(
