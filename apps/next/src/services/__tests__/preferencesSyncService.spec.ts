@@ -242,6 +242,99 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.update).not.toHaveBeenCalled()
   })
 
+  describe('animation choices during initial preferences loading', () => {
+    it.each(['initial response', 'reconnect retry'] as const)(
+      'preserves a reduced animation choice after the %s and saves it once',
+      async (phase) => {
+        const { settingsStore, sync, response: initial } = await startLoadWithConsent()
+        expect(settingsStore.settings.animationIntensity).toBe('full')
+        expect(settingsStore.settings.enableAnimations).toBe(true)
+
+        settingsStore.setAnimationIntensity('reduced')
+        await nextTick()
+        expect(settingsStore.motionMode).toBe('reduced')
+
+        let response = initial
+        let failedLoadState: { loaded: boolean; loading: boolean } | null = null
+        if (phase === 'reconnect retry') {
+          initial.reject(new ApiError('Preferences unavailable', 503))
+          await flushPromises()
+          failedLoadState = {
+            loaded: sync.hasLoadedPreferences.value,
+            loading: sync.isLoadingPreferences.value,
+          }
+
+          response = Promise.withResolvers<UserPreferences>()
+          preferencesMocks.get.mockReturnValueOnce(response.promise)
+          window.dispatchEvent(new Event('online'))
+          await nextTick()
+        }
+
+        expect(failedLoadState).toEqual(
+          phase === 'reconnect retry' ? { loaded: false, loading: false } : null
+        )
+        expect(sync.isLoadingPreferences.value).toBe(true)
+        expect(preferencesMocks.get).toHaveBeenCalledTimes(phase === 'initial response' ? 1 : 2)
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+        response.resolve({ enable_animations: false })
+        await flushPromises()
+
+        expect(sync.hasLoadedPreferences.value).toBe(true)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+        expect.soft(settingsStore.settings).toMatchObject({
+          animationIntensity: 'reduced',
+          enableAnimations: true,
+        })
+        expect.soft(settingsStore.motionMode).toBe('reduced')
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(499)
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect
+          .soft(preferencesMocks.update)
+          .toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ enable_animations: true }),
+            expect.objectContaining({ signal: expect.any(AbortSignal) })
+          )
+        await vi.advanceTimersByTimeAsync(5000)
+        expect.soft(preferencesMocks.update).toHaveBeenCalledTimes(1)
+        expect.soft(settingsStore.settings).toMatchObject({
+          animationIntensity: 'reduced',
+          enableAnimations: true,
+        })
+        expect.soft(settingsStore.motionMode).toBe('reduced')
+      }
+    )
+
+    it.each(['untouched', 'reverted'] as const)(
+      'accepts disabled remote animations when the local intensity is %s without saving again',
+      async (edit) => {
+        const { settingsStore, sync, response } = await startLoadWithConsent()
+        if (edit === 'reverted') {
+          settingsStore.setAnimationIntensity('reduced')
+          await nextTick()
+          settingsStore.setAnimationIntensity('full')
+          await nextTick()
+        }
+
+        response.resolve({ enable_animations: false })
+        await flushPromises()
+
+        expect(sync.hasLoadedPreferences.value).toBe(true)
+        expect(sync.isLoadingPreferences.value).toBe(false)
+        expect(settingsStore.settings).toMatchObject({
+          animationIntensity: 'full',
+          enableAnimations: false,
+        })
+        expect(settingsStore.motionMode).toBe('none')
+        await vi.advanceTimersByTimeAsync(500)
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(preferencesMocks.update).not.toHaveBeenCalled()
+      }
+    )
+  })
+
   describe('automatic save recovery after reconnecting', () => {
     async function failAutomaticSave(status = 0) {
       const { settingsStore, sync } = await loadPreferences()

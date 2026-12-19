@@ -3,6 +3,7 @@ import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
+import type { AnimationIntensity } from '@/stores/settings'
 import {
   captureAuthSessionSnapshot,
   createAuthSessionOperation,
@@ -39,7 +40,8 @@ function getLocalChanges<State extends object>(
 }
 
 let loadedUserId: string | null = null
-let initialLoad: { userId: string; baseline: UserPreferences } | undefined
+let initialLoad:
+  { userId: string; baseline: UserPreferences; animationIntensity: AnimationIntensity } | undefined
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
@@ -215,14 +217,27 @@ export function usePreferencesSyncService() {
     isLoadingPreferences.value = true
     const reconnectAtStart = reconnectGeneration
     const loadBaseline =
-      initialLoad?.userId === userId ? initialLoad.baseline : settingsStore.exportPreferences()
-    if (!hasLoadedPreferences.value) initialLoad = { userId, baseline: loadBaseline }
+      initialLoad?.userId === userId
+        ? initialLoad
+        : {
+            userId,
+            baseline: settingsStore.exportPreferences(),
+            animationIntensity: settingsStore.settings.animationIntensity,
+          }
+    if (!hasLoadedPreferences.value) initialLoad = loadBaseline
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
       const localPreferences = settingsStore.exportPreferences()
-      const localOverrides = getLocalChanges(loadBaseline, localPreferences, preferenceKeys)
+      const localOverrides = getLocalChanges(
+        loadBaseline.baseline,
+        localPreferences,
+        preferenceKeys
+      )
+      if (settingsStore.settings.animationIntensity !== loadBaseline.animationIntensity) {
+        localOverrides.enable_animations = settingsStore.settings.enableAnimations
+      }
       if (
         (localOverrides.analytics_enabled === true ||
           localOverrides.performance_cookies_enabled === true) &&
