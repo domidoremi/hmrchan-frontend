@@ -117,7 +117,7 @@
           <div class="spinner" />
         </div>
         <StateIndicator
-          v-else-if="searchError && !isUsingSearchFallback"
+          v-else-if="searchError"
           variant="error"
           title-tag="h2"
           :description="searchError"
@@ -394,6 +394,7 @@ import { discussionService, communityService, type Discussion, ApiError } from '
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import {
@@ -437,9 +438,9 @@ const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
 const searchError = ref<string | null>(null)
-const searchSource = ref<PublicPageDataSource>('live')
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
+const seenSearchCursors = new Set<string>()
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let searchRequestToken = 0
 let searchController: AbortController | null = null
@@ -475,7 +476,6 @@ const tabs = computed(() => [
   { id: 'recent' as const, label: t('community.recentDiscussions'), icon: MessageSquare },
   { id: 'hot' as const, label: t('community.hotTopics'), icon: Flame },
 ])
-const isUsingSearchFallback = computed(() => searchSource.value === 'fallback')
 const isUsingHotFallback = computed(() => hotTopicsSource.value === 'fallback')
 const COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE = 'community/hot-topics'
 const COMMUNITY_SEARCH_SNAPSHOT_SCOPE = 'community/search'
@@ -670,9 +670,9 @@ function clearSearch() {
   isSearching.value = false
   isSearchingMore.value = false
   searchError.value = null
-  searchSource.value = 'live'
   searchNextCursor.value = null
   searchHasMore.value = false
+  seenSearchCursors.clear()
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
   searchDebounceTimer = null
 }
@@ -714,25 +714,38 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
     isSearchingMore.value = true
   }
   try {
-    const res = await discussionService.search(q, { limit: 20, cursor: requestCursor }, { signal })
-    if (signal.aborted || token !== searchRequestToken) return false
-    if (reset) {
-      searchResults.value = res.items
-    } else {
-      const existingIds = new Set(searchResults.value.map((item) => item.id))
-      searchResults.value = [
-        ...searchResults.value,
-        ...res.items.filter((item) => !existingIds.has(item.id)),
-      ]
+    let res: { items: Discussion[]; next_cursor?: string | null; has_more: boolean }
+    let responseSource: PublicPageDataSource = 'live'
+    try {
+      res = await discussionService.search(q, { limit: 20, cursor: requestCursor }, { signal })
+    } catch (err) {
+      if (signal.aborted || token !== searchRequestToken) return false
+      if (!isServiceUnavailableError(err)) throw err
+      const cachedResults = await getPublicSnapshot<typeof res>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, {
+        q,
+        cursor: requestCursor,
+        limit: 20,
+      })
+      if (signal.aborted || token !== searchRequestToken) return false
+      res =
+        cachedResults ?? searchFallbackDiscussionsCursor(q, { limit: 20, cursor: requestCursor })
+      responseSource = cachedResults ? 'cached' : 'fallback'
     }
-    searchSource.value = 'live'
-    searchNextCursor.value = res.next_cursor ?? null
-    searchHasMore.value = Boolean(res.has_more && res.next_cursor)
-    await setPublicSnapshot(
-      COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
-      { q, cursor: requestCursor, limit: 20 },
-      res
-    )
+    if (signal.aborted || token !== searchRequestToken) return false
+    const next = readFeedCursor(res, reset ? undefined : seenSearchCursors)
+    searchResults.value = mergeById(reset ? [] : searchResults.value, res.items)
+    if (reset || !next) seenSearchCursors.clear()
+    if (next) seenSearchCursors.add(next)
+    searchNextCursor.value = next
+    searchHasMore.value = next !== null
+    searchError.value = null
+    if (responseSource === 'live') {
+      await setPublicSnapshot(
+        COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
+        { q, cursor: requestCursor, limit: 20 },
+        res
+      )
+    }
     return true
   } catch (err: unknown) {
     if (
@@ -741,34 +754,6 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
       token !== searchRequestToken
     ) {
       return false
-    }
-    if (isServiceUnavailableError(err)) {
-      const snapshotKey = { q, cursor: requestCursor, limit: 20 }
-      const cachedResults = await getPublicSnapshot<{
-        items: Discussion[]
-        next_cursor?: string | null
-        has_more: boolean
-      }>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, snapshotKey)
-      if (signal.aborted || token !== searchRequestToken) return false
-      const fallbackRes = searchFallbackDiscussionsCursor(q, {
-        limit: 20,
-        cursor: requestCursor,
-      })
-      const resolved = cachedResults ?? fallbackRes
-      if (reset) {
-        searchResults.value = resolved.items
-      } else {
-        const existingIds = new Set(searchResults.value.map((item) => item.id))
-        searchResults.value = [
-          ...searchResults.value,
-          ...resolved.items.filter((item) => !existingIds.has(item.id)),
-        ]
-      }
-      searchSource.value = cachedResults ? 'cached' : 'fallback'
-      searchNextCursor.value = resolved.next_cursor ?? null
-      searchHasMore.value = Boolean(resolved.has_more && resolved.next_cursor)
-      searchError.value = null
-      return true
     }
     searchError.value = err instanceof ApiError ? err.message : t('common.error')
     return false
@@ -797,12 +782,12 @@ watch(
     isSearchingMore.value = false
     searchNextCursor.value = null
     searchHasMore.value = false
+    seenSearchCursors.clear()
     resumeSearchOnActivation = Boolean(query)
 
     if (!query) {
       searchResults.value = []
       searchError.value = null
-      searchSource.value = 'live'
       return
     }
 
