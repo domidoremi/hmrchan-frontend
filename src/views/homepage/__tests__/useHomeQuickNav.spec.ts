@@ -6,14 +6,14 @@ import { createVisibilityObserver } from '@/utils/modernAPIs'
 import { useHomeQuickNav } from '../useHomeQuickNav'
 
 const modernApiMocks = vi.hoisted(() => {
-  let callback: ((entries: IntersectionObserverEntry[]) => void) | null = null
+  const callbacks: Array<(entries: IntersectionObserverEntry[]) => void> = []
   const disconnect = vi.fn()
   const observe = vi.fn()
 
   return {
     createVisibilityObserver: vi.fn(
       (nextCallback: (entries: IntersectionObserverEntry[]) => void) => {
-        callback = nextCallback
+        callbacks.push(nextCallback)
         return {
           disconnect,
           observe,
@@ -21,12 +21,12 @@ const modernApiMocks = vi.hoisted(() => {
       }
     ),
     disconnect,
-    emit(entries: IntersectionObserverEntry[]) {
-      callback?.(entries)
+    emit(entries: IntersectionObserverEntry[], observerIndex = callbacks.length - 1) {
+      callbacks[observerIndex]?.(entries)
     },
     observe,
     reset() {
-      callback = null
+      callbacks.length = 0
       disconnect.mockClear()
       observe.mockClear()
       this.createVisibilityObserver.mockClear()
@@ -136,5 +136,72 @@ describe('useHomeQuickNav', () => {
     quickNav.observeHomeSections()
 
     expect(modernApiMocks.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a queued section notification after disconnecting the observer', () => {
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    createSection('home-fold', 0)
+    const rail = createSection('home-rail', 200)
+
+    quickNav.observeHomeSections()
+    quickNav.disconnectHomeSectionObserver()
+    modernApiMocks.emit([
+      {
+        intersectionRatio: 0.8,
+        isIntersecting: true,
+        target: rail,
+      } as IntersectionObserverEntry,
+    ])
+
+    expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
+  })
+
+  it('ignores an old observer after rebuilding and keeps the current observer active', () => {
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    const fold = createSection('home-fold', 0)
+    const rail = createSection('home-rail', 200)
+
+    quickNav.observeHomeSections()
+    quickNav.observeHomeSections()
+    modernApiMocks.emit([
+      {
+        intersectionRatio: 0.8,
+        isIntersecting: true,
+        target: rail,
+      } as IntersectionObserverEntry,
+    ])
+    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+
+    modernApiMocks.emit(
+      [
+        {
+          intersectionRatio: 0.9,
+          isIntersecting: true,
+          target: fold,
+        } as IntersectionObserverEntry,
+      ],
+      0
+    )
+    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+
+    modernApiMocks.emit([
+      {
+        intersectionRatio: 0.95,
+        isIntersecting: true,
+        target: fold,
+      } as IntersectionObserverEntry,
+      {
+        intersectionRatio: 0.1,
+        isIntersecting: true,
+        target: rail,
+      } as IntersectionObserverEntry,
+    ])
+    expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
   })
 })
