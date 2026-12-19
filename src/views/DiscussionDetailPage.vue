@@ -131,6 +131,7 @@ import {
   onScopeDispose,
   onWatcherCleanup,
   ref,
+  shallowRef,
   useTemplateRef,
   watch,
 } from 'vue'
@@ -162,7 +163,12 @@ const { user } = storeToRefs(authStore)
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const loadError = shallowRef<{ key: string } | { message: string } | null>(null)
+const error = computed(() => {
+  const failure = loadError.value
+  if (!failure) return null
+  return 'key' in failure ? t(failure.key) : failure.message
+})
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 const retryVersion = ref(0)
@@ -217,7 +223,7 @@ async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal, 
 
   const retryButton = isRetry ? getRetryButton() : null
   isLoading.value = true
-  error.value = null
+  loadError.value = null
 
   if (retryButton?.matches(':focus')) {
     await nextTick()
@@ -232,14 +238,14 @@ async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal, 
     await discStore.fetchDiscussion(targetDiscussionId, { signal })
     if (signal.aborted) return
     if (discStore.error) {
-      error.value = t(discStore.error)
+      loadError.value = { key: discStore.error }
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
     if (err instanceof ApiError) {
-      error.value = err.message
+      loadError.value = { message: err.message }
     } else {
-      error.value = t('common.error')
+      loadError.value = { key: 'common.error' }
     }
   } finally {
     if (!signal.aborted) isLoading.value = false
