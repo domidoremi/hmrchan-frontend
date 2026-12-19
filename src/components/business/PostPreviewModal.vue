@@ -368,9 +368,11 @@ function onHandlePointerCancel() {
   finishHandleDrag(false)
 }
 
-function onHandleClick() {
-  // Only treat as click-to-close when user didn't drag.
-  if (didHandleDrag) return
+function onHandleClick(e: MouseEvent) {
+  // Suppress only the pointer click after dragging, not keyboard activation.
+  const isDragClick = didHandleDrag && e.detail > 0
+  didHandleDrag = false
+  if (isDragClick) return
   requestClose()
 }
 
@@ -578,6 +580,7 @@ watch(
       sheetDragY.value = 0
       isSheetDragging.value = false
       activePointerId = null
+      didHandleDrag = false
 
       // History integration: add a synthetic entry so Back closes the modal first.
       if (!hasModalHistoryEntry()) {
