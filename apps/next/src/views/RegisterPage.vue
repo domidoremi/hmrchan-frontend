@@ -535,7 +535,8 @@ const riskPendingToken = ref('')
 const riskVerificationCode = ref('')
 const riskMessage = ref('')
 const riskExpiresIn = ref<number | null>(null)
-const riskError = ref('')
+const riskErrorKey = ref('')
+const riskError = computed(() => (riskErrorKey.value ? t(riskErrorKey.value) : ''))
 
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
@@ -649,7 +650,7 @@ if (isAuthenticated.value) {
 
 function clearInlineErrors() {
   emailError.value = ''
-  riskError.value = ''
+  riskErrorKey.value = ''
   mfaErrorKey.value = ''
 }
 
@@ -665,7 +666,7 @@ function returnToPrimaryStep() {
   riskVerificationCode.value = ''
   riskMessage.value = ''
   riskExpiresIn.value = null
-  riskError.value = ''
+  riskErrorKey.value = ''
   pendingMfaLoginToken.value = ''
   mfaMethods.value = []
   mfaMessage.value = ''
@@ -881,7 +882,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       riskVerificationCode.value = ''
       riskMessage.value = result.message || ''
       riskExpiresIn.value = result.expiresIn ?? null
-      riskError.value = ''
+      riskErrorKey.value = ''
       resetRiskTurnstile()
       return
     case 'mfa':
@@ -895,7 +896,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       return
     case 'error':
       if (step.value === 'risk-verification') {
-        riskError.value = t(result.error)
+        riskErrorKey.value = result.error
       } else if (step.value === 'mfa') {
         mfaErrorKey.value = result.error
       } else {
@@ -1270,7 +1271,7 @@ async function handleRiskVerificationSubmit() {
   clearInlineErrors()
   const code = riskVerificationCode.value.trim()
   if (!code) {
-    riskError.value = t('auth.error.codeRequired')
+    riskErrorKey.value = 'auth.error.codeRequired'
     return
   }
   const attempt = formRequests.begin()
@@ -1281,7 +1282,7 @@ async function handleRiskVerificationSubmit() {
       const token = await executeTurnstileChallenge(riskTurnstileRef.value)
       if (!attempt.isCurrent()) return
       if (!token) {
-        riskError.value = t('auth.error.turnstileRequired')
+        riskErrorKey.value = 'auth.error.turnstileRequired'
         return
       }
       riskTurnstileToken.value = token
@@ -1298,7 +1299,7 @@ async function handleRiskVerificationSubmit() {
     if (turnstileEnabled.value) resetRiskTurnstile()
     await applyAuthFlowResult(result)
   } catch (error) {
-    if (attempt.isCurrent()) riskError.value = t(getTurnstileErrorMessageKey(error))
+    if (attempt.isCurrent()) riskErrorKey.value = getTurnstileErrorMessageKey(error)
   } finally {
     attempt.dispose()
   }

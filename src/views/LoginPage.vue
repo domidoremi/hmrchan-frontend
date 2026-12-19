@@ -498,7 +498,8 @@ const riskVerificationCode = ref('')
 const riskMessage = ref('')
 const riskExpiresIn = ref<number | null>(null)
 const riskMethods = ref<string[]>([])
-const riskError = ref('')
+const riskErrorKey = ref('')
+const riskError = computed(() => (riskErrorKey.value ? t(riskErrorKey.value) : ''))
 
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
@@ -657,8 +658,13 @@ async function executeTurnstileChallenge(
 function clearInlineErrors() {
   credentialsError.value = ''
   credentialsErrorCode.value = ''
-  riskError.value = ''
+  riskErrorKey.value = ''
   mfaErrorKey.value = ''
+}
+
+function setAttemptError(isRisk: boolean, key: string) {
+  if (isRisk) riskErrorKey.value = key
+  else credentialsError.value = t(key)
 }
 
 function getPrimaryFallbackRedirect(): string {
@@ -730,7 +736,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       riskMessage.value = result.message || ''
       riskExpiresIn.value = result.expiresIn ?? null
       riskMethods.value = result.methods
-      riskError.value = ''
+      riskErrorKey.value = ''
       nextRedirectTarget.value = resolveAuthRedirectTarget(
         result.redirectTo,
         getPrimaryFallbackRedirect()
@@ -751,7 +757,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       return
     case 'error': {
       if (step.value === 'risk-verification') {
-        riskError.value = t(result.error)
+        riskErrorKey.value = result.error
       } else if (step.value === 'mfa') {
         mfaErrorKey.value = result.error
       } else {
@@ -790,7 +796,7 @@ async function handleRiskVerificationSubmit() {
   clearInlineErrors()
   const code = loginModel.normalizeRiskVerificationCode(riskVerificationCode.value)
   if (!code) {
-    riskError.value = t('auth.error.codeRequired')
+    riskErrorKey.value = 'auth.error.codeRequired'
     return
   }
   await submitLoginForm('risk', riskPendingToken.value, code)
@@ -802,7 +808,6 @@ async function submitLoginForm(kind: 'credentials' | 'risk', identifier: string,
   const risk = kind === 'risk'
   const challengeToken = risk ? riskTurnstileToken : credentialsTurnstileToken
   const issuedAt = risk ? riskTurnstileIssuedAt : credentialsTurnstileIssuedAt
-  const fieldError = risk ? riskError : credentialsError
   try {
     if (
       (risk ? turnstileEnabled.value : showCredentialsTurnstile.value) &&
@@ -817,7 +822,7 @@ async function submitLoginForm(kind: 'credentials' | 'risk', identifier: string,
       )
       if (!attempt.isCurrent()) return
       if (!token) {
-        fieldError.value = t('auth.error.turnstileRequired')
+        setAttemptError(risk, 'auth.error.turnstileRequired')
         return
       }
       challengeToken.value = token
@@ -837,7 +842,7 @@ async function submitLoginForm(kind: 'credentials' | 'risk', identifier: string,
     if (turnstileEnabled.value) (risk ? resetRiskTurnstile : resetCredentialsTurnstile)()
     await applyAuthFlowResult(result)
   } catch (error) {
-    if (attempt.isCurrent()) fieldError.value = t(getTurnstileErrorMessageKey(error))
+    if (attempt.isCurrent()) setAttemptError(risk, getTurnstileErrorMessageKey(error))
   } finally {
     attempt.dispose()
   }
@@ -1023,9 +1028,8 @@ function isAbortError(error: unknown): boolean {
 
 async function runPasskeyAttempt(kind: PasskeyKind) {
   if (isLoading.value) return
-  const targetError = kind === 'risk' ? riskError : credentialsError
   if (!webauthnSupported) {
-    targetError.value = t('auth.error.webauthnUnsupported')
+    setAttemptError(kind === 'risk', 'auth.error.webauthnUnsupported')
     return
   }
 
@@ -1057,7 +1061,7 @@ async function runPasskeyAttempt(kind: PasskeyKind) {
     if (!isCurrent()) return
     if (optionsResult.status === 'error') {
       if (kind !== 'conditional' && optionsResult.code !== 'auth_flow_cancelled') {
-        targetError.value = t(optionsResult.error)
+        setAttemptError(kind === 'risk', optionsResult.error)
       }
       return
     }
@@ -1068,7 +1072,7 @@ async function runPasskeyAttempt(kind: PasskeyKind) {
     })
     if (!isCurrent()) return
     if (!(assertion instanceof PublicKeyCredential)) {
-      targetError.value = t('auth.error.webauthnLoginFailed')
+      setAttemptError(kind === 'risk', 'auth.error.webauthnLoginFailed')
       return
     }
     if (storeLoading.value) return
@@ -1089,7 +1093,9 @@ async function runPasskeyAttempt(kind: PasskeyKind) {
     if (!isCurrent() || (result.status === 'error' && result.code === 'auth_flow_cancelled')) return
     await applyAuthFlowResult(result)
   } catch (error) {
-    if (isCurrent() && !isAbortError(error)) targetError.value = t('auth.error.webauthnLoginFailed')
+    if (isCurrent() && !isAbortError(error)) {
+      setAttemptError(kind === 'risk', 'auth.error.webauthnLoginFailed')
+    }
   } finally {
     attempt.dispose()
   }
