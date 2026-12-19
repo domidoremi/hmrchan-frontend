@@ -157,7 +157,7 @@ async function submitVerification() {
 
   try {
     const response = await authService.verifyIdentity(
-      password.value.trim(),
+      password.value,
       request.action as VerificationAction,
       request.resourceId,
       { signal: controller.signal, skipErrorToast: true }
