@@ -254,9 +254,13 @@ const riskPendingToken = ref('')
 const riskVerificationCode = ref('')
 const riskMessage = ref('')
 const riskExpiresIn = ref<number | null>(null)
-const riskError = ref('')
+const riskErrorKey = ref('')
+const riskError = computed(() => (riskErrorKey.value ? t(riskErrorKey.value) : ''))
 const clientChallengeSiteKey = ref('')
-const clientChallengeError = ref('')
+const clientChallengeErrorKey = ref('')
+const clientChallengeError = computed(() =>
+  clientChallengeErrorKey.value ? t(clientChallengeErrorKey.value) : ''
+)
 const clientChallengeDetail = ref('')
 const isClientChallengeSubmitting = ref(false)
 const clientChallengeStatus = ref<TurnstileWidgetStatus>('idle')
@@ -278,9 +282,11 @@ const riskTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
 const mfaMessage = ref('')
-const mfaError = ref('')
+const mfaErrorKey = ref('')
+const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
-const errorMessage = ref('')
+const errorMessageKey = ref('')
+const errorMessage = computed(() => (errorMessageKey.value ? t(errorMessageKey.value) : ''))
 const errorDetail = ref('')
 const resolvedClientChallengeSiteKey = computed(
   () => clientChallengeSiteKey.value || turnstileSiteKey.value
@@ -308,7 +314,7 @@ function cancelCallbackFlow() {
 function showCancelledCallback() {
   cancelCallbackFlow()
   currentStep.value = 'error'
-  errorMessage.value = t('auth.error.googleLoginFailed')
+  errorMessageKey.value = 'auth.error.googleLoginFailed'
   errorDetail.value = ''
 }
 
@@ -421,20 +427,20 @@ async function executeTurnstileChallenge(
   return token || null
 }
 
-function resolveSecurityStepError(error: unknown): { message: string; detail: string } {
+function resolveSecurityStepError(error: unknown): { messageKey: string; detail: string } {
   const resolved = resolveGoogleAuthSecurityError(error)
   return {
-    message: t(resolved.messageKey),
+    messageKey: resolved.messageKey,
     detail: resolved.detail,
   }
 }
 
 function clearInlineErrors() {
-  clientChallengeError.value = ''
+  clientChallengeErrorKey.value = ''
   clientChallengeDetail.value = ''
-  riskError.value = ''
-  mfaError.value = ''
-  errorMessage.value = ''
+  riskErrorKey.value = ''
+  mfaErrorKey.value = ''
+  errorMessageKey.value = ''
   errorDetail.value = ''
 }
 
@@ -463,25 +469,25 @@ function enterClientChallengeStep(siteKey?: string | null) {
 
   if (!resolvedSiteKey) {
     currentStep.value = 'error'
-    errorMessage.value = t('auth.error.turnstileFailed')
+    errorMessageKey.value = 'auth.error.turnstileFailed'
     errorDetail.value = 'Missing Turnstile site key for Google callback challenge.'
     return
   }
 
   clientChallengeSiteKey.value = resolvedSiteKey
-  clientChallengeError.value = ''
+  clientChallengeErrorKey.value = ''
   clientChallengeDetail.value = ''
   currentStep.value = 'client-challenge'
 }
 
 function handleClientChallengeExpire() {
   clientChallengeStatus.value = 'expired'
-  clientChallengeError.value = t('auth.error.turnstileRequired')
+  clientChallengeErrorKey.value = 'auth.error.turnstileRequired'
   clientChallengeDetail.value = ''
 }
 
 function handleClientChallengeWidgetError(error?: Error) {
-  clientChallengeError.value = t(getTurnstileErrorMessageKey(error))
+  clientChallengeErrorKey.value = getTurnstileErrorMessageKey(error)
   clientChallengeDetail.value = error?.message || ''
 }
 
@@ -491,7 +497,7 @@ async function handleClientChallengeVerify(token: string) {
 
   callbackBusy.value = true
   isClientChallengeSubmitting.value = true
-  clientChallengeError.value = ''
+  clientChallengeErrorKey.value = ''
   clientChallengeDetail.value = ''
 
   try {
@@ -503,7 +509,7 @@ async function handleClientChallengeVerify(token: string) {
 
     if (!pendingGoogleHandoffCode.value.trim()) {
       currentStep.value = 'error'
-      errorMessage.value = t('auth.error.callbackMissingHandoffCode')
+      errorMessageKey.value = 'auth.error.callbackMissingHandoffCode'
       return
     }
 
@@ -516,7 +522,7 @@ async function handleClientChallengeVerify(token: string) {
     if (!flow.isCurrent()) return
     currentStep.value = 'client-challenge'
     const resolvedError = resolveSecurityStepError(error)
-    clientChallengeError.value = resolvedError.message
+    clientChallengeErrorKey.value = resolvedError.messageKey
     clientChallengeDetail.value = resolvedError.detail
     clientChallengeTurnstileRef.value?.reset?.()
   } finally {
@@ -543,7 +549,7 @@ async function applyCallbackResult(result: AuthFlowResult) {
       riskVerificationCode.value = ''
       riskMessage.value = result.message || ''
       riskExpiresIn.value = result.expiresIn ?? null
-      riskError.value = ''
+      riskErrorKey.value = ''
       nextRedirectTarget.value = resolveAuthRedirectTarget(
         result.redirectTo,
         nextRedirectTarget.value
@@ -556,7 +562,7 @@ async function applyCallbackResult(result: AuthFlowResult) {
       pendingMfaLoginToken.value = result.pendingMfaLoginToken
       mfaMethods.value = result.methods
       mfaMessage.value = result.message || ''
-      mfaError.value = ''
+      mfaErrorKey.value = ''
       nextRedirectTarget.value = resolveAuthRedirectTarget(
         result.redirectTo,
         nextRedirectTarget.value
@@ -566,21 +572,21 @@ async function applyCallbackResult(result: AuthFlowResult) {
       if (isExpiredGoogleHandoffResult(result)) {
         clearPendingGoogleHandoff()
         currentStep.value = 'error'
-        errorMessage.value = t('auth.error.googleLoginExpired')
+        errorMessageKey.value = 'auth.error.googleLoginExpired'
         errorDetail.value = result.detail || ''
         return
       }
       if (currentStep.value === 'risk-verification') {
-        riskError.value = t(result.error)
+        riskErrorKey.value = result.error
       } else if (currentStep.value === 'mfa') {
-        mfaError.value = t(result.error)
+        mfaErrorKey.value = result.error
       } else if (result.code && CLIENT_CHALLENGE_ERROR_CODES.has(result.code)) {
         enterClientChallengeStep()
-        clientChallengeError.value = t(result.error)
+        clientChallengeErrorKey.value = result.error
         clientChallengeDetail.value = result.detail || ''
       } else {
         currentStep.value = 'error'
-        errorMessage.value = t(result.error)
+        errorMessageKey.value = result.error
         errorDetail.value = result.detail || ''
       }
       return
@@ -618,7 +624,7 @@ async function retryGoogleAuth() {
   cancelCallbackFlow()
   if (!GOOGLE_AUTH_ENABLED) {
     currentStep.value = 'error'
-    errorMessage.value = t('auth.error.googleLoginFailed')
+    errorMessageKey.value = 'auth.error.googleLoginFailed'
     errorDetail.value = 'Google login is temporarily unavailable.'
     return
   }
@@ -634,7 +640,7 @@ async function handleRiskVerificationSubmit() {
   clearInlineErrors()
 
   if (!riskVerificationCode.value.trim()) {
-    riskError.value = t('auth.error.codeRequired')
+    riskErrorKey.value = 'auth.error.codeRequired'
     return
   }
 
@@ -646,7 +652,7 @@ async function handleRiskVerificationSubmit() {
       const token = await executeTurnstileChallenge(riskTurnstileRef.value)
       if (!flow.isCurrent()) return
       if (!token) {
-        riskError.value = t('auth.error.turnstileRequired')
+        riskErrorKey.value = 'auth.error.turnstileRequired'
         return
       }
       riskTurnstileToken.value = token
@@ -658,7 +664,7 @@ async function handleRiskVerificationSubmit() {
       })
     )
   } catch (error) {
-    if (flow.isCurrent()) riskError.value = t(getTurnstileErrorMessageKey(error))
+    if (flow.isCurrent()) riskErrorKey.value = getTurnstileErrorMessageKey(error)
   } finally {
     if (flow.isCurrent()) {
       if (turnstileEnabled.value) resetRiskTurnstile()
@@ -703,7 +709,7 @@ async function runInitialExchange() {
   if (!flow) return
   if (!GOOGLE_AUTH_ENABLED) {
     currentStep.value = 'error'
-    errorMessage.value = t('auth.error.googleLoginFailed')
+    errorMessageKey.value = 'auth.error.googleLoginFailed'
     errorDetail.value = 'Google login is temporarily unavailable.'
     return
   }
@@ -724,18 +730,17 @@ async function runInitialExchange() {
   scrubSensitiveUrlParameters(['handoff_code'])
   if (callbackError) {
     currentStep.value = 'error'
-    errorMessage.value = t(
+    errorMessageKey.value =
       callbackError === 'access_denied'
         ? 'auth.error.googleAccessDenied'
         : 'auth.error.googleLoginFailed'
-    )
     errorDetail.value = callbackError
     return
   }
 
   if (!handoffCode.trim()) {
     currentStep.value = 'error'
-    errorMessage.value = t('auth.error.callbackMissingHandoffCode')
+    errorMessageKey.value = 'auth.error.callbackMissingHandoffCode'
     errorDetail.value = 'Invalid Google callback: missing handoff_code and error.'
     return
   }
@@ -754,7 +759,7 @@ async function runInitialExchange() {
     }
     if (preparation.status === 'error') {
       currentStep.value = 'error'
-      errorMessage.value = t(preparation.messageKey)
+      errorMessageKey.value = preparation.messageKey
       errorDetail.value = preparation.detail
       return
     }
@@ -765,7 +770,7 @@ async function runInitialExchange() {
     if (!flow.isCurrent()) return
     currentStep.value = 'error'
     const resolved = resolveSecurityStepError(error)
-    errorMessage.value = resolved.message
+    errorMessageKey.value = resolved.messageKey
     errorDetail.value = resolved.detail
   } finally {
     if (flow.isCurrent()) callbackBusy.value = false
