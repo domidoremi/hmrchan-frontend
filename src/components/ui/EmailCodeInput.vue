@@ -15,6 +15,7 @@
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
       :aria-describedby="describedBy"
+      @compositionstart="clearResetTimer"
       @input="handleInput($event, i)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
