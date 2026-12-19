@@ -75,23 +75,28 @@ describe('StateIndicator', () => {
     expect(host.querySelector('button')).toBeNull()
   })
 
-  it('updates the live status when loading fails without including the retry control', async () => {
+  it('preserves page-owned status announcements while the visible state changes', async () => {
     const state = reactive({ variant: 'loading', description: '' })
     const { host } = mountStateIndicator(state)
-    const status = host.querySelector('[role="status"]')
+    const pageStatus = document.createElement('p')
+    pageStatus.setAttribute('role', 'status')
+    pageStatus.textContent = 'Loading the latest items...'
+    host.appendChild(pageStatus)
 
-    expect(status).not.toBeNull()
-    expect(status?.textContent).toContain('Loading...')
+    expect(host.querySelector('[role="status"]')).toBe(pageStatus)
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
     expect(host.querySelector('.state-indicator__visual')?.getAttribute('aria-hidden')).toBe('true')
 
     state.variant = 'error'
     state.description = 'Refresh the page or try again.'
     await nextTick()
 
-    expect(host.querySelector('[role="status"]')).toBe(status)
-    expect(status?.textContent).toContain('Error')
-    expect(status?.textContent).toContain('Refresh the page or try again.')
-    expect(status?.querySelector('button')).toBeNull()
+    expect(host.querySelector('[role="status"]')).toBe(pageStatus)
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+    expect(host.querySelector('.state-indicator__content')?.textContent).toContain('Error')
+    expect(host.querySelector('.state-indicator__content')?.textContent).toContain(
+      'Refresh the page or try again.'
+    )
     expect(host.querySelector('button')?.textContent).toContain('Retry')
   })
 

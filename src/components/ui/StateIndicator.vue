@@ -12,7 +12,7 @@
       </div>
     </div>
 
-    <div class="state-indicator__content" role="status">
+    <div class="state-indicator__content">
       <component :is="titleTag" class="state-indicator__title">{{ resolvedTitle }}</component>
       <p v-if="resolvedDescription" class="state-indicator__description">
         {{ resolvedDescription }}
