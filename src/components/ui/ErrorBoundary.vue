@@ -78,9 +78,12 @@ const timestamp = ref('')
 const copyLabelKey = ref('error.copyReport')
 const copyLabel = computed(() => t(copyLabelKey.value))
 let copyRequest = 0
+let copyController: AbortController | null = null
 
 function invalidateCopy() {
   copyRequest++
+  copyController?.abort()
+  copyController = null
   copyLabelKey.value = 'error.copyReport'
 }
 
@@ -140,10 +143,14 @@ function goHome() {
 }
 
 async function copyReport() {
+  copyController?.abort()
+  const controller = new AbortController()
+  copyController = controller
   const request = ++copyRequest
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
-  const copied = await copyToClipboard(report)
+  const copied = await copyToClipboard(report, controller.signal)
   if (request !== copyRequest) return
+  copyController = null
   copyLabelKey.value = copied ? 'error.copySuccess' : 'error.copyFailed'
 }
 </script>
