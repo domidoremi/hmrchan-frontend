@@ -1,6 +1,6 @@
 <template>
   <div class="state-indicator" :class="`state-indicator--${variant}`">
-    <div class="state-indicator__visual">
+    <div class="state-indicator__visual" aria-hidden="true">
       <div class="state-indicator__glow" />
       <div class="state-indicator__icon-wrapper">
         <AnimatedIcon
@@ -12,7 +12,7 @@
       </div>
     </div>
 
-    <div class="state-indicator__content">
+    <div class="state-indicator__content" role="status">
       <component :is="titleTag" class="state-indicator__title">{{ resolvedTitle }}</component>
       <p v-if="resolvedDescription" class="state-indicator__description">
         {{ resolvedDescription }}
