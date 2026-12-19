@@ -44,9 +44,9 @@
       <div class="draft-meta">
         <span class="draft-status" role="status">{{
           draft.status.value === 'saved'
-            ? '草稿已保存'
+            ? t('spatial.draftSaved')
             : draft.status.value === 'failed'
-              ? '草稿暂时无法保存'
+              ? t('spatial.draftFailed')
               : ''
         }}</span><span class="draft-length">{{ content.length }} / {{ CONTENT_MAX }}</span>
       </div>
@@ -58,8 +58,7 @@
           data-draft-undo
           @click="draft.restore"
         >
-          撤销清空</button
-        ><button
+          {{ t('spatial.undo') }}</button><button
           v-else
           type="button"
           class="text-button"
@@ -67,9 +66,10 @@
           :disabled="isSubmitting"
           @click="draft.clear"
         >
-          清空草稿</button
+          {{ t('spatial.clearDraft') }}</button
         ><button class="button button-dark" type="submit" :disabled="!canSubmit || isSubmitting">
-          {{ isSubmitting ? '发布中…' : '发布讨论' }} <span aria-hidden="true">↗</span>
+          {{ t(isSubmitting ? 'common.loading' : 'community.publish') }}
+          <span aria-hidden="true">↗</span>
         </button>
       </div>
     </form>
