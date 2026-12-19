@@ -102,6 +102,46 @@ describe('useVideoSettings', () => {
     expect(video.loop).toBe(value)
   })
 
+  it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', '123456'])(
+    'restores a renderable subtitle foreground for invalid saved color %j',
+    async (subtitleColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleColor, volume: 0.35 }))
+      const { settings } = await loadSettings()
+      const value = settings.value
+
+      expect(
+        buildSubtitlePreviewStyle({
+          color: value.subtitleColor,
+          backgroundColor: value.subtitleBgColor,
+          backgroundOpacity: value.subtitleBgOpacity,
+          shadow: value.subtitleShadow,
+        }).color
+      ).toBe('#ffffff')
+      expect(value.volume).toBe(0.35)
+    }
+  )
+
+  it.each(['#abc', '#Ab12EF', 'rgb(12, 34, 56)', 'rebeccapurple'])(
+    'preserves a supported subtitle foreground %s',
+    async (subtitleColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleColor }))
+      const { settings } = await loadSettings()
+      expect(settings.value.subtitleColor).toBe(subtitleColor)
+    }
+  )
+
+  it('keeps the selected subtitle foreground when a new color is invalid', async () => {
+    const { settings, setSubtitleColor } = await loadSettings()
+    setSubtitleColor('#123456')
+    setSubtitleColor('#zzzzzz')
+    await nextTick()
+
+    expect(settings.value.subtitleColor).toBe('#123456')
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({
+      subtitleColor: '#123456',
+    })
+  })
+
   it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', 'black'])(
     'uses a renderable subtitle background for invalid saved color %j',
     async (subtitleBgColor) => {
