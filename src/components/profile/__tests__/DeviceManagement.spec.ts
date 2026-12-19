@@ -584,6 +584,86 @@ describe('DeviceManagement', () => {
     expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { success: true, destination: 'editor' },
+    { success: false, destination: 'editor' },
+    { success: true, destination: 'other action' },
+    { success: false, destination: 'other action' },
+    { success: true, destination: 'other editor' },
+    { success: false, destination: 'other editor' },
+    { success: true, destination: 'closed editor' },
+    { success: false, destination: 'closed editor' },
+  ])(
+    'recovers a reopened pending editor without taking focus from $destination (success=$success)',
+    async ({ success, destination }) => {
+      const pending = Promise.withResolvers<boolean>()
+      deviceMocks.updateDeviceName.mockImplementationOnce(() => {
+        ownSessionState.savingSessionIds.value.add('first')
+        return pending.promise.finally(() => ownSessionState.savingSessionIds.value.delete('first'))
+      })
+      const wrapper = renderNameEditor(true)
+      await wrapper.get('.btn-edit').trigger('click')
+      await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
+      await wrapper.get('[aria-label="common.cancel"]').trigger('click')
+      const edit = wrapper.get<HTMLButtonElement>('.device-card .btn-edit')
+      edit.element.focus()
+      await edit.trigger('click')
+      const input = wrapper.get<HTMLInputElement>('.device-name-input')
+      expect(input.element.disabled).toBe(true)
+      expect(document.activeElement).toBe(document.body)
+
+      if (destination === 'other action' || destination === 'other editor') {
+        const otherEdit = wrapper.get<HTMLButtonElement>('.device-card:nth-child(2) .btn-edit')
+        otherEdit.element.focus()
+        if (destination === 'other editor') await otherEdit.trigger('click')
+      } else if (destination === 'closed editor') {
+        const cancel = wrapper.get<HTMLButtonElement>('[aria-label="common.cancel"]')
+        cancel.element.focus()
+        await cancel.trigger('click')
+      }
+      const expectedFocus = destination === 'editor' ? input.element : document.activeElement
+      deviceMocks.cancelEditing.mockClear()
+
+      pending.resolve(success)
+      await flushPromises()
+      expect(document.activeElement).toBe(expectedFocus)
+      expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+      const currentInput = wrapper.element.querySelector<HTMLInputElement>('.device-name-input')
+      expect(
+        currentInput && { disabled: currentInput.disabled, value: currentInput.value }
+      ).toEqual(
+        destination === 'closed editor'
+          ? null
+          : { disabled: false, value: destination === 'other editor' ? 'Second' : 'First' }
+      )
+    }
+  )
+
+  it('does not restore a reopened pending editor focus after unmount', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockImplementationOnce(() => {
+      ownSessionState.savingSessionIds.value.add('first')
+      return pending.promise.finally(() => ownSessionState.savingSessionIds.value.delete('first'))
+    })
+    const wrapper = renderNameEditor(true)
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('[aria-label="common.cancel"]').trigger('click')
+    const edit = wrapper.get<HTMLButtonElement>('.device-card .btn-edit')
+    edit.element.focus()
+    await edit.trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.device-name-input')
+    expect(input.element.disabled).toBe(true)
+    const focus = vi.spyOn(input.element, 'focus')
+    wrapper.unmount()
+
+    pending.resolve(true)
+    await flushPromises()
+    expect(focus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.body)
+    expect(deviceMocks.cancelEditing).toHaveBeenCalledOnce()
+  })
+
   it('does not close an editor after the component is unmounted during saving', async () => {
     const pending = Promise.withResolvers<boolean>()
     deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -50,9 +50,24 @@ const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = use
 const nameInputs = useTemplateRef<HTMLInputElement[]>('nameInputs')
 const editButtons = useTemplateRef<HTMLButtonElement[]>('editButtons')
 let editVersion = 0
+let pendingFocusVersion: number | null = null
+
+watch(
+  () => editingSessionId.value !== null && savingSessionIds.value.has(editingSessionId.value),
+  (isSaving) => {
+    if (isSaving || pendingFocusVersion === null) return
+    const version = pendingFocusVersion
+    pendingFocusVersion = null
+    if (version === editVersion && document.activeElement === document.body) {
+      nameInputs.value?.[0]?.focus()
+    }
+  },
+  { flush: 'post' }
+)
 
 function startNameEditing(session: Device) {
   const version = ++editVersion
+  pendingFocusVersion = savingSessionIds.value.has(session.id) ? version : null
   startEditing(session)
   void nextTick(() => {
     if (version === editVersion) nameInputs.value?.[0]?.focus()
@@ -64,6 +79,7 @@ function cancelNameEditing(restoreLostFocus = false) {
   const restoreFocus =
     restoreLostFocus || nameInputs.value?.[0]?.parentElement?.contains(document.activeElement)
   const version = ++editVersion
+  pendingFocusVersion = null
   cancelEditing()
   if (restoreFocus) {
     void nextTick(() => {
