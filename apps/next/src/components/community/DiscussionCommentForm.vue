@@ -217,6 +217,10 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionStart,
     textarea?.selectionEnd
   )
+  if (result.value.length > maxLength) {
+    toastStore.error(t('comment.validation.tooLong'))
+    return
+  }
   content.value = result.value
   autoResize()
   focusSelection(result.caretStart, result.caretEnd)

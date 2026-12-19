@@ -3,6 +3,7 @@ import { defineComponent, nextTick, reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { commentService } from '@/api/commentService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import type { applyPlainTextSnippet } from '@/utils/plainTextTools'
 
 enableAutoUnmount(afterEach)
 
@@ -11,7 +12,7 @@ const state = vi.hoisted(() => ({
   route: { fullPath: '' },
   addComment: vi.fn(),
   updateBlocker: vi.fn(),
-  applyPlainTextSnippet: vi.fn((value: string) => ({
+  applyPlainTextSnippet: vi.fn<typeof applyPlainTextSnippet>((value: string) => ({
     value: `formatted:${value}`,
     caretStart: 0,
     caretEnd: 0,
@@ -170,6 +171,7 @@ vi.mock('@/components/thread/PlainTextToolbar.vue', () => ({
       <div class="toolbar-stub">
         <button type="button" class="toolbar-media-btn" @click="$emit('action', 'media')">media</button>
         <button type="button" class="toolbar-bold-btn" @click="$emit('action', 'bold')">bold</button>
+        <button type="button" class="toolbar-mention-btn" @click="$emit('action', 'mention')">mention</button>
       </div>
     `,
   },
@@ -245,6 +247,128 @@ describe('CommentForm', () => {
     state.toastStore.error.mockReset()
     state.authStore.user = { id: 'viewer-1', username: 'alice' }
     state.authStore.isAuthenticated = true
+  })
+
+  describe('toolbar text length limits', () => {
+    beforeEach(async () => {
+      const textTools =
+        await vi.importActual<typeof import('@/utils/plainTextTools')>('@/utils/plainTextTools')
+      const validation =
+        await vi.importActual<typeof import('@/utils/security')>('@/utils/security')
+      state.applyPlainTextSnippet.mockImplementation(textTools.applyPlainTextSnippet)
+      state.validateComment.mockImplementation(validation.validateComment)
+    })
+
+    afterEach(() => {
+      state.applyPlainTextSnippet.mockReset()
+      state.validateComment.mockReset()
+      vi.restoreAllMocks()
+    })
+
+    it('rejects an oversized mention without changing a full draft, selection, or queued image', async () => {
+      const draft = 'abcd'.repeat(500)
+      state.addComment.mockResolvedValue({ success: true })
+      const wrapper = mountCommentForm()
+      await wrapper.get('.toolbar-media-btn').trigger('click')
+      await wrapper.get('.uploader-success-btn').trigger('click')
+      await wrapper.get('textarea').setValue(draft)
+      const textarea = wrapper.get<HTMLTextAreaElement>('textarea').element
+      textarea.setSelectionRange(2000, 2000)
+      const focusSpy = vi.spyOn(textarea, 'focus')
+      const selectionSpy = vi.spyOn(textarea, 'setSelectionRange')
+      expect(state.validateComment(draft)).toEqual({ valid: true })
+      expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+
+      await wrapper.get('.toolbar-mention-btn').trigger('click')
+      await flushPromises()
+
+      expect(state.applyPlainTextSnippet).toHaveBeenCalledExactlyOnceWith(
+        draft,
+        'mention',
+        2000,
+        2000
+      )
+      expect.soft(textarea.value).toBe(draft)
+      expect.soft(textarea.selectionStart).toBe(2000)
+      expect.soft(textarea.selectionEnd).toBe(2000)
+      expect.soft(focusSpy).not.toHaveBeenCalled()
+      expect.soft(selectionSpy).not.toHaveBeenCalled()
+      expect
+        .soft(state.toastStore.error)
+        .toHaveBeenCalledExactlyOnceWith('comment.validation.tooLong')
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.addComment).not.toHaveBeenCalled()
+      expect(wrapper.emitted('submitted')).toBeUndefined()
+      expect(state.commentService.uploadImage).not.toHaveBeenCalled()
+      expect(state.commentService.deleteImage).not.toHaveBeenCalled()
+      expect(state.uploaderClear).not.toHaveBeenCalled()
+      expect(wrapper.find('.uploader-stub').exists()).toBe(true)
+      expect(wrapper.text()).toContain('1 / 9 comment.toolbar.media')
+      expect(state.routerPush).not.toHaveBeenCalled()
+      expect
+        .soft(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled)
+        .toBe(false)
+
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+
+      expect.soft(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+        content: draft,
+        image_ids: ['image-2'],
+      })
+      expect.soft(wrapper.emitted('submitted')).toHaveLength(1)
+    })
+
+    it.each([
+      {
+        label: 'an insertion ending exactly at the limit',
+        draft: 'abcd'.repeat(499) + 'ab',
+        start: 1998,
+        end: 1998,
+        expected: 'abcd'.repeat(499) + 'ab @',
+        caret: 2000,
+      },
+      {
+        label: 'a selected replacement in a full draft',
+        draft: 'abcd'.repeat(500),
+        start: 100,
+        end: 104,
+        expected: 'abcd'.repeat(25) + ' @' + 'abcd'.repeat(474),
+        caret: 102,
+      },
+    ])(
+      'allows $label and restores the resulting caret',
+      async ({ draft, start, end, expected, caret }) => {
+        const wrapper = mountCommentForm()
+        await wrapper.get('textarea').setValue(draft)
+        const textarea = wrapper.get<HTMLTextAreaElement>('textarea').element
+        textarea.setSelectionRange(start, end)
+        const focusSpy = vi.spyOn(textarea, 'focus')
+        expect(state.validateComment(draft)).toEqual({ valid: true })
+
+        await wrapper.get('.toolbar-mention-btn').trigger('click')
+        await flushPromises()
+
+        expect(state.applyPlainTextSnippet).toHaveBeenCalledExactlyOnceWith(
+          draft,
+          'mention',
+          start,
+          end
+        )
+        expect(textarea.value).toBe(expected)
+        expect(textarea.value.length).toBeLessThanOrEqual(2000)
+        expect(textarea.selectionStart).toBe(caret)
+        expect(textarea.selectionEnd).toBe(caret)
+        expect(focusSpy).toHaveBeenCalledOnce()
+        expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.addComment).not.toHaveBeenCalled()
+        expect(wrapper.emitted('submitted')).toBeUndefined()
+        expect(state.uploaderClear).not.toHaveBeenCalled()
+        expect(state.routerPush).not.toHaveBeenCalled()
+      }
+    )
   })
 
   it('renders reply placeholders and submits a reply successfully', async () => {

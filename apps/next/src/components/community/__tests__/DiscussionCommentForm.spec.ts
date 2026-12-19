@@ -14,11 +14,13 @@ const state = vi.hoisted(() => {
     route: { fullPath: '' },
     addComment: vi.fn(),
     updateBlocker: vi.fn(),
-    applyPlainTextSnippet: vi.fn((value: string) => ({
-      value: `formatted:${value}`,
-      caretStart: 0,
-      caretEnd: 0,
-    })),
+    applyPlainTextSnippet: vi.fn<typeof import('@/utils/plainTextTools').applyPlainTextSnippet>(
+      (value) => ({
+        value: `formatted:${value}`,
+        caretStart: 0,
+        caretEnd: 0,
+      })
+    ),
     validateComment: vi.fn((value: string) => ({
       valid: value.trim().length > 0,
     })),
@@ -170,6 +172,7 @@ vi.mock('@/components/thread/PlainTextToolbar.vue', () => ({
     template: `
       <div class="toolbar-stub">
         <button type="button" class="toolbar-bold-btn" @click="$emit('action', 'bold')">bold</button>
+        <button type="button" class="toolbar-mention-btn" @click="$emit('action', 'mention')">mention</button>
       </div>
     `,
   },
@@ -311,6 +314,94 @@ describe('DiscussionCommentForm', () => {
     await nextTick()
     expect(focusSpy).toHaveBeenCalled()
     expect(selectionSpy).not.toHaveBeenCalled()
+  })
+
+  describe('toolbar length limits', () => {
+    const fullDraft = 'abcdefghijklmnopqrst'.repeat(100)
+
+    it.each([
+      {
+        label: 'rejects a mention that exceeds a full draft',
+        draft: fullDraft,
+        start: 2000,
+        end: 2000,
+        expected: fullDraft,
+        caret: 2000,
+        rejected: true,
+      },
+      {
+        label: 'allows a mention whose final length is exactly the limit',
+        draft: fullDraft.slice(0, 1998),
+        start: 1998,
+        end: 1998,
+        expected: fullDraft.slice(0, 1998) + ' @',
+        caret: 2000,
+        rejected: false,
+      },
+      {
+        label: 'replaces a selection in a full draft without losing surrounding text',
+        draft: fullDraft,
+        start: 900,
+        end: 904,
+        expected: fullDraft.slice(0, 900) + ' @' + fullDraft.slice(904),
+        caret: 902,
+        rejected: false,
+      },
+    ])('$label with real helpers', async ({ draft, start, end, expected, caret, rejected }) => {
+      const previousSnippet = state.applyPlainTextSnippet.getMockImplementation()
+      const previousValidation = state.validateComment.getMockImplementation()
+      if (!previousSnippet || !previousValidation) throw new Error('Missing composer mock defaults')
+      const { applyPlainTextSnippet } =
+        await vi.importActual<typeof import('@/utils/plainTextTools')>('@/utils/plainTextTools')
+      const { validateComment } =
+        await vi.importActual<typeof import('@/utils/security')>('@/utils/security')
+      state.applyPlainTextSnippet.mockImplementation(applyPlainTextSnippet)
+      state.validateComment.mockImplementation(validateComment)
+      const wrapper = mountDiscussionCommentForm()
+      try {
+        expect(validateComment(draft)).toEqual({ valid: true })
+        const textarea = wrapper.get<HTMLTextAreaElement>('textarea').element
+        await wrapper.get('textarea').setValue(draft)
+        await flushPromises()
+        const submit = wrapper.get<HTMLButtonElement>('button[type="submit"]')
+        expect(submit.element.disabled).toBe(false)
+        textarea.setSelectionRange(start, end)
+        textarea.style.height = '84px'
+        const focus = vi.spyOn(textarea, 'focus')
+        const selection = vi.spyOn(textarea, 'setSelectionRange')
+        const scrollHeight = vi.spyOn(textarea, 'scrollHeight', 'get').mockReturnValue(96)
+        try {
+          await wrapper.get('.toolbar-mention-btn').trigger('click')
+          await flushPromises()
+
+          expect(state.applyPlainTextSnippet).toHaveBeenLastCalledWith(draft, 'mention', start, end)
+          expect.soft(textarea.value).toBe(expected)
+          expect.soft(textarea.selectionStart).toBe(caret)
+          expect.soft(textarea.selectionEnd).toBe(caret)
+          expect.soft(submit.element.disabled).toBe(false)
+          expect(textarea.value.length).toBeLessThanOrEqual(2000)
+          expect
+            .soft(state.toastStore.error.mock.calls)
+            .toEqual(rejected ? [['comment.validation.tooLong']] : [])
+          expect.soft(focus).toHaveBeenCalledTimes(rejected ? 0 : 1)
+          expect.soft(selection.mock.calls).toEqual(rejected ? [] : [[caret, caret]])
+          expect.soft(scrollHeight).toHaveBeenCalledTimes(rejected ? 0 : 1)
+          expect.soft(textarea.style.height).toBe(rejected ? '84px' : '96px')
+          expect(state.addComment).not.toHaveBeenCalled()
+          expect(state.rateLimiter.record).not.toHaveBeenCalled()
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+          expect(wrapper.emitted('submitted')).toBeUndefined()
+        } finally {
+          focus.mockRestore()
+          selection.mockRestore()
+          scrollHeight.mockRestore()
+        }
+      } finally {
+        wrapper.unmount()
+        state.applyPlainTextSnippet.mockImplementation(previousSnippet)
+        state.validateComment.mockImplementation(previousValidation)
+      }
+    })
   })
 
   it('blocks submissions when rate limited and reports the remaining cooldown', async () => {
