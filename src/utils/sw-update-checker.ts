@@ -458,6 +458,13 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
   showAutoRefreshBlockedToast()
 }
 
+function reportUpdateCheckFailure(error: unknown): void {
+  if (SW_UPDATE_DEBUG) {
+    console.error('[SW Update] Check failed:', error)
+  }
+  reportClientError('sw.update.check_failed', error)
+}
+
 async function checkForUpdates(showToast: boolean): Promise<void> {
   if (!readyToCheck || isChecking || !('serviceWorker' in navigator)) return
   isChecking = true
@@ -475,11 +482,14 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       try {
         await registration.update()
       } catch (error) {
+        if (token !== initToken) return
         if (isInvalidStateError(error)) {
           logDebug('Update already in progress')
-          return
+          if (!registration.waiting) return
+        } else {
+          if (!registration.waiting) throw error
+          reportUpdateCheckFailure(error)
         }
-        throw error
       }
     }
     if (token !== initToken) return
@@ -519,10 +529,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
     }
   } catch (error) {
     if (token !== initToken) return
-    if (SW_UPDATE_DEBUG) {
-      console.error('[SW Update] Check failed:', error)
-    }
-    reportClientError('sw.update.check_failed', error)
+    reportUpdateCheckFailure(error)
   } finally {
     if (token === initToken) {
       isChecking = false
