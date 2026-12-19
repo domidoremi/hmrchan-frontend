@@ -9,6 +9,7 @@ enableAutoUnmount(afterEach)
 type HistorySummary = { history?: number | null }
 
 const pageSize = ref(20)
+const locale = ref('en')
 const authState = reactive<{ user: { id: string } | null }>({ user: { id: 'user-a' } })
 
 const state = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ const state = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
+    locale,
   }),
 }))
 
@@ -102,6 +104,7 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
         @click="$emit('select', preview)"
       >
         {{ preview.title }}|{{ preview.thumbnailUrl || 'empty' }}|{{ preview.target }}|{{ emptyLabel }}|{{ emptyHint }}
+        <slot name="badge" />
       </button>
     `,
   },
@@ -126,6 +129,7 @@ async function confirmHistoryClear(wrapper: ReturnType<typeof mountHistoryTab>) 
 describe('ProfileHistoryTab', () => {
   beforeEach(() => {
     pageSize.value = 20
+    locale.value = 'en'
     authState.user = { id: 'user-a' }
     transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
@@ -171,6 +175,22 @@ describe('ProfileHistoryTab', () => {
       has_more: true,
       next_cursor: 'next-page',
     })
+  })
+
+  it('updates history time badges when the application language changes without reloading history', async () => {
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const dates = [new Date('2026-04-14T10:00:00Z'), new Date('2026-04-14T11:00:00Z')]
+
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ja', 'en']) {
+      locale.value = language
+      await nextTick()
+      const formatter = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' })
+      expect(wrapper.findAll('.card-time').map((badge) => badge.text())).toEqual(
+        dates.map((date) => formatter.format(date))
+      )
+    }
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
   })
 
   it.each([

@@ -147,7 +147,7 @@ interface HistoryGroup {
 }
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
@@ -415,7 +415,7 @@ async function confirmClearHistory() {
 
 function formatTime(dateStr: string): string {
   const d = new Date(dateStr)
-  return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  return d.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
 function goToPreview(preview: PostPreviewModel) {
