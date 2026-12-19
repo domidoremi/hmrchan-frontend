@@ -395,6 +395,7 @@ import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresenta
 import { formatRelativeTime } from '@/utils/date'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import {
@@ -552,7 +553,7 @@ function goToExplore() {
 }
 
 function scrollToElement(target: HTMLElement | null) {
-  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target?.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'start' })
 }
 
 async function scrollToComposer() {

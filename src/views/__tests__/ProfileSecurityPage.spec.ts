@@ -185,6 +185,77 @@ describe('ProfileSecurityPage', () => {
     expect(securityPageState.getProfile).toHaveBeenCalledTimes(1)
   })
 
+  describe('workspace anchor scrolling', () => {
+    const scrollIntoView = vi.fn()
+    let restoreEnvironment: (() => void)[] = []
+
+    beforeEach(() => {
+      scrollIntoView.mockClear()
+      const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+      Object.defineProperty(Element.prototype, 'scrollIntoView', {
+        configurable: true,
+        value: scrollIntoView,
+      })
+      restoreEnvironment.push(() => {
+        if (originalScroll)
+          Object.defineProperty(Element.prototype, 'scrollIntoView', originalScroll)
+        else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      })
+      for (const [element, attribute] of [
+        [document.documentElement, 'data-motion'],
+        [document.documentElement, 'data-smooth-scroll'],
+        [document.body, 'data-motion'],
+      ] as const) {
+        const original = element.getAttribute(attribute)
+        element.removeAttribute(attribute)
+        restoreEnvironment.push(() => {
+          if (original === null) element.removeAttribute(attribute)
+          else element.setAttribute(attribute, original)
+        })
+      }
+      vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }))
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      for (const restore of restoreEnvironment.reverse()) restore()
+      restoreEnvironment = []
+    })
+
+    it.each(['none', 'reduced'])(
+      'respects updated %s motion for hash navigation',
+      async (motion) => {
+        const router = await createTestRouter('/profile/security#credentials')
+        const wrapper = mount(ProfileSecurityPage, {
+          global: {
+            plugins: [router],
+            mocks: { $t: (key: string) => key },
+            stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+          },
+        })
+        await flushPromises()
+        expect(scrollIntoView).not.toHaveBeenCalled()
+
+        await router.push('/profile/security#devices')
+        await flushPromises()
+        expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' })
+        expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+          wrapper.get('[data-testid="profile-security-devices-section"]').element
+        )
+
+        document.documentElement.dataset['motion'] = motion
+        await router.push('/profile/security#activity')
+        await flushPromises()
+
+        expect(scrollIntoView).toHaveBeenCalledTimes(2)
+        expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'instant', block: 'start' })
+        expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+          wrapper.get('[data-testid="profile-security-activity-section"]').element
+        )
+      }
+    )
+  })
+
   it('opens the devices workspace and keeps revoke-all wired', async () => {
     const router = await createTestRouter('/profile/security#devices')
     const wrapper = mount(ProfileSecurityPage, {
