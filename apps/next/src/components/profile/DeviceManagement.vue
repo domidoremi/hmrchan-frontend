@@ -320,6 +320,7 @@ function getLocationText(session: Device): string {
                 class="device-name-input"
                 :placeholder="t('devices.namePlaceholder')"
                 :aria-label="t('devices.namePlaceholder')"
+                @input="editRevision++"
                 @keydown="handleDeviceNameKeydown($event, session.id)"
               />
               <button

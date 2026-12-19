@@ -319,6 +319,78 @@ describe('DeviceManagement', () => {
     wrapper.unmount()
   })
 
+  it('keeps an unconfirmed device name open when an earlier rename succeeds', async () => {
+    const rename = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(rename.promise)
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          {
+            id: currentDeviceId,
+            is_current: true,
+            is_trusted: false,
+            device_name: 'Work Mac',
+            device_type: 'desktop',
+          },
+        ],
+      },
+    })
+
+    try {
+      await wrapper.get('.btn-edit').trigger('click')
+      const input = wrapper.get<HTMLInputElement>('.device-name-input')
+      await input.setValue('Submitted name')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith(
+        currentDeviceId,
+        'Submitted name'
+      )
+      expect(input.element.disabled).toBe(false)
+      expect(
+        wrapper.get<HTMLButtonElement>('button[aria-label="common.save"]').element.disabled
+      ).toBe(true)
+
+      await input.trigger('compositionstart')
+      input.element.value = 'Submitted name 新草稿'
+      input.element.dispatchEvent(
+        new InputEvent('input', {
+          data: '新草稿',
+          inputType: 'insertCompositionText',
+          isComposing: true,
+          bubbles: true,
+        })
+      )
+      await flushPromises()
+      expect(editingState.editingDeviceName.value).toBe('Submitted name')
+
+      rename.resolve(true)
+      await flushPromises()
+
+      expect(wrapper.find('.device-name-input').exists()).toBe(true)
+      expect(wrapper.get('.device-name-input').element).toBe(input.element)
+      expect(input.element.value).toBe('Submitted name 新草稿')
+      expect(editingState.editingSessionId.value).toBe(currentDeviceId)
+      expect(deviceMocks.cancelEditing).not.toHaveBeenCalled()
+
+      await input.trigger('compositionend')
+      expect(editingState.editingDeviceName.value).toBe('Submitted name 新草稿')
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+      expect(deviceMocks.updateDeviceName.mock.calls[1]).toEqual([
+        currentDeviceId,
+        'Submitted name 新草稿',
+      ])
+      expect(deviceMocks.cancelEditing).toHaveBeenCalledOnce()
+      expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    } finally {
+      rename.resolve(true)
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it.each([
     { scenario: 'another device', cancelFirst: true, nextDeviceIndex: 1, draft: 'Phone draft' },
     {
