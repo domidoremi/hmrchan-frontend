@@ -696,6 +696,7 @@ function startAutoPlay() {
   stopAutoPlay()
   if (
     !pageActive ||
+    document.hidden ||
     isLoading.value ||
     isLightboxOpen.value ||
     post.value?.id !== postId.value ||
@@ -1188,6 +1189,7 @@ async function fetchPost() {
 
 onMounted(() => {
   pageActive = true
+  document.addEventListener('visibilitychange', startAutoPlay)
   syncPostAccessTracking()
   syncNavigationContext()
   void fetchPost()
@@ -1365,6 +1367,7 @@ function scheduleStageListeners() {
 
 onActivated(() => {
   pageActive = true
+  document.addEventListener('visibilitychange', startAutoPlay)
   syncPostAccessTracking()
   if (loadPostOnActivation) {
     loadPostOnActivation = false
@@ -1379,6 +1382,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   pageActive = false
+  document.removeEventListener('visibilitychange', startAutoPlay)
   syncPostAccessTracking()
   loadPostOnActivation = postController !== null
   cancelPostRequest()
@@ -1395,6 +1399,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   pageActive = false
+  document.removeEventListener('visibilitychange', startAutoPlay)
   syncPostAccessTracking()
   cancelPostRequest()
   isLoading.value = false

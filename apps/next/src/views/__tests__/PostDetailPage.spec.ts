@@ -1857,6 +1857,140 @@ describe('PostDetailPage', () => {
     }
   )
 
+  it.each([false, true])(
+    'pauses autoplay in a hidden tab and waits a full interval on return (initially hidden: %s)',
+    async (initiallyHidden) => {
+      vi.useFakeTimers()
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(initiallyHidden)
+      mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+      const wrapper = mountDetailPage({ stubTransition: true })
+
+      try {
+        await flushPromises()
+        if (!initiallyHidden) {
+          vi.advanceTimersByTime(4000)
+          hidden.mockReturnValue(true)
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        vi.advanceTimersByTime(9000)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+
+        hidden.mockReturnValue(false)
+        document.dispatchEvent(new Event('visibilitychange'))
+        vi.advanceTimersByTime(4499)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+        vi.advanceTimersByTime(1)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      } finally {
+        wrapper.unmount()
+        hidden.mockRestore()
+        vi.useRealTimers()
+        await flushPromises()
+      }
+    }
+  )
+
+  it('does not resume a manually paused slideshow in a hidden tab or open lightbox', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+    const wrapper = mountDetailPage({ stubTransition: true })
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(7500)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(9000)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+
+      wrapper.getComponent({ name: 'MediaLightbox' }).vm.$emit('update:isOpen', false)
+      await flushPromises()
+      vi.advanceTimersByTime(4499)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="3"]').classes()).toContain('active')
+    } finally {
+      wrapper.unmount()
+      hidden.mockRestore()
+      vi.useRealTimers()
+      await flushPromises()
+    }
+  })
+
+  it('preserves a manual pause on early tab return and releases visibility listeners across visits', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const added = vi.spyOn(document, 'addEventListener')
+    const removed = vi.spyOn(document, 'removeEventListener')
+    mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+    const active = ref(true)
+    const wrapper = mountDetailPage({ active, stubTransition: true })
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(1000)
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(6499)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="3"]').classes()).toContain('active')
+
+      const visibilityListeners = added.mock.calls.filter(([type]) => type === 'visibilitychange')
+      expect(visibilityListeners.length).toBeGreaterThan(0)
+      active.value = false
+      await flushPromises()
+      for (const [type, listener] of visibilityListeners) {
+        expect(removed.mock.calls.some(([t, fn]) => t === type && fn === listener)).toBe(true)
+      }
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(9000)
+      await flushPromises()
+
+      active.value = true
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="3"]').classes()).toContain('active')
+      vi.advanceTimersByTime(4499)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="3"]').classes()).toContain('active')
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+    } finally {
+      wrapper.unmount()
+      const timerCount = vi.getTimerCount()
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(vi.getTimerCount()).toBe(timerCount)
+      hidden.mockRestore()
+      added.mockRestore()
+      removed.mockRestore()
+      vi.useRealTimers()
+      await flushPromises()
+    }
+  })
+
   it('keeps autoplay stopped while deactivated or reactivated with a pending post request', async () => {
     vi.useFakeTimers()
     const nextPost = { ...galleryPost, id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a337' }
