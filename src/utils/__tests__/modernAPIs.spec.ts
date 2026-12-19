@@ -214,6 +214,49 @@ describe('modernAPIs', () => {
     await expect(cancellable.promise).resolves.toBe('ok')
   })
 
+  it('does not start a clipboard write when already cancelled', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    document.execCommand = vi.fn(() => true)
+    const controller = new AbortController()
+    controller.abort()
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard('cancelled-copy', controller.signal)).resolves.toBe(false)
+
+    expect(writeText).not.toHaveBeenCalled()
+    expect(document.execCommand).not.toHaveBeenCalled()
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it.each(['resolve', 'reject'])(
+    'does not report success or run a fallback after a cancelled clipboard write %ss',
+    async (outcome) => {
+      const writing = Promise.withResolvers<void>()
+      const writeText = vi.fn().mockReturnValue(writing.promise)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      document.execCommand = vi.fn(() => true)
+      const controller = new AbortController()
+      const { copyToClipboard } = await loadModernApis()
+
+      const copying = copyToClipboard('cancelled-copy', controller.signal)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('cancelled-copy')
+      controller.abort()
+      if (outcome === 'resolve') writing.resolve()
+      else writing.reject(new Error('Clipboard unavailable'))
+
+      await expect(copying).resolves.toBe(false)
+      expect(document.execCommand).not.toHaveBeenCalled()
+      expect(document.querySelector('textarea')).toBeNull()
+    }
+  )
+
   it.each(['success', 'failure', 'exception'])(
     'removes the fallback copy field and restores focus on %s',
     async (outcome) => {
