@@ -47,8 +47,8 @@
             <p class="field-hint">{{ $t('auth.passkeyRecovery.passwordHint') }}</p>
           </div>
 
-          <p v-if="successMessage" class="auth-helper auth-helper--emphasis">
-            {{ successMessage }}
+          <p v-if="codeSent" class="auth-helper auth-helper--emphasis">
+            {{ $t('auth.passkeyRecovery.codeSent') }}
           </p>
           <p v-if="errorMessage" class="field-error">{{ errorMessage }}</p>
 
@@ -106,7 +106,7 @@ const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
 const errorMessage = ref('')
-const successMessage = ref('')
+const codeSent = ref(false)
 const requests = useAuthEntryAttempt()
 const isSubmitting = requests.busy
 
@@ -115,7 +115,7 @@ watch(
   () => {
     requests.cancel()
     errorMessage.value = ''
-    successMessage.value = ''
+    codeSent.value = false
   },
   { flush: 'sync' }
 )
@@ -154,7 +154,7 @@ async function handleSubmit() {
   if (isSubmitting.value) return
 
   errorMessage.value = ''
-  successMessage.value = ''
+  codeSent.value = false
 
   if (!email.value.trim()) {
     errorMessage.value = t('auth.emailRequired')
@@ -172,7 +172,7 @@ async function handleSubmit() {
       )
       if (!attempt.isCurrent()) return
       step.value = 'verify'
-      successMessage.value = t('auth.passkeyRecovery.codeSent')
+      codeSent.value = true
       return
     }
 
