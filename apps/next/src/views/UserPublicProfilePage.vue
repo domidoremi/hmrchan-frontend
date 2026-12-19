@@ -167,7 +167,10 @@ const isLoading = ref(false)
 const profileError = shallowRef<ApiError | 'common.error' | null>(null)
 const error = computed(() => {
   const failure = profileError.value
-  return failure instanceof ApiError ? failure.message : failure ? t(failure) : null
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
 })
 const actionType = ref<'follow' | 'block' | null>(null)
 let requestToken = 0

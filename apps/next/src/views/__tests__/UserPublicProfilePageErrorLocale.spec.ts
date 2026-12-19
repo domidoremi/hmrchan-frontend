@@ -44,10 +44,23 @@ vi.mock('@/api', () => ({
   userRelationsService: mocks.service,
   ApiError: class MockApiError extends Error {
     status: number
+    code: string | undefined
+    details: Record<string, unknown> | undefined
+    messageKey: string | undefined
 
-    constructor(message: string, status: number) {
+    constructor(
+      message: string,
+      status: number,
+      code?: string,
+      details?: Record<string, unknown>,
+      messageKey?: string
+    ) {
       super(message)
+      this.name = 'ApiError'
       this.status = status
+      this.code = code
+      this.details = details
+      this.messageKey = messageKey
     }
   },
 }))
@@ -91,6 +104,25 @@ const failureCases = [
   { request: 'getRelation', kind: 'ordinary Error' },
   { request: 'getUserProfile', kind: 'custom ApiError' },
   { request: 'getRelation', kind: 'custom ApiError' },
+  {
+    request: 'getUserProfile',
+    kind: 'client-marked networkError ApiError',
+    clientError: 'networkError',
+    status: 0,
+  },
+  {
+    request: 'getRelation',
+    kind: 'client-marked timeout ApiError',
+    clientError: 'timeout',
+    status: 408,
+  },
+  {
+    request: 'getUserProfile',
+    kind: 'client-marked serviceUnavailable ApiError',
+    clientError: 'serviceUnavailable',
+    status: 503,
+  },
+  { request: 'getRelation', kind: 'unmarked key-like ApiError' },
 ] as const
 
 enableAutoUnmount(afterEach)
@@ -159,13 +191,34 @@ function expectNoSideEffects() {
 describe('Public user profile persistent error language', () => {
   it.each(failureCases)(
     'retains $request failure from $kind across language changes and retries explicitly',
-    async ({ request, kind }) => {
-      const customMessage = `Custom ${request} response — 保留原文`
-      mocks.service[request].mockRejectedValueOnce(
-        kind === 'custom ApiError'
-          ? new ApiError(customMessage, 503)
-          : new Error('Temporary profile read failure')
-      )
+    async (failureCase) => {
+      const { request, kind } = failureCase
+      const customMessage = `  Custom ${request} response — 保留原文  `
+      const keyLikeMessage = 'error.networkError'
+      const clientError = 'clientError' in failureCase ? failureCase.clientError : null
+      const expectedDescription = (locale: keyof typeof translations) => {
+        if (clientError) return translations[locale].error[clientError]
+        if (kind === 'custom ApiError') return customMessage
+        if (kind === 'unmarked key-like ApiError') return keyLikeMessage
+        return translations[locale].common.error
+      }
+      let failure: Error
+      if ('clientError' in failureCase) {
+        failure = new ApiError(
+          ja.error[failureCase.clientError],
+          failureCase.status,
+          undefined,
+          undefined,
+          `error.${failureCase.clientError}`
+        )
+      } else if (kind === 'custom ApiError') {
+        failure = new ApiError(customMessage, 503)
+      } else if (kind === 'unmarked key-like ApiError') {
+        failure = new ApiError(keyLikeMessage, 503)
+      } else {
+        failure = new Error('Temporary profile read failure')
+      }
+      mocks.service[request].mockRejectedValueOnce(failure)
       const { wrapper, i18n } = mountPage()
       await flushPromises()
 
@@ -178,7 +231,7 @@ describe('Public user profile persistent error language', () => {
       const error = wrapper.get('.state-indicator--error')
       const description = error.get('.state-indicator__description')
       const retry = error.get<HTMLButtonElement>('.state-indicator__actions button')
-      expect(description.text()).toBe(kind === 'custom ApiError' ? customMessage : ja.common.error)
+      expect(description.element.textContent).toBe(expectedDescription('ja'))
       retry.element.focus()
       expect(document.activeElement).toBe(retry.element)
 
@@ -199,9 +252,7 @@ describe('Public user profile persistent error language', () => {
         expect(wrapper.find('.action-list').exists()).toBe(false)
         expectReadCounts(1)
         expectNoSideEffects()
-        expect
-          .soft(description.text())
-          .toBe(kind === 'custom ApiError' ? customMessage : translations[locale].common.error)
+        expect.soft(description.element.textContent).toBe(expectedDescription(locale))
       }
 
       const profileRetry = deferred<typeof publicProfile>()
