@@ -19,6 +19,12 @@ describe('browse address state', () => {
     expect(parseLocalDate('0026-02-01')).toBeNull()
     expect(parseLocalDate('2028-02-29')?.getDate()).toBe(29)
   })
+  it('restores both supported date endpoints and rejects dates outside them', () => {
+    expect(parseLocalDate('1970-01-01')?.getFullYear()).toBe(1970)
+    expect(parseLocalDate('2100-12-31')?.getFullYear()).toBe(2100)
+    expect(parseLocalDate('1969-12-31')).toBeNull()
+    expect(parseLocalDate('2101-01-01')).toBeNull()
+  })
   it('restores the displayed month independently of the selected date', () => {
     const state = readScheduleState({
       month: '2026-11',
