@@ -1,6 +1,7 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { scrollHomeTo, useHomeScroll } from '../editions/useHomeScroll'
 
 const smooth = vi.hoisted(() => ({
@@ -33,6 +34,9 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  unlockBodyScroll()
+  unlockBodyScroll()
+  document.documentElement.style.removeProperty('--scene-progress')
   document.body.innerHTML = ''
   delete document.body.dataset['motion']
   vi.restoreAllMocks()
@@ -57,10 +61,12 @@ describe('homepage document smoothing', () => {
     expect(options.virtualScroll({ event: {}, deltaX: 0, deltaY: 120 })).toBe(true)
     expect(options.virtualScroll({ event: { ctrlKey: true }, deltaX: 0, deltaY: 120 })).toBe(false)
     expect(options.virtualScroll({ event: {}, deltaX: 120, deltaY: 0 })).toBe(false)
-    document.body.innerHTML = '<dialog><button>Nested</button></dialog><input><div></div>'
+    document.body.innerHTML =
+      '<dialog><button>Nested</button></dialog><input><div></div><section role="dialog" aria-modal="true"><p>Modal content</p></section>'
     expect(options.prevent(document.querySelector('button'))).toBe(true)
     expect(options.prevent(document.querySelector('input'))).toBe(true)
     expect(options.prevent(document.querySelector('div'))).toBe(false)
+    expect(options.prevent(document.querySelector('p'))).toBe(true)
     scrollHomeTo(900, true)
     expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
   })
@@ -85,6 +91,48 @@ describe('homepage document smoothing', () => {
     document.dispatchEvent(new Event('journalmotionchange'))
     await flushPromises()
     expect(smooth.create).toHaveBeenCalledOnce()
+  })
+  it('ignores root animation style changes that leave the scroll lock unchanged', async () => {
+    await render()
+    smooth.start.mockClear()
+    document.documentElement.style.setProperty('--scene-progress', '0.5')
+    await flushPromises()
+    expect(smooth.stop).not.toHaveBeenCalled()
+    expect(smooth.start).not.toHaveBeenCalled()
+  })
+  it('stops for body scroll locks until the final nested lock is released', async () => {
+    await render()
+    smooth.start.mockClear()
+    lockBodyScroll()
+    lockBodyScroll()
+    await flushPromises()
+    expect(smooth.stop).toHaveBeenCalledOnce()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).not.toHaveBeenCalled()
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).toHaveBeenCalledOnce()
+  })
+  it('honors an existing body lock and keeps an open native dialog stopped after unlock', async () => {
+    lockBodyScroll()
+    await render()
+    expect(smooth.stop).toHaveBeenCalledOnce()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    const dialog = document.createElement('dialog')
+    document.body.append(dialog)
+    dialog.open = true
+    await flushPromises()
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    dialog.open = false
+    await flushPromises()
+    expect(smooth.start).toHaveBeenCalledOnce()
   })
   it('does not install smoothing in reduced motion or on short screens', async () => {
     document.body.dataset['motion'] = 'reduced'
