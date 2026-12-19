@@ -38,6 +38,17 @@ function createWrapper(props: Record<string, unknown>, content = '', { teleport 
   })
 }
 
+function createConfirmWrapper(props: Record<string, unknown> = {}, { teleport = false } = {}) {
+  return mount(ConfirmDialog, {
+    attachTo: document.body,
+    props: { isOpen: true, message: 'Delete item?', ...props },
+    global: {
+      plugins: [i18n],
+      stubs: { teleport: !teleport, transition: false, AnimatedIcon: true },
+    },
+  })
+}
+
 function dispatchTouchEvent(
   target: Element,
   type: string,
@@ -282,6 +293,85 @@ describe('Dialog', () => {
     await page.get('.ui-dialog-overlay').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+  })
+
+  it.each([
+    { start: '.confirm-dialog__message', end: '.confirm-dialog-overlay' },
+    { start: '.confirm-dialog-overlay', end: '.confirm-dialog__message' },
+  ])(
+    'keeps the confirmation open for a pointer gesture from $start to $end',
+    async ({ start, end }) => {
+      const confirmation = createConfirmWrapper()
+      await flushAnimationFrame()
+      const overlay = confirmation.get('.confirm-dialog-overlay')
+      dispatchPointerEvent(confirmation.get(start).element, 'pointerdown')
+      dispatchPointerEvent(confirmation.get(end).element, 'pointerup')
+      dispatchClick(overlay.element)
+      expect(confirmation.emitted('cancel')).toBeUndefined()
+      expect(confirmation.emitted('update:isOpen')).toBeUndefined()
+
+      dispatchPointerEvent(overlay.element, 'pointerdown')
+      dispatchPointerEvent(overlay.element, 'pointerup')
+      dispatchClick(overlay.element)
+      expect(confirmation.emitted('cancel')).toHaveLength(1)
+      expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
+  it.each([{ closeOnBackdrop: false }, { loading: true }])(
+    'preserves confirmation backdrop guards for %j and non-pointer activation',
+    async (props) => {
+      const confirmation = createConfirmWrapper(props)
+      const overlay = confirmation.get('.confirm-dialog-overlay')
+      dispatchPointerEvent(overlay.element, 'pointerdown')
+      dispatchPointerEvent(overlay.element, 'pointerup')
+      dispatchClick(overlay.element)
+      dispatchClick(overlay.element, 0)
+      expect(confirmation.emitted('cancel')).toBeUndefined()
+      expect(confirmation.emitted('update:isOpen')).toBeUndefined()
+
+      await confirmation.setProps({ closeOnBackdrop: true, loading: false })
+      dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+      dispatchClick(overlay.element, 0)
+      expect(confirmation.emitted('cancel')).toHaveLength(1)
+      expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
+  it('discards interrupted confirmation pointer gestures on cancellation and reopening', async () => {
+    const confirmation = createConfirmWrapper()
+    dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+    dispatchPointerEvent(confirmation.get('.confirm-dialog-overlay').element, 'pointercancel')
+    dispatchClick(confirmation.get('.confirm-dialog-overlay').element)
+    expect(confirmation.emitted('cancel')).toHaveLength(1)
+
+    dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+    await confirmation.setProps({ isOpen: false })
+    await confirmation.setProps({ isOpen: true })
+    dispatchClick(confirmation.get('.confirm-dialog-overlay').element)
+    expect(confirmation.emitted('cancel')).toHaveLength(2)
+    expect(confirmation.emitted('update:isOpen')).toEqual([[false], [false]])
+  })
+
+  it('only cancels the inner confirmation for a complete teleported backdrop click', async () => {
+    const outer = createWrapper({ isOpen: true }, '<button>Delete</button>', { teleport: true })
+    await flushAnimationFrame()
+    const confirmation = createConfirmWrapper({}, { teleport: true })
+    await flushAnimationFrame()
+    const page = new DOMWrapper(document.body)
+    const overlay = page.get('.confirm-dialog-overlay')
+    dispatchPointerEvent(page.get('.confirm-dialog__message').element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(confirmation.emitted('cancel')).toBeUndefined()
+    expect(outer.emitted('close')).toBeUndefined()
+
+    dispatchPointerEvent(overlay.element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(confirmation.emitted('cancel')).toHaveLength(1)
+    expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    expect(outer.emitted('close')).toBeUndefined()
   })
 
   it('keeps a fading confirmation from cancelling twice and returns focus to its opener', async () => {
