@@ -108,10 +108,14 @@ export function useSearchPageState() {
   const isDiscoverLoading = ref(false)
   const isHistoryLoading = ref(false)
   const isHistoryMutating = ref(false)
-  const error = ref<string | null>(null)
-  const authorError = ref<string | null>(null)
-  const discoverError = ref<string | null>(null)
-  const historyError = ref<string | null>(null)
+  const postsFailed = ref(false)
+  const authorsFailed = ref(false)
+  const discoverFailed = ref(false)
+  const historyFailed = ref(false)
+  const error = computed(() => (postsFailed.value ? t('common.error') : null))
+  const authorError = computed(() => (authorsFailed.value ? t('common.error') : null))
+  const discoverError = computed(() => (discoverFailed.value ? t('common.error') : null))
+  const historyError = computed(() => (historyFailed.value ? t('search.historyLoadFailed') : null))
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
   let discoverRequestToken = 0
   let postsRequestToken = 0
@@ -182,7 +186,7 @@ export function useSearchPageState() {
     discoverRequestToken += 1
     abortDiscoverRequest()
     isDiscoverLoading.value = false
-    discoverError.value = null
+    discoverFailed.value = false
   }
 
   function cancelSearchRequests() {
@@ -206,8 +210,8 @@ export function useSearchPageState() {
     authorTotal.value = 0
     postPages.reset()
     authorPages.reset()
-    error.value = null
-    authorError.value = null
+    postsFailed.value = false
+    authorsFailed.value = false
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
   }
 
@@ -219,7 +223,7 @@ export function useSearchPageState() {
     discoverController = controller
     const requestSignal = controller.signal
     isDiscoverLoading.value = true
-    discoverError.value = null
+    discoverFailed.value = false
 
     try {
       const res = await postService.listPosts(
@@ -232,7 +236,7 @@ export function useSearchPageState() {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return
       }
-      discoverError.value = t('common.error')
+      discoverFailed.value = true
       discoverPosts.value = []
     } finally {
       if (requestToken === discoverRequestToken) {
@@ -254,7 +258,7 @@ export function useSearchPageState() {
     const requestToken = ++postsRequestToken
     isLoading.value = true
     isLoadingMore.value = false
-    error.value = null
+    postsFailed.value = false
     postPages.reset()
 
     try {
@@ -281,7 +285,7 @@ export function useSearchPageState() {
       recordSearchHistory(total.value, 'posts')
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
-      error.value = t('common.error')
+      postsFailed.value = true
       results.value = []
       total.value = 0
       postPages.reset()
@@ -355,7 +359,7 @@ export function useSearchPageState() {
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
     isLoadingMoreAuthors.value = false
-    authorError.value = null
+    authorsFailed.value = false
     authorPages.reset()
 
     try {
@@ -373,7 +377,7 @@ export function useSearchPageState() {
       authorPages.advance(res)
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
-      authorError.value = t('common.error')
+      authorsFailed.value = true
       authors.value = []
       authorTotal.value = 0
       authorPages.reset()
@@ -510,7 +514,7 @@ export function useSearchPageState() {
     isHistoryMutating.value = false
     searchHistory.value = []
     searchStats.value = null
-    historyError.value = null
+    historyFailed.value = false
     lastRecordedSearchKey = ''
     pendingSearchRecordCount = null
   }
@@ -536,7 +540,7 @@ export function useSearchPageState() {
       !query.value &&
       isAuthSessionSnapshotCurrent(session)
     isHistoryLoading.value = true
-    historyError.value = null
+    historyFailed.value = false
 
     try {
       const config = { signal: controller.signal, skipErrorToast: true }
@@ -552,7 +556,7 @@ export function useSearchPageState() {
       if (!isCurrent()) return
       searchHistory.value = []
       searchStats.value = null
-      historyError.value = t('search.historyLoadFailed')
+      historyFailed.value = true
     } finally {
       if (requestToken === historyRequestToken) {
         controller.abort()
