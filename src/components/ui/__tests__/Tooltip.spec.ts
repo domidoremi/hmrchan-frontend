@@ -167,6 +167,58 @@ describe('Tooltip', () => {
     }
   )
 
+  it.each([
+    { phase: 'pending', movement: 'ancestor scroll' },
+    { phase: 'pending', movement: 'window scroll' },
+    { phase: 'pending', movement: 'window resize' },
+    { phase: 'visible', movement: 'ancestor scroll' },
+    { phase: 'visible', movement: 'window scroll' },
+    { phase: 'visible', movement: 'window resize' },
+  ])(
+    'preserves retained focus when a $phase tooltip reopens after $movement',
+    async ({ phase, movement }) => {
+      vi.useFakeTimers()
+      const scrollContainer = document.createElement('div')
+      document.body.appendChild(scrollContainer)
+      const wrapper = mount(Tooltip, {
+        attachTo: scrollContainer,
+        props: { content: 'Helpful detail', delay: 100 },
+        slots: { default: '<button type="button">Open</button>' },
+      })
+
+      try {
+        const trigger = wrapper.get('.ui-tooltip-trigger')
+        const button = wrapper.get('button')
+        button.element.focus()
+        await vi.advanceTimersByTimeAsync(phase === 'pending' ? 50 : 100)
+        expect(document.body.querySelector('[role="tooltip"]') !== null).toBe(phase === 'visible')
+
+        if (movement === 'ancestor scroll') {
+          scrollContainer.dispatchEvent(new Event('scroll', { bubbles: false }))
+        } else {
+          window.dispatchEvent(new Event(movement === 'window scroll' ? 'scroll' : 'resize'))
+        }
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+        expect(document.activeElement).toBe(button.element)
+
+        await trigger.trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
+        await trigger.trigger('mouseleave')
+        expect(document.activeElement).toBe(button.element)
+        expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
+
+        button.element.blur()
+        await wrapper.vm.$nextTick()
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+      } finally {
+        wrapper.unmount()
+        scrollContainer.remove()
+      }
+    }
+  )
+
   it('cleans up pending display and its keyboard listener when unmounted', async () => {
     vi.useFakeTimers()
     const addListener = vi.spyOn(document, 'addEventListener')
