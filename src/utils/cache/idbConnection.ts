@@ -1,20 +1,53 @@
 import { CACHE_DB_NAME, CACHE_DB_VERSION, STORES, upgradeCacheDatabase } from './idbSchema'
 
+const OPEN_TIMEOUT_MS = 5000
+const abandonedOpens = new Set<Error>()
+
 function openVersion(version: number | undefined): Promise<IDBDatabase> {
+  const [unavailable] = abandonedOpens
+  if (unavailable) return Promise.reject(unavailable)
+
   return new Promise((resolve, reject) => {
     const request =
       version === undefined ? indexedDB.open(CACHE_DB_NAME) : indexedDB.open(CACHE_DB_NAME, version)
+    let abandoned: Error | null = null
+    const abandon = (message: string) => {
+      if (abandoned) return
+      abandoned = new Error(message)
+      abandonedOpens.add(abandoned)
+      clearTimeout(timer)
+      reject(abandoned)
+    }
+    const finish = () => {
+      clearTimeout(timer)
+      if (abandoned) abandonedOpens.delete(abandoned)
+    }
+    // Queued opens may not emit 'blocked' until an older request finishes.
+    const timer = setTimeout(() => abandon('IndexedDB open timed out'), OPEN_TIMEOUT_MS)
     request.onupgradeneeded = (event) => {
+      if (abandoned) {
+        request.transaction?.abort()
+        return
+      }
       upgradeCacheDatabase(request.result, request.transaction, event.oldVersion)
     }
     request.onsuccess = () => {
+      finish()
       const db = request.result
+      // IDBOpenDBRequest cannot be canceled when its consumer stops waiting.
+      if (abandoned) {
+        db.close()
+        return
+      }
       db.onversionchange = () => db.close()
       resolve(db)
     }
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'))
+    request.onerror = () => {
+      finish()
+      reject(request.error ?? new Error('IndexedDB open failed'))
+    }
     request.onblocked = () => {
-      console.warn('[IDB] Schema upgrade blocked; close older tabs to continue')
+      abandon('IndexedDB schema upgrade blocked; close older tabs to continue')
     }
   })
 }
