@@ -75,7 +75,11 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
-async function mountSchedule(path = '/schedule/event-1', stubs: Record<string, unknown> = {}) {
+async function mountSchedule(
+  path = '/schedule/event-1',
+  stubs: Record<string, unknown> = {},
+  attachTo?: Element
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -96,6 +100,7 @@ async function mountSchedule(path = '/schedule/event-1', stubs: Record<string, u
   await router.isReady()
 
   const wrapper = shallowMount(SchedulePage, {
+    attachTo,
     global: {
       plugins: [router],
       stubs: { ControlButton: false, ...stubs },
@@ -373,6 +378,43 @@ describe('SchedulePage', () => {
           expectPlannerDate(mounted, date)
         } finally {
           mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['1970-01', '3', 'ArrowUp', '1'],
+      ['1970-01', '1', 'ArrowLeft', '1'],
+      ['1970-01', '1', 'ArrowDown', '8'],
+      ['2100-12', '29', 'ArrowDown', '31'],
+      ['2100-12', '31', 'ArrowRight', '31'],
+      ['2100-12', '31', 'ArrowUp', '24'],
+    ])(
+      'moves calendar keyboard focus in %s from day %s with %s to day %s',
+      async (month, fromDay, key, toDay) => {
+        const target = document.createElement('div')
+        document.body.append(target)
+        const { wrapper } = await mountSchedule(
+          `/schedule?view=month&month=${month}`,
+          plannerStubs,
+          target
+        )
+        try {
+          const cells = wrapper.findAll<HTMLButtonElement>(
+            '.calendar-cell:not(.calendar-cell--other)'
+          )
+          const fromCell = cells.find((cell) => cell.get('.day-number').text() === fromDay)!
+          const toCell = cells.find((cell) => cell.get('.day-number').text() === toDay)!
+          fromCell.element.focus()
+          expect(document.activeElement).toBe(fromCell.element)
+
+          await fromCell.trigger('keydown', { key })
+
+          expect(document.activeElement).toBe(toCell.element)
+          expect(toCell.element.disabled).toBe(false)
+        } finally {
+          wrapper.unmount()
+          target.remove()
         }
       }
     )

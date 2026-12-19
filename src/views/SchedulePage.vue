@@ -1053,7 +1053,9 @@ function handleCalendarKeydown(e: KeyboardEvent) {
   if (!grid) return
 
   const cells = Array.from(
-    grid.querySelectorAll<HTMLButtonElement>('.calendar-cell:not(.calendar-cell--skeleton)')
+    grid.querySelectorAll<HTMLButtonElement>(
+      '.calendar-cell:not(.calendar-cell--skeleton):not(:disabled)'
+    )
   )
   const focused = document.activeElement as HTMLElement
   const idx = cells.indexOf(focused as HTMLButtonElement)
