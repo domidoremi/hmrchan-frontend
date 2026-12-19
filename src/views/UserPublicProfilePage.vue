@@ -131,7 +131,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'UserPublicProfilePage' })
 
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -164,7 +164,11 @@ const isCurrentUser = computed(() => userId.value === currentUserId.value)
 const profile = ref<UserPublicProfile | null>(null)
 const relation = ref<UserRelation | null>(null)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const profileError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = profileError.value
+  return failure instanceof ApiError ? failure.message : failure ? t(failure) : null
+})
 const actionType = ref<'follow' | 'block' | null>(null)
 let requestToken = 0
 let scopeVersion = 0
@@ -208,7 +212,7 @@ async function loadProfile() {
   }
 
   isLoading.value = true
-  error.value = null
+  profileError.value = null
 
   try {
     const [profileResponse, relationResponse] = await Promise.all([
@@ -222,7 +226,7 @@ async function loadProfile() {
     relation.value = relationResponse
   } catch (err) {
     if (!isCurrent() || currentRequestToken !== requestToken) return
-    error.value = err instanceof ApiError ? err.message : t('common.error')
+    profileError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (isCurrent() && currentRequestToken === requestToken) {
       isLoading.value = false
@@ -297,7 +301,7 @@ watch(
     requestToken += 1
     profile.value = null
     relation.value = null
-    error.value = null
+    profileError.value = null
     isLoading.value = false
     actionType.value = null
     void loadProfile()
