@@ -2,7 +2,6 @@ import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleService'
 import { ApiError } from '@/api'
-import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 
 export const useScheduleStore = defineStore(
   'schedule',
@@ -38,7 +37,7 @@ export const useScheduleStore = defineStore(
           .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())
         latestEventTime.value = sorted[0] ?? null
       } catch (err) {
-        if ((err instanceof ApiError && err.status === 404) || isServiceUnavailableError(err)) {
+        if (err instanceof ApiError && err.status === 404) {
           apiAvailable = false
         }
       }
