@@ -503,7 +503,8 @@ const riskError = ref('')
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
 const mfaMessage = ref('')
-const mfaError = ref('')
+const mfaErrorKey = ref('')
+const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
 const nextRedirectTarget = ref('/')
 
@@ -657,7 +658,7 @@ function clearInlineErrors() {
   credentialsError.value = ''
   credentialsErrorCode.value = ''
   riskError.value = ''
-  mfaError.value = ''
+  mfaErrorKey.value = ''
 }
 
 function getPrimaryFallbackRedirect(): string {
@@ -742,7 +743,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       pendingMfaLoginToken.value = result.pendingMfaLoginToken
       mfaMethods.value = result.methods
       mfaMessage.value = result.message || ''
-      mfaError.value = ''
+      mfaErrorKey.value = ''
       nextRedirectTarget.value = resolveAuthRedirectTarget(
         result.redirectTo,
         getPrimaryFallbackRedirect()
@@ -752,7 +753,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       if (step.value === 'risk-verification') {
         riskError.value = t(result.error)
       } else if (step.value === 'mfa') {
-        mfaError.value = t(result.error)
+        mfaErrorKey.value = result.error
       } else {
         if (loginModel.shouldRequireCredentialsTurnstile(result)) {
           requiresCredentialsTurnstile.value = true
