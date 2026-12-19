@@ -52,12 +52,15 @@ afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
-  it('localizes journal draft actions and pending feedback without replacing the editor', async () => {
+  it('localizes journal input prompts and draft feedback without replacing the editor', async () => {
     const locale = ref('en')
     mocks.translate.mockImplementation((key) => `${locale.value}:${key}`)
     const wrapper = makeWrapper(true)
     const title = wrapper.get<HTMLInputElement>('input[name=title]')
     const body = wrapper.get<HTMLTextAreaElement>('textarea[name=body]')
+    expect(wrapper.get('#dialog-title').text()).toBe('en:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('en:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('en:community.discussionPlaceholder')
     await title.setValue('Original title')
     await body.setValue('Original discussion body')
     body.element.setSelectionRange(2, 5)
@@ -70,6 +73,9 @@ describe('discussion publishing with a saved draft', () => {
 
     locale.value = 'ja'
     await wrapper.vm.$nextTick()
+    expect(wrapper.get('#dialog-title').text()).toBe('ja:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('ja:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('ja:community.discussionPlaceholder')
     expect(wrapper.get('.draft-status').text()).toBe('ja:spatial.draftSaved')
     expect(wrapper.get('[data-draft-clear]').text()).toBe('ja:spatial.clearDraft')
     expect(wrapper.get('textarea').element).toBe(body.element)
