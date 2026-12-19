@@ -283,10 +283,13 @@
                 maxlength="8"
                 :placeholder="$t('auth.riskVerificationCodePlaceholder')"
                 autocomplete="one-time-code"
+                :aria-describedby="riskError ? 'risk-code-error' : undefined"
               />
             </div>
 
-            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+            <p v-if="riskError" id="risk-code-error" class="field-error" role="alert">
+              {{ riskError }}
+            </p>
 
             <AuthTurnstileStatus
               v-if="turnstileEnabled"

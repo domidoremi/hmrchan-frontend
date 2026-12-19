@@ -191,6 +191,47 @@ function riskInput(wrapper: VueWrapper, page: EntryPage) {
   return wrapper.get<HTMLInputElement>(page === 'login' ? '#risk-code' : '#register-risk-code')
 }
 
+function riskErrorId(page: EntryPage) {
+  return page === 'login' ? 'risk-code-error' : 'register-risk-code-error'
+}
+
+function expectNoRiskErrorAnnouncement(wrapper: VueWrapper, page: EntryPage) {
+  const errorId = riskErrorId(page)
+  expect.soft(wrapper.findAll('[id="' + errorId + '"]')).toHaveLength(0)
+  expect.soft(wrapper.findAll('[role="alert"]')).toHaveLength(0)
+  expect.soft(wrapper.find('[aria-describedby~="' + errorId + '"]').exists()).toBe(false)
+  for (const input of wrapper.findAll('#risk-code, #register-risk-code')) {
+    expect.soft(input.attributes('aria-describedby')).toBeUndefined()
+  }
+}
+
+function expectRiskErrorAnnouncement(wrapper: VueWrapper, page: EntryPage, expectedText: string) {
+  const error = wrapper.get('form.auth-form .field-error')
+  const errorId = riskErrorId(page)
+  const input = riskInput(wrapper, page)
+  const matchingAlerts = wrapper
+    .findAll('[role="alert"]')
+    .filter((node) => node.text() === expectedText)
+  const duplicateText = wrapper
+    .findAll('*')
+    .filter(
+      (node) =>
+        node.text() === expectedText &&
+        !node.element.contains(error.element) &&
+        !error.element.contains(node.element)
+    )
+
+  expect.soft(error.attributes()).toMatchObject({ id: errorId, role: 'alert' })
+  expect.soft(matchingAlerts.map((node) => node.element)).toEqual([error.element])
+  expect
+    .soft(wrapper.findAll('[id="' + errorId + '"]').map((node) => node.element))
+    .toEqual([error.element])
+  expect.soft(input.attributes('aria-describedby')).toBe(errorId)
+  expect.soft(input.attributes('aria-invalid')).not.toBe('true')
+  expect.soft(input.classes()).not.toContain('ui-input--error')
+  expect.soft(duplicateText).toHaveLength(0)
+}
+
 function expectNoSideEffects() {
   for (const action of [...Object.values(mocks.router), ...Object.values(mocks.toastStore)]) {
     expect(action).not.toHaveBeenCalled()
@@ -236,6 +277,7 @@ async function enterRisk(wrapper: VueWrapper, page: EntryPage) {
   })
   expect(riskInput(wrapper, page).element.value).toBe('')
   expect(wrapper.find('.field-error').exists()).toBe(false)
+  expectNoRiskErrorAnnouncement(wrapper, page)
   expectNoSideEffects()
 }
 
@@ -284,6 +326,7 @@ async function switchErrorLanguages({
   const resets = mocks.turnstile.reset.mock.calls.length
   expect(error.text()).toBe(ja.auth.error[errorKey])
   expect(input.element.value).toBe(codeDraft)
+  expectRiskErrorAnnouncement(wrapper, page, ja.auth.error[errorKey])
 
   for (const [index, locale] of languageChanges.entries()) {
     const focused = focusTargets[index % focusTargets.length]!
@@ -326,6 +369,7 @@ async function switchErrorLanguages({
     expect(mocks.turnstile.execute).toHaveBeenCalledTimes(executions)
     expect(mocks.turnstile.reset).toHaveBeenCalledTimes(resets)
     expectNoSideEffects()
+    expectRiskErrorAnnouncement(wrapper, page, translations[locale].auth.error[errorKey])
     expect.soft(error.text()).toBe(translations[locale].auth.error[errorKey])
   }
 }
@@ -338,6 +382,7 @@ async function returnAndReenter(wrapper: VueWrapper, page: EntryPage) {
   await flushPromises()
   expect(wrapper.find(page === 'login' ? '#risk-code' : '#register-risk-code').exists()).toBe(false)
   expect(wrapper.find('.field-error').exists()).toBe(false)
+  expectNoRiskErrorAnnouncement(wrapper, page)
   expect(wrapper.text()).not.toContain(serverInstruction)
   expectNoSideEffects()
 
@@ -371,6 +416,7 @@ async function retryCode(wrapper: VueWrapper, page: EntryPage, challengeToken?: 
     { signal: expect.any(AbortSignal) }
   )
   expect(wrapper.find('.field-error').exists()).toBe(false)
+  expectNoRiskErrorAnnouncement(wrapper, page)
   expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
   expect(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBe('true')
   expect(riskInput(wrapper, page).element.value).toBe(codeDraft)
@@ -379,6 +425,7 @@ async function retryCode(wrapper: VueWrapper, page: EntryPage, challengeToken?: 
   retry.resolve(returnedError)
   await flushPromises()
   expect(wrapper.get('.field-error').text()).toBe(ja.auth.error.riskVerificationInvalid)
+  expectRiskErrorAnnouncement(wrapper, page, ja.auth.error.riskVerificationInvalid)
   expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
   expect(mocks.authStore.verifyRiskLogin).toHaveBeenCalledTimes(requestCount)
   await returnAndReenter(wrapper, page)
@@ -482,12 +529,14 @@ describe('login risk passkey persistent error language', () => {
         signal: expect.any(AbortSignal),
       })
       expect(wrapper.find('.field-error').exists()).toBe(false)
+      expectNoRiskErrorAnnouncement(wrapper, 'login')
       expect(button(wrapper, ja.auth.mfa.passkeyAction).element.disabled).toBe(true)
       expect(riskInput(wrapper, 'login').element.value).toBe(codeDraft)
       expectNoSideEffects()
       retry.resolve({ status: 'error', error: 'auth.error.webauthnLoginFailed' })
       await flushPromises()
       expect(wrapper.get('.field-error').text()).toBe(ja.auth.error.webauthnLoginFailed)
+      expectRiskErrorAnnouncement(wrapper, 'login', ja.auth.error.webauthnLoginFailed)
       expect(mocks.authStore.finishRiskWebAuthnLogin).not.toHaveBeenCalled()
       expect(mocks.authStore.verifyRiskLogin).not.toHaveBeenCalled()
       await returnAndReenter(wrapper, 'login')
