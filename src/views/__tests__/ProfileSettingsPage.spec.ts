@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive, type ComponentPublicInstance } from 'vue'
+import { reactive, ref, type ComponentPublicInstance } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
 import { handleErrorResponse } from '@/api/client/error-mapping'
@@ -87,10 +87,13 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
+const locale = ref('en')
+
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string) => key,
+    locale,
   }),
 }))
 
@@ -468,6 +471,7 @@ const baseDataSummary = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    locale.value = 'en'
     ControlledFileReader.instances = []
     vi.stubGlobal('FileReader', ControlledFileReader)
     profileMocks.push.mockReset()
@@ -603,6 +607,46 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
+
+  it.each([
+    {
+      source: 'summary',
+      summaryCreatedAt: '2026-04-10T13:05:00.000Z',
+      expectedCreatedAt: '2026-04-10T13:05:00.000Z',
+    },
+    {
+      source: 'profile',
+      summaryCreatedAt: null,
+      expectedCreatedAt: baseProfile.created_at,
+    },
+  ])(
+    'reformats $source account creation time when the application locale changes',
+    async ({ summaryCreatedAt, expectedCreatedAt }) => {
+      const { formatOptionalDateTime } = await vi.importActual<
+        typeof import('@/views/profile-settings/profileSettingsModel')
+      >('@/views/profile-settings/profileSettingsModel')
+      profileMocks.formatOptionalDateTime.mockImplementation(formatOptionalDateTime)
+      profileMocks.getDataSummary.mockResolvedValue({
+        ...baseDataSummary,
+        created_at: summaryCreatedAt,
+      })
+      const wrapper = createWrapper()
+      await flushPromises()
+
+      for (const language of ['en', 'zh-CN', 'zh-TW', 'ja', 'en']) {
+        locale.value = language
+        await flushPromises()
+
+        expect(wrapper.get('.account-meta-item:first-child .account-meta-value').text()).toBe(
+          new Date(expectedCreatedAt).toLocaleString(language)
+        )
+      }
+      expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+      expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
+      expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    }
+  )
 
   it('keeps the latest deletion status and summary when older requests resolve later', async () => {
     const staleDeletionRequest = Promise.withResolvers<typeof baseDeletionStatus>()

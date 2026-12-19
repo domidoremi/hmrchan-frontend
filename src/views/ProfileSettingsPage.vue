@@ -569,7 +569,7 @@ import {
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const activeSettingsGroup = ref<'account' | 'appearance' | 'privacy'>('account')
@@ -967,7 +967,7 @@ async function confirmDeleteAccount() {
 }
 
 function formatDateTime(value?: string | null) {
-  return formatOptionalDateTime(value, '—')
+  return formatOptionalDateTime(value, '—', locale.value)
 }
 
 const AVATAR_LIMITS = {

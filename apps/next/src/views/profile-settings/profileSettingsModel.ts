@@ -212,9 +212,13 @@ export function buildRestoreAccountRouteQuery(options: {
   }
 }
 
-export function formatOptionalDateTime(value?: string | null, fallback = ''): string {
+export function formatOptionalDateTime(
+  value?: string | null,
+  fallback = '',
+  locale?: string | string[]
+): string {
   if (!value) return fallback
-  return new Date(value).toLocaleString()
+  return new Date(value).toLocaleString(locale)
 }
 
 export function formatOptionalIntlDateTime(
