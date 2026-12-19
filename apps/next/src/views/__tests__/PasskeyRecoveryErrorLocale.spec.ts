@@ -418,7 +418,7 @@ describe('Passkey recovery persistent error language', () => {
     await wrapper.get('#recovery-email').setValue(emailDraft)
     await submitValidForm(wrapper)
     await flushPromises()
-    // 浏览器必填文本校验允许纯空格，此错误由页面的去空白校验产生。
+    // Native required validation accepts spaces; the page rejects the trimmed empty code.
     await wrapper.get('#recovery-code').setValue('   ')
     await wrapper.get('#recovery-password').setValue(optionalDraft)
     await submitValidForm(wrapper)
