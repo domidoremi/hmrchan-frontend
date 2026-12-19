@@ -12,6 +12,7 @@ import type { PostListItem } from '@/api/postService'
 const mocks = vi.hoisted(() => ({
   layout: 'grid',
   query: '',
+  sort: 'latest',
   getPublicPostList: vi.fn(),
   resolveOriginalImageStream: vi.fn(),
   getFallbackPosts: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { layout: mocks.layout, q: mocks.query } }),
+  useRoute: () => ({ query: { layout: mocks.layout, q: mocks.query, sort: mocks.sort } }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('@/api/client', () => ({ ApiError: class extends Error {} }))
@@ -124,6 +125,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.layout = 'grid'
   mocks.query = ''
+  mocks.sort = 'latest'
   mocks.createResizeObserver.mockReturnValue(null)
   MockIntersectionObserver.instances = []
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
@@ -286,6 +288,84 @@ describe('explore editorial image resolution', () => {
     expect(mocks.resolveOriginalImageStream).toHaveBeenCalledTimes(2)
     expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
   })
+})
+
+describe('explore popular masonry pagination', () => {
+  it.each([
+    { count: 8, source: 'network' },
+    { count: 18, source: 'network' },
+    { count: 8, source: 'fallback' },
+    { count: 18, source: 'fallback' },
+  ])(
+    'keeps the correct cards after $source pagination with $count initial posts',
+    async ({ count, source }) => {
+      mocks.layout = 'wall'
+      mocks.sort = 'popular'
+      const initialPosts = Array.from({ length: count }, (_, index) => ({
+        ...post(`p${index + 1}`),
+        like_count: count - index,
+      }))
+      const incoming = { ...post('popular-new'), like_count: 1000 }
+      mocks.getPublicPostList.mockResolvedValueOnce({
+        data: initialPosts,
+        total: count + 1,
+        meta: { next_cursor: 'next-cursor', has_more: true },
+        source: 'network',
+      })
+      if (source === 'fallback') {
+        holdFallbackModule('content').resolve()
+        mocks.getPublicPostList.mockRejectedValueOnce(new Error('service unavailable'))
+        mocks.getFallbackPosts.mockReturnValue({
+          items: [incoming],
+          next_cursor: null,
+          has_more: false,
+        })
+      } else {
+        mocks.getPublicPostList.mockResolvedValueOnce({
+          data: [incoming],
+          total: count + 1,
+          meta: { next_cursor: null, has_more: false },
+          source: 'network',
+        })
+      }
+      const wrapper = await render()
+      await flushPromises()
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        initialPosts
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+
+      const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+      more.vm.$emit('load-more')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      const sortedPosts = [incoming, ...initialPosts]
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        sortedPosts
+          .slice(0, 18)
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(more.props('hasMore')).toBe(count === 18)
+      if (count === 18) {
+        more.vm.$emit('load-more')
+        await flushPromises()
+      }
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        sortedPosts
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(more.props('hasMore')).toBe(false)
+    }
+  )
 })
 
 describe('explore masonry resizing', () => {
