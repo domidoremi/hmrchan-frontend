@@ -52,6 +52,7 @@
                 v-model="selectedFolder"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allFolders')"
+                :disabled="!isProtectedDataReady || isBootstrapping"
               >
                 <option value="">{{ $t('favorites.allFolders') }}</option>
                 <option
@@ -76,6 +77,7 @@
                 v-model="selectedTag"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allTags')"
+                :disabled="!isProtectedDataReady || isBootstrapping"
               >
                 <option value="">{{ $t('favorites.allTags') }}</option>
                 <option

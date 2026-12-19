@@ -481,6 +481,56 @@ describe('FavoritesPage', () => {
     }
   })
 
+  it.each([
+    { label: 'favorites.allFolders', value: 'New folder', requestParam: 'folder_name' },
+    { label: 'favorites.allTags', value: 'new-tag', requestParam: 'tag' },
+  ])(
+    'waits for bootstrap before enabling the $requestParam filter',
+    async ({ label, value, requestParam }) => {
+      const pendingMetadata = Promise.withResolvers<unknown>()
+      const folders = { folders: [{ folder_name: 'New folder', count: 1 }] }
+      const tags = [{ tag: 'new-tag', count: 1 }]
+      testState.favoriteServiceGetFolders.mockReturnValueOnce(
+        requestParam === 'tag' ? pendingMetadata.promise : Promise.resolve(folders)
+      )
+      testState.favoriteServiceGetTags.mockReturnValueOnce(
+        requestParam === 'folder_name' ? pendingMetadata.promise : Promise.resolve(tags)
+      )
+      testState.favoriteServiceList.mockResolvedValue({
+        items: [],
+        next_cursor: null,
+        has_more: false,
+      })
+      const { wrapper, cleanup } = mountWithRealFavoritesStore()
+
+      try {
+        await flushPromises()
+        const filter = wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`)
+        expect(filter.find(`option[value="${value}"]`).exists()).toBe(true)
+        expect(testState.favoriteServiceList).not.toHaveBeenCalled()
+        expect(filter.element.disabled).toBe(true)
+
+        pendingMetadata.resolve(requestParam === 'tag' ? folders : tags)
+        await flushPromises()
+
+        expect(testState.favoriteServiceList).toHaveBeenCalledTimes(1)
+        const readyFilter = wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`)
+        expect(readyFilter.element.disabled).toBe(false)
+        await readyFilter.setValue(value)
+        await flushPromises()
+
+        expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+        expect(testState.favoriteServiceList).toHaveBeenLastCalledWith(
+          expect.objectContaining({ cursor: null, [requestParam]: value }),
+          expect.any(Object)
+        )
+      } finally {
+        pendingMetadata.resolve(requestParam === 'tag' ? folders : tags)
+        cleanup()
+      }
+    }
+  )
+
   it('removes the previous folder cards and actions while the new folder is loading', async () => {
     const previous = {
       id: '01900000-0000-7000-8000-000000000010',
