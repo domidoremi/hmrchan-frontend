@@ -113,9 +113,9 @@ export const favoriteService = {
     )
   },
 
-  async get(favoriteId: PublicResourceId): Promise<FavoriteResponse> {
+  async get(favoriteId: PublicResourceId, config?: RequestConfig): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`)
+    return apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
   },
 
   async update(
@@ -134,8 +134,9 @@ export const favoriteService = {
     })
   },
 
-  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<void> {
+  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<boolean> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
+    const seenCursors = new Set<string>()
     let cursor: string | null = null
     const limit = 100
 
@@ -145,11 +146,21 @@ export const favoriteService = {
 
       if (favorite) {
         await this.remove(favorite.id, config)
-        return
+        return true
       }
 
-      if (!list.has_more || !list.next_cursor || list.items.length === 0) return
-      cursor = list.next_cursor
+      if (list.has_more === false) return false
+      const next = list.next_cursor
+      if (
+        list.has_more !== true ||
+        typeof next !== 'string' ||
+        !next.trim() ||
+        seenCursors.has(next)
+      ) {
+        throw new Error('Invalid favorites continuation cursor')
+      }
+      seenCursors.add(next)
+      cursor = next
     }
   },
 

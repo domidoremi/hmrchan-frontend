@@ -74,8 +74,11 @@ export const userService = {
     return apiClient.get<UserProfile>('/users/me/profile', config)
   },
 
-  async updateProfile(data: UpdateProfileRequest): Promise<UserProfile> {
-    return apiClient.patch<UserProfile>('/users/me/profile', data)
+  async updateProfile(
+    data: UpdateProfileRequest,
+    options: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<UserProfile> {
+    return apiClient.patch<UserProfile>('/users/me/profile', data, options)
   },
 
   async changePassword(data: ChangePasswordRequest): Promise<void> {
@@ -84,7 +87,10 @@ export const userService = {
     })
   },
 
-  async deleteAccount(reason?: string): Promise<void> {
+  async deleteAccount(
+    reason?: string,
+    options: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<void> {
     const verificationToken = await ensureVerificationToken('delete_account')
     await apiClient.post(
       '/account/delete',
@@ -93,6 +99,7 @@ export const userService = {
         ...(reason ? { reason } : {}),
       },
       {
+        ...options,
         headers: {
           'X-Verification-Token': verificationToken,
         },
@@ -108,29 +115,33 @@ export const userService = {
     await apiClient.post('/account/restore', data, options)
   },
 
-  async getDeletionStatus(): Promise<{
+  async getDeletionStatus(config?: RequestConfig): Promise<{
     is_deleted: boolean
     can_restore: boolean
     deleted_at?: string
     permanent_delete_at?: string
     days_remaining?: number
   }> {
-    return apiClient.get('/account/deletion-status')
+    return apiClient.get('/account/deletion-status', config)
   },
 
-  async getDataSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get('/account/data-summary')
+  async getDataSummary(config?: RequestConfig): Promise<Record<string, unknown>> {
+    return apiClient.get('/account/data-summary', config)
   },
 
-  async exportData(): Promise<void> {
+  async exportData(options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}): Promise<void> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('export_data')
+    options.signal?.throwIfAborted()
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
+      ...options,
       headers: {
         'X-Verification-Token': verificationToken,
       },
       verificationAction: 'export_data',
       responseType: 'blob',
     })
+    options.signal?.throwIfAborted()
     const downloadUrl = URL.createObjectURL(exportedFile)
     const downloadLink = document.createElement('a')
     downloadLink.href = downloadUrl
@@ -144,11 +155,11 @@ export const userService = {
     }
   },
 
-  async uploadAvatar(file: File): Promise<AvatarUploadResponse> {
+  async uploadAvatar(file: File, config?: RequestConfig): Promise<AvatarUploadResponse> {
     const formData = new FormData()
     formData.append('file', file)
 
-    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData)
+    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData, config)
   },
 
   validateUsername(username: string): { valid: boolean; error?: string } {

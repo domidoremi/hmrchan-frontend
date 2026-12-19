@@ -1,6 +1,30 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { getMediaThumbnailSrcset, getThumbnailSrcset, isMediaThumbnailUrl } from '../mediaOptimizer'
+import {
+  getMediaStreamUrl,
+  getMediaThumbnailSrcset,
+  getThumbnailSrcset,
+  isMediaThumbnailUrl,
+} from '../mediaOptimizer'
+
+describe('getMediaStreamUrl', () => {
+  it('keeps explicit CDN URLs and routes backend streams through the proxy', () => {
+    const cdn = 'https://cdn.example.org/clip.mp4?quality=hd#t=10'
+    expect(getMediaStreamUrl('clip', cdn)).toBe(cdn)
+    expect(getMediaStreamUrl('clip', 'http://127.0.0.1:8000/uploads/a.mp4?v=2')).toBe(
+      '/uploads/a.mp4?v=2'
+    )
+    expect(getMediaStreamUrl('clip', 'uploads/a.mp4')).toBe('/uploads/a.mp4')
+  })
+
+  it.each([null, ' ', 'missing/path', 'ftp://example.org/clip.mp4'])(
+    'falls back to the media ID for %s',
+    (url) => {
+      expect(getMediaStreamUrl('clip', url)).toBe(getMediaStreamUrl('clip'))
+      expect(getMediaStreamUrl('clip')).toMatch(/\/media\/clip\/stream$/)
+    }
+  )
+})
 
 describe('mediaOptimizer srcset helpers', () => {
   beforeAll(() => {

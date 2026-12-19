@@ -484,6 +484,76 @@ describe('Auth entry pages', () => {
     expect(testState.routerReplace).toHaveBeenCalledWith('/feed')
   })
 
+  it.each(['login', 'register'] as const)(
+    'allows retrying %s Google popup auth after an exchange failure without a client challenge',
+    async (page) => {
+      testState.turnstile.siteKey = 'site-key'
+      const firstPopup = {
+        closed: false,
+        focus: vi.fn(),
+        close: vi.fn(),
+      } as unknown as Window
+      const retryPopup = {
+        closed: false,
+        focus: vi.fn(),
+        close: vi.fn(),
+      } as unknown as Window
+
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn().mockImplementation((query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }))
+      )
+      const openPopup = vi
+        .spyOn(window, 'open')
+        .mockReturnValueOnce(firstPopup)
+        .mockReturnValueOnce(retryPopup)
+      testState.authStore.completeGoogleAuth.mockResolvedValueOnce({
+        status: 'error',
+        error: 'auth.error.googleLoginFailed',
+        code: 'google_login_completion_failed',
+        detail: 'Failed to complete Google login',
+      })
+
+      const wrapper = mount(page === 'login' ? LoginPage : RegisterPage, {
+        global: globalConfig,
+      })
+      const buttonLabel = page === 'login' ? 'auth.googleLoginButton' : 'auth.googleRegisterButton'
+      const getGoogleButton = () =>
+        wrapper.findAll('button').find((button) => button.text().includes(buttonLabel))
+      const googleButton = getGoogleButton()
+      expect(googleButton).toBeDefined()
+
+      await googleButton!.trigger('click')
+      dispatchGooglePopupSuccess(firstPopup)
+      await flushPromises()
+
+      expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).toContain('auth.error.googleLoginFailed')
+      expect(wrapper.text()).not.toContain('auth.verifyTitle')
+      expect(getGoogleButton()?.attributes('disabled')).toBeUndefined()
+
+      await getGoogleButton()!.trigger('click')
+      expect(openPopup).toHaveBeenCalledTimes(2)
+      dispatchGooglePopupSuccess(retryPopup, 'retry-handoff')
+      await flushPromises()
+
+      expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledTimes(2)
+      expect(testState.authStore.completeGoogleAuth).toHaveBeenLastCalledWith('retry-handoff', {
+        signal: expect.any(AbortSignal),
+      })
+      expect(testState.routerReplace).toHaveBeenCalledWith('/feed')
+    }
+  )
+
   it('keeps login popup auth waiting after 30 seconds without switching to current-page flow', async () => {
     vi.useFakeTimers()
     testState.route.query = { redirect: '/feed' }

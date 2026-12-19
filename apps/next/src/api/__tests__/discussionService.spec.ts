@@ -44,10 +44,45 @@ describe('discussionService', () => {
     )
   })
 
+  it.each([false, true])(
+    'normalizes a created discussion with optional request config (%s)',
+    async (withConfig) => {
+      const request = {
+        title: 'Discussion title',
+        content: 'Complete body',
+        category: 'general' as const,
+      }
+      const config = withConfig
+        ? { signal: new AbortController().signal, skipErrorToast: true }
+        : undefined
+      clientMocks.post.mockResolvedValueOnce({
+        uuid: 'discussion-1',
+        ...request,
+        user: { user_id: 'reader-1', name: 'Reader' },
+        like_count: '3',
+      })
+
+      const result = await (withConfig
+        ? discussionService.create(request, config)
+        : discussionService.create(request))
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', request, config)
+      expect(result).toMatchObject({
+        id: 'discussion-1',
+        ...request,
+        author: { id: 'reader-1', username: 'Reader' },
+        like_count: 3,
+      })
+    }
+  )
+
   it.each([
     ['missing items', { has_more: false }],
     ['missing has_more', { items: [] }],
     ['non-array items', { items: {}, has_more: false }],
+    ['null item', { items: [null], has_more: false }],
+    ['missing id', { items: [{ title: 'Missing ID' }], has_more: false }],
+    ['blank uuid', { items: [{ uuid: '  ' }], has_more: false }],
     ['non-boolean has_more', { items: [], has_more: 'false' }],
     ['invalid next_cursor', { items: [], has_more: false, next_cursor: 1 }],
     ['non-object response', null],
@@ -189,6 +224,125 @@ describe('discussionService', () => {
       undefined
     )
   })
+
+  describe('addComment', () => {
+    const request = { content: 'A reply', parent_id: 'parent-1' }
+    const response = {
+      uuid: 'comment-1',
+      discussion_id: 'discussion-1',
+      content: request.content,
+      author: { user_id: 'reader-1', name: 'Reader' },
+      likes_count: '3',
+      replies_count: '2',
+    }
+    const normalized = {
+      id: 'comment-1',
+      discussion_id: 'discussion-1',
+      content: request.content,
+      user: { id: 'reader-1', username: 'Reader' },
+      like_count: 3,
+      reply_count: 2,
+    }
+
+    it('preserves two-argument calls and normalizes the created comment', async () => {
+      clientMocks.post.mockResolvedValueOnce(response)
+
+      const comment = await discussionService.addComment('discussion-1', request)
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/discussion-1/comments',
+        request,
+        undefined
+      )
+      expect(comment).toMatchObject(normalized)
+    })
+
+    it('forwards request cancellation and error feedback options while normalizing the comment', async () => {
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      clientMocks.post.mockResolvedValueOnce(response)
+
+      const comment = await discussionService.addComment('discussion-1', request, config)
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/discussion-1/comments',
+        request,
+        config
+      )
+      expect(comment).toMatchObject(normalized)
+    })
+  })
+
+  it.each([false, true])(
+    'forwards optional comment like and unlike configuration (%s)',
+    async (withConfig) => {
+      const config = withConfig
+        ? { signal: new AbortController().signal, skipErrorToast: true }
+        : undefined
+      await discussionService.likeComment('comment-1', config)
+      await discussionService.unlikeComment('comment-1', config)
+      const endpoint = '/discussions/comments/comment-1/like'
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(endpoint, null, config)
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(endpoint, config)
+    }
+  )
+
+  it('leaves discussion delete errors to the detail page while keeping content verification', async () => {
+    await discussionService.delete('discussion-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/discussion-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
+  it('leaves delete errors to the comment card while keeping content verification', async () => {
+    await discussionService.deleteComment('comment-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/comments/comment-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
+  it.each([undefined, 'existing_action'])(
+    'forwards delete cancellation while retaining content verification with %s',
+    async (verificationAction) => {
+      const controller = new AbortController()
+      const config = {
+        signal: controller.signal,
+        skipErrorToast: true,
+        ...(verificationAction === undefined ? {} : { verificationAction }),
+      }
+
+      await discussionService.deleteComment('comment-2', config)
+
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/comments/comment-2',
+        {
+          signal: controller.signal,
+          skipErrorToast: true,
+          verificationAction: 'delete_content',
+        }
+      )
+      expect(config.verificationAction).toBe(verificationAction)
+    }
+  )
+
+  it.each([false, true])(
+    'forwards optional report request configuration (%s)',
+    async (withConfig) => {
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      clientMocks.post.mockResolvedValueOnce(undefined)
+
+      await (withConfig
+        ? discussionService.reportComment('comment-1', 'other', 'Report details', config)
+        : discussionService.reportComment('comment-1', 'other', 'Report details'))
+
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/discussions/comments/comment-1/report',
+        { reason: 'other', description: 'Report details' },
+        withConfig ? config : { skipErrorToast: true }
+      )
+    }
+  )
 
   it('builds cursor-based discussion comment replies queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({

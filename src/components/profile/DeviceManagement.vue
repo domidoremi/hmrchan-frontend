@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { onMounted, toRef } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUpdate,
+  onMounted,
+  onScopeDispose,
+  onUpdated,
+  ref,
+  shallowReactive,
+  watch,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -17,41 +27,210 @@ import {
 } from '@lucide/vue'
 import { useSessionManagement } from '@/composables/useSessionManagement'
 import { useDeviceNameEditor } from '@/composables/useDeviceNameEditor'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 import { getDeviceIcon, formatRelativeTime } from '@/utils/deviceHelpers'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import StateIndicator from '@/components/ui/StateIndicator.vue'
 import type { Device } from '@/api'
 
-const props = defineProps<{
-  sessions?: Device[]
-  isLoading?: boolean
-  sessionManagement?: ReturnType<typeof useSessionManagement>
-}>()
+const props = withDefaults(
+  defineProps<{
+    sessions?: Device[]
+    isLoading?: boolean | undefined
+    sessionManagement?: ReturnType<typeof useSessionManagement>
+  }>(),
+  { isLoading: undefined }
+)
 
 const { t } = useI18n()
 
 const sessionManagement = props.sessionManagement ?? useSessionManagement()
 
-// If sessions are provided externally, use them; otherwise use own fetch
-const sessions =
-  props.sessions !== undefined ? toRef(props, 'sessions') : sessionManagement.sessions
-const isLoading =
-  props.isLoading !== undefined ? toRef(props, 'isLoading') : sessionManagement.isLoading
+const sessions = computed(() => props.sessions ?? sessionManagement.sessions.value)
+const isLoading = computed(
+  () => props.isLoading ?? (props.sessions === undefined && sessionManagement.isLoading.value)
+)
+const fetchFailed = computed(
+  () => props.sessions === undefined && sessionManagement.fetchFailed.value
+)
 
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+const deviceManagementRef = ref<HTMLElement | null>(null)
+const savingSessionIds = shallowReactive(new Set<Device['id']>())
+const pendingDeviceActions = shallowReactive(new Set<Device['id']>())
+let disposed = false
+let editRevision = 0
+let focusRevision = 0
+let focusDocument: Document | undefined
+let editorFocusBeforeUpdate: HTMLElement | null = null
+
+watch(
+  [editingSessionId, editingDeviceName],
+  () => {
+    editRevision += 1
+  },
+  { flush: 'sync' }
+)
+
+onScopeDispose(() => {
+  disposed = true
+  focusDocument?.removeEventListener('focusin', handleDocumentFocusIn)
+})
 
 onMounted(() => {
+  focusDocument = deviceManagementRef.value?.ownerDocument
+  focusDocument?.addEventListener('focusin', handleDocumentFocusIn)
   // Only fetch when the component owns the session state.
   if (props.sessionManagement === undefined && props.sessions === undefined) {
     sessionManagement.fetchSessions()
   }
 })
 
+onBeforeUpdate(() => {
+  const editor = editingSessionId.value
+    ? getDeviceElement(editingSessionId.value, '.device-name-edit')
+    : undefined
+  const activeElement = focusDocument?.activeElement
+  editorFocusBeforeUpdate =
+    activeElement instanceof HTMLElement && editor?.contains(activeElement) ? activeElement : null
+})
+
+onUpdated(() => {
+  const target = editorFocusBeforeUpdate
+  editorFocusBeforeUpdate = null
+  if (focusDocument?.activeElement === focusDocument?.body) focusVisibleElement(target)
+})
+
+function getDeviceElement(sessionId: string, selector: string) {
+  return deviceManagementRef.value?.querySelector<HTMLElement>(
+    `[data-session-id="${sessionId}"] ${selector}`
+  )
+}
+
+function handleDocumentFocusIn(event: FocusEvent) {
+  const editor = editingSessionId.value
+    ? getDeviceElement(editingSessionId.value, '.device-name-edit')
+    : undefined
+  if (!(event.target instanceof Node) || !editor?.contains(event.target)) focusRevision += 1
+}
+
+function handleEditorBlur(event: FocusEvent) {
+  if (
+    event.relatedTarget === null &&
+    !isLoading.value &&
+    editingSessionId.value &&
+    event.currentTarget === getDeviceElement(editingSessionId.value, '.device-name-edit') &&
+    !(event.target instanceof HTMLButtonElement && event.target.disabled)
+  ) {
+    focusRevision += 1
+  }
+}
+
+async function focusDeviceElement(sessionId: string, selector: string) {
+  const revision = editRevision
+  const focus = focusRevision
+  const previousFocus = focusDocument?.activeElement
+  await nextTick()
+  if (disposed || revision !== editRevision || focus !== focusRevision) return
+  const activeElement = focusDocument?.activeElement
+  if (
+    activeElement === previousFocus ||
+    (previousFocus && !previousFocus.isConnected && activeElement === focusDocument?.body)
+  ) {
+    focusVisibleElement(getDeviceElement(sessionId, selector))
+  }
+}
+
+function focusVisibleElement(target: HTMLElement | null | undefined) {
+  const trap = getTopFocusTrap()
+  if (
+    !target?.isConnected ||
+    target.closest('[hidden], [inert]') ||
+    (trap && !trap.container.contains(target))
+  ) {
+    return
+  }
+  for (let element: HTMLElement | null = target; element; element = element.parentElement) {
+    const style = getComputedStyle(element)
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse'
+    ) {
+      return
+    }
+  }
+  target.focus()
+}
+
+function startDeviceNameEditing(session: Device) {
+  startEditing(session)
+  void focusDeviceElement(session.id, '.device-name-input')
+}
+
+function cancelDeviceNameEditing(restoreFocus?: boolean) {
+  const sessionId = editingSessionId.value
+  const editor = sessionId ? getDeviceElement(sessionId, '.device-name-edit') : undefined
+  const shouldRestore =
+    restoreFocus ?? Boolean(editor?.contains(focusDocument?.activeElement ?? null))
+  cancelEditing()
+  if (sessionId && shouldRestore) void focusDeviceElement(sessionId, '.btn-edit')
+}
+
 async function saveDeviceName(sessionId: Device['id']) {
-  const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success) {
-    cancelEditing()
+  if (savingSessionIds.has(sessionId)) return
+
+  savingSessionIds.add(sessionId)
+  const revision = editRevision
+  const focus = focusRevision
+  const previousFocus = focusDocument?.activeElement
+  const ownedFocus = Boolean(
+    getDeviceElement(sessionId, '.device-name-edit')?.contains(previousFocus ?? null)
+  )
+  try {
+    const success = await updateDeviceName(sessionId, editingDeviceName.value)
+    if (success && !disposed && revision === editRevision) {
+      const editor = getDeviceElement(sessionId, '.device-name-edit')
+      // Saving can disable the focused button before the refreshed list is rendered.
+      const restoreFocus =
+        Boolean(editor?.contains(focusDocument?.activeElement ?? null)) ||
+        (ownedFocus &&
+          focus === focusRevision &&
+          Boolean(
+            previousFocus &&
+            (!previousFocus.isConnected ||
+              (previousFocus instanceof HTMLButtonElement && previousFocus.disabled))
+          ) &&
+          focusDocument?.activeElement === focusDocument?.body)
+      cancelDeviceNameEditing(restoreFocus)
+    }
+  } finally {
+    savingSessionIds.delete(sessionId)
+  }
+}
+
+async function handleDeviceAction(session: Device, action: 'trust' | 'revoke') {
+  if (disposed || pendingDeviceActions.has(session.id)) return
+
+  pendingDeviceActions.add(session.id)
+  try {
+    if (action === 'trust') await toggleTrust(session)
+    else await revokeSession(session.id)
+  } finally {
+    pendingDeviceActions.delete(session.id)
+  }
+}
+
+function handleDeviceNameKeydown(event: KeyboardEvent, sessionId: Device['id']) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    void saveDeviceName(sessionId)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelDeviceNameEditing()
   }
 }
 
@@ -100,17 +279,25 @@ function getLocationText(session: Device): string {
 </script>
 
 <template>
-  <div class="device-management" data-testid="profile-devices-management">
-    <div v-if="isLoading" class="device-loading">
+  <div ref="deviceManagementRef" class="device-management" data-testid="profile-devices-management">
+    <div v-if="isLoading && sessions.length === 0" class="device-loading">
       <div v-for="i in 3" :key="i" class="skeleton-card" />
     </div>
 
-    <div v-else class="device-list">
+    <StateIndicator
+      v-if="fetchFailed"
+      variant="error"
+      :description="t('devices.error.fetchFailed')"
+      @action="sessionManagement.fetchSessions"
+    />
+
+    <div v-if="sessions.length > 0 || (!isLoading && !fetchFailed)" class="device-list">
       <div
         v-for="session in sessions"
         :key="session.id"
         class="device-card glass-surface--elevated"
         :class="{ 'is-current': session.is_current }"
+        :data-session-id="session.id"
       >
         <div class="device-icon">
           <AnimatedIcon
@@ -122,20 +309,25 @@ function getLocationText(session: Device): string {
 
         <div class="device-info">
           <div class="device-name-row">
-            <div v-if="editingSessionId === session.id" class="device-name-edit">
+            <div
+              v-if="editingSessionId === session.id"
+              class="device-name-edit"
+              @focusout="handleEditorBlur"
+            >
               <input
                 v-model="editingDeviceName"
                 type="text"
                 class="device-name-input"
                 :placeholder="t('devices.namePlaceholder')"
                 :aria-label="t('devices.namePlaceholder')"
-                @keyup.enter="saveDeviceName(session.id)"
-                @keyup.esc="cancelEditing"
+                @keydown="handleDeviceNameKeydown($event, session.id)"
               />
               <button
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.save')"
+                :disabled="savingSessionIds.has(session.id)"
+                :aria-busy="savingSessionIds.has(session.id)"
                 @click="saveDeviceName(session.id)"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="Check" size="sm" />
@@ -144,7 +336,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.cancel')"
-                @click="cancelEditing"
+                @click="cancelDeviceNameEditing()"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="X" size="sm" />
               </button>
@@ -164,7 +356,7 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-edit"
                 :aria-label="t('common.edit')"
-                @click="startEditing(session)"
+                @click="startDeviceNameEditing(session)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="Edit2" size="sm" />
               </button>
@@ -224,7 +416,9 @@ function getLocationText(session: Device): string {
             type="button"
             class="btn-trust"
             :class="{ trusted: session.is_trusted }"
-            @click="toggleTrust(session)"
+            :disabled="pendingDeviceActions.has(session.id)"
+            :aria-busy="pendingDeviceActions.has(session.id)"
+            @click="handleDeviceAction(session, 'trust')"
           >
             <AnimatedIcon
               name="sparkle"
@@ -237,7 +431,9 @@ function getLocationText(session: Device): string {
             v-if="!session.is_current"
             type="button"
             class="btn-revoke"
-            @click="revokeSession(session.id)"
+            :disabled="pendingDeviceActions.has(session.id)"
+            :aria-busy="pendingDeviceActions.has(session.id)"
+            @click="handleDeviceAction(session, 'revoke')"
           >
             <AnimatedIcon name="sparkle" :fallback-icon="Trash2" size="md" />
             {{ t('devices.revoke') }}
@@ -390,7 +586,8 @@ function getLocationText(session: Device): string {
     color var(--duration-fast) var(--ease-smooth);
 }
 
-.device-card:hover .btn-edit {
+.device-card:hover .btn-edit,
+.device-card:focus-within .btn-edit {
   opacity: 1;
 }
 
@@ -506,7 +703,7 @@ function getLocationText(session: Device): string {
   color: var(--color-text-secondary);
 }
 
-.btn-trust:hover {
+.btn-trust:hover:not(:disabled) {
   background: rgba(var(--color-success-rgb), 0.08);
   border-color: var(--color-success);
   color: var(--color-success);
@@ -525,11 +722,17 @@ function getLocationText(session: Device): string {
   border-color: rgba(239, 68, 68, 0.2);
 }
 
-.btn-revoke:hover {
+.btn-revoke:hover:not(:disabled) {
   background: var(--color-error);
   color: var(--color-white);
   border-color: var(--color-error);
   transform: var(--lift-sm);
+}
+
+.btn-trust:disabled,
+.btn-revoke:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 
 /* ===== Responsive ===== */

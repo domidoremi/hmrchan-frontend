@@ -1,6 +1,6 @@
 <template>
   <div class="archive-page archive-home idol-home">
-    <NextStage v-if="showFeature" :posts="featuredPosts" />
+    <NextStage v-if="showFeature" :posts="featuredPosts" @open="$emit('open', $event)" />
     <div class="idol-home-feed">
       <h1 v-if="!showFeature" class="idol-search-title">{{ t('journal.nav.posts') }}</h1>
       <NextCollection
@@ -15,7 +15,8 @@
         :has-more="!showFeature && hasMore"
         :state="states.posts"
         :heading="t('journal.home.latest')"
-        v-bind="retry ? { retry } : {}"
+        v-bind="loadMore ? { loadMore } : {}"
+        :retry="retry"
         @change="change"
         @reset="resetFilters"
         @retry="$emit('retry')"
@@ -38,8 +39,10 @@
               type="search"
               :placeholder="t('journal.search.inputLabel')"
               :aria-label="t('journal.search.inputLabel')"
-              @input="scheduleSearch"
-              @compositionend="scheduleSearch"
+              @input="composition.handle"
+              @compositionstart="composition.handle"
+              @compositionend="composition.handle"
+              @change="composition.handle"
             />
             <button type="submit" class="icon-button" :aria-label="t('common.search')">
               <JournalIcon name="arrow" />
@@ -141,6 +144,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { createSearchComposition } from '../searchComposition'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
@@ -165,6 +169,7 @@ const props = withDefaults(
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
   }>(),
   { query: '', layout: 'grid', hasMore: false }
 )
@@ -180,12 +185,26 @@ const emit = defineEmits<{
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
 const featuredPosts = shallowRef<JournalPost[]>([])
+let searchPosts: JournalPost[] | undefined
 const showFeature = computed(() => !props.query.trim())
 const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : props.posts))
 watch(
-  () => props.allPosts,
-  (values) => {
-    if (props.query.trim() || props.platform !== 'all' || !values.length) return
+  [() => props.allPosts, () => props.states.posts, () => props.query, () => props.platform],
+  ([values, state, query, platform], [previousValues, previousState]) => {
+    if (query) {
+      searchPosts = values
+      return
+    }
+    // A route change must not promote the previous search page into the home feed.
+    if (values === searchPosts) return
+    searchPosts = undefined
+    if (platform !== 'all' && featuredPosts.value.length) return
+    // Keep cached content on filter-only changes without a new feed result.
+    if (
+      !values.length &&
+      (state !== 'ready' || (values === previousValues && state === previousState))
+    )
+      return
     const photos = values.filter((post) => post.image)
     featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
   },
@@ -199,14 +218,18 @@ const rememberFilterFocus = useBrowseFilterFocus(
   searchInput
 )
 let timer: ReturnType<typeof setTimeout> | undefined
+const composition = createSearchComposition(
+  () => clearTimeout(timer),
+  (value) => {
+    search.value = value
+    clearTimeout(timer)
+    timer = setTimeout(commitSearch, 300)
+  }
+)
 function commitSearch() {
   clearTimeout(timer)
+  if (composition.isComposing()) return
   if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
-}
-function scheduleSearch(event: Event) {
-  clearTimeout(timer)
-  if (event instanceof InputEvent && event.isComposing) return
-  timer = setTimeout(commitSearch, 300)
 }
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
@@ -216,6 +239,8 @@ function change(key: string, value: string, event?: MouseEvent) {
 }
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
+  clearTimeout(timer)
+  search.value = ''
   emit('reset')
 }
 watch(

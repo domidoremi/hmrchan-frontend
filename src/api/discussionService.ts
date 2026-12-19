@@ -147,13 +147,18 @@ function normalizePostReference(raw: unknown): PostReference {
 }
 
 function normalizeDiscussion(raw: unknown): Discussion {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid discussion item')
+  }
   const data = (raw || {}) as Record<string, unknown>
+  const id = toString(data['uuid'] ?? data['id'] ?? '')
+  if (!id.trim()) throw new Error('Invalid discussion item')
   const author = normalizeDiscussionAuthor(data['author'] ?? data['user'] ?? {})
   const likeCount = toNumber(data['likes_count'] ?? data['like_count'])
   const commentCount = toNumber(data['comments_count'] ?? data['comment_count'])
 
   return {
-    id: toString(data['uuid'] ?? data['id'] ?? ''),
+    id,
     title: toString(data['title'] ?? ''),
     content: toString(data['content'] ?? ''),
     category: (data['category'] as DiscussionCategory) ?? 'general',
@@ -221,8 +226,14 @@ function normalizeCursorCollection<R>(
   ) {
     throw new Error('Invalid discussion page')
   }
+  let normalizedItems: R[]
+  try {
+    normalizedItems = items.map((item) => mapper(item))
+  } catch {
+    throw new Error('Invalid discussion page')
+  }
   return {
-    items: items.map((item) => mapper(item)),
+    items: normalizedItems,
     next_cursor: nextCursor ?? null,
     has_more: hasMore,
   }
@@ -254,8 +265,8 @@ export const discussionService = {
     return normalizeDiscussion(data)
   },
 
-  async create(data: CreateDiscussionRequest): Promise<Discussion> {
-    const response = await apiClient.post<Discussion>('/discussions', data)
+  async create(data: CreateDiscussionRequest, config?: RequestConfig): Promise<Discussion> {
+    const response = await apiClient.post<Discussion>('/discussions', data, config)
     return normalizeDiscussion(response)
   },
 
@@ -267,6 +278,7 @@ export const discussionService = {
   async delete(discussionId: string): Promise<void> {
     await apiClient.delete(`/discussions/${discussionId}`, {
       verificationAction: 'delete_content',
+      skipErrorToast: true,
     })
   },
 
@@ -292,10 +304,15 @@ export const discussionService = {
     return normalizeCursorCollection(data, normalizeDiscussionComment)
   },
 
-  async addComment(discussionId: string, data: CreateCommentRequest): Promise<DiscussionComment> {
+  async addComment(
+    discussionId: string,
+    data: CreateCommentRequest,
+    config?: RequestConfig
+  ): Promise<DiscussionComment> {
     const response = await apiClient.post<DiscussionComment>(
       `/discussions/${discussionId}/comments`,
-      data
+      data,
+      config
     )
     return normalizeDiscussionComment(response)
   },
@@ -326,18 +343,20 @@ export const discussionService = {
     return normalizeDiscussionComment(response)
   },
 
-  async deleteComment(commentId: string): Promise<void> {
+  async deleteComment(commentId: string, config?: RequestConfig): Promise<void> {
     await apiClient.delete(`/discussions/comments/${commentId}`, {
+      ...config,
       verificationAction: 'delete_content',
+      skipErrorToast: true,
     })
   },
 
-  async likeComment(commentId: string): Promise<void> {
-    await apiClient.post(`/discussions/comments/${commentId}/like`, null)
+  async likeComment(commentId: string, config?: RequestConfig): Promise<void> {
+    await apiClient.post(`/discussions/comments/${commentId}/like`, null, config)
   },
 
-  async unlikeComment(commentId: string): Promise<void> {
-    await apiClient.delete(`/discussions/comments/${commentId}/like`)
+  async unlikeComment(commentId: string, config?: RequestConfig): Promise<void> {
+    await apiClient.delete(`/discussions/comments/${commentId}/like`, config)
   },
 
   async getComment(commentId: string): Promise<DiscussionComment> {
@@ -345,11 +364,16 @@ export const discussionService = {
     return normalizeDiscussionComment(data)
   },
 
-  async reportComment(commentId: string, reason: string, description?: string): Promise<void> {
+  async reportComment(
+    commentId: string,
+    reason: string,
+    description?: string,
+    config: RequestConfig = { skipErrorToast: true }
+  ): Promise<void> {
     await apiClient.post(
       `/discussions/comments/${commentId}/report`,
       { reason, description },
-      { skipErrorToast: true }
+      config
     )
   },
 

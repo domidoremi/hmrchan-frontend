@@ -1,6 +1,8 @@
 <template>
   <img
     v-if="shouldRenderImage"
+    ref="imageRef"
+    :key="resolvedSrc"
     v-bind="attrs"
     :src="resolvedSrc"
     :srcset="resolvedSrcset"
@@ -20,7 +22,7 @@ defineOptions({
   inheritAttrs: false,
 })
 
-import { computed, ref, useAttrs, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, useAttrs, useTemplateRef, watch } from 'vue'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 
@@ -47,6 +49,8 @@ const props = withDefaults(defineProps<Props>(), {
 
 const attrs = useAttrs()
 const failedSrc = ref<string | null>(null)
+const isActive = ref(true)
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 
 const resolvedSrc = computed(() => resolveThumbnailSrc(props.src, props.size))
 const resolvedSrcset = computed(() => {
@@ -67,7 +71,31 @@ watch(resolvedSrc, (nextSrc) => {
   }
 })
 
-function handleImageError() {
+function retryImage() {
+  failedSrc.value = null
+}
+
+watch(
+  [failedSrc, isActive],
+  ([failed, active], _, onCleanup) => {
+    if (!failed || !active) return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryImage()
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
+function handleImageError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   failedSrc.value = resolvedSrc.value ?? null
 }
 </script>

@@ -1,12 +1,16 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { ref, toValue } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { communityService } from '@/api/communityService'
 import type { discussionService, Discussion } from '@/api/discussionService'
+import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
+import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import {
   getFallbackHotTopics,
   searchFallbackDiscussionsCursor,
 } from '@/fallbacks/communityFallback'
+import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import CommunityPage from '../CommunityPage.vue'
 
@@ -44,7 +48,7 @@ vi.mock('@/fallbacks/communityFallback', () => ({
   searchFallbackDiscussionsCursor: vi.fn(),
 }))
 vi.mock('@/fallbacks/publicPageFallback', () => ({
-  isServiceUnavailableError: () => true,
+  isServiceUnavailableError: vi.fn(() => true),
 }))
 vi.mock('@/composables/useInfiniteScroll', () => ({ useInfiniteScroll: vi.fn() }))
 vi.mock('@/components/community/DiscussionComposer.vue', () => ({
@@ -128,6 +132,7 @@ async function mountCommunity() {
           template: '<button @click="$emit(\'click\')"><slot /></button>',
         },
         LoadMoreSection: {
+          props: ['errorMessage', 'loading'],
           emits: ['load-more'],
           template: '<button class="load-more" @click="$emit(\'load-more\')">More</button>',
         },
@@ -158,6 +163,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   services.trending.mockReset().mockResolvedValue({ items: [], next_cursor: null, has_more: false })
   services.search.mockReset().mockResolvedValue(currentSearchPage)
+  vi.mocked(isServiceUnavailableError).mockReset().mockReturnValue(true)
+  vi.mocked(useInfiniteScroll).mockClear()
   vi.mocked(getPublicSnapshot).mockReset().mockResolvedValue(undefined)
   vi.mocked(setPublicSnapshot).mockClear()
   vi.mocked(getFallbackHotTopics)
@@ -174,6 +181,135 @@ afterEach(() => {
 })
 
 describe('CommunityPage snapshot request ownership', () => {
+  it('keeps loaded search pages and retries the same cursor after a pagination error', async () => {
+    const retry = Promise.withResolvers<typeof currentSearchPage>()
+    services.search
+      .mockResolvedValueOnce({
+        items: [discussion('first-page')],
+        next_cursor: 'second-cursor',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [discussion('second-page')],
+        next_cursor: 'third-cursor',
+        has_more: true,
+      })
+      .mockRejectedValueOnce(new Error('Request failed'))
+      .mockReturnValueOnce(retry.promise)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(false)
+    const { wrapper } = await mountCommunity()
+    await query(wrapper, 'topic')
+    await wrapper.get('.load-more').trigger('click')
+    await flushPromises()
+
+    const loadedTitles = ['Discussion first-page', 'Discussion second-page']
+    expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual(loadedTitles)
+    await wrapper.get('.load-more').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual(loadedTitles)
+    expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBe('common.error')
+    await wrapper.get('.load-more').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBeFalsy()
+    expect(wrapper.getComponent(LoadMoreSection).props('loading')).toBe(true)
+    expect(services.search.mock.calls.map(([, params]) => params?.cursor)).toEqual([
+      null,
+      'second-cursor',
+      'third-cursor',
+      'third-cursor',
+    ])
+    retry.resolve({
+      items: [discussion('third-page')],
+      next_cursor: 'fourth-cursor',
+      has_more: true,
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual([
+      ...loadedTitles,
+      'Discussion third-page',
+    ])
+    expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBeFalsy()
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    expect(toValue(enabled)).toBe(true)
+  })
+
+  it('pauses automatic search pagination after a page fails', async () => {
+    const { wrapper } = await mountCommunity()
+    await query(wrapper, 'topic')
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    expect(toValue(enabled)).toBe(true)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(false)
+    services.search.mockRejectedValueOnce(new Error('Request failed'))
+
+    await wrapper.get('.load-more').trigger('click')
+    await flushPromises()
+
+    expect(toValue(enabled)).toBe(false)
+    expect(services.search).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['initial', 'replacement'])(
+    'shows a full error without stale pagination when the %s search fails',
+    async (search) => {
+      const { wrapper } = await mountCommunity()
+      if (search === 'replacement') await query(wrapper, 'previous')
+      services.search.mockRejectedValueOnce(new Error('Request failed'))
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(false)
+
+      await query(wrapper, 'next')
+
+      expect(wrapper.getComponent(StateIndicator).props('variant')).toBe('error')
+      expect(wrapper.getComponent(StateIndicator).props('description')).toBe('common.error')
+      expect(wrapper.findAll('.discussion-title')).toHaveLength(0)
+      expect(wrapper.find('.load-more').exists()).toBe(false)
+    }
+  )
+
+  it.each([false, true])(
+    'clears a pagination error when a new search starts (clear first: %s)',
+    async (clearFirst) => {
+      const { wrapper } = await mountCommunity()
+      await query(wrapper, 'previous')
+      services.search.mockRejectedValueOnce(new Error('Request failed'))
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(false)
+      await wrapper.get('.load-more').trigger('click')
+      await flushPromises()
+      expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBe('common.error')
+
+      if (clearFirst) {
+        await wrapper.get('input[type="search"]').setValue('')
+        await flushPromises()
+      }
+      expect(wrapper.find('.load-more').exists()).toBe(!clearFirst)
+      services.search.mockResolvedValueOnce({
+        items: [discussion('new-search')],
+        next_cursor: 'new-search-cursor',
+        has_more: true,
+      })
+      await wrapper.get('input[type="search"]').setValue('next')
+      expect(
+        wrapper.findAllComponents(LoadMoreSection).some((section) => section.props('errorMessage'))
+      ).toBe(false)
+      await vi.advanceTimersByTimeAsync(350)
+      await flushPromises()
+
+      expect(services.search).toHaveBeenLastCalledWith(
+        'next',
+        { limit: 20, cursor: null },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.discussion-title').map((item) => item.text())).toEqual([
+        'Discussion new-search',
+      ])
+      expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBeFalsy()
+      const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+      expect(toValue(enabled)).toBe(true)
+    }
+  )
+
   it.each([true, false])('accepts the current hot-topic snapshot (cached: %s)', async (cached) => {
     services.trending.mockRejectedValueOnce(new Error('Unavailable'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cached ? [hotTopic('cached')] : undefined)
@@ -290,6 +426,39 @@ describe('CommunityPage snapshot request ownership', () => {
       expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
     }
   )
+
+  it('does not expose the previous search cursor while a new query is debouncing', async () => {
+    const { wrapper, state } = await mountCommunity()
+    await query(wrapper, 'first')
+    expect(state.searchResults.map((item) => item.id)).toEqual(['current-live'])
+    expect(state.searchNextCursor).toBe('current-cursor')
+    expect(state.searchHasMore).toBe(true)
+
+    await wrapper.get('input[type="search"]').setValue('second')
+
+    expect(state.searchResults).toEqual([])
+    expect(state.searchNextCursor).toBeNull()
+    expect(state.searchHasMore).toBe(false)
+    expect(state.isSearching).toBe(true)
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(services.search).toHaveBeenCalledTimes(1)
+
+    services.search.mockResolvedValueOnce({
+      items: [discussion('second-live')],
+      next_cursor: null,
+      has_more: false,
+    })
+    await vi.advanceTimersByTimeAsync(350)
+    await flushPromises()
+
+    expect(services.search).toHaveBeenLastCalledWith(
+      'second',
+      { limit: 20, cursor: null },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(state.searchResults.map((item) => item.id)).toEqual(['second-live'])
+    expect(state.isSearching).toBe(false)
+  })
 
   it.each([true, false])(
     'ignores a pending pagination snapshot after a new query (cached: %s)',

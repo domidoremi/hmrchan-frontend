@@ -1,6 +1,7 @@
-import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
+import { trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -31,6 +32,46 @@ interface LoadResult<T> {
 
 interface CachedLoadConfig {
   signal?: AbortSignal
+}
+
+interface ActivePostLoad {
+  isCurrent: boolean
+  onInvalidate: () => void
+}
+
+const activePostLoads = new Map<string, Set<ActivePostLoad>>()
+
+function trackPostLoad(uuid: string, onInvalidate: () => void) {
+  const activeLoads = activePostLoads.get(uuid) ?? new Set<ActivePostLoad>()
+  const load: ActivePostLoad = { isCurrent: true, onInvalidate }
+  activeLoads.add(load)
+  activePostLoads.set(uuid, activeLoads)
+
+  return {
+    isCurrent: () => load.isCurrent,
+    dispose: () => {
+      load.isCurrent = false
+      activeLoads.delete(load)
+      if (activeLoads.size === 0 && activePostLoads.get(uuid) === activeLoads) {
+        activePostLoads.delete(uuid)
+      }
+    },
+  }
+}
+
+function invalidatePostLoads(uuid: string) {
+  const activeLoads = activePostLoads.get(uuid)
+  if (!activeLoads) return
+
+  for (const load of activeLoads) {
+    load.isCurrent = false
+    load.onInvalidate()
+  }
+
+  activeLoads.clear()
+  if (activePostLoads.get(uuid) === activeLoads) {
+    activePostLoads.delete(uuid)
+  }
 }
 
 function toError(err: unknown): Error {
@@ -236,7 +277,7 @@ export function useCachedPost<T>(
   fetchFn: (uuid: string, config?: CachedLoadConfig) => Promise<T>,
   options: UseCachedPostsOptions = {}
 ) {
-  const data = shallowRef<T | null>(null)
+  const data: ShallowRef<T | null> = shallowRef<T | null>(null)
   const state = ref<FetchState>({
     loading: false,
     revalidating: false,
@@ -250,26 +291,44 @@ export function useCachedPost<T>(
       throw new DOMException('Cached load was cancelled', 'AbortError')
     }
 
-    return loadWithCache(
-      uuid,
-      async (id) => {
-        const cached = await postCache.getPostEntity(id)
-        return cached ? { data: cached as T } : null
-      },
-      async (id, config) => ({
-        data: config ? await fetchFn(id, config) : await fetchFn(id),
-      }),
-      (id, d) => postCache.setPostEntity(id, d),
-      state,
-      data as { value: T },
-      null,
-      options,
-      startRequest(),
-      requestConfig
-    )
+    const isCurrentRequest = startRequest()
+    const postLoad = trackPostLoad(uuid, () => {
+      if (isCurrentRequest()) {
+        state.value.loading = false
+        state.value.revalidating = false
+      }
+    })
+    const refresh = trackPostEntityRefresh(uuid)
+
+    try {
+      return await loadWithCache(
+        uuid,
+        async (id) => {
+          const cached = await postCache.getPostEntity(id)
+          return cached ? { data: cached as T } : null
+        },
+        async (id, config) => {
+          refresh.start()
+          return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
+        },
+        async (id, d) => {
+          if (refresh.isCurrent()) await postCache.setPostEntity(id, d)
+        },
+        state,
+        data as { value: T },
+        null,
+        options,
+        () => isCurrentRequest() && postLoad.isCurrent(),
+        requestConfig
+      )
+    } finally {
+      refresh.dispose()
+      postLoad.dispose()
+    }
   }
 
   async function invalidate(uuid: string) {
+    invalidatePostLoads(uuid)
     await postCache.deletePostEntity(uuid)
   }
 

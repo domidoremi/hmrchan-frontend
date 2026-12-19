@@ -1,8 +1,43 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { compileStyle, parse } from '@vue/compiler-sfc'
 import Button from '../Button.vue'
+import buttonSource from '../Button.vue?raw'
 
 describe('Button', () => {
+  it('applies its scoped animation to click ripples and removes them after completion', async () => {
+    const wrapper = mount(Button, { attachTo: document.body, slots: { default: 'Save' } })
+    const style = document.createElement('style')
+    try {
+      const scopeId = wrapper
+        .get('button')
+        .element.getAttributeNames()
+        .find((name) => name.startsWith('data-v-'))
+      const scopedStyle = parse(buttonSource).descriptor.styles.find((block) => block.scoped)
+      if (!scopeId || !scopedStyle) throw new Error('Expected scoped button styles')
+      const compiled = compileStyle({
+        source: scopedStyle.content,
+        filename: 'Button.vue',
+        id: scopeId,
+        scoped: true,
+      })
+      expect(compiled.errors).toEqual([])
+      style.textContent = compiled.code
+      document.head.appendChild(style)
+
+      await wrapper.trigger('click', { clientX: 20, clientY: 10 })
+      const ripple = wrapper.get('.btn-ripple')
+      expect(getComputedStyle(ripple.element).animation).toContain('btn-ripple-expand')
+      expect(wrapper.emitted('click')).toHaveLength(1)
+
+      await ripple.trigger('animationend')
+      expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+    } finally {
+      style.remove()
+      wrapper.unmount()
+    }
+  })
+
   it('preserves the visual content subtree while showing the loader', () => {
     const wrapper = mount(Button, {
       props: {

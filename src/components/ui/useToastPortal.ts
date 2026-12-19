@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 
 export function useToastPortal() {
   const portalTarget = shallowRef<HTMLElement | string>('body')
@@ -24,6 +24,15 @@ export function useToastPortal() {
   function onDialogChange(event: Event) {
     if (event.target instanceof HTMLDialogElement) syncPortal(event)
   }
+  watch(
+    portalTarget,
+    (target, _previous, onCleanup) => {
+      if (!(target instanceof HTMLDialogElement)) return
+      target.addEventListener('close', onDialogChange)
+      onCleanup(() => target.removeEventListener('close', onDialogChange))
+    },
+    { flush: 'sync' }
+  )
   onMounted(() => {
     syncPortal()
     document.addEventListener('toggle', onDialogChange, true)

@@ -66,6 +66,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     viewport?.refresh()
     schedule()
   }
+  function visibilityChanged() {
+    if (!document.hidden) resizeFilm()
+  }
   function go(next: number, focus = false) {
     const element = track.value,
       items = cards()
@@ -130,7 +133,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   function pointermove(event: PointerEvent) {
     const element = track.value
     if (!pointer || pointer.id !== event.pointerId || !element) return
-    if (!event.buttons) {
+    if ((event.buttons & 1) === 0) {
       pointerend(event)
       return
     }
@@ -150,6 +153,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     if (chapter?.enabled.value)
       chapter.seek(element.scrollLeft / Math.max(1, element.scrollWidth - element.clientWidth))
     schedule()
+  }
+  function pointerleave(event: PointerEvent) {
+    if (!dragging.value) pointerend(event)
   }
   function pointerend(event: PointerEvent) {
     if (!pointer || pointer.id !== event.pointerId) return
@@ -213,6 +219,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
       visibility.observe(track.value)
     }
     document.addEventListener('journalmotionchange', schedule)
+    document.addEventListener('visibilitychange', visibilityChanged)
     window.addEventListener('resize', resizeFilm)
     schedule()
   })
@@ -223,6 +230,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     resize?.disconnect()
     visibility?.disconnect()
     document.removeEventListener('journalmotionchange', schedule)
+    document.removeEventListener('visibilitychange', visibilityChanged)
     window.removeEventListener('resize', resizeFilm)
   })
   function setTrack(element: unknown) {
@@ -250,6 +258,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     keydown,
     pointerdown,
     pointermove,
+    pointerleave,
     pointerend,
     click,
   }

@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import vClickOutside from '@/directives/clickOutside'
+import Dialog from '@/components/ui/Dialog.vue'
 
 vi.mock('@/components/ui/Avatar.vue', () => ({
   default: {
@@ -136,7 +137,12 @@ const i18n = createI18n({
       },
       common: {
         search: 'Search',
+        close: 'Close',
+        siteNavigation: 'Site navigation',
         primaryNavigation: 'Primary navigation',
+      },
+      spatial: {
+        directory: 'Directory',
       },
       home: {
         hero: {
@@ -351,6 +357,61 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('preserves desktop search during IME Escape ($isComposing, $keyCode)', async (eventInit) => {
+    const { wrapper, router } = await createWrapper()
+    const searchForm = wrapper.get('.nav-search-shell')
+    const searchInput = wrapper.get<HTMLInputElement>('#navbar-desktop-search')
+    await searchInput.setValue('未提交的草稿')
+    searchInput.element.focus()
+    await nextTick()
+    expect(searchForm.classes()).toContain('nav-search-shell--expanded')
+
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    searchInput.element.dispatchEvent(event)
+    await nextTick()
+
+    expect.soft(event.defaultPrevented).toBe(false)
+    expect.soft(searchInput.element.value).toBe('未提交的草稿')
+    expect.soft(document.activeElement).toBe(searchInput.element)
+    expect.soft(searchForm.classes()).toContain('nav-search-shell--expanded')
+    expect.soft(router.currentRoute.value.fullPath).toBe('/')
+  })
+
+  it.each([
+    { initialPath: '/search?q=momo', restoredQuery: 'momo', expanded: true },
+    { initialPath: '/search', restoredQuery: '', expanded: false },
+  ])('restores the route query on desktop search Escape ($initialPath)', async (testCase) => {
+    const { wrapper, router } = await createWrapper(testCase.initialPath)
+    const searchForm = wrapper.get('.nav-search-shell')
+    const searchInput = wrapper.get<HTMLInputElement>('#navbar-desktop-search')
+    await searchInput.setValue('未提交的草稿')
+    searchInput.element.focus()
+    await nextTick()
+    expect(searchForm.classes()).toContain('nav-search-shell--expanded')
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    searchInput.element.dispatchEvent(event)
+    await nextTick()
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(searchInput.element.value).toBe(testCase.restoredQuery)
+    expect(document.activeElement).toBe(searchInput.element)
+    expect(searchForm.classes().includes('nav-search-shell--expanded')).toBe(testCase.expanded)
+    expect(router.currentRoute.value.fullPath).toBe(testCase.initialPath)
+  })
+
   it('renders the desktop transparent shell without top-level route links', async () => {
     const { wrapper } = await createWrapper()
 
@@ -412,6 +473,65 @@ describe('AppNavbar', () => {
     expect(document.activeElement).toBe(settingsButton.element)
 
     wrapper.unmount()
+  })
+
+  it.each([
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ])('keeps settings open during composition ($isComposing, $keyCode)', async (eventInit) => {
+    const { wrapper } = await createWrapper()
+    await wrapper.get('button[aria-label="Settings"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(48)
+
+    const panelButton = wrapper.get<HTMLButtonElement>('.settings-panel-focus')
+    panelButton.element.focus()
+    const event = new KeyboardEvent('keydown', {
+      ...eventInit,
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    panelButton.element.dispatchEvent(event)
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+    expect(document.activeElement).toBe(panelButton.element)
+    expect(event.defaultPrevented).toBe(false)
+
+    panelButton.element.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    )
+    await nextTick()
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
+  })
+
+  it('keeps settings open when a dialog above it does not allow Escape', async () => {
+    const { wrapper } = await createWrapper()
+    await wrapper.get('button[aria-label="Settings"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(48)
+
+    const dialog = mount(Dialog, {
+      attachTo: document.body,
+      props: { isOpen: true, closeOnEscape: false, showClose: false },
+      global: { plugins: [i18n], stubs: { transition: true } },
+    })
+    mountedWrappers.push(dialog)
+    await vi.advanceTimersByTimeAsync(48)
+
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    )
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+    expect(dialog.emitted('update:isOpen')).toBeUndefined()
+
+    await dialog.setProps({ isOpen: false })
+    await vi.advanceTimersByTimeAsync(32)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+
+    expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
   })
 
   it('passes external scrolling mode to the navbar settings panel', async () => {

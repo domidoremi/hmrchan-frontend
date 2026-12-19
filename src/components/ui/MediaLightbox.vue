@@ -47,18 +47,19 @@
               :key="currentMediaKey"
               class="lightbox-content"
               ref="contentRef"
-              @wheel.prevent="handleWheel"
+              @wheel="handleWheel"
             >
               <div
                 class="media-stage"
                 :style="mediaStyle"
-                @mousedown="startDrag"
+                @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
+                @touchcancel="resetGesture"
                 @dblclick="toggleZoom"
               >
-                <div v-if="!isLoaded && !hasError" class="media-loading">
+                <div v-if="isImageMedia && !isLoaded && !hasError" class="media-loading">
                   <span class="spinner spinner-lg" />
                 </div>
 
@@ -78,24 +79,25 @@
 
                 <img
                   v-if="isImageMedia"
-                  :key="imageKey"
+                  :key="currentMediaKey"
                   class="lightbox-media"
                   :class="{ 'is-loaded': isLoaded, 'is-dragging': isDragging }"
                   :src="fullSizeUrl"
                   :alt="alt"
                   draggable="false"
+                  :data-media-key="currentMediaKey"
                   @load="onMediaLoad"
                   @error="onMediaError"
                 />
 
                 <VideoPlayer
+                  ref="videoPlayer"
                   v-else-if="currentMediaKind === 'video'"
                   class="lightbox-media is-loaded"
                   :src="fullSizeUrl"
                   :poster="currentMediaSources.posterUrl || undefined"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
-                  @ready="onMediaLoad"
                 />
               </div>
             </div>
@@ -170,15 +172,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  ref,
-  computed,
-  watch,
-  watchPostEffect,
-  watchSyncEffect,
-  onUnmounted,
-  useTemplateRef,
-} from 'vue'
+import { ref, computed, watch, watchPostEffect, onUnmounted, useTemplateRef } from 'vue'
 import {
   X,
   ZoomIn,
@@ -194,6 +188,7 @@ import { resolveMediaSources } from '@/utils/mediaOptimizer'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
+import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -246,17 +241,20 @@ const emit = defineEmits<{
 
 const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
+const videoPlayer = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayer')
 
 const isLightboxOpen = computed(() => props.isOpen)
-useFocusTrap(containerRef, isLightboxOpen, {
-  autoFocus: true,
-  restoreFocus: true,
-  escapeDeactivates: true,
-  onEscape: close,
+const { isTopMost } = useFocusTrap(containerRef, isLightboxOpen, {
+  onEscape: handleEscape,
   initialFocus: '.lightbox-shell',
 })
 
-const currentIndex = ref(props.initialIndex)
+function normalizeMediaIndex(index: number) {
+  const integerIndex = Number.isFinite(index) ? Math.trunc(index) : 0
+  return Math.max(0, Math.min(integerIndex, props.mediaList.length - 1))
+}
+
+const currentIndex = ref(normalizeMediaIndex(props.initialIndex))
 const isLoaded = ref(false)
 const hasError = ref(false)
 const imageReloadToken = ref(0)
@@ -280,6 +278,13 @@ const MAX_SCALE = 4
 const ZOOM_STEP = 0.25
 const CONTROLS_HIDE_DELAY = 2500
 let controlsTimer: ReturnType<typeof setTimeout> | null = null
+let ownsBodyScrollLock = false
+
+function releaseBodyScrollLock() {
+  if (!ownsBodyScrollLock) return
+  ownsBodyScrollLock = false
+  unlockBodyScroll()
+}
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
 const currentMediaSources = computed(() => {
@@ -295,8 +300,6 @@ const fullSizeUrl = computed(() => currentMediaSources.value.streamUrl || '')
 const currentMediaKey = computed(
   () => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`
 )
-const imageKey = computed(() => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`)
-
 function warmCurrentImage() {
   if (!isImageMedia.value || !fullSizeUrl.value) return
   void warmDecodedImage(fullSizeUrl.value)
@@ -314,26 +317,22 @@ const mediaStyle = computed(() => {
 })
 
 watch(
-  () => props.isOpen,
-  (open) => {
+  [() => props.isOpen, () => props.mediaList.length],
+  ([open, mediaCount], [wasOpen]) => {
+    if (open && mediaCount === 0) {
+      close()
+      return
+    }
     if (open) {
+      currentIndex.value = normalizeMediaIndex(wasOpen ? currentIndex.value : props.initialIndex)
+      if (wasOpen) return
       bindGlobalEvents()
-      currentIndex.value = props.initialIndex
-      resetZoom()
-      swipeOffsetX.value = 0
-      swipeOffsetY.value = 0
-      swipeStart.value = null
-      isSwiping.value = false
-      isLoaded.value = false
-      hasError.value = false
-      imageReloadToken.value += 1
       lockBodyScroll()
+      ownsBodyScrollLock = true
       shouldFocusShell.value = true
-      warmCurrentImage()
-      prefetchAround(currentIndex.value)
     } else {
       unbindGlobalEvents()
-      unlockBodyScroll()
+      releaseBodyScrollLock()
       clearControlsTimer()
     }
   },
@@ -342,7 +341,6 @@ watch(
 
 watchPostEffect(() => {
   if (!props.isOpen || !shouldFocusShell.value) return
-  containerRef.value?.focus()
   showControlsTemporarily()
   shouldFocusShell.value = false
 })
@@ -351,29 +349,29 @@ watch(
   () => props.initialIndex,
   (idx) => {
     if (props.isOpen) {
-      currentIndex.value = idx
+      currentIndex.value = normalizeMediaIndex(idx)
     }
   }
 )
 
-watch(currentIndex, (idx) => {
-  isLoaded.value = false
-  hasError.value = false
-  imageReloadToken.value += 1
-  resetZoom()
-  swipeOffsetX.value = 0
-  swipeOffsetY.value = 0
-  swipeStart.value = null
-  isSwiping.value = false
-  warmCurrentImage()
-  prefetchAround(idx)
-})
+watch(
+  [isLightboxOpen, currentIndex, () => currentMedia.value?.id, currentMediaKind, fullSizeUrl],
+  ([open]) => {
+    if (!open || !currentMedia.value) return
+    isLoaded.value = false
+    hasError.value = false
+    imageReloadToken.value += 1
+    resetZoom()
+    resetGesture()
+    warmCurrentImage()
+    prefetchAround(currentIndex.value)
+  },
+  { immediate: true }
+)
 
-watchSyncEffect(() => {
-  if (scale.value > 1) return
-  if (translateX.value !== 0) translateX.value = 0
-  if (translateY.value !== 0) translateY.value = 0
-})
+function handleEscape() {
+  if (!videoPlayer.value?.dismissPanel()) close()
+}
 
 function close() {
   emit('update:isOpen', false)
@@ -392,12 +390,21 @@ function next() {
   currentIndex.value = (currentIndex.value + 1) % props.mediaList.length
 }
 
-function onMediaLoad() {
+function isCurrentImageEvent(event: Event) {
+  return (
+    event.currentTarget instanceof HTMLImageElement &&
+    event.currentTarget.dataset['mediaKey'] === currentMediaKey.value
+  )
+}
+
+function onMediaLoad(event: Event) {
+  if (!isCurrentImageEvent(event)) return
   isLoaded.value = true
   hasError.value = false
 }
 
-function onMediaError() {
+function onMediaError(event: Event) {
+  if (!isCurrentImageEvent(event)) return
   hasError.value = true
 }
 
@@ -418,16 +425,18 @@ function zoomOut() {
 }
 
 function resetZoom() {
-  scale.value = 1
-  translateX.value = 0
-  translateY.value = 0
+  setScale(1)
 }
 
 function setScale(value: number, anchor?: { x: number; y: number }) {
   const nextScale = Math.max(MIN_SCALE, Math.min(value, MAX_SCALE))
   if (nextScale === scale.value) return
+  if (isDragging.value || swipeStart.value) resetGesture()
 
-  if (anchor && contentRef.value) {
+  if (nextScale <= 1) {
+    translateX.value = 0
+    translateY.value = 0
+  } else if (anchor && contentRef.value) {
     const rect = contentRef.value.getBoundingClientRect()
     const offsetX = anchor.x - (rect.left + rect.width / 2)
     const offsetY = anchor.y - (rect.top + rect.height / 2)
@@ -437,10 +446,6 @@ function setScale(value: number, anchor?: { x: number; y: number }) {
   }
 
   scale.value = nextScale
-  if (scale.value <= 1) {
-    translateX.value = 0
-    translateY.value = 0
-  }
 }
 
 function onZoomInput(event: Event) {
@@ -452,7 +457,9 @@ function onZoomInput(event: Event) {
 }
 
 function handleWheel(e: WheelEvent) {
-  if (!isImageMedia.value) return
+  if (!isImageMedia.value || e.ctrlKey || e.metaKey || e.defaultPrevented) return
+  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+  e.preventDefault()
   const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
   setScale(scale.value + delta, { x: e.clientX, y: e.clientY })
 }
@@ -469,10 +476,10 @@ function toggleZoom(event: MouseEvent) {
 function startDrag(e: MouseEvent | TouchEvent) {
   if (!isImageMedia.value) return
   if (scale.value <= 1) return
-  isDragging.value = true
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return
 
+  isDragging.value = true
   dragStart.value = {
     x: point.clientX,
     y: point.clientY,
@@ -487,8 +494,8 @@ function startDrag(e: MouseEvent | TouchEvent) {
 }
 
 function handleStageTouchStart(e: TouchEvent) {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length !== 1) return resetGesture()
 
   // When zoomed, drag to pan.
   if (scale.value > 1) {
@@ -506,8 +513,8 @@ function handleStageTouchStart(e: TouchEvent) {
 }
 
 function handleStageTouchMove(e: TouchEvent) {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length !== 1) return resetGesture()
   if (!swipeStart.value) return
   if (scale.value > 1) return
 
@@ -535,16 +542,15 @@ function handleStageTouchMove(e: TouchEvent) {
   }
 }
 
-function handleStageTouchEnd() {
-  if (!props.isOpen) return
-  if (!isImageMedia.value) return
+function handleStageTouchEnd(e: TouchEvent) {
+  if (!props.isOpen || !isImageMedia.value) return
+  if (e.touches.length) return resetGesture()
   if (scale.value > 1) return
 
   const dx = swipeOffsetX.value
   const dy = swipeOffsetY.value
 
-  swipeStart.value = null
-  isSwiping.value = false
+  resetGesture()
 
   // Horizontal swipe => prev/next
   if (hasMultiple.value && Math.abs(dx) > 90 && Math.abs(dx) > Math.abs(dy)) {
@@ -559,18 +565,23 @@ function handleStageTouchEnd() {
   if (dy > 120 && Math.abs(dy) > Math.abs(dx)) {
     close()
   }
+}
 
+function resetGesture() {
+  swipeStart.value = null
   swipeOffsetX.value = 0
   swipeOffsetY.value = 0
+  isSwiping.value = false
+  stopDrag()
 }
 
 function onDrag(e: MouseEvent | TouchEvent) {
   if (!isDragging.value) return
-  if ('preventDefault' in e) {
-    e.preventDefault()
-  }
+  if ('buttons' in e && !(e.buttons & 1)) return stopDrag()
+  if ('touches' in e && e.touches.length !== 1) return stopDrag()
   const point = 'touches' in e ? e.touches[0] : e
   if (!point) return
+  e.preventDefault()
   const deltaX = point.clientX - dragStart.value.x
   const deltaY = point.clientY - dragStart.value.y
   translateX.value = dragStart.value.translateX + deltaX
@@ -586,7 +597,8 @@ function stopDrag() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!props.isOpen) return
+  if (shouldIgnoreMediaShortcut(e)) return
+  if (!props.isOpen || !isTopMost()) return
   if (
     (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
     e.target instanceof Element &&
@@ -597,7 +609,7 @@ function handleKeydown(e: KeyboardEvent) {
 
   switch (e.key) {
     case 'Escape':
-      close()
+      handleEscape()
       break
     case 'ArrowLeft':
       prev()
@@ -645,10 +657,12 @@ function handleTouchStart() {
 
 function bindGlobalEvents() {
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('blur', resetGesture)
 }
 
 function unbindGlobalEvents() {
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('blur', resetGesture)
 
   stopDrag()
 }
@@ -667,11 +681,11 @@ function prefetchImage(url: string) {
 }
 
 function prefetchAround(index: number) {
-  if (!props.mediaList.length) return
+  if (!hasMultiple.value) return
   const nextIndex = (index + 1) % props.mediaList.length
   const prevIndex = (index - 1 + props.mediaList.length) % props.mediaList.length
   const nextItem = props.mediaList[nextIndex]
-  const prevItem = props.mediaList[prevIndex]
+  const prevItem = prevIndex === nextIndex ? null : props.mediaList[prevIndex]
   const nextSource = nextItem ? resolveMediaSources({ media_id: nextItem.id, ...nextItem }) : null
   const prevSource = prevItem ? resolveMediaSources({ media_id: prevItem.id, ...prevItem }) : null
   if (nextSource?.kind === 'image' && nextSource.streamUrl) {
@@ -684,7 +698,7 @@ function prefetchAround(index: number) {
 
 onUnmounted(() => {
   unbindGlobalEvents()
-  unlockBodyScroll()
+  releaseBodyScrollLock()
   clearControlsTimer()
 })
 </script>
@@ -893,7 +907,7 @@ onUnmounted(() => {
     transform var(--transition-fast);
 }
 
-.lightbox-toolbar.hidden {
+.lightbox-toolbar.hidden:not(:focus-within) {
   opacity: 0;
   transform: translateX(-50%) translateY(0.625rem);
   pointer-events: none;

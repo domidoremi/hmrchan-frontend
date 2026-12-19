@@ -130,7 +130,7 @@ function readStoredPostNavigationSummaries(): {
   }
   const timestamp = parsed.timestamp ?? Date.now()
   if (Date.now() - timestamp > EXPIRY_MS) {
-    clearExpiredNavigationState()
+    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return null
   }
 
@@ -153,15 +153,17 @@ function storePostNavigationSummaries(items: PostIdSource[], timestamp: number):
   }
 
   const existing = readStoredPostNavigationSummaries()
+  const recentSummaries = new Map(Object.entries(existing?.items ?? {}))
+  for (const summary of Object.values(summaries)) {
+    recentSummaries.delete(summary.id)
+    recentSummaries.set(summary.id, summary)
+  }
 
   optionalSessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
     JSON.stringify({
       timestamp,
-      items: {
-        ...(existing?.items ?? {}),
-        ...summaries,
-      },
+      items: Object.fromEntries([...recentSummaries].slice(-MAX_IDS)),
     })
   )
 }

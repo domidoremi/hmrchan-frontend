@@ -1,8 +1,16 @@
+import { normalizeHttpUrl } from '@/utils/security'
 import { normalizeToProxyPath } from '@/utils/url'
 
 // Media URL helpers preserve the same-origin proxy contract used by the browser.
 
 export type MediaThumbnailSize = 'small' | 'medium' | 'large' | 'original'
+
+export function normalizeMediaKind(value?: string | null): 'image' | 'video' | 'unknown' {
+  const normalized = value?.trim().toLowerCase() ?? ''
+  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
+  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
+  return 'unknown'
+}
 
 export const THUMBNAIL_SIZES: Record<
   MediaThumbnailSize,
@@ -14,7 +22,11 @@ export const THUMBNAIL_SIZES: Record<
   original: { width: 0, height: 0, usage: 'Lightbox 全屏、下载' },
 }
 
-export function getMediaStreamUrl(mediaId: string): string {
+export function getMediaStreamUrl(mediaId: string, streamUrl?: string | null): string {
+  if (typeof streamUrl === 'string') {
+    const source = normalizeToProxyPath(streamUrl)
+    if (source && normalizeHttpUrl(source)) return source
+  }
   const apiBaseUrl =
     import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
   return `${apiBaseUrl}/media/${mediaId}/stream`

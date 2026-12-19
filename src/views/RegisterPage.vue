@@ -184,9 +184,9 @@
               <label>{{ $t('auth.verificationCode') }}</label>
               <EmailCodeInput
                 ref="codeInputRef"
+                v-model="verificationCode"
                 :disabled="isLoading"
                 :error="codeError"
-                @complete="handleCodeComplete"
               />
               <div class="resend-row">
                 <button
@@ -699,10 +699,11 @@ function handleBack() {
 }
 
 function startCooldown() {
+  const deadline = Date.now() + 60_000
   resendCooldown.value = 60
   if (cooldownTimer) clearInterval(cooldownTimer)
   cooldownTimer = setInterval(() => {
-    resendCooldown.value -= 1
+    resendCooldown.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
     if (resendCooldown.value <= 0 && cooldownTimer) {
       clearInterval(cooldownTimer)
       cooldownTimer = null
@@ -943,7 +944,11 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       resetGooglePopupState()
       return
     }
-    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      attempt.observeSession()
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', result.error)
+    }
     await applyAuthFlowResult(result)
     return
   }
@@ -1133,10 +1138,6 @@ function handleResendCodeClick() {
 
 function handleChangeEmailClick() {
   goBackToEmail()
-}
-
-function handleCodeComplete(code: string) {
-  verificationCode.value = code
 }
 
 function goBackToEmail() {

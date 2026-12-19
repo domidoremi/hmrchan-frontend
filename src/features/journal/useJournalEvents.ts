@@ -26,10 +26,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const auth = useAuthStore(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
-  let notificationEvents: { owner: string; items: Map<string, JournalEvent> } | undefined
+  let notificationEvents:
+    { owner: string; items: Map<string, JournalEvent | undefined> } | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
-  let version = 0
+  let notificationLoad: AbortController | undefined
+  function cancelNotificationLoad() {
+    notificationLoad?.abort()
+    notificationLoad = undefined
+  }
   const ui = () => runtime.value!.UI
   let notificationState = { loading: false, failed: false, count: 0 }
   function notificationSummary() {
@@ -58,6 +63,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
     const snapshot = new Map(items.map((item) => [item.id, item]))
     pageEvents = snapshot
+    if (notificationEvents?.owner === key.value) {
+      const saved = notificationEvents.items
+      for (const [id, item] of snapshot) {
+        if (saved.has(id)) saved.set(id, item)
+      }
+    }
     cacheEvents(items)
     onCleanup?.(() => {
       if (pageEvents === snapshot) pageEvents = undefined
@@ -99,12 +110,6 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     try {
       localStorage.setItem(key.value, JSON.stringify([...selected]))
       document.dispatchEvent(new Event('journalreminderschange'))
-      for (const button of document.querySelectorAll<HTMLElement>('[data-remind]')) {
-        const saved = selected.has(button.dataset['remind']!)
-        button.classList.toggle('is-set', saved)
-        button.setAttribute('aria-pressed', String(saved))
-        button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}${button.classList.contains('remind') ? '' : `<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`}`
-      }
       refreshLocalizedControls()
       ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
     } catch {
@@ -114,11 +119,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   async function notifications() {
     const ids = [...reminders()]
     const owner = key.value
-    const snapshot = new Map<string, JournalEvent>()
-    for (const id of ids) {
-      const item = findEvent(id)
-      if (item) snapshot.set(id, item)
-    }
+    // Keep missing IDs in the snapshot so the calendar can fill them while details load.
+    const snapshot = new Map(ids.map((id) => [id, findEvent(id)]))
     notificationEvents = { owner, items: snapshot }
     const render = (loading = false, failed = false) => {
       const selected = reminders()
@@ -140,30 +142,31 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
       )
     }
-    const missing = ids.filter((id) => !snapshot.has(id))
+    const isMissing = (id: string) => !snapshot.get(id)
+    const missing = ids.filter(isMissing)
     render(Boolean(missing.length))
-    const request = version
-    let failed = false
+    if (!missing.length) return
+    notificationLoad = new AbortController()
+    const { signal } = notificationLoad
     for (let index = 0; index < missing.length; index += 3) {
+      const batch = missing.slice(index, index + 3).filter(isMissing)
+      if (!batch.length) continue
       const loaded = await Promise.allSettled(
-        missing
-          .slice(index, index + 3)
-          .map((id) =>
-            scheduleService.getById(id, { signal: lifetime.signal, skipErrorToast: true })
-          )
+        batch.map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
       )
-      if (owner !== key.value || request !== version || lifetime.signal.aborted) return
-      for (const value of loaded) {
-        if (value.status === 'fulfilled') {
-          const event = value.value
-          const source = resolveScheduleSourceDays(event)
-          const item = eventModel(source ? { ...event, display_day: source.start } : event)
-          snapshot.set(item.id, item)
-          cacheEvents([item])
-        } else failed = true
+      if (signal.aborted || owner !== key.value) return
+      for (const [position, value] of loaded.entries()) {
+        if (value.status !== 'fulfilled') continue
+        const event = value.value
+        if (event.id !== batch[position] || !isMissing(event.id)) continue
+        const source = resolveScheduleSourceDays(event)
+        const item = eventModel(source ? { ...event, display_day: source.start } : event)
+        snapshot.set(item.id, item)
+        cacheEvents([item])
       }
     }
-    if (missing.length && request === version) render(false, failed)
+    notificationLoad = undefined
+    render(false, missing.some(isMissing))
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
@@ -181,7 +184,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (date) date.textContent = journalDateLabel(date.dataset['date']!, locale.value)
       const button = root.querySelector<HTMLElement>('.event-dialog-remind')
       if (button) {
-        const saved = button.getAttribute('aria-pressed') === 'true'
+        const saved = reminders().has(button.dataset['remind']!)
+        if (button.getAttribute('aria-pressed') !== String(saved)) {
+          const icon = button.querySelector('.icon')
+          if (icon) icon.outerHTML = ui().icon(saved ? 'check' : 'bell')
+        }
+        button.classList.toggle('is-set', saved)
+        button.setAttribute('aria-pressed', String(saved))
         const label = button.querySelector('.event-remind-label')
         if (label)
           label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
@@ -218,8 +227,26 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(key, () => {
+    cancelNotificationLoad()
+    if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
+    else refreshLocalizedControls()
+  })
   onMounted(() => {
-    document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
+    document.addEventListener('dialogwillchange', cancelNotificationLoad, {
+      signal: lifetime.signal,
+    })
+    document.addEventListener('dialogclosed', cancelNotificationLoad, { signal: lifetime.signal })
+    window.addEventListener(
+      'storage',
+      (event) => {
+        if (event.storageArea !== localStorage || (event.key !== null && event.key !== key.value))
+          return
+        if (document.querySelector('#app-dialog[open].notifications-dialog')) void notifications()
+        else refreshLocalizedControls()
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'journalnotifications',
       () => {
@@ -253,7 +280,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { signal: lifetime.signal }
     )
   })
-  onBeforeUnmount(() => lifetime.abort())
+  onBeforeUnmount(() => {
+    cancelNotificationLoad()
+    lifetime.abort()
+  })
   const controller = { remember }
   provide(journalEventsKey, controller)
   return controller

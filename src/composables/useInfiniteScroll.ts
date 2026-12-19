@@ -38,6 +38,8 @@ export function useInfiniteScroll(
     isTriggering: false,
   })
   const isObserving = ref(false)
+  let isActive = true
+  let observationVersion = 0
 
   function getSentinel() {
     return toValue(sentinelRef)
@@ -75,7 +77,7 @@ export function useInfiniteScroll(
 
   function observeSentinel(forceReobserve = false) {
     const sentinel = getSentinel()
-    if (!sentinel || !getEnabled()) {
+    if (!sentinel || !getEnabled() || !isActive) {
       pauseObserving(!sentinel)
       return false
     }
@@ -93,6 +95,7 @@ export function useInfiniteScroll(
       observer.unobserve(sentinel)
     }
 
+    observationVersion += 1
     observer.observe(sentinel)
     observerState.observedElement = sentinel
     observerState.lastIsIntersecting = false
@@ -111,7 +114,7 @@ export function useInfiniteScroll(
   }
 
   async function triggerLoadMore() {
-    if (observerState.isTriggering) return
+    if (observerState.isTriggering || !isActive) return
     if (!getEnabled()) return
     if (!observerState.observer || !isObserving.value) return
 
@@ -119,34 +122,36 @@ export function useInfiniteScroll(
     if (!sentinel || observerState.observedElement !== sentinel) return
     if (!observerState.lastIsIntersecting) return
 
+    const loadObservationVersion = observationVersion
+    let didLoad = false
     observerState.isTriggering = true
     try {
-      const result = await loadMore()
-      if (result === false) return
-
-      if (!observerState.lastIsIntersecting) return
-      if (!getEnabled()) return
-      if (!observerState.observer) return
-      if (!isObserving.value) return
-
-      rearmObservedSentinel()
+      didLoad = (await loadMore()) !== false
     } catch {
       return
     } finally {
       observerState.isTriggering = false
+      if (isActive && getEnabled() && (didLoad || observationVersion !== loadObservationVersion)) {
+        rearmObservedSentinel()
+      }
     }
   }
 
-  function handleIntersect(entries: IntersectionObserverEntry[]) {
+  function handleIntersect(entries: IntersectionObserverEntry[], observer: IntersectionObserver) {
+    if (observer !== observerState.observer || !isActive) return
+
     const activeSentinel = observerState.observedElement
     if (!activeSentinel) return
 
-    const entry = entries.find((current) => current.target === activeSentinel)
-    if (!entry) return
+    let latestEntry: IntersectionObserverEntry | undefined
+    for (const entry of entries) {
+      if (entry.target === activeSentinel) latestEntry = entry
+    }
+    if (!latestEntry) return
 
-    observerState.lastIsIntersecting = Boolean(entry?.isIntersecting)
+    observerState.lastIsIntersecting = latestEntry.isIntersecting
 
-    if (entry?.isIntersecting && getEnabled()) {
+    if (latestEntry.isIntersecting && getEnabled()) {
       void triggerLoadMore()
     }
   }
@@ -156,7 +161,7 @@ export function useInfiniteScroll(
   }
 
   function stopObserving() {
-    if (!isObserving.value || !observerState.observer) return
+    if (!observerState.observer) return
 
     observerState.observer.disconnect()
     observerState.observer = null
@@ -215,12 +220,14 @@ export function useInfiniteScroll(
   })
 
   onActivated(() => {
+    isActive = true
     if (getEnabled() && getSentinel() && !isObserving.value) {
       startObserving()
     }
   })
 
   onDeactivated(() => {
+    isActive = false
     stopObserving()
   })
 

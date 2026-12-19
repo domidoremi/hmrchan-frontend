@@ -7,9 +7,11 @@ import {
   createWebHistory,
   type RouteLocationNormalized,
   type RouteRecordRaw,
+  type RouterScrollBehavior,
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
 import i18n from '@/i18n'
+import { prefersReducedMotion } from '@/utils/performance'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -545,12 +547,16 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-  scrollBehavior(to, from, savedPosition) {
-    const smoothBehavior: ScrollBehavior =
-      typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
+export function createScrollBehavior(): RouterScrollBehavior {
+  let cancelPendingRestore: (() => void) | null = null
+
+  return (to, from, savedPosition) => {
+    cancelPendingRestore?.()
+    cancelPendingRestore = null
+
+    const smoothBehavior: ScrollBehavior = prefersReducedMotion()
+      ? 'instant'
+      : typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
         ? 'auto'
         : 'smooth'
 
@@ -560,8 +566,23 @@ const router = createRouter({
         const targetTop = savedPosition.top ?? 0
         const maxWaitMs = 2000
         const startTime = Date.now()
+        let frameId: number | undefined
+        let settled = false
+        let cancelRestore: () => void = () => {}
+
+        const finish = (position: false | { left: number; top: number; behavior: 'auto' }) => {
+          if (settled) return
+          settled = true
+          if (frameId !== undefined) cancelAnimationFrame(frameId)
+          if (cancelPendingRestore === cancelRestore) cancelPendingRestore = null
+          resolve(position)
+        }
+
+        cancelRestore = () => finish(false)
+        cancelPendingRestore = cancelRestore
 
         const check = () => {
+          frameId = undefined
           const maxScrollable = Math.max(
             0,
             document.documentElement.scrollHeight - window.innerHeight
@@ -569,14 +590,14 @@ const router = createRouter({
           const waitedTooLong = Date.now() - startTime > maxWaitMs
 
           if (maxScrollable >= targetTop || waitedTooLong) {
-            resolve({ left: targetLeft, top: targetTop, behavior: 'auto' })
+            finish({ left: targetLeft, top: targetTop, behavior: 'auto' })
             return
           }
 
-          requestAnimationFrame(check)
+          frameId = requestAnimationFrame(check)
         }
 
-        requestAnimationFrame(check)
+        frameId = requestAnimationFrame(check)
       })
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
@@ -586,7 +607,12 @@ const router = createRouter({
       return { el: to.hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
-  },
+  }
+}
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: createScrollBehavior(),
 })
 
 if (import.meta.env.DEV) {

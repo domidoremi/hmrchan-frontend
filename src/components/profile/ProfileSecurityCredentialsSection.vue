@@ -264,7 +264,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckCircle, Eye, EyeOff, Key, Lock, Mail, Shield } from '@lucide/vue'
 import { ApiError, type UserProfile } from '@/api'
@@ -323,6 +323,11 @@ const toastStore = useToastStore()
 
 const isChangingPassword = ref(false)
 const isChangingEmail = ref(false)
+let disposed = false
+
+onScopeDispose(() => {
+  disposed = true
+})
 
 const passwordVisibility = ref(createCredentialPasswordVisibilityState())
 const passwordForm = ref(createCredentialPasswordForm())
@@ -421,6 +426,7 @@ function togglePasswordVisibility(field: CredentialPasswordVisibilityField) {
 }
 
 async function changePassword() {
+  if (disposed) return
   const blocker = resolvePasswordChangeSubmitBlocker({
     isChangingPassword: isChangingPassword.value,
     canUsePasswordFlow: canUsePasswordFlow.value,
@@ -442,6 +448,7 @@ async function changePassword() {
     const verificationToken = await ensureVerificationToken('change_password', {
       password: passwordForm.value.current_password,
     })
+    if (disposed) return
     applyCredentialVerificationDialogState(
       buildCredentialVerificationDialogState({
         action: 'change_password',
@@ -449,7 +456,7 @@ async function changePassword() {
       })
     )
   } catch (err) {
-    if (isVerificationCancelledError(err)) return
+    if (disposed || isVerificationCancelledError(err)) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isChangingPassword.value = false
@@ -457,6 +464,7 @@ async function changePassword() {
 }
 
 async function handleChangeEmail() {
+  if (disposed) return
   const blocker = resolveEmailChangeSubmitBlocker({
     isChangingEmail: isChangingEmail.value,
     canChangeEmail: canChangeEmail.value,
@@ -468,6 +476,7 @@ async function handleChangeEmail() {
     const verificationToken = await ensureVerificationToken('change_email', {
       password: emailForm.value.password,
     })
+    if (disposed) return
     applyCredentialVerificationDialogState(
       buildCredentialVerificationDialogState({
         action: 'change_email',
@@ -475,7 +484,7 @@ async function handleChangeEmail() {
       })
     )
   } catch (err) {
-    if (isVerificationCancelledError(err)) return
+    if (disposed || isVerificationCancelledError(err)) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isChangingEmail.value = false

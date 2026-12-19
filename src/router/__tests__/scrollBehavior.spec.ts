@@ -1,8 +1,79 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { shouldPreserveScrollForNavigation } from '../index'
+import { createScrollBehavior, shouldPreserveScrollForNavigation } from '../index'
+
+afterEach(() => vi.unstubAllGlobals())
+
+const route = (path: string, hash = '') =>
+  ({ fullPath: path + hash, path, hash, meta: {} }) as never
 
 describe('router scroll preservation', () => {
+  it.each([
+    { reducedMotion: false, smoothScroll: '', behavior: 'smooth' },
+    { reducedMotion: false, smoothScroll: 'normal', behavior: 'auto' },
+    { reducedMotion: true, smoothScroll: '', behavior: 'instant' },
+    { reducedMotion: true, smoothScroll: 'normal', behavior: 'instant' },
+  ] as const)(
+    'uses $behavior for route scrolling with reduced motion=$reducedMotion and smooth scroll=$smoothScroll',
+    ({ reducedMotion, smoothScroll, behavior }) => {
+      vi.stubGlobal('document', { documentElement: { dataset: { smoothScroll } } })
+      vi.stubGlobal('window', { matchMedia: vi.fn().mockReturnValue({ matches: reducedMotion }) })
+      const scrollBehavior = createScrollBehavior()
+
+      expect(scrollBehavior(route('/about'), route('/'), null)).toEqual({ top: 0, behavior })
+      expect(scrollBehavior(route('/about', '#team'), route('/'), null)).toEqual({
+        el: '#team',
+        behavior,
+      })
+    }
+  )
+
+  it('cancels a pending restoration when a newer navigation needs a different position', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 0
+    const cancelFrame = vi.fn((frameId: number) => frames.delete(frameId))
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const frameId = ++nextFrameId
+      frames.set(frameId, callback)
+      return frameId
+    })
+    vi.stubGlobal('cancelAnimationFrame', cancelFrame)
+    vi.stubGlobal('document', { documentElement: { dataset: {}, scrollHeight: 700 } })
+    vi.stubGlobal('window', { innerHeight: 600 })
+
+    const scrollBehavior = createScrollBehavior()
+    const restoration = scrollBehavior(route('/feed'), route('/article'), { left: 0, top: 900 })
+    const pendingFrameId = frames.keys().next().value
+    const nextPosition = scrollBehavior(route('/about'), route('/feed'), null)
+
+    await expect(restoration).resolves.toBe(false)
+    expect(pendingFrameId).toBeDefined()
+    expect(cancelFrame).toHaveBeenCalledWith(pendingFrameId)
+    expect(frames.size).toBe(0)
+    expect(nextPosition).toEqual({ top: 0, behavior: 'smooth' })
+  })
+
+  it('restores a saved position when the page becomes tall enough', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(1, callback)
+      return 1
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    vi.stubGlobal('document', { documentElement: { dataset: {}, scrollHeight: 1600 } })
+    vi.stubGlobal('window', { innerHeight: 600 })
+
+    const restoration = createScrollBehavior()(route('/feed'), route('/article'), {
+      left: 12,
+      top: 900,
+    })
+    const frame = frames.get(1)
+    if (!frame) throw new Error('Expected one animation frame for the saved position')
+    frame(0)
+
+    await expect(restoration).resolves.toEqual({ left: 12, top: 900, behavior: 'auto' })
+  })
+
   it('preserves a feed position when its address filters change', () => {
     expect(
       shouldPreserveScrollForNavigation(

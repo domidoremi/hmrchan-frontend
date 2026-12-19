@@ -17,14 +17,7 @@ class ThumbnailCache {
 
   get(mediaId: string, size: 'small' | 'medium' | 'large' = 'medium'): string | null {
     const key = this.buildKey(mediaId, size)
-    const failedAt = this.failed.get(key)
-
-    if (typeof failedAt === 'number') {
-      if (Date.now() - failedAt <= this.failureMaxAge) {
-        return null
-      }
-      this.failed.delete(key)
-    }
+    if (this.isFailureCoolingDown(mediaId, size)) return null
 
     const entry = this.cache.get(key)
 
@@ -36,6 +29,16 @@ class ThumbnailCache {
     }
 
     return entry.url
+  }
+
+  isFailureCoolingDown(mediaId: string, size: 'small' | 'medium' | 'large' = 'medium'): boolean {
+    const key = this.buildKey(mediaId, size)
+    const failedAt = this.failed.get(key)
+    if (typeof failedAt !== 'number') return false
+    if (Date.now() - failedAt <= this.failureMaxAge) return true
+
+    this.failed.delete(key)
+    return false
   }
 
   set(mediaId: string, url: string, size: 'small' | 'medium' | 'large' = 'medium'): void {

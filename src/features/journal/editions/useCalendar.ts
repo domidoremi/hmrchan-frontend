@@ -2,6 +2,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
+import { useTaipeiToday } from './useTaipeiToday'
 export interface CalendarProps {
   events: JournalEvent[]
   month: string
@@ -9,28 +10,48 @@ export interface CalendarProps {
   reminders: Set<string>
   savedOnly: boolean
   loading: boolean
+  failed?: boolean
   view: string
 }
 export function useCalendar(props: CalendarProps, change: (key: string, value: string) => void) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const year = computed(() => Number(props.month.slice(0, 4)))
   const number = computed(() => Number(props.month.slice(5)))
-  const days = computed(() => new Date(year.value, number.value, 0).getDate())
-  const offset = computed(() => (new Date(year.value, number.value - 1, 1).getDay() + 6) % 7)
+  const date = (day: number, month = number.value) => {
+    const calendar = new Date(0)
+    calendar.setUTCHours(4)
+    calendar.setUTCFullYear(year.value, month - 1, day)
+    return calendar
+  }
+  const days = computed(() => date(0, number.value + 1).getUTCDate())
+  const offset = computed(() => (date(1).getUTCDay() + 6) % 7)
   const currentEvents = computed(() =>
-    props.events.filter((item) => !props.savedOnly || props.reminders.has(item.id))
+    props.savedOnly ? props.events.filter((item) => props.reminders.has(item.id)) : props.events
+  )
+  const eventsByDay = computed(() => {
+    const index = new Map<number, JournalEvent[]>()
+    for (const item of currentEvents.value) {
+      const { day } = item
+      const events = index.get(day)
+      if (events) events.push(item)
+      else index.set(day, [item])
+    }
+    return index
+  })
+  const dayEvents = (day: number) => eventsByDay.value.get(day) ?? []
+  const selectedDay = computed(() =>
+    props.selectedDay === 'all' ? null : Number(props.selectedDay)
   )
   const visible = computed(() =>
-    currentEvents.value.filter(
-      (item) => props.selectedDay === 'all' || item.day === Number(props.selectedDay)
-    )
+    selectedDay.value === null ? currentEvents.value : dayEvents(selectedDay.value)
   )
-  const groups = computed(() =>
-    [...new Set(visible.value.map((item) => item.day))]
-      .sort((a, b) => a - b)
-      .map((day) => ({ day, events: visible.value.filter((item) => item.day === day) }))
-  )
-  const date = (day: number) => new Date(Date.UTC(year.value, number.value - 1, day, 4))
+  const groups = computed(() => {
+    if (selectedDay.value !== null)
+      return visible.value.length ? [{ day: selectedDay.value, events: visible.value }] : []
+    return [...eventsByDay.value]
+      .sort(([a], [b]) => a - b)
+      .map(([day, events]) => ({ day, events }))
+  })
   const monthName = computed(() =>
     new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
       date(1)
@@ -39,21 +60,30 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
   const weekdayFormatter = computed(
     () => new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'Asia/Taipei' })
   )
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(new Date())
-  const isToday = (day: number) => props.month + '-' + String(day).padStart(2, '0') === today
-  const dayEvents = (day: number) => currentEvents.value.filter((item) => item.day === day)
+  const taipeiToday = useTaipeiToday()
+  const isToday = (day: number) =>
+    props.month + '-' + String(day).padStart(2, '0') === taipeiToday.value
   const weekday = (day: number) => weekdayFormatter.value.format(date(day))
   const weekdays = computed(() =>
     Array.from({ length: 7 }, (_, index) => weekday(1 + ((7 - offset.value) % 7) + index))
   )
-  const dayLabel = (day: number) =>
-    t('journal.calendar.dayLabel', {
-      date: journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value),
-      count: dayEvents(day).length,
-    })
+  const countsAvailable = computed(() => !props.loading && !props.failed)
+  function dayLabel(day: number) {
+    const label = journalDateLabel(`${props.month}-${String(day).padStart(2, '0')}`, locale.value)
+    return countsAvailable.value
+      ? t('journal.calendar.dayLabel', { date: label, count: dayEvents(day).length })
+      : label
+  }
+  function monthAfter(delta: number) {
+    const next = date(1, number.value + delta)
+    if (next.getUTCFullYear() < 0 || next.getUTCFullYear() > 9999) return null
+    return next.toISOString().slice(0, 7)
+  }
+  const previousMonth = computed(() => monthAfter(-1))
+  const nextMonth = computed(() => monthAfter(1))
   function stepMonth(delta: number) {
-    const next = new Date(year.value, number.value - 1 + delta, 1)
-    change('month', next.getFullYear() + '-' + String(next.getMonth() + 1).padStart(2, '0'))
+    const next = monthAfter(delta)
+    if (next !== null) change('month', next)
   }
   return {
     year,
@@ -67,7 +97,10 @@ export function useCalendar(props: CalendarProps, change: (key: string, value: s
     dayEvents,
     weekday,
     weekdays,
+    countsAvailable,
     dayLabel,
+    previousMonth,
+    nextMonth,
     stepMonth,
   }
 }

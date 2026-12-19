@@ -8,13 +8,22 @@ interface PrefetchOptions {
 
 let hoverPrefetchAttached = false
 let hoverHandler: ((e: MouseEvent) => void) | null = null
+let hoverOutHandler: ((e: MouseEvent) => void) | null = null
 let hoverTimer: number | null = null
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
 let prefetchStartTimer: number | null = null
+let prefetchGeneration = 0
 const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
+
+function clearHoverPrefetchTimer(): void {
+  if (hoverTimer !== null) {
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+  }
+}
 
 export function disposeHoverPrefetch(): void {
   if (!hoverPrefetchAttached) return
@@ -22,13 +31,15 @@ export function disposeHoverPrefetch(): void {
     document.removeEventListener('mouseover', hoverHandler)
     hoverHandler = null
   }
-  if (hoverTimer) {
-    clearTimeout(hoverTimer)
-    hoverTimer = null
+  if (hoverOutHandler) {
+    document.removeEventListener('mouseout', hoverOutHandler)
+    hoverOutHandler = null
   }
+  clearHoverPrefetchTimer()
   hoverPrefetchAttached = false
 }
 export function disposePrefetch(): void {
+  prefetchGeneration += 1
   disposeHoverPrefetch()
 
   if (prefetchLoadHandler) {
@@ -149,6 +160,7 @@ export async function prefetchRoute(
 export async function prefetchRoutes(
   routes: Array<{ name: string; importFn: () => Promise<unknown>; priority?: 'high' | 'low' }>
 ): Promise<void> {
+  const generation = prefetchGeneration
   const sortedRoutes = routes.sort((a, b) => {
     if (a.priority === 'high' && b.priority !== 'high') return -1
     if (a.priority !== 'high' && b.priority === 'high') return 1
@@ -156,6 +168,7 @@ export async function prefetchRoutes(
   })
 
   for (const route of sortedRoutes) {
+    if (generation !== prefetchGeneration) return
     const options: PrefetchOptions = route.priority ? { priority: route.priority } : {}
     await prefetchRoute(route.name, route.importFn, options)
   }
@@ -204,16 +217,16 @@ export function setupHoverPrefetch(): void {
   hoverHandler = (e: MouseEvent) => {
     const target = e.target as HTMLElement
     const link = target.closest('a[href]') as HTMLAnchorElement | null
+    if (link && e.relatedTarget instanceof Node && link.contains(e.relatedTarget)) return
+
+    clearHoverPrefetchTimer()
 
     if (!link || !link.href) return
 
     if (link.origin !== window.location.origin) return
 
-    if (hoverTimer) {
-      clearTimeout(hoverTimer)
-    }
-
     hoverTimer = window.setTimeout(() => {
+      hoverTimer = null
       const path = new URL(link.href).pathname
       const routeName = getRouteNameFromPath(path)
 
@@ -226,7 +239,15 @@ export function setupHoverPrefetch(): void {
     }, HOVER_DELAY)
   }
 
+  hoverOutHandler = (e: MouseEvent) => {
+    const target = e.target as HTMLElement
+    const link = target.closest('a[href]')
+    if (!link || (e.relatedTarget instanceof Node && link.contains(e.relatedTarget))) return
+    clearHoverPrefetchTimer()
+  }
+
   document.addEventListener('mouseover', hoverHandler, { passive: true })
+  document.addEventListener('mouseout', hoverOutHandler, { passive: true })
 }
 
 const ROUTE_CONFIG = {
@@ -255,7 +276,7 @@ const ROUTE_CONFIG = {
   },
   'profile-favorites': {
     path: '/profile/favorites',
-    importFn: () => import('@/views/profile/ProfileSectionPage.vue'),
+    importFn: () => import('@/features/journal/JournalPage.vue'),
   },
   'profile-settings': {
     path: '/profile/settings',
@@ -373,10 +394,11 @@ export async function prefetchPostDetail(
     ])
     if (!canStart()) return
 
-    const postPromise = getPublicPostDetail(postId, async (id, config) => {
-      if (!canStart()) throw new DOMException('Post prefetch is no longer current', 'AbortError')
-      return postService.getPost(id, { ...config, skipErrorToast: true })
-    })
+    const postPromise = getPublicPostDetail(
+      postId,
+      (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
+      { isCurrent: canStart }
+    )
 
     if (includeComments) {
       await Promise.all([postPromise, commentService.getPostComments(postId, { limit: 20 })])

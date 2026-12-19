@@ -434,6 +434,8 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
       __VUE_OPTIONS_API__: false,
       __VUE_PROD_DEVTOOLS__: false,
       __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+      // The application uses Composition API; retain the string message compiler.
+      __VUE_I18N_LEGACY_API__: false,
     },
 
     optimizeDeps: {

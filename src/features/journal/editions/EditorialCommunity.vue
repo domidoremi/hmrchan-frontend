@@ -3,7 +3,10 @@
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
-          {{ t('community.title') }}<em>{{ String(discussions.length).padStart(2, '0') }}</em>
+          {{ t('community.title')
+          }}<em v-if="discussions.length || isEmpty">{{
+            String(discussions.length).padStart(2, '0')
+          }}</em>
         </h1>
         <button class="round-action" @click="$emit('compose')">
           <span>{{ t('community.newDiscussion') }}</span><JournalIcon name="plus" />
@@ -46,6 +49,7 @@
           :key="label"
           class="chip"
           :class="{ active: category === label }"
+          :aria-pressed="category === label"
           @click="$emit('category', label)"
         >
           {{ journalCategoryLabel(label, t) }}
@@ -88,7 +92,7 @@
       </article>
     </div>
     <slot name="state" />
-    <div v-if="!discussions.length && !loading && !error" class="empty-state">
+    <div v-if="isEmpty" class="empty-state">
       <JournalIcon name="messages" />
       <h3>{{ t('journal.states.noDiscussions') }}</h3>
       <button class="text-button" @click="$emit('compose')">
@@ -122,6 +126,9 @@ const props = defineProps<{
 }>()
 defineEmits<{ category: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈']
+const isEmpty = computed(
+  () => !props.discussions.length && !props.loading && !props.error && !props.hasMore
+)
 const featured = computed(
   () => props.discussions.find((item) => item.pinned) || props.discussions[0]
 )

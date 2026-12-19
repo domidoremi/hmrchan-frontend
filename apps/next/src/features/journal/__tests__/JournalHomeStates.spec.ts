@@ -1,6 +1,8 @@
 import { createJournalTestI18n } from './journalTestI18n'
 import { mount } from '@vue/test-utils'
+import { routerKey } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
+import { nextTick, toRaw } from 'vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import ArchivePreview from '../editions/ArchivePreview.vue'
@@ -9,7 +11,11 @@ import type { JournalPost } from '../models'
 
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
-  createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
+  createVisibilityObserver: (notify: (entries: { isIntersecting: boolean }[]) => void) => ({
+    observe: vi.fn(() => notify([{ isIntersecting: true }])),
+    unobserve: vi.fn(),
+    disconnect: vi.fn(),
+  }),
 }))
 const props = (states: JournalResourceStates) => ({
   states,
@@ -25,6 +31,7 @@ const props = (states: JournalResourceStates) => ({
 })
 const global = {
   plugins: [createJournalTestI18n()],
+  provide: { [routerKey]: { push: vi.fn() } },
   stubs: {
     RouterLink: { template: '<a><slot /></a>' },
     JournalIcon: true,
@@ -74,6 +81,112 @@ describe.each([
     expect(wrapper.text()).toContain('本月暂无日程')
     expect(wrapper.text()).toContain('暂无讨论')
     wrapper.unmount()
+  })
+})
+
+describe('archive featured refresh', () => {
+  const photographs: JournalPost[] = ['first', 'second'].map((id) => ({
+    id,
+    title: `${id} photograph`,
+    text: id,
+    image: `/${id}.webp`,
+    author: 'Author',
+    authorId: null,
+    avatar: '',
+    time: '',
+    likes: null,
+    platform: 'x',
+    type: '写真',
+    tags: [],
+  }))
+  const ready: JournalResourceStates = { posts: 'ready', events: 'ready', discussions: 'ready' }
+  function renderFeatured() {
+    return mount(ArchiveHome, {
+      props: { ...props(ready), posts: photographs, allPosts: photographs },
+      attachTo: document.body,
+      global,
+    })
+  }
+
+  it('retires cached photographs and playback when a refresh succeeds with no records', async () => {
+    vi.useFakeTimers()
+    const previousMotion = document.body.dataset['motion']
+    document.body.dataset['motion'] = 'full'
+    const wrapper = renderFeatured()
+    try {
+      await nextTick()
+      expect(wrapper.get('.idol-feature').attributes('data-playing')).toBe('')
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(8500)
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe('second')
+
+      await wrapper.setProps({
+        posts: [],
+        allPosts: [],
+        states: { ...ready, posts: 'loading' },
+      })
+      expect(wrapper.get('.idol-feature-title').text()).toBe('second photograph')
+      expect(wrapper.findAll('.idol-feature-frame')).toHaveLength(2)
+      expect(vi.getTimerCount()).toBe(1)
+
+      await wrapper.setProps({ states: ready })
+      expect.soft(wrapper.find('.idol-photo-open').exists()).toBe(false)
+      expect.soft(wrapper.find('.idol-feature-title').exists()).toBe(false)
+      expect.soft(wrapper.find('.idol-photo-field').exists()).toBe(false)
+      expect.soft(wrapper.findAll('.idol-feature-frame')).toHaveLength(0)
+      expect.soft(wrapper.get('.idol-feature').attributes('data-playing')).toBeUndefined()
+      expect.soft(vi.getTimerCount()).toBe(0)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      if (previousMotion === undefined) delete document.body.dataset['motion']
+      else document.body.dataset['motion'] = previousMotion
+    }
+  })
+
+  it('keeps cached photographs through a failed refresh and replaces them after recovery', async () => {
+    const wrapper = renderFeatured()
+    try {
+      await wrapper.setProps({
+        posts: [],
+        allPosts: [],
+        states: { ...ready, posts: 'loading' },
+      })
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe('first')
+      await wrapper.setProps({ states: { ...ready, posts: 'error' } })
+      expect(wrapper.get('.idol-feature-title').text()).toBe('first photograph')
+      expect(wrapper.findAll('.idol-feature-frame')).toHaveLength(2)
+
+      const recovered = [{ ...photographs[0]!, id: 'recovered', title: 'Recovered photograph' }]
+      await wrapper.setProps({ posts: recovered, allPosts: recovered, states: ready })
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe('recovered')
+      expect(wrapper.get('.idol-feature-title').text()).toBe('Recovered photograph')
+      expect(wrapper.find('.idol-feature-controls').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { query: 'summer', platform: 'all' },
+    { query: '', platform: 'x' },
+  ])('retains recommendations while filtering by $query / $platform', async (filters) => {
+    const wrapper = renderFeatured()
+    try {
+      await wrapper.setProps({
+        ...filters,
+        posts: [],
+        allPosts: [],
+        states: { ...ready, posts: 'loading' },
+      })
+      await wrapper.setProps({ states: ready })
+      await wrapper.setProps({ query: '', platform: 'all' })
+      expect(wrapper.get('.idol-feature-title').text()).toBe('first photograph')
+      expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe('first')
+      expect(wrapper.findAll('.idol-feature-frame')).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 
@@ -174,5 +287,61 @@ it('switches reduced-motion previews without waiting for an animation frame', as
     wrapper.unmount()
     frame.mockRestore()
     delete document.body.dataset['motion']
+  }
+})
+
+it('keeps a leaving preview favorite action attached to its displayed record', async () => {
+  const previousMotion = document.body.dataset['motion']
+  document.body.dataset['motion'] = 'full'
+  const frames: FrameRequestCallback[] = []
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.push(callback)
+    return frames.length
+  })
+  const first: JournalPost = {
+    id: 'first',
+    title: 'First photograph',
+    text: 'First photograph',
+    image: null,
+    author: '',
+    authorId: null,
+    avatar: '',
+    time: '',
+    likes: null,
+    platform: 'x',
+    type: '文字',
+    tags: [],
+  }
+  const second = { ...first, id: 'second', title: 'Second photograph' }
+  const wrapper = mount(ArchivePreview, {
+    props: { post: first, saved: false },
+    global: { ...global, stubs: { ...global.stubs, transition: false } },
+  })
+  try {
+    const firstSave = wrapper.get('.preview-actions button:nth-child(2)')
+    await firstSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[0]?.[0])).toBe(first)
+
+    await wrapper.setProps({ post: second, saved: true })
+    const leaving = wrapper.get('.preview-face')
+    expect(leaving.attributes('data-post')).toBe(first.id)
+    expect(leaving.classes()).toContain('archive-preview-leave-active')
+    expect(firstSave.attributes('aria-pressed')).toBe('false')
+    await firstSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[1]?.[0])).toBe(first)
+
+    frames.shift()?.(0)
+    frames.shift()?.(16)
+    await nextTick()
+    expect(wrapper.get('.preview-face').attributes('data-post')).toBe(second.id)
+    const secondSave = wrapper.get('.preview-actions button:nth-child(2)')
+    expect(secondSave.attributes('aria-pressed')).toBe('true')
+    await secondSave.trigger('click')
+    expect(toRaw(wrapper.emitted('save')?.[2]?.[0])).toBe(second)
+  } finally {
+    wrapper.unmount()
+    frame.mockRestore()
+    if (previousMotion === undefined) delete document.body.dataset['motion']
+    else document.body.dataset['motion'] = previousMotion
   }
 })

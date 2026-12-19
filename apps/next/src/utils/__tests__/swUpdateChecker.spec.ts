@@ -124,6 +124,23 @@ async function prepareNativeActivation(controllerScriptUrl: string | null) {
   return { serviceWorker, reloadSpy }
 }
 
+function notifyPeerActivationComplete() {
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: '__hmrchan_app_update_message__',
+      newValue: JSON.stringify({
+        id: 'peer:activation-complete',
+        payload: {
+          type: 'activation-complete',
+          senderTabId: 'peer-tab',
+          timestamp: Date.now(),
+          mode: 'auto',
+        },
+      }),
+    })
+  )
+}
+
 describe('sw-update-checker', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -199,6 +216,28 @@ describe('sw-update-checker', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['before', 'after'] as const)(
+    'keeps the idle reload when peer activation completes %s the local controller change',
+    async (order) => {
+      const scriptUrl = 'https://momichan.com/sw.js'
+      const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+      if (order === 'before') notifyPeerActivationComplete()
+
+      serviceWorker.controller = { scriptURL: scriptUrl }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      vi.advanceTimersByTime(5_000)
+      if (order === 'after') notifyPeerActivationComplete()
+
+      vi.advanceTimersByTime(9_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(20_000)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it('does not reload on the first native controller claim', async () => {
     const { serviceWorker, reloadSpy } = await prepareNativeActivation(null)
     vi.advanceTimersByTime(15_000)
@@ -212,6 +251,46 @@ describe('sw-update-checker', () => {
       'sw.update.activated',
       expect.anything()
     )
+  })
+
+  it('does not let an outdated update check release a newer check lock', async () => {
+    const updateResolvers: Array<() => void> = []
+    const registration: MockRegistration = {
+      waiting: null,
+      update: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            updateResolvers.push(resolve)
+          })
+      ),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(registration, 'https://momichan.com/sw.js')
+    vi.stubGlobal('navigator', { serviceWorker })
+
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(1)
+
+    swUpdateChecker.disposeSwUpdateChecker()
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(2)
+
+    updateResolvers[0]?.()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(2)
+
+    updateResolvers[1]?.()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(registration.update).toHaveBeenCalledTimes(3)
+    updateResolvers[2]?.()
+    await flushMicrotasks()
   })
 
   it.each([
@@ -238,6 +317,7 @@ describe('sw-update-checker', () => {
 
     serviceWorker.controller = { scriptURL: scriptUrl }
     serviceWorker.dispatchEvent(new Event('controllerchange'))
+    notifyPeerActivationComplete()
     vi.advanceTimersByTime(20_000)
 
     expect(reloadSpy).not.toHaveBeenCalled()
@@ -384,5 +464,88 @@ describe('sw-update-checker', () => {
 
     expect(reloadSpy).not.toHaveBeenCalled()
     expect(mocks.toastStore.success).toHaveBeenCalledTimes(1)
+  })
+
+  async function prepareManualUpdate() {
+    setRoute('/contact', 'prompt')
+    const waitingWorker: MockWaitingWorker = {
+      scriptURL: 'https://momichan.com/sw-v5.js',
+      postMessage: vi.fn(),
+    }
+    const registration: MockRegistration = {
+      waiting: waitingWorker,
+      update: vi.fn().mockResolvedValue(undefined),
+      active: {} as ServiceWorker,
+      installing: null,
+    }
+    const serviceWorker = new MockServiceWorkerContainer(
+      registration,
+      'https://momichan.com/sw-v4.js'
+    )
+    vi.stubGlobal('navigator', { serviceWorker })
+    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+    await flushMicrotasks()
+    const action = mocks.toastStore.info.mock.calls[0]?.[2]?.action
+    if (!action) throw new Error('Expected a manual update action')
+    return { serviceWorker, registration, waitingWorker, action }
+  }
+
+  it('ignores an in-flight manual update after restarting the checker', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    const pending = Promise.withResolvers<ServiceWorkerRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(pending.promise)
+    const request = action.onClick()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    swUpdateChecker.disposeSwUpdateChecker()
+    swUpdateChecker.initSwUpdateChecker()
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    pending.resolve(await serviceWorker.ready)
+    await request
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+  })
+
+  it('allows a new prompt when the waiting worker disappeared before the click', async () => {
+    const { registration, waitingWorker, action } = await prepareManualUpdate()
+    registration.waiting = null
+    await action.onClick()
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledWith('toast-id')
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+
+    registration.waiting = waitingWorker
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the update prompt retryable when the activation message fails', async () => {
+    const { waitingWorker, action } = await prepareManualUpdate()
+    waitingWorker.postMessage.mockImplementationOnce(() => {
+      throw new DOMException('Worker unavailable', 'InvalidStateError')
+    })
+
+    await expect(action.onClick()).rejects.toThrow('Worker unavailable')
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    expect(mocks.reportClientEvent).not.toHaveBeenCalledWith(
+      'sw.update.waiting_manual_activated',
+      expect.anything()
+    )
+
+    await action.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledTimes(2)
+    expect(waitingWorker.postMessage).toHaveBeenLastCalledWith({ type: 'SKIP_WAITING' })
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledWith('toast-id')
+  })
+
+  it('lets the toast handle a failed registration lookup and retry the update', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    serviceWorker.getRegistration.mockRejectedValueOnce(new Error('Registration unavailable'))
+    await expect(action.onClick()).rejects.toThrow('Registration unavailable')
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    await action.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
   })
 })

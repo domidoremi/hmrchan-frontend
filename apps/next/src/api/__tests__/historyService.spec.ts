@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { withHistoryViewTracking } from '@/services/historyViewTracking'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -76,6 +79,50 @@ describe('historyService', () => {
     )
   })
 
+  it('forwards component-owned error handling when clearing browsing history', async () => {
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/history/browsing', {
+      skipErrorToast: true,
+    })
+  })
+
+  it('releases new view tracking when a waiting browsing history clear is cancelled', async () => {
+    transitionAuthSessionScope('user-a')
+    const tracking = Promise.withResolvers<void>()
+    const activeTrack = withHistoryViewTracking('user-a', () => tracking.promise)
+    const controller = new AbortController()
+    clientMocks.delete.mockImplementationOnce(
+      (_endpoint: string, config?: { signal?: AbortSignal }) => {
+        config?.signal?.throwIfAborted()
+        return Promise.resolve()
+      }
+    )
+    let clearError: unknown
+    const activeClear = historyService
+      .clearBrowsingHistory({ signal: controller.signal, skipErrorToast: true })
+      .catch((error: unknown) => {
+        clearError = error
+      })
+    const nextTrackStarted = vi.fn(async () => {})
+    const nextTrack = withHistoryViewTracking('user-a', nextTrackStarted)
+
+    try {
+      expect(nextTrackStarted).not.toHaveBeenCalled()
+      controller.abort()
+      await flushPromises()
+
+      expect(clearError).toMatchObject({ name: 'AbortError' })
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+      expect(nextTrackStarted).toHaveBeenCalledOnce()
+    } finally {
+      tracking.resolve()
+      await Promise.allSettled([activeTrack, activeClear, nextTrack])
+      transitionAuthSessionScope(null)
+      clientMocks.delete.mockReset()
+    }
+  })
+
   it('builds cursor-based profile history queries', async () => {
     vi.mocked(clientMocks.get)
       .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
@@ -118,6 +165,17 @@ describe('historyService', () => {
       3,
       '/history/my-comment-favorites?limit=13&cursor=favorites-cursor-1',
       { skipErrorToast: true }
+    )
+  })
+
+  it('forwards search recording cancellation without changing the payload or error handling', async () => {
+    const signal = new AbortController().signal
+    await historyService.recordSearch('editorial', 'posts', 0, { tab: 'posts' }, { signal })
+
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/history/search',
+      { query: 'editorial', search_type: 'posts', result_count: 0, filters: { tab: 'posts' } },
+      { skipErrorToast: true, signal }
     )
   })
 

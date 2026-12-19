@@ -81,7 +81,10 @@ describe('Journal discussion response contract', () => {
     ['missing items', { has_more: false }],
     ['missing has_more', { items: [] }],
   ])('shows a retry for %s and recovers through the real service', async (_label, invalidPage) => {
-    mocks.get.mockResolvedValueOnce(invalidPage).mockResolvedValueOnce(page(['recovered']))
+    mocks.get
+      .mockResolvedValueOnce(invalidPage)
+      .mockResolvedValueOnce(page(['recovered']))
+      .mockResolvedValueOnce(page([]))
     const { wrapper, data } = await mountCommunity()
 
     expect(mocks.get).toHaveBeenCalledWith('/discussions?limit=20', {
@@ -95,6 +98,21 @@ describe('Journal discussion response contract', () => {
     expect(wrapper.get('.journal-state').text()).toContain('common.loadingFailed')
     expect(wrapper.get('.journal-state button').text()).toBe('common.retry')
 
+    data.addDiscussion({
+      id: 'published-before-retry',
+      title: 'Discussion published before retry',
+      content: 'Content published before retry',
+      category: 'sharing',
+      author: { id: 'author-1', username: 'Fixture author' },
+      tags: [],
+      view_count: 0,
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-12-02T00:00:00Z',
+    })
+    await flushPromises()
+    expect(wrapper.get('article').text()).toBe('Discussion published before retry')
+
     await wrapper.get('.journal-state button').trigger('click')
     await flushPromises()
 
@@ -103,6 +121,13 @@ describe('Journal discussion response contract', () => {
     expect(data.error.value).toBe('')
     expect(data.discussions.value).toMatchObject([
       {
+        id: 'published-before-retry',
+        title: 'Discussion published before retry',
+        text: 'Content published before retry',
+        author: 'Fixture author',
+        replies: 0,
+      },
+      {
         id: 'recovered',
         title: 'Discussion recovered',
         text: 'Content recovered',
@@ -110,8 +135,29 @@ describe('Journal discussion response contract', () => {
         replies: 3,
       },
     ])
-    expect(wrapper.get('article').text()).toBe('Discussion recovered')
+    expect(wrapper.findAll('article').map((article) => article.text())).toEqual([
+      'Discussion published before retry',
+      'Discussion recovered',
+    ])
     expect(wrapper.find('.journal-state').exists()).toBe(false)
+
+    await data.load()
+    await flushPromises()
+    expect(data.discussions.value).toEqual([])
+    expect(wrapper.findAll('article')).toHaveLength(0)
+  })
+
+  it('carries the list closure state into the discussion dialog model', async () => {
+    mocks.get.mockResolvedValueOnce({
+      items: [{ ...rawDiscussion('closed'), is_closed: true }, rawDiscussion('open')],
+      has_more: false,
+    })
+    const { data } = await mountCommunity()
+
+    expect(data.discussions.value).toMatchObject([
+      { id: 'closed', closed: true },
+      { id: 'open', closed: false },
+    ])
   })
 
   it('keeps a valid empty discussion page ready without a retry', async () => {
@@ -131,6 +177,7 @@ describe('Journal discussion response contract', () => {
     mocks.get
       .mockResolvedValueOnce(page(['first'], 'page-2'))
       .mockResolvedValueOnce({ has_more: false })
+      .mockResolvedValueOnce(page(['partial', ''], 'page-3'))
       .mockResolvedValueOnce(page(['first', 'second']))
     const { wrapper, data } = await mountCommunity()
     const loaded = data.discussions.value
@@ -144,9 +191,15 @@ describe('Journal discussion response contract', () => {
     expect(wrapper.get('article').text()).toBe('Discussion first')
 
     await data.load(true)
+    expect(data.resourceStates.value.discussions).toBe('error')
+    expect(data.discussions.value).toBe(loaded)
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
 
     expect(mocks.get.mock.calls.map(([endpoint]) => endpoint)).toEqual([
       '/discussions?limit=20',
+      '/discussions?limit=20&cursor=page-2',
       '/discussions?limit=20&cursor=page-2',
       '/discussions?limit=20&cursor=page-2',
     ])

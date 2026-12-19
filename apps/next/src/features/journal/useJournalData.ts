@@ -1,10 +1,13 @@
-import { ref, computed, watch, onScopeDispose, type Ref } from 'vue'
+import { ref, reactive, computed, watch, onScopeDispose, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { postService } from '@/api/postService'
 import { searchService } from '@/api/searchService'
-import { discussionService } from '@/api/discussionService'
+import { discussionService, type Discussion } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { mergeById } from '@/utils/mergeById'
+import { readFeedCursor } from './feedCursor'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
@@ -37,27 +40,8 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
   return next
 }
 
-function readFeedCursor(
-  page: { has_more: boolean; next_cursor?: string | null },
-  seen: ReadonlySet<string>
-) {
-  if (!page.has_more) return null
-  const next = page.next_cursor
-  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
-    throw new Error('Invalid Journal feed cursor')
-  }
-  return next
-}
-
-function mergeById<T extends { id: string }>(existing: T[], incoming: T[]) {
-  const seen = new Set(existing.map(({ id }) => id))
-  const newItems: T[] = []
-  for (const item of incoming) {
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    newItems.push(item)
-  }
-  return newItems.length ? [...existing, ...newItems] : existing
+function pinnedFirst(a: JournalDiscussion, b: JournalDiscussion) {
+  return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
 }
 
 export function useJournalData(page: Ref<string>) {
@@ -67,6 +51,7 @@ export function useJournalData(page: Ref<string>) {
   const posts = ref<JournalPost[]>([]),
     events = ref<JournalEvent[]>([]),
     discussions = ref<JournalDiscussion[]>([])
+  const locallyPublishedDiscussions = new Map<string, JournalDiscussion>()
   const resourceStates = ref<JournalResourceStates>({
     posts: 'idle',
     events: 'idle',
@@ -76,16 +61,24 @@ export function useJournalData(page: Ref<string>) {
     error = ref(''),
     hasMore = ref(false)
   let cursor: string | null = null,
-    controller: AbortController | null = null,
-    generation = 0
+    controller = new AbortController(),
+    generation = 0,
+    activeLoads = 0
   const feedCursors = new Set<string>()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
-  const favoritePosts = useJournalFavoritePosts(
-    computed(() => page.value === 'favorites' && !fixture.value)
+  const liveFavorites = computed(() => page.value === 'favorites' && !fixture.value)
+  const favoritePosts = useJournalFavoritePosts(liveFavorites)
+  const favoriteSession = ref(0)
+  onScopeDispose(
+    registerPrivateSessionReset(() => {
+      if (liveFavorites.value) favoriteSession.value++
+    })
   )
-  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const query = computed(() =>
+    typeof route.query['q'] === 'string' ? route.query['q'].trim() : ''
+  )
   const month = computed(() => {
     const value = route.query['month']
     if (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return value
@@ -102,33 +95,73 @@ export function useJournalData(page: Ref<string>) {
     cursor = next
     hasMore.value = next !== null
   }
+  function addDiscussion(item: Discussion) {
+    const existing = discussions.value.find(({ id }) => id === item.id)
+    if (existing) {
+      locallyPublishedDiscussions.set(item.id, existing)
+      return existing
+    }
+    const published = reactive(discussionModel(item))
+    locallyPublishedDiscussions.set(item.id, published)
+    discussions.value = [published, ...discussions.value].sort(pinnedFirst)
+    return published
+  }
+  function syncError() {
+    error.value = Object.values(resourceStates.value).includes('error')
+      ? '暂时无法加载，请重试'
+      : ''
+  }
+  function syncFavorites() {
+    if (!liveFavorites.value) return
+    const authenticated = auth.isAuthenticated
+    posts.value = authenticated ? favoritePosts.value : []
+    hasMore.value = authenticated && favorites.hasMore
+    loading.value = authenticated && favorites.isLoading
+    resourceStates.value.posts = !authenticated
+      ? 'ready'
+      : favorites.isLoading
+        ? 'loading'
+        : favorites.error
+          ? 'error'
+          : 'ready'
+    syncError()
+  }
   async function load(more = false) {
-    if (more && (loading.value || !hasMore.value)) return
-    controller?.abort()
-    const current = new AbortController()
-    controller = current
-    const request = ++generation
+    const feed = page.value === 'community' ? 'discussions' : 'posts'
+    if (more && (resourceStates.value[feed] === 'loading' || !hasMore.value)) return
+    if (!more) {
+      controller.abort()
+      controller = new AbortController()
+      generation++
+      activeLoads = 0
+    }
+    const current = controller
+    const request = generation
     const valid = () => request === generation && !current.signal.aborted
     const config = { signal: current.signal, skipErrorToast: true }
     async function track(resource: JournalResource, task: () => Promise<void>) {
       resourceStates.value[resource] = 'loading'
+      syncError()
       try {
         await task()
         if (valid()) resourceStates.value[resource] = 'ready'
       } catch (cause) {
         if (valid()) resourceStates.value[resource] = 'error'
         throw cause
+      } finally {
+        if (valid()) syncError()
       }
     }
+    activeLoads++
     loading.value = true
-    error.value = ''
     if (!more) {
+      error.value = ''
       feedCursors.clear()
       cursor = null
       hasMore.value = false
       posts.value = []
       events.value = []
-      discussions.value = []
+      discussions.value = [...locallyPublishedDiscussions.values()].sort(pinnedFirst)
       resourceStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
     }
     try {
@@ -168,17 +201,16 @@ export function useJournalData(page: Ref<string>) {
             applyFeedCursor(next)
           })
         )
-      if (page.value === 'favorites' && auth.isAuthenticated)
-        jobs.push(
-          track('posts', async () => {
-            const ok = await favorites.fetchFavorites(!more)
-            if (!valid()) return
-            if (!ok) throw new Error('收藏暂时无法加载')
-            posts.value = favoritePosts.value
-            hasMore.value = favorites.hasMore
-          })
-        )
-      if (page.value === 'schedule' || page.value === 'home')
+      if (liveFavorites.value) {
+        if (auth.isAuthenticated)
+          jobs.push(
+            favorites.fetchFavorites(!more).then(() => {
+              if (valid()) syncFavorites()
+            })
+          )
+        syncFavorites()
+      }
+      if (page.value === 'schedule' || (page.value === 'home' && !more))
         jobs.push(
           track('events', async () => {
             const selectedMonth = month.value
@@ -243,39 +275,46 @@ export function useJournalData(page: Ref<string>) {
             events.value = collected
           })
         )
-      if (page.value === 'community' || page.value === 'home')
+      if (page.value === 'community' || (page.value === 'home' && !more))
         jobs.push(
           track('discussions', async () => {
             const response = await discussionService.list(
-              { limit: 20, ...(more && cursor ? { cursor } : {}) },
+              {
+                limit: 20,
+                ...(page.value === 'community' && more && cursor ? { cursor } : {}),
+              },
               config
             )
             if (!valid()) return
             const paginated = page.value === 'community'
             const next = paginated ? readFeedCursor(response, feedCursors) : null
-            discussions.value = mergeById(
-              more ? discussions.value : [],
-              response.items.map(discussionModel)
-            )
+            // A fresh load cleared the list before the request. Any rows now present were just published.
+            const merged = mergeById(discussions.value, response.items.map(discussionModel))
+            discussions.value =
+              !more && discussions.value.length ? merged.sort(pinnedFirst) : merged
             if (paginated) applyFeedCursor(next)
+            if (!more) locallyPublishedDiscussions.clear()
           })
         )
-      const results = await Promise.allSettled(jobs)
-      if (valid() && results.some((result) => result.status === 'rejected'))
-        error.value = '暂时无法加载，请重试'
+      await Promise.allSettled(jobs)
     } catch {
       if (valid()) error.value = '暂时无法加载，请重试'
     } finally {
-      if (request === generation) loading.value = false
+      if (request === generation) {
+        activeLoads--
+        if (liveFavorites.value) syncFavorites()
+        else loading.value = activeLoads > 0
+      }
     }
   }
   watch(
     [
       page,
       () => (['home', 'explore'].includes(page.value) ? query.value : ''),
-      month,
+      () => (page.value === 'home' || page.value === 'schedule' ? month.value : ''),
       fixture,
-      () => (page.value === 'favorites' ? auth.user?.id : undefined),
+      () => (liveFavorites.value ? auth.user?.id : undefined),
+      favoriteSession,
     ],
     () => {
       void load()
@@ -283,21 +322,26 @@ export function useJournalData(page: Ref<string>) {
     { immediate: true }
   )
   watch(
-    favoritePosts,
-    (items) => {
-      if (page.value === 'favorites' && !fixture.value)
-        posts.value = auth.isAuthenticated ? items : []
-    },
+    [
+      favoritePosts,
+      liveFavorites,
+      () => auth.isAuthenticated,
+      () => favorites.hasMore,
+      () => favorites.isLoading,
+      () => favorites.error,
+    ],
+    syncFavorites,
     { deep: true }
   )
   onScopeDispose(() => {
     generation++
-    controller?.abort()
+    controller.abort()
   })
   return {
     posts,
     events,
     discussions,
+    addDiscussion,
     resourceStates,
     loading,
     error,

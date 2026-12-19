@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { h, KeepAlive, nextTick, ref } from 'vue'
 import ThumbnailImage from '../ThumbnailImage.vue'
+
+enableAutoUnmount(afterEach)
 
 describe('ThumbnailImage', () => {
   it('renders normalized thumbnail src and responsive srcset when requested', () => {
@@ -55,6 +58,130 @@ describe('ThumbnailImage', () => {
     })
 
     await wrapper.get('img').trigger('error')
+
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+  })
+
+  it('retries a failed source on reconnect and releases recovery listeners when the source changes', async () => {
+    const browserWindow: Window = window
+    const addListener = vi.spyOn(browserWindow, 'addEventListener')
+    const removeListener = vi.spyOn(browserWindow, 'removeEventListener')
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/images/thumbnail-a.jpg' },
+      slots: { fallback: '<div class="thumb-fallback">fallback</div>' },
+    })
+
+    try {
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(0)
+      const previousImage = wrapper.get<HTMLImageElement>('img').element
+      await wrapper.get('img').trigger('error')
+      expect(wrapper.find('img').exists()).toBe(false)
+
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      const retriedImage = wrapper.get<HTMLImageElement>('img').element
+      expect(retriedImage).not.toBe(previousImage)
+      expect(retriedImage.getAttribute('src')).toBe('/images/thumbnail-a.jpg')
+      expect(retriedImage.getAttribute('loading')).toBe('lazy')
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+      expect(removeListener).toHaveBeenCalledWith('online', expect.any(Function))
+
+      previousImage.dispatchEvent(new Event('error'))
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(wrapper.get('img').element).toBe(retriedImage)
+
+      await wrapper.get('img').trigger('error')
+      expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
+      await wrapper.setProps({ src: '/images/thumbnail-b.jpg' })
+      const currentImage = wrapper.get('img').element
+      expect(removeListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(wrapper.get('img').element).toBe(currentImage)
+      expect(currentImage.getAttribute('src')).toBe('/images/thumbnail-b.jpg')
+    } finally {
+      wrapper.unmount()
+      addListener.mockRestore()
+      removeListener.mockRestore()
+    }
+  })
+
+  it('retries a failed source after KeepAlive activation and releases listeners while inactive or unmounted', async () => {
+    const browserWindow: Window = window
+    const addListener = vi.spyOn(browserWindow, 'addEventListener')
+    const removeListener = vi.spyOn(browserWindow, 'removeEventListener')
+    const visible = ref(true)
+    const wrapper = mount({
+      setup: () => () =>
+        h(KeepAlive, null, {
+          default: () =>
+            visible.value
+              ? h(
+                  ThumbnailImage,
+                  { src: '/images/thumbnail-a.jpg' },
+                  {
+                    fallback: () => h('div', { class: 'thumb-fallback' }, 'fallback'),
+                  }
+                )
+              : null,
+        }),
+    })
+
+    try {
+      const previousImage = wrapper.get('img').element
+      await wrapper.get('img').trigger('error')
+      expect(wrapper.find('img').exists()).toBe(false)
+      visible.value = false
+      await nextTick()
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+
+      visible.value = true
+      await nextTick()
+      expect(wrapper.get('img').element).not.toBe(previousImage)
+      expect(wrapper.get('img').attributes('src')).toBe('/images/thumbnail-a.jpg')
+      expect(removeListener).toHaveBeenCalledWith('online', expect.any(Function))
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+      await wrapper.get('img').trigger('error')
+      expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
+      wrapper.unmount()
+      expect(removeListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+      addListener.mockRestore()
+      removeListener.mockRestore()
+    }
+  })
+
+  it.each([
+    ['a replacement source', false, '/images/thumbnail-b.jpg'],
+    ['a source after clearing', true, '/images/thumbnail-b.jpg'],
+    ['the original source after clearing', true, '/images/thumbnail-a.jpg'],
+  ])('ignores a removed image error for %s', async (_name, clearSource, nextSource) => {
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/images/thumbnail-a.jpg' },
+      slots: { fallback: '<div class="thumb-fallback">fallback</div>' },
+    })
+    const previousImage = wrapper.get<HTMLImageElement>('img').element
+
+    if (clearSource) await wrapper.setProps({ src: null })
+    await wrapper.setProps({ src: nextSource })
+    const currentImage = wrapper.get<HTMLImageElement>('img').element
+
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(wrapper.find('img').exists()).toBe(true)
+    expect(wrapper.find('img').element).toBe(currentImage)
+    expect(currentImage.getAttribute('src')).toBe(nextSource)
+    expect(wrapper.find('.thumb-fallback').exists()).toBe(false)
+
+    currentImage.dispatchEvent(new Event('error'))
+    await nextTick()
 
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.thumb-fallback').text()).toBe('fallback')

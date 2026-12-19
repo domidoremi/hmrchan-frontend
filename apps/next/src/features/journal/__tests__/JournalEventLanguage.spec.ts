@@ -1,4 +1,13 @@
-import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
+import {
+  defineComponent,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+} from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -9,9 +18,10 @@ import type { JournalEvent } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
 import { journalDateLabel } from '../localizedDate'
+import JournalEventCard from '../JournalEventCard.vue'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'owner' }, isAuthenticated: true },
+  auth: { user: { id: 'owner' } as { id: string } | undefined, isAuthenticated: true },
   getById: vi.fn(),
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
@@ -251,6 +261,100 @@ describe('event dialog language', () => {
     }
   )
 
+  it.each([0, 301])(
+    'keeps a saved event updated after switching to a month with %i other events',
+    async (count) => {
+      values = JSON.stringify([id])
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+      expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+      runtime.UI.closeDialog(true)
+
+      const updated = { ...item(), title: 'Rescheduled event', time: '21:30' }
+      events.remember([updated])
+      events.remember(monthEvents('December', count))
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+
+      expect(mocks.getById).toHaveBeenCalledTimes(1)
+      const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+      expect(saved.textContent).toContain(updated.title)
+      expect(saved.querySelector('.notification-time')?.textContent).toBe(updated.time)
+      saved.click()
+      expect(document.querySelector('#dialog-title')?.textContent).toBe(updated.title)
+      expect(document.querySelector('.event-time')?.textContent).toBe(updated.time)
+    }
+  )
+
+  it.each(['succeeds', 'fails'])(
+    'keeps the calendar result when a pending saved event request %s',
+    async (outcome) => {
+      values = JSON.stringify([id])
+      const pending = Promise.withResolvers<ScheduleResponse>()
+      mocks.getById.mockReturnValueOnce(pending.promise)
+      document.dispatchEvent(new Event('journalnotifications'))
+      expect(mocks.getById).toHaveBeenCalledOnce()
+
+      const current = { ...item(), title: 'New calendar title', time: '21:30' }
+      events.remember([current])
+      if (outcome === 'succeeds') pending.resolve(detailItem())
+      else pending.reject(new Error('Offline'))
+      await flushPromises()
+
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.calendar.eventCount', { count: 1 })
+      )
+      expect(
+        document.querySelector('.notifications-dialog [data-action="notifications"]')
+      ).toBeNull()
+      const saved = document.querySelector<HTMLButtonElement>('.search-result')!
+      expect(saved.textContent).toContain(current.title)
+      expect(saved.querySelector('.notification-time')?.textContent).toBe(current.time)
+      events.remember(monthEvents('December', 301))
+      saved.click()
+      expect(document.querySelector('#dialog-title')?.textContent).toBe(current.title)
+      expect(document.querySelector('.event-time')?.textContent).toBe(current.time)
+    }
+  )
+
+  it.each(['offline', 'wrong ID'])(
+    'skips calendar results in later batches and retries only the missing event after %s',
+    async (failure) => {
+      const saved = monthEvents('November', 4)
+      const ids = saved.map((event) => event.id)
+      values = JSON.stringify(ids)
+      const details = new Map(saved.map((event) => [event.id, detailItem(event)]))
+      mocks.getById.mockImplementation(async (eventId: string) => details.get(eventId))
+      if (failure === 'offline') mocks.getById.mockRejectedValueOnce(new Error('Offline'))
+      else mocks.getById.mockResolvedValueOnce(detailItem())
+      document.dispatchEvent(new Event('journalnotifications'))
+      events.remember(saved.slice(3))
+      await flushPromises()
+
+      expect(mocks.getById).toHaveBeenCalledTimes(3)
+      expect(document.querySelectorAll('.notifications-dialog .search-result')).toHaveLength(3)
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.calendar.partialLoad')
+      )
+      document
+        .querySelector<HTMLButtonElement>('.notifications-dialog [data-action="notifications"]')!
+        .click()
+      await flushPromises()
+      expect(mocks.getById.mock.calls.map(([eventId]) => eventId)).toEqual([
+        ...ids.slice(0, 3),
+        ids[0],
+      ])
+      expect(
+        [...document.querySelectorAll<HTMLElement>('.notifications-dialog [data-event]')].map(
+          (button) => button.dataset['event']
+        )
+      ).toEqual(ids)
+      expect(
+        document.querySelector('.notifications-dialog [data-action="notifications"]')
+      ).toBeNull()
+    }
+  )
+
   it('releases the page lookup on leave and can reload an older saved event', async () => {
     const cleanup = vi.fn<(release: () => void) => void>()
     const August = monthEvents('August', 301)
@@ -436,6 +540,45 @@ describe('event dialog language', () => {
     )
   })
 
+  it.each(['close', 'native close', 'replace', 'owner', 'unmount'] as const)(
+    'cancels a saved-events load when its dialog context changes through %s',
+    async (change) => {
+      values = JSON.stringify([id, `${id}-2`, `${id}-3`, `${id}-4`])
+      let finish!: (value: ScheduleResponse) => void
+      mocks.getById.mockReturnValueOnce(
+        new Promise<ScheduleResponse>((resolve) => {
+          finish = resolve
+        })
+      )
+      document.dispatchEvent(new Event('journalnotifications'))
+      const signals = mocks.getById.mock.calls.map(([, config]) => config.signal as AbortSignal)
+      expect(signals).toHaveLength(3)
+      expect(signals.every((signal) => !signal.aborted)).toBe(true)
+
+      const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+      if (change === 'close') runtime.UI.closeDialog(true)
+      else if (change === 'native close') dialog.close()
+      else if (change === 'replace') openEvent({ ...item(), id: `${id}-other` })
+      else if (change === 'owner') {
+        values = '[]'
+        mocks.auth.user = { id: 'another-owner' }
+        await nextTick()
+      } else wrapper.unmount()
+
+      expect.soft(signals.every((signal) => signal.aborted)).toBe(true)
+      const wasOpen = dialog.open
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      const content = document.querySelector('#dialog-content')!.innerHTML
+      finish(detailItem())
+      await flushPromises()
+      expect(dialog.open).toBe(wasOpen)
+      expect(mocks.getById).toHaveBeenCalledTimes(3)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+    }
+  )
+
   it('retains the owner guard when language changes during a saved-events load', async () => {
     values = JSON.stringify([id])
     let finish!: (value: unknown) => void
@@ -445,12 +588,342 @@ describe('event dialog language', () => {
       })
     )
     document.dispatchEvent(new Event('journalnotifications'))
-    mocks.auth.user.id = 'another-owner'
+    values = '[]'
+    mocks.auth.user = { id: 'another-owner' }
     i18n.global.locale.value = 'ja'
     await nextTick()
     finish(detailItem())
     await flushPromises()
     expect(document.querySelector('.search-result')).toBeNull()
+    expect(mocks.getById).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes cached saved events when the reminder owner changes', async () => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+
+    values = '[]'
+    mocks.auth.user = { id: 'another-owner' }
+    await nextTick()
+
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('refreshes saved events and their count when reminders change in another tab', () => {
+    const saved = [item(), { ...item(), id: `${id}-second`, title: 'Second saved event' }]
+    events.remember(saved)
+    values = JSON.stringify(saved.map((event) => event.id))
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelectorAll('.search-result')).toHaveLength(2)
+
+    const oldValue = values
+    values = JSON.stringify([saved[1]!.id])
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:owner',
+        storageArea: localStorage,
+        oldValue,
+        newValue: values,
+      })
+    )
+
+    expect(document.querySelectorAll('.search-result')).toHaveLength(1)
+    expect(document.querySelector('.search-result')?.textContent).toContain(saved[1]!.title)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each(['momichan-journal:reminders:owner', null])(
+    'clears saved events when another tab removes storage key %s',
+    (key) => {
+      events.remember([item()])
+      values = JSON.stringify([id])
+      document.dispatchEvent(new Event('journalnotifications'))
+
+      const oldValue = values
+      values = '[]'
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, storageArea: localStorage, oldValue, newValue: null })
+      )
+
+      expect(document.querySelector('.search-result')).toBeNull()
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.states.noEvents')
+      )
+      expect(mocks.getById).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['unrelated local storage', 'unrelated-key', 'localStorage'],
+    ['another reminder owner', 'momichan-journal:reminders:another-owner', 'localStorage'],
+    ['session reminders', 'momichan-journal:reminders:owner', 'sessionStorage'],
+    ['cleared session storage', null, 'sessionStorage'],
+  ] as const)('keeps saved events unchanged after %s changes', (_label, key, area) => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const result = document.querySelector('.search-result')!
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    values = '[]'
+    window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window[area] }))
+
+    expect(document.querySelector('.search-result')).toBe(result)
+    expect(result.textContent).toContain(item().title)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['cancels a reminder', true, false, 'momichan-journal:reminders:owner'],
+    ['saves a reminder', false, true, 'momichan-journal:reminders:owner'],
+    ['clears reminders', true, false, null],
+  ] as const)(
+    'updates the focused event reminder in place when another tab %s',
+    async (_change, wasSaved, saved, key) => {
+      values = JSON.stringify(wasSaved ? [id] : [])
+      openEvent()
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      const label = button.querySelector('.event-remind-label')!
+      const heading = document.querySelector('#dialog-title')!
+      const originalIcon = button.querySelector('svg')!.innerHTML
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      button.focus()
+
+      const oldValue = values
+      values = JSON.stringify(saved ? [id] : [])
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, storageArea: localStorage, oldValue, newValue: values })
+      )
+
+      expect(button.getAttribute('aria-pressed')).toBe(String(saved))
+      expect(button.getAttribute('aria-label')).toBe(
+        i18n.global.t(
+          saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed',
+          {
+            title: item().title,
+          }
+        )
+      )
+      expect(label.textContent).toBe(
+        i18n.global.t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
+      )
+      expect(button.querySelector('svg')!.innerHTML).not.toBe(originalIcon)
+      expect(document.querySelector('.event-dialog-remind')).toBe(button)
+      expect(button.querySelector('.event-remind-label')).toBe(label)
+      expect(document.querySelector('#dialog-title')).toBe(heading)
+      expect(document.activeElement).toBe(button)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.getById).not.toHaveBeenCalled()
+
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+      expect(button.getAttribute('aria-pressed')).toBe(String(saved))
+      expect(button.getAttribute('aria-label')).toBe(
+        i18n.global.t(
+          saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed',
+          {
+            title: item().title,
+          }
+        )
+      )
+      expect(label.textContent).toBe(
+        i18n.global.t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
+      )
+      expect(document.activeElement).toBe(button)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+
+      button.click()
+      expect(JSON.parse(values)).toEqual(saved ? [] : [id])
+      expect(button.getAttribute('aria-pressed')).toBe(String(!saved))
+      expect(button.querySelector('svg')!.innerHTML).toBe(originalIcon)
+    }
+  )
+
+  it.each([
+    ['saved guest event to an unsaved account event', true, false],
+    ['unsaved guest event to a saved account event', false, true],
+  ] as const)(
+    'refreshes the focused reminder in place when restoring a %s',
+    async (_change, guestSaved, accountSaved) => {
+      const guestKey = 'momichan-journal:reminders:guest'
+      const accountKey = 'momichan-journal:reminders:restored-owner'
+      const guestValues = JSON.stringify(guestSaved ? [id] : [])
+      const accountValues = JSON.stringify(accountSaved ? [id] : [])
+      const storage = new Map([
+        [guestKey, guestValues],
+        [accountKey, accountValues],
+      ])
+      vi.mocked(localStorage.getItem).mockImplementation((key) => storage.get(key) ?? null)
+      vi.mocked(localStorage.setItem).mockImplementation((key, value) => {
+        storage.set(key, value)
+      })
+      mocks.auth.user = undefined
+      mocks.auth.isAuthenticated = false
+      await nextTick()
+
+      openEvent()
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      const label = button.querySelector('.event-remind-label')!
+      const heading = document.querySelector('#dialog-title')!
+      const originalIcon = button.querySelector('svg')!.innerHTML
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      button.focus()
+      expect(button.getAttribute('aria-pressed')).toBe(String(guestSaved))
+
+      mocks.auth.user = { id: 'restored-owner' }
+      mocks.auth.isAuthenticated = true
+      await nextTick()
+
+      expect.soft(button.getAttribute('aria-pressed')).toBe(String(accountSaved))
+      expect
+        .soft(button.getAttribute('aria-label'))
+        .toBe(
+          i18n.global.t(
+            accountSaved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed',
+            { title: item().title }
+          )
+        )
+      expect
+        .soft(label.textContent)
+        .toBe(i18n.global.t(accountSaved ? 'journal.actions.reminded' : 'journal.actions.remind'))
+      expect.soft(button.querySelector('svg')!.innerHTML).not.toBe(originalIcon)
+      expect(document.querySelector('.event-dialog-remind')).toBe(button)
+      expect(button.querySelector('.event-remind-label')).toBe(label)
+      expect(document.querySelector('#dialog-title')).toBe(heading)
+      expect(heading.textContent).toBe(item().title)
+      expect(document.activeElement).toBe(button)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.getById).not.toHaveBeenCalled()
+
+      button.click()
+
+      const toggledValues = JSON.stringify(accountSaved ? [] : [id])
+      expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(accountKey, toggledValues)
+      expect(storage).toEqual(
+        new Map([
+          [guestKey, guestValues],
+          [accountKey, toggledValues],
+        ])
+      )
+      expect(button.getAttribute('aria-pressed')).toBe(String(!accountSaved))
+      expect(button.querySelector('svg')!.innerHTML).toBe(originalIcon)
+    }
+  )
+
+  it.each([
+    ['unrelated local storage', 'unrelated-key', 'localStorage'],
+    ['another reminder owner', 'momichan-journal:reminders:another-owner', 'localStorage'],
+    ['session reminders', 'momichan-journal:reminders:owner', 'sessionStorage'],
+    ['cleared session storage', null, 'sessionStorage'],
+  ] as const)(
+    'keeps the focused event reminder unchanged after %s changes',
+    (_label, key, area) => {
+      values = JSON.stringify([id])
+      openEvent()
+      const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      const content = document.querySelector('#dialog-content')!.innerHTML
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      button.focus()
+
+      values = '[]'
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: window[area] }))
+
+      expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)
+      expect(document.querySelector('.event-dialog-remind')).toBe(button)
+      expect(document.activeElement).toBe(button)
+      expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.getById).not.toHaveBeenCalled()
+    }
+  )
+
+  it('leaves closed notifications intact when reminders change in another tab', () => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    runtime.UI.closeDialog(true)
+    const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+    const content = document.querySelector('#dialog-content')!.innerHTML
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    values = '[]'
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:owner',
+        storageArea: localStorage,
+      })
+    )
+
+    expect(document.querySelector('#dialog-content')!.innerHTML).toBe(content)
+    expect(dialog.open).toBe(false)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('ignores storage changes after the event controller unmounts', () => {
+    events.remember([item()])
+    values = JSON.stringify([id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    wrapper.unmount()
+    const result = document.querySelector('.search-result')!
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+
+    values = JSON.stringify([`${id}-uncached`])
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:owner',
+        storageArea: localStorage,
+      })
+    )
+
+    expect(document.querySelector('.search-result')).toBe(result)
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('discards an older saved-events load after another tab clears reminders', async () => {
+    values = JSON.stringify([id])
+    let finish!: (value: unknown) => void
+    mocks.getById.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    document.dispatchEvent(new Event('journalnotifications'))
+
+    values = '[]'
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: null, storageArea: localStorage, newValue: null })
+    )
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+    finish(detailItem())
+    await flushPromises()
+
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    expect(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
@@ -466,5 +939,61 @@ describe('event dialog language', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false')
     expect(values).toBe('[]')
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+  })
+
+  it('keeps a page reminder translated after saving, changing language and cancelling', async () => {
+    const page = mount(
+      defineComponent({
+        setup() {
+          const saved = ref(false)
+          const readReminders = () => {
+            saved.value = JSON.parse(values).includes(id)
+          }
+          onMounted(() => document.addEventListener('journalreminderschange', readReminders))
+          onBeforeUnmount(() =>
+            document.removeEventListener('journalreminderschange', readReminders)
+          )
+          return () => h(JournalEventCard, { event: item(), saved: saved.value })
+        },
+      }),
+      {
+        attachTo: document.body,
+        global: { plugins: [i18n], stubs: { JournalIcon: true } },
+      }
+    )
+
+    try {
+      openEvent()
+      const pageReminder = page.get<HTMLButtonElement>('[data-remind]')
+      const dialogReminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+
+      dialogReminder.click()
+      await nextTick()
+
+      expect(JSON.parse(values)).toEqual([id])
+      expect(pageReminder.attributes('aria-pressed')).toBe('true')
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.reminded'))
+
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+
+      expect(page.get('[data-remind]').element).toBe(pageReminder.element)
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.reminded'))
+      expect(pageReminder.attributes('aria-label')).toBe(
+        i18n.global.t('journal.actions.removeReminderNamed', { title: item().title })
+      )
+
+      dialogReminder.click()
+      await nextTick()
+
+      expect(JSON.parse(values)).toEqual([])
+      expect(pageReminder.attributes('aria-pressed')).toBe('false')
+      expect(pageReminder.text()).toBe(i18n.global.t('journal.actions.remind'))
+      expect(pageReminder.attributes('aria-label')).toBe(
+        i18n.global.t('journal.actions.remindNamed', { title: item().title })
+      )
+    } finally {
+      page.unmount()
+    }
   })
 })

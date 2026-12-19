@@ -78,17 +78,17 @@
             <StateIndicator v-if="error" variant="error" :description="error" @action="search" />
 
             <StateIndicator
-              v-else-if="results.length === 0"
+              v-else-if="results.length === 0 && !hasMore"
               variant="empty"
               :description="$t('search.noResults', { query })"
             />
 
-            <template v-else>
+            <template v-else-if="results.length > 0">
               <div class="posts-masonry">
                 <div
                   v-for="(post, index) in results"
                   :key="post.id"
-                  v-memo="getPostMemo(post)"
+                  v-memo="getPostMemo(post, index === 0)"
                   class="posts-masonry__item"
                 >
                   <PostCard :post="post" :priority="index === 0" @click="goToPost" />
@@ -97,11 +97,12 @@
             </template>
 
             <LoadMoreSection
-              v-if="results.length > 0"
+              v-if="results.length > 0 || hasMore"
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
-              @load-more="loadMore"
+              :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreManually"
             />
 
             <div v-if="mayHaveMoreResults && results.length > 0" class="login-hint empty-surface">
@@ -134,12 +135,12 @@
             />
 
             <StateIndicator
-              v-else-if="authors.length === 0"
+              v-else-if="authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
 
-            <div v-else class="authors-grid">
+            <div v-else-if="authors.length > 0" class="authors-grid">
               <AuthorCard
                 v-for="author in authors"
                 :key="author.id"
@@ -149,6 +150,15 @@
                 @click="goToAuthor"
               />
             </div>
+
+            <LoadMoreSection
+              v-if="(authors.length > 0 || hasMoreAuthors) && !isLoadingAuthors"
+              :count="authors.length"
+              :has-more="hasMoreAuthors"
+              :loading="isLoadingMoreAuthors"
+              :error-message="authorsPaginationFailed ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreAuthorsManually"
+            />
           </template>
         </div>
       </div>
@@ -332,7 +342,7 @@
             <PostCard
               v-for="(post, index) in discoverPosts"
               :key="post.id"
-              v-memo="getPostMemo(post)"
+              v-memo="getPostMemo(post, index === 0)"
               :post="post"
               :priority="index === 0"
               @click="goToPost"
@@ -385,21 +395,26 @@ const {
   isLoading,
   isLoadingMore,
   isLoadingAuthors,
+  isLoadingMoreAuthors,
   isDiscoverLoading,
   isHistoryLoading,
   isHistoryMutating,
   error,
   authorError,
+  paginationFailed,
+  authorsPaginationFailed,
   discoverError,
   historyError,
   hasMore,
+  hasMoreAuthors,
   topSearchQueries,
   mayHaveMoreResults,
   goBack,
   fetchDiscoverPosts,
   search,
   searchAuthors,
-  loadMore,
+  loadMoreManually,
+  loadMoreAuthorsManually,
   goToPost,
   goToAuthor,
   goToLogin,

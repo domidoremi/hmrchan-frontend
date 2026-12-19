@@ -13,8 +13,11 @@ export function getUserAvatarUrl(avatarUrl: string | null | undefined): string {
   const normalized = resolveAvatarSrc(avatarUrl)
 
   if (normalized) {
-    const separator = normalized.includes('?') ? '&' : '?'
-    return `${normalized}${separator}v=${avatarVersion.value}`
+    const fragmentIndex = normalized.indexOf('#')
+    const baseUrl = fragmentIndex < 0 ? normalized : normalized.slice(0, fragmentIndex)
+    const fragment = fragmentIndex < 0 ? '' : normalized.slice(fragmentIndex)
+    const separator = baseUrl.includes('?') ? '&' : '?'
+    return `${baseUrl}${separator}v=${avatarVersion.value}${fragment}`
   }
 
   return getDefaultAvatar()

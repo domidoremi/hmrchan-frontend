@@ -47,8 +47,8 @@
             <p class="field-hint">{{ $t('auth.passkeyRecovery.passwordHint') }}</p>
           </div>
 
-          <p v-if="successMessage" class="auth-helper auth-helper--emphasis">
-            {{ successMessage }}
+          <p v-if="codeSent" class="auth-helper auth-helper--emphasis">
+            {{ $t('auth.passkeyRecovery.codeSent') }}
           </p>
           <p v-if="errorMessage" class="field-error">{{ errorMessage }}</p>
 
@@ -77,7 +77,7 @@
       <template #footer>
         <p class="auth-footer">
           {{ $t('auth.passkeyRecovery.loginHint') }}
-          <RouterLink to="/login">{{ $t('nav.login') }}</RouterLink>
+          <RouterLink to="/login" @click="requests.cancel">{{ $t('nav.login') }}</RouterLink>
         </p>
       </template>
     </AuthEntryShell>
@@ -87,13 +87,14 @@
 <script setup lang="ts">
 defineOptions({ name: 'PasskeyRecoveryPage' })
 
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
 import { AuthEntryShell } from '@/components/auth/entry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 type Step = 'start' | 'verify'
 
@@ -105,8 +106,19 @@ const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
 const errorMessage = ref('')
-const successMessage = ref('')
-const isSubmitting = ref(false)
+const codeSent = ref(false)
+const requests = useAuthEntryAttempt()
+const isSubmitting = requests.busy
+
+watch(
+  email,
+  () => {
+    requests.cancel()
+    errorMessage.value = ''
+    codeSent.value = false
+  },
+  { flush: 'sync' }
+)
 
 const pageTitle = computed(() =>
   step.value === 'start' ? t('auth.passkeyRecovery.title') : t('auth.passkeyRecovery.verifyTitle')
@@ -121,6 +133,7 @@ function handleBack() {
     return
   }
 
+  requests.cancel()
   if (window.history.length > 1) {
     router.back()
     return
@@ -130,6 +143,7 @@ function handleBack() {
 }
 
 function resetToStart() {
+  requests.cancel()
   step.value = 'start'
   verificationCode.value = ''
   password.value = ''
@@ -140,22 +154,25 @@ async function handleSubmit() {
   if (isSubmitting.value) return
 
   errorMessage.value = ''
-  successMessage.value = ''
+  codeSent.value = false
 
   if (!email.value.trim()) {
     errorMessage.value = t('auth.emailRequired')
     return
   }
 
-  isSubmitting.value = true
+  const attempt = requests.begin()
+  if (!attempt) return
 
   try {
     if (step.value === 'start') {
-      await authService.startPasskeyRecovery({
-        identifier: email.value.trim(),
-      })
+      await authService.startPasskeyRecovery(
+        { identifier: email.value.trim() },
+        { signal: attempt.signal }
+      )
+      if (!attempt.isCurrent()) return
       step.value = 'verify'
-      successMessage.value = t('auth.passkeyRecovery.codeSent')
+      codeSent.value = true
       return
     }
 
@@ -164,20 +181,25 @@ async function handleSubmit() {
       return
     }
 
-    const result = await authService.verifyPasskeyRecovery({
-      identifier: email.value.trim(),
-      verification_code: verificationCode.value.trim(),
-      ...(password.value ? { password: password.value } : {}),
-    })
+    const result = await authService.verifyPasskeyRecovery(
+      {
+        identifier: email.value.trim(),
+        verification_code: verificationCode.value.trim(),
+        ...(password.value ? { password: password.value } : {}),
+      },
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent()) return
 
     await router.push({
       name: 'passkey-recovery-detail',
       params: { id: result.recovery_id },
     })
   } catch (error) {
+    if (!attempt.isCurrent()) return
     errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 </script>

@@ -1,7 +1,7 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String } from '@/types/publicId'
-import { hasRenderableMedia } from '@/utils/mediaOptimizer'
+import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -301,9 +301,16 @@ export function normalizePostExternalLinks(
   return normalized
 }
 
+function resolveFileType(file: RawFile): string {
+  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
+  const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
+  return kind === 'unknown' ? (file.file_type ?? 'image') : kind
+}
+
 function normalizeMediaFile(file: MediaFile): MediaFile {
   return {
     ...file,
+    file_type: resolveFileType(file),
     media_type: file.media_type ?? file.file_type ?? null,
     stream_url: file.stream_url ?? null,
     thumbnail_url: file.thumbnail_url ?? file.thumbnail_path ?? null,
@@ -334,9 +341,11 @@ function hasTopLevelRenderableMedia(raw: RawPostDetail): boolean {
 function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   const externalLinks = normalizePostExternalLinks(raw.external_links, raw.id)
   if (raw.media_files && raw.media_files.length > 0) {
+    const mediaFiles = raw.media_files.map(normalizeMediaFile)
+    attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
     return {
       ...(raw as unknown as PostDetailResponse),
-      media_files: raw.media_files.map(normalizeMediaFile),
+      media_files: mediaFiles,
       external_links: externalLinks,
     }
   }
@@ -346,7 +355,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     .map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',
-      file_type: f.file_type ?? 'image',
+      file_type: resolveFileType(f),
       media_type: f.media_type ?? f.mime_type ?? f.file_type ?? null,
       stream_url: f.stream_url ?? null,
       thumbnail_url: f.thumbnail_url ?? null,
@@ -359,10 +368,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       created_at: raw.published_at ?? raw.created_at ?? '',
     }))
 
-  const topLevelSubtitles = raw.subtitles
-  if (mediaFiles && topLevelSubtitles?.length) {
-    attachSubtitlesToVideos(mediaFiles, topLevelSubtitles)
-  }
+  attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
 
   // file_count alone does not imply renderable media: text-only posts can report a
   // metadata record in file_count with no media files, so only trust it when a

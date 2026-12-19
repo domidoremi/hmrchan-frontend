@@ -65,6 +65,7 @@
           :aria-label="t('journal.selection.open')"
           :title="t('journal.selection.open')"
           aria-haspopup="dialog"
+          @click.stop="$emit('open', selected)"
         >
           <JournalIcon name="arrow-up-right" />
         </button>
@@ -169,6 +170,7 @@
               type="button"
               :data-open="selected.id"
               aria-haspopup="dialog"
+              @click.stop="$emit('open', selected)"
             >
               <span class="idol-feature-title" :class="{ 'is-long': selected.title.length > 64 }">{{
                 selected.title
@@ -198,6 +200,7 @@ import { useCoverPlayback } from './useCoverPlayback'
 import '../styles/idol-stage.css'
 
 const props = defineProps<{ posts: JournalPost[] }>()
+defineEmits<{ open: [post: JournalPost] }>()
 const { locale, t } = useI18n({ useScope: 'global' })
 const playbackInterval = 8500
 const {

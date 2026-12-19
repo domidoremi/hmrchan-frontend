@@ -252,13 +252,15 @@ import {
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
-import { useCachedPost } from '@/composables/useCachedPosts'
+import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
 import { prefetchPostDetail } from '@/utils/prefetch'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { postCache } from '@/utils/cache'
 
 const PostActionStrip = defineAsyncComponent(
   () => import('@/components/business/PostActionStrip.vue')
@@ -291,9 +293,28 @@ const emit = defineEmits<{
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
 const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
 
+useFocusTrap(panelRef, () => props.isOpen, {
+  autoFocus: false,
+  restoreFocus: false,
+  escapeDeactivates: false,
+})
+
 const sheetDragY = ref(0)
 const isSheetDragging = ref(false)
 const returnFocusTarget = ref<HTMLElement | null>(null)
+let ownsScrollLock = false
+
+function releaseScrollLock() {
+  if (!ownsScrollLock) return
+  ownsScrollLock = false
+  unlockBodyScroll()
+}
+
+function restoreFocus() {
+  const target = returnFocusTarget.value
+  returnFocusTarget.value = null
+  target?.focus({ preventScroll: true })
+}
 
 const sheetDragStyle = computed<Record<string, string>>(() => {
   return { '--sheet-drag-y': `${sheetDragY.value}px` }
@@ -304,8 +325,9 @@ let dragStartY = 0
 let didHandleDrag = false
 
 function onHandlePointerDown(e: PointerEvent) {
+  if (!props.isOpen || activePointerId !== null) return
+  if (e.pointerType === 'touch' && !e.isPrimary) return
   if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (!props.isOpen) return
 
   activePointerId = e.pointerId
   dragStartY = e.clientY
@@ -357,14 +379,14 @@ function onHandlePointerUp(e: PointerEvent) {
   finishHandleDrag(shouldClose)
 }
 
-function onHandlePointerCancel() {
-  if (!isSheetDragging.value) return
+function onHandlePointerCancel(e: PointerEvent) {
+  if (e.pointerId !== activePointerId) return
   finishHandleDrag(false)
 }
 
-function onHandleClick() {
-  // Only treat as click-to-close when user didn't drag.
-  if (didHandleDrag) return
+function onHandleClick(event: MouseEvent) {
+  // Keyboard activation has no preceding pointerdown to clear the drag flag.
+  if (didHandleDrag && event.detail > 0) return
   requestClose()
 }
 
@@ -379,7 +401,7 @@ function onSheetPointerDown(e: PointerEvent) {
   // Ignore interactive elements.
   if (
     target.closest(
-      'button, a, input, textarea, select, video, [role="button"], .post-preview-thumb'
+      'button, a, input, textarea, select, video, [role="button"], .post-preview-thumb, .post-preview-media-video'
     )
   ) {
     return
@@ -389,6 +411,7 @@ function onSheetPointerDown(e: PointerEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
   if (e.key === 'Escape') requestClose()
 }
 
@@ -421,6 +444,7 @@ function onPopState() {
 
 const { load } = useCachedPost<PostDetailResponse>(postService.getPost, {
   revalidate: true,
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
 })
 
 const post = ref<PostDetailResponse | null>(null)
@@ -460,9 +484,20 @@ function getInitialFallbackPost(postId: string): PostDetailResponse | null {
   return buildFallbackPostDetail(props.initialPost)
 }
 
-async function reload() {
+function applyPostDetail(detail: PostDetailResponse, isLive: boolean) {
+  const mediaCount = detail.media_files?.length ?? 0
+  activeMediaIndex.value = Math.min(activeMediaIndex.value, Math.max(0, mediaCount - 1))
+  post.value = detail
+  hasLiveDetail.value = isLive
+}
+
+async function reload(event?: MouseEvent) {
   const id = props.postId
   if (!props.isOpen || !id) return
+
+  if (event && event.currentTarget === document.activeElement) {
+    panelRef.value?.focus({ preventScroll: true })
+  }
 
   if (reloadController) {
     reloadController.abort()
@@ -484,17 +519,23 @@ async function reload() {
   loadError.value = null
 
   try {
+    const cached = await postCache.getPostEntity(id)
+    if (controller.signal.aborted || seq !== reloadSeq) return
+    if (cached) {
+      applyPostDetail(cached as PostDetailResponse, false)
+      clearLoadingTimer(seq)
+      isLoading.value = false
+    }
+
     const res = await load(id, { signal: controller.signal })
     if (controller.signal.aborted || seq !== reloadSeq) return
-    post.value = res.data
-    hasLiveDetail.value = !res.fromCache
+    applyPostDetail(res.data, !res.fromCache)
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
     if (e instanceof ApiError && e.status === 404) {
       const fallbackPost = getInitialFallbackPost(id)
       if (fallbackPost) {
-        post.value = fallbackPost
-        hasLiveDetail.value = false
+        applyPostDetail(fallbackPost, false)
         loadError.value = null
         return
       }
@@ -513,7 +554,7 @@ async function reload() {
 
 watch(
   () => ({ open: props.isOpen, id: props.postId }),
-  ({ open, id }) => {
+  ({ open, id }, previous) => {
     if (!open) return
     onWatcherCleanup(() => {
       abortReloadRequest()
@@ -527,7 +568,7 @@ watch(
 
     activeMediaIndex.value = 0
 
-    if (typeof document !== 'undefined') {
+    if (!previous?.open && typeof document !== 'undefined') {
       returnFocusTarget.value =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
     }
@@ -568,7 +609,10 @@ watch(
         window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_MODAL_KEY]: true }, '')
       }
 
-      lockBodyScroll({ preserveScrollY: true })
+      if (!ownsScrollLock) {
+        lockBodyScroll({ preserveScrollY: true })
+        ownsScrollLock = true
+      }
       window.addEventListener('keydown', onKeydown)
       window.addEventListener('popstate', onPopState)
     } else {
@@ -579,13 +623,10 @@ watch(
 
       // NOTE: drag state is cleaned up in <Transition @after-leave> to preserve the dismiss animation.
 
-      unlockBodyScroll()
+      releaseScrollLock()
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('popstate', onPopState)
-      void nextTick(() => {
-        returnFocusTarget.value?.focus({ preventScroll: true })
-        returnFocusTarget.value = null
-      })
+      void nextTick(restoreFocus)
 
       // If the modal was closed by popstate, reset the flag.
       if (isClosingFromPopState) {
@@ -598,9 +639,9 @@ watch(
 
 onBeforeUnmount(() => {
   abortReloadRequest()
-  unlockBodyScroll()
+  releaseScrollLock()
   clearLoadingTimer()
-  returnFocusTarget.value = null
+  restoreFocus()
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopState)
@@ -703,7 +744,7 @@ const durationLabel = computed(() => {
 const videoSrc = computed(() => {
   const m = primaryMedia.value
   if (!m) return ''
-  return getMediaStreamUrl(m.id)
+  return getMediaStreamUrl(m.id, m.stream_url)
 })
 
 const videoPoster = computed(() => {
@@ -738,7 +779,7 @@ function onAfterLeave() {
 function closeBeforeInternalNavigation() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
-  unlockBodyScroll()
+  releaseScrollLock()
 }
 
 function openDetail() {

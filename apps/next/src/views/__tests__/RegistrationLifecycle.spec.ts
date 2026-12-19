@@ -88,6 +88,11 @@ async function sendCode(wrapper: VueWrapper) {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 }
+async function enterCode(wrapper: VueWrapper, code: string) {
+  await wrapper.get('.code-digit').trigger('paste', {
+    clipboardData: { getData: () => code },
+  })
+}
 async function registrationForm() {
   const wrapper = mountRegistration()
   await sendCode(wrapper)
@@ -95,7 +100,7 @@ async function registrationForm() {
   await wrapper.get('#reg-username').setValue('fixture')
   await wrapper.get('#reg-password').setValue(password)
   await wrapper.get('#reg-confirm-password').setValue(password)
-  wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '123456')
+  await enterCode(wrapper, '123456')
   await flushPromises()
   useToastStore().toasts = []
   transport.post.mockClear()
@@ -128,6 +133,44 @@ describe('registration lifecycle through real page, store and services', () => {
     clearAuthRuntimeSession()
     vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  it.each(['', 'x'])('does not register a stale code after a digit becomes %j', async (value) => {
+    const wrapper = await registrationForm()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.code-digit').setValue(value)
+
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).not.toHaveBeenCalled()
+    expect(navigation.replace).not.toHaveBeenCalled()
+  })
+
+  it('preserves a new registration code after the previous error animation finishes', async () => {
+    const wrapper = await registrationForm()
+    transport.post.mockRejectedValueOnce(new ApiError('Invalid code', 400, 'INVALID_CODE'))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(100)
+    await enterCode(wrapper, '654321')
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(
+      wrapper
+        .findAll<HTMLInputElement>('.code-digit')
+        .map((node) => node.element.value)
+        .join('')
+    ).toBe('654321')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).toHaveBeenLastCalledWith(
+      '/auth/register',
+      expect.objectContaining({ verification_code: '654321' }),
+      expect.any(Object)
+    )
+    expect(navigation.replace).toHaveBeenCalledOnce()
   })
 
   it('does not dispatch email after a disposed widget execution', async () => {
@@ -320,6 +363,34 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(transport.post.mock.calls.some((row) => row[0] === '/auth/register')).toBe(false)
   })
 
+  it('expires code resend cooldown after a delayed timer callback and restarts it on resend', async () => {
+    const wrapper = await registrationForm()
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.resend-btn').trigger('click')
+    await flushPromises()
+    expect(transport.post.mock.calls.map((row) => row[0])).toEqual([
+      '/client/verify',
+      '/email/send-registration-code',
+    ])
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps code resend disabled during the final partial second after a delay', async () => {
+    const wrapper = await registrationForm()
+    vi.setSystemTime(Date.now() + 58_500)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    expect(transport.post).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+  })
+
   it('ignores a resend challenge after changing email', async () => {
     const wrapper = await registrationForm()
     await vi.advanceTimersByTimeAsync(60000)
@@ -346,7 +417,7 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
     await wrapper.get('#reg-username').setValue('replacement')
     await wrapper.get('#reg-password').setValue('replacement-password')
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    await enterCode(wrapper, '654321')
     await wrapper.get('form').trigger('submit')
     pending.resolve('fresh-token')
     await flushPromises()
@@ -463,7 +534,7 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(wrapper.text()).toContain('Choose a different password')
     await wrapper.get('#reg-password').setValue(password + '-retry')
     await wrapper.get('#reg-confirm-password').setValue(password + '-retry')
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    await enterCode(wrapper, '654321')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(navigation.replace).toHaveBeenCalledOnce()
@@ -478,7 +549,7 @@ describe('registration lifecycle through real page, store and services', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.findComponent({ name: 'TurnstileWidget' }).exists()).toBe(true)
-    wrapper.getComponent({ name: 'EmailCodeInput' }).vm.$emit('complete', '654321')
+    await enterCode(wrapper, '654321')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     const requests = transport.post.mock.calls.filter((row) => row[0] === '/auth/register')

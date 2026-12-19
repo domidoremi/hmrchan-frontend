@@ -16,18 +16,18 @@ export function escapeHtml(str: string): string {
   return str.replace(/[&<>"'`=/]/g, (char) => HTML_ENTITIES[char] || char)
 }
 
-export function sanitizeComment(content: string): string {
+export function normalizeCommentText(content: string): string {
   if (!content || typeof content !== 'string') return ''
 
   let clean = content.trim()
-
-  clean = escapeHtml(clean)
-
   clean = clean.replace(/\s{3,}/g, '  ')
-
   clean = clean.replace(/\n{3,}/g, '\n\n')
 
   return clean
+}
+
+export function sanitizeComment(content: string): string {
+  return escapeHtml(normalizeCommentText(content))
 }
 
 export interface ValidationResult {

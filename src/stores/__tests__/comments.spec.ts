@@ -18,15 +18,18 @@ const commentServiceMocks = vi.hoisted(() => ({
   unlikeComment: vi.fn(),
 }))
 
-vi.mock('@/utils/security', () => ({
-  sanitizeComment: (value: string) => value.trim(),
-  validateComment: () => ({ valid: true }),
-  commentRateLimiter: {
-    canProceed: () => true,
-    getRemainingTime: () => 0,
-    record: vi.fn(),
-  },
-}))
+vi.mock('@/utils/security', async (importOriginal) => {
+  const security = await importOriginal<typeof import('@/utils/security')>()
+  return {
+    ...security,
+    validateComment: () => ({ valid: true }),
+    commentRateLimiter: {
+      canProceed: () => true,
+      getRemainingTime: () => 0,
+      record: vi.fn(),
+    },
+  }
+})
 
 vi.mock('@/api/client', () => {
   class MockApiError extends Error {
@@ -86,6 +89,22 @@ describe('comments store', () => {
     commentServiceMocks.reportComment.mockReset()
     commentServiceMocks.unfavoriteComment.mockReset()
     commentServiceMocks.unlikeComment.mockReset()
+  })
+
+  it('preserves punctuation and URL text when creating a post comment', async () => {
+    const store = useCommentsStore()
+    const content = "Tom & Jerry's page: https://example.com/a?x=1&y=2"
+    apiMocks.post.mockResolvedValueOnce(commentFixture('plain-text-comment', content))
+
+    const result = await store.addComment('post-1', { content })
+
+    expect(result.success).toBe(true)
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      '/posts/post-1/comments',
+      { content, parent_id: null, image_ids: undefined },
+      { skipErrorToast: true }
+    )
+    expect(store.getCommentsByPostId('post-1')[0]?.content).toBe(content)
   })
 
   it('preserves the first page order and normalizes nested comments', async () => {
@@ -972,6 +991,7 @@ describe('comments store', () => {
     })
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.is_liked).toBe(true)
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(1)
+    expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.likes_count).toBe(1)
 
     await expect(store.unlikeComment('reply-1')).resolves.toEqual({ success: true })
     expect(commentServiceMocks.unlikeComment).toHaveBeenCalledWith('reply-1', {
@@ -979,7 +999,310 @@ describe('comments store', () => {
     })
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.is_liked).toBe(false)
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
+    expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.likes_count).toBe(0)
   })
+
+  it.each(
+    (
+      [
+        {
+          action: 'likeComment',
+          service: commentServiceMocks.likeComment,
+          initialState: { is_liked: false, like_count: 4, likes_count: 4 },
+          confirmedState: { is_liked: true, like_count: 5, likes_count: 5 },
+        },
+        {
+          action: 'unlikeComment',
+          service: commentServiceMocks.unlikeComment,
+          initialState: { is_liked: true, like_count: 4, likes_count: 4 },
+          confirmedState: { is_liked: false, like_count: 3, likes_count: 3 },
+        },
+        {
+          action: 'favoriteComment',
+          service: commentServiceMocks.favoriteComment,
+          initialState: { is_favorited: false },
+          confirmedState: { is_favorited: true },
+        },
+        {
+          action: 'unfavoriteComment',
+          service: commentServiceMocks.unfavoriteComment,
+          initialState: { is_favorited: true },
+          confirmedState: { is_favorited: false },
+        },
+      ] as const
+    ).flatMap((scenario) =>
+      (['root', 'nested reply'] as const).map((kind) => ({ ...scenario, kind }))
+    )
+  )(
+    'keeps a confirmed $action on a $kind when an earlier first-page snapshot arrives',
+    async ({ action, service, initialState, confirmedState, kind }) => {
+      const store = useCommentsStore()
+      const page = Promise.withResolvers<CommentListResponse>()
+      const target = commentFixture('target', 'Cached content', {
+        parent_id: kind === 'root' ? null : 'parent',
+        ...initialState,
+      })
+      const serverTarget = { ...target, content: 'Fresh server content' }
+      const wrapTarget = (comment: Comment) =>
+        kind === 'root'
+          ? [comment]
+          : [
+              commentFixture('root', 'Root', {
+                reply_count: 1,
+                replies: [
+                  commentFixture('parent', 'Parent', {
+                    parent_id: 'root',
+                    reply_count: 1,
+                    replies: [comment],
+                  }),
+                ],
+              }),
+            ]
+      const getTarget = () => {
+        const roots = store.getCommentsByPostId('post-1')
+        return kind === 'root' ? roots[0] : roots[0]?.replies?.[0]?.replies?.[0]
+      }
+      store.comments.set('post-1', wrapTarget(target))
+      apiMocks.get.mockReturnValueOnce(page.promise)
+      service.mockResolvedValueOnce(undefined)
+
+      const pendingPage = store.fetchComments('post-1', 'popular')
+      await expect(store[action]('target')).resolves.toEqual({ success: true })
+      expect(getTarget()).toMatchObject(confirmedState)
+
+      page.resolve({ items: wrapTarget(serverTarget), has_more: false })
+      await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+      expect(getTarget()).toMatchObject({ ...confirmedState, content: serverTarget.content })
+      expect(service).toHaveBeenCalledExactlyOnceWith('target', { skipErrorToast: true })
+    }
+  )
+
+  it('merges confirmed like and favorite fields while accepting the first-page content and order', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const target = commentFixture('target', 'Cached content', { like_count: 4, likes_count: 4 })
+    const first = commentFixture('server-first', 'First by server order')
+    const last = commentFixture('server-last', 'Last by server order')
+    const serverTarget = commentFixture('target', 'Fresh server content', {
+      like_count: 4,
+      user: { id: 'server-author', username: 'updated-author' },
+      reply_count: 1,
+      replies: [commentFixture('new-reply', 'Fresh reply', { parent_id: 'target' })],
+    })
+    store.comments.set('post-1', [target, commentFixture('old-only', 'Drop this cached row')])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    commentServiceMocks.likeComment.mockResolvedValueOnce(undefined)
+    commentServiceMocks.favoriteComment.mockResolvedValueOnce(undefined)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await expect(store.likeComment('target')).resolves.toEqual({ success: true })
+    await expect(store.favoriteComment('target')).resolves.toEqual({ success: true })
+    page.resolve({
+      items: [first, serverTarget, last],
+      has_more: true,
+      next_cursor: 'interaction+/=page',
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1').map(({ id }) => id)).toEqual([
+      first.id,
+      target.id,
+      last.id,
+    ])
+    expect(store.getCommentsByPostId('post-1')[1]).toMatchObject({
+      ...serverTarget,
+      is_liked: true,
+      like_count: 5,
+      likes_count: 5,
+      is_favorited: true,
+    })
+    expect(store.getNextCommentsCursor('post-1', 'popular')).toBe('interaction+/=page')
+  })
+
+  it.each([
+    {
+      field: 'like',
+      firstAction: 'likeComment',
+      lastAction: 'unlikeComment',
+      firstService: commentServiceMocks.likeComment,
+      lastService: commentServiceMocks.unlikeComment,
+      earlierState: { is_liked: true, like_count: 5, likes_count: 5 },
+      confirmedState: { is_liked: false, like_count: 4, likes_count: 4 },
+    },
+    {
+      field: 'favorite',
+      firstAction: 'favoriteComment',
+      lastAction: 'unfavoriteComment',
+      firstService: commentServiceMocks.favoriteComment,
+      lastService: commentServiceMocks.unfavoriteComment,
+      earlierState: { is_favorited: true },
+      confirmedState: { is_favorited: false },
+    },
+  ] as const)(
+    'keeps the last confirmed $field value when a first page contains the earlier confirmation',
+    async ({
+      firstAction,
+      lastAction,
+      firstService,
+      lastService,
+      earlierState,
+      confirmedState,
+    }) => {
+      const store = useCommentsStore()
+      const page = Promise.withResolvers<CommentListResponse>()
+      store.comments.set('post-1', [
+        commentFixture('target', 'Cached content', { like_count: 4, likes_count: 4 }),
+      ])
+      apiMocks.get.mockReturnValueOnce(page.promise)
+      firstService.mockResolvedValueOnce(undefined)
+      lastService.mockResolvedValueOnce(undefined)
+
+      const pendingPage = store.fetchComments('post-1', 'popular')
+      await expect(store[firstAction]('target')).resolves.toEqual({ success: true })
+      await expect(store[lastAction]('target')).resolves.toEqual({ success: true })
+      expect(store.getCommentsByPostId('post-1')[0]).toMatchObject(confirmedState)
+
+      page.resolve({
+        items: [commentFixture('target', 'Fresh server content', earlierState)],
+        has_more: false,
+      })
+      await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+      expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+        ...confirmedState,
+        content: 'Fresh server content',
+      })
+    }
+  )
+
+  it.each(['root', 'reply'] as const)(
+    'does not restore a confirmed interaction target omitted from the %s reset page',
+    async (kind) => {
+      const store = useCommentsStore()
+      const page = Promise.withResolvers<CommentListResponse>()
+      const target = commentFixture('target', 'Cached target', {
+        parent_id: kind === 'root' ? null : 'root',
+      })
+      const first = commentFixture('server-first', 'First by server order')
+      const last = commentFixture('server-last', 'Last by server order')
+      const next = commentFixture('next-page', 'Next server page')
+      const serverRoot = commentFixture('root', 'Fresh root', {
+        reply_count: 1,
+        replies: [commentFixture('server-reply', 'Fresh reply', { parent_id: 'root' })],
+      })
+      const serverRows = kind === 'root' ? [first, last] : [first, serverRoot, last]
+      const serverIds = serverRows.map(({ id }) => id)
+      const cursor = 'interaction+/=cursor'
+      store.comments.set(
+        'post-1',
+        kind === 'root'
+          ? [target]
+          : [commentFixture('root', 'Cached root', { reply_count: 1, replies: [target] })]
+      )
+      apiMocks.get
+        .mockReturnValueOnce(page.promise)
+        .mockResolvedValueOnce({ items: [next], has_more: false })
+      commentServiceMocks.likeComment.mockResolvedValueOnce(undefined)
+
+      const pendingPage = store.fetchComments('post-1', 'popular')
+      await expect(store.likeComment('target')).resolves.toEqual({ success: true })
+      page.resolve({ items: serverRows, has_more: true, next_cursor: cursor })
+      await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+      expect(store.getCommentsByPostId('post-1').map(({ id }) => id)).toEqual(serverIds)
+      expect(
+        store
+          .getCommentsByPostId('post-1')
+          .find(({ id }) => id === 'root')
+          ?.replies?.map(({ id }) => id) ?? []
+      ).toEqual(kind === 'reply' ? ['server-reply'] : [])
+      expect(store.getNextCommentsCursor('post-1', 'popular')).toBe(cursor)
+
+      await expect(store.loadMoreComments('post-1', 'popular')).resolves.toMatchObject({
+        success: true,
+      })
+      expect(apiMocks.get).toHaveBeenLastCalledWith(
+        '/posts/post-1/comments?limit=20&cursor=interaction%2B%2F%3Dcursor&sort=popular',
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect(store.getCommentsByPostId('post-1').map(({ id }) => id)).toEqual([
+        ...serverIds,
+        next.id,
+      ])
+      expect(store.getNextCommentsCursor('post-1', 'popular')).toBeNull()
+    }
+  )
+
+  it.each(['none', 'failed'] as const)(
+    'accepts all first-page interaction fields when the pending read has %s confirmed interactions',
+    async (outcome) => {
+      const store = useCommentsStore()
+      const page = Promise.withResolvers<CommentListResponse>()
+      const serverTarget = commentFixture('target', 'Fresh server content', {
+        is_liked: true,
+        like_count: 7,
+        likes_count: 7,
+        is_favorited: true,
+      })
+      store.comments.set('post-1', [commentFixture('target', 'Cached content')])
+      apiMocks.get.mockReturnValueOnce(page.promise)
+      commentServiceMocks.likeComment.mockRejectedValueOnce(new Error('Like failed'))
+
+      const pendingPage = store.fetchComments('post-1', 'popular')
+      const mutation = outcome === 'failed' ? await store.likeComment('target') : null
+      expect(mutation).toEqual(
+        outcome === 'failed' ? { success: false, error: 'comment.error.likeFailed' } : null
+      )
+
+      page.resolve({ items: [serverTarget], has_more: false })
+      await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+      expect(store.getCommentsByPostId('post-1')).toMatchObject([serverTarget])
+    }
+  )
+
+  it.each([
+    {
+      action: 'likeComment',
+      service: commentServiceMocks.likeComment,
+      initialState: { is_liked: false, like_count: 4, likes_count: 4 },
+      refreshedState: { is_liked: true, like_count: 5, likes_count: 5 },
+    },
+    {
+      action: 'unlikeComment',
+      service: commentServiceMocks.unlikeComment,
+      initialState: { is_liked: true, like_count: 4, likes_count: 4 },
+      refreshedState: { is_liked: false, like_count: 3, likes_count: 3 },
+    },
+  ] as const)(
+    'does not count $action twice when a refreshed list already contains its result',
+    async ({ action, service, initialState, refreshedState }) => {
+      const store = useCommentsStore()
+      const mutation = Promise.withResolvers<void>()
+      apiMocks.get
+        .mockResolvedValueOnce({
+          items: [commentFixture('comment-1', 'Before mutation', initialState)],
+          has_more: false,
+        })
+        .mockResolvedValueOnce({
+          items: [commentFixture('comment-1', 'Refreshed comment', refreshedState)],
+          has_more: false,
+        })
+      service.mockReturnValueOnce(mutation.promise)
+
+      await store.fetchComments('post-1', 'popular')
+      const pendingMutation = store[action]('comment-1')
+      await store.fetchComments('post-1', 'newest')
+      const refreshedComment = structuredClone(store.getCommentsByPostId('post-1')[0])
+      expect(refreshedComment).toMatchObject(refreshedState)
+
+      mutation.resolve()
+      await expect(pendingMutation).resolves.toEqual({ success: true })
+
+      expect(store.getCommentsByPostId('post-1')[0]).toEqual(refreshedComment)
+    }
+  )
 
   it.each([
     {
@@ -1061,6 +1384,26 @@ describe('comments store', () => {
     )
   })
 
+  it.each([true, false])(
+    'forwards report cancellation and preserves result handling (%s)',
+    async (ok) => {
+      const store = useCommentsStore()
+      const config = { signal: new AbortController().signal, skipErrorToast: true }
+      if (ok) commentServiceMocks.reportComment.mockResolvedValueOnce(undefined)
+      else commentServiceMocks.reportComment.mockRejectedValueOnce(new Error('Report failed'))
+
+      await expect(store.reportComment('comment-1', 'spam', 'Details', config)).resolves.toEqual(
+        ok ? { success: true } : { success: false, error: 'comment.error.reportFailed' }
+      )
+      expect(commentServiceMocks.reportComment).toHaveBeenCalledExactlyOnceWith(
+        'comment-1',
+        'spam',
+        'Details',
+        config
+      )
+    }
+  )
+
   it('prepends a newly created top-level comment to local state after the api succeeds', async () => {
     const store = useCommentsStore()
 
@@ -1124,6 +1467,121 @@ describe('comments store', () => {
       reply_count: 0,
       replies_count: 0,
       replies: undefined,
+    })
+  })
+
+  it('keeps a confirmed reply through a stale first page and restores server reply order', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const previews = [1, 2, 3].map((index) =>
+      commentFixture(`R${index}`, `Existing reply ${index}`, { parent_id: 'root' })
+    )
+    const parent = commentFixture('root', 'Cached root', {
+      reply_count: 4,
+      replies_count: 4,
+      replies: previews,
+    })
+    const fourth = commentFixture('R4', 'Older missing reply', { parent_id: 'root' })
+    const submitted = commentFixture('R5', 'Confirmed reply', { parent_id: 'root' })
+    store.comments.set('post-1', [parent])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.post.mockResolvedValueOnce(submitted)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await expect(
+      store.addComment('post-1', { content: submitted.content, parent_id: 'root' })
+    ).resolves.toMatchObject({ success: true, data: submitted })
+
+    expect(store.getCommentsByPostId('post-1')[0]?.replies).toMatchObject([...previews, submitted])
+
+    page.resolve({
+      items: [
+        commentFixture('root', 'Fresh server root', {
+          reply_count: 4,
+          replies_count: 4,
+          replies: previews,
+        }),
+      ],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      content: 'Fresh server root',
+      reply_count: 5,
+      replies_count: 5,
+      replies: [...previews, submitted],
+    })
+
+    await expect(store.likeComment(submitted.id)).resolves.toEqual({ success: true })
+    apiMocks.get.mockResolvedValueOnce({ items: [...previews, fourth, submitted], has_more: false })
+    await expect(store.fetchReplies('root', 'post-1')).resolves.toMatchObject({ success: true })
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 5,
+      replies_count: 5,
+      replies: [...previews, fourth, { ...submitted, is_liked: true, like_count: 1 }],
+    })
+  })
+
+  it('does not restore a reply deleted while the first page was in flight', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const preview = commentFixture('existing-reply', 'Existing reply', { parent_id: 'root' })
+    const parent = commentFixture('root', 'Cached root', {
+      reply_count: 1,
+      replies: [preview],
+    })
+    const submitted = commentFixture('new-reply', 'Confirmed reply', { parent_id: 'root' })
+    store.comments.set('post-1', [parent])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.post.mockResolvedValueOnce(submitted)
+    apiMocks.delete.mockResolvedValueOnce(undefined)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await store.addComment('post-1', { content: submitted.content, parent_id: 'root' })
+    await expect(store.deleteComment('post-1', submitted.id)).resolves.toEqual({ success: true })
+
+    page.resolve({
+      items: [
+        commentFixture('root', 'Fresh server root', {
+          reply_count: 2,
+          replies: [preview, submitted],
+        }),
+      ],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 1,
+      replies_count: 1,
+      replies: [preview],
+    })
+  })
+
+  it('does not restore an existing reply deleted while the first page was in flight', async () => {
+    const store = useCommentsStore()
+    const page = Promise.withResolvers<CommentListResponse>()
+    const deleted = commentFixture('deleted-reply', 'Deleted reply', { parent_id: 'root' })
+    store.comments.set('post-1', [
+      commentFixture('root', 'Cached root', { reply_count: 1, replies: [deleted] }),
+    ])
+    apiMocks.get.mockReturnValueOnce(page.promise)
+    apiMocks.delete.mockResolvedValueOnce(undefined)
+
+    const pendingPage = store.fetchComments('post-1', 'popular')
+    await expect(store.deleteComment('post-1', deleted.id)).resolves.toEqual({ success: true })
+
+    page.resolve({
+      items: [commentFixture('root', 'Fresh server root', { reply_count: 1, replies: [deleted] })],
+      has_more: false,
+    })
+    await expect(pendingPage).resolves.toMatchObject({ success: true })
+
+    expect(store.getCommentsByPostId('post-1')[0]).toMatchObject({
+      reply_count: 0,
+      replies_count: 0,
+      replies: [],
     })
   })
 

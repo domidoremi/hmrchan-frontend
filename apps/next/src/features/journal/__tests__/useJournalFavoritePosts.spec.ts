@@ -18,9 +18,10 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api/postService', () => ({ postService: { getPost: mocks.getPost } }))
 vi.mock('../models', () => ({
-  favoriteModel: (item: FavoriteResponse, detail?: { title: string }) => ({
+  favoriteModel: (item: FavoriteResponse, detail?: { title: string; thumbnail_url?: string }) => ({
     id: item.post_id,
-    title: detail?.title ?? 'summary',
+    title: detail?.title ?? item.post?.title ?? 'summary',
+    image: detail?.thumbnail_url ?? item.post?.thumbnail_url ?? null,
   }),
 }))
 let scope: EffectScope
@@ -38,7 +39,7 @@ function start() {
   return scope.run(() => useJournalFavoritePosts(ref(true)))!
 }
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
   mocks.favorites = reactive({ items: [item(photoId)] })
 })
@@ -84,6 +85,91 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     expect(posts.value[0]?.title).toBe('Photo with cover')
     expect(mocks.getPost).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { change: 'title', title: 'Current title', thumbnail_url: '/original.webp' },
+    { change: 'cover', title: 'Original title', thumbnail_url: '/current.webp' },
+  ])('refreshes cached details when the saved post $change changes', async (summary) => {
+    const saved = {
+      ...item(photoId),
+      post: { id: photoId, title: 'Original title', thumbnail_url: '/original.webp' },
+    }
+    mocks.favorites.items = [saved]
+    let finish!: (value: { title: string; thumbnail_url: string }) => void
+    mocks.getPost
+      .mockResolvedValueOnce({ title: 'Original title', thumbnail_url: '/original.webp' })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+    const posts = start()
+    await flushPromises()
+
+    mocks.favorites.items = [
+      {
+        ...saved,
+        post: { id: photoId, title: summary.title, thumbnail_url: summary.thumbnail_url },
+      },
+    ]
+    await flushPromises()
+
+    expect(posts.value[0]).toMatchObject({ title: summary.title, image: summary.thumbnail_url })
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+    finish({ title: 'Refreshed detail', thumbnail_url: '/refreshed.webp' })
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ title: 'Refreshed detail', image: '/refreshed.webp' })
+  })
+
+  it('reuses cached details for unchanged post summaries and changed favorite metadata', async () => {
+    const saved = {
+      ...item(photoId),
+      post: { id: photoId, title: 'Summary title', thumbnail_url: '/summary.webp' },
+    }
+    mocks.favorites.items = [saved]
+    mocks.getPost.mockResolvedValue({ title: 'Detailed title', thumbnail_url: '/detail.webp' })
+    const posts = start()
+    await flushPromises()
+    const updated = {
+      ...saved,
+      notes: 'Updated favorite note',
+      tags: ['tag'],
+      post: { thumbnail_url: '/summary.webp', title: 'Summary title', id: photoId },
+    }
+
+    mocks.favorites.items = [updated]
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(1)
+    mocks.favorites.items = []
+    await flushPromises()
+    mocks.favorites.items = [{ ...updated, post: { ...updated.post } }]
+    await flushPromises()
+
+    expect(mocks.getPost).toHaveBeenCalledTimes(1)
+    expect(posts.value[0]).toMatchObject({ title: 'Detailed title', image: '/detail.webp' })
+  })
+
+  it('ignores an older pending detail after the same saved post receives a new summary', async () => {
+    let finishOld!: (value: { title: string }) => void
+    mocks.getPost
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishOld = resolve
+        })
+      )
+      .mockResolvedValueOnce({ title: 'Current detail' })
+    mocks.favorites.items = [{ ...item(photoId), post: { id: photoId, title: 'Original summary' } }]
+    const posts = start()
+    mocks.favorites.items = [{ ...item(photoId), post: { id: photoId, title: 'Current summary' } }]
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe('Current detail')
+    expect(mocks.getPost.mock.calls[0]![1].signal.aborted).toBe(true)
+
+    finishOld({ title: 'Old detail' })
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe('Current detail')
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
   })
 
   it('keeps loaded details when pagination adds a 301st active favorite', async () => {

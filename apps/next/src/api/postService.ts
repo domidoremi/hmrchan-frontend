@@ -71,6 +71,8 @@ export interface MediaFile {
   post_id?: string | null
   file_path: string
   file_type: string
+  media_type?: string | null
+  stream_url?: string | null
   file_size?: number | null
   width?: number | null
   height?: number | null
@@ -166,6 +168,8 @@ interface RawFile {
   height?: number | null
   duration_sec?: number | null
   mime_type?: string | null
+  media_type?: string | null
+  stream_url?: string | null
 }
 
 export interface RawPostDetail {
@@ -293,6 +297,14 @@ export function normalizePostExternalLinks(
   return normalized
 }
 
+function resolveFileType(file: RawFile): string {
+  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
+  const type = (file.media_type ?? file.mime_type ?? file.file_type ?? '').trim().toLowerCase()
+  if (type === 'image' || type.startsWith('image/')) return 'image'
+  if (type === 'video' || type.startsWith('video/')) return 'video'
+  return file.file_type ?? 'image'
+}
+
 function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: MediaSubtitle[]): void {
   if (!files?.length || !subtitles.length) return
   for (const file of files) {
@@ -308,8 +320,14 @@ function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: Medi
 function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   const externalLinks = normalizePostExternalLinks(raw.external_links, raw.id)
   if (raw.media_files && raw.media_files.length > 0) {
+    const mediaFiles = raw.media_files.map((file) => ({
+      ...file,
+      file_type: resolveFileType(file),
+    }))
+    attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
     return {
       ...(raw as unknown as PostDetailResponse),
+      media_files: mediaFiles,
       external_links: externalLinks,
     }
   }
@@ -319,7 +337,8 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     .map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',
-      file_type: f.file_type ?? 'image',
+      file_type: resolveFileType(f),
+      stream_url: f.stream_url ?? null,
       file_size: f.file_size_bytes ?? null,
       width: f.width ?? null,
       height: f.height ?? null,
@@ -329,10 +348,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       created_at: raw.published_at ?? raw.created_at ?? '',
     }))
 
-  const topLevelSubtitles = raw.subtitles
-  if (mediaFiles && topLevelSubtitles?.length) {
-    attachSubtitlesToVideos(mediaFiles, topLevelSubtitles)
-  }
+  attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
 
   // file_count alone cannot be trusted: text-only posts may report a metadata
   // record in file_count while having no media files, so only use it when a

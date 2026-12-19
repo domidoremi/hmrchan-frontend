@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -81,6 +81,11 @@ import { useAuthStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import { isUuidV7String } from '@/types/publicId'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 
 const props = withDefaults(
   defineProps<{
@@ -144,7 +149,28 @@ function navigateToLinkedPost(
 const isFavorited = ref(false)
 const isFavoriteLoading = ref(false)
 let favoriteStatusController: AbortController | null = null
-let favoriteStatusToken = 0
+let favoriteRequestToken = 0
+let disposed = false
+const authSessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const stopSessionSubscription = subscribeAuthSessionScope((session) => {
+  authSessionEpoch.value = session.epoch
+})
+
+function captureFavoriteRequest() {
+  const postId = props.postId
+  const ownerId = authStore.user?.id
+  const session = captureAuthSessionSnapshot()
+  const token = favoriteRequestToken
+  return {
+    ownerId,
+    isCurrent: () =>
+      !disposed &&
+      token === favoriteRequestToken &&
+      props.postId === postId &&
+      authStore.user?.id === ownerId &&
+      isAuthSessionSnapshotCurrent(session),
+  }
+}
 
 function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException) return error.name === 'AbortError'
@@ -156,10 +182,10 @@ function abortFavoriteStatusRequest() {
     favoriteStatusController.abort()
     favoriteStatusController = null
   }
-  favoriteStatusToken += 1
+  favoriteRequestToken += 1
 }
 
-async function fetchFavoriteStatus(signal?: AbortSignal) {
+async function fetchFavoriteStatus() {
   const postId = props.postId
   if (!postId || !isUuidV7String(postId)) return
 
@@ -169,43 +195,32 @@ async function fetchFavoriteStatus(signal?: AbortSignal) {
     return
   }
 
-  const controller = signal ? null : new AbortController()
-  if (controller) {
-    if (favoriteStatusController) {
-      favoriteStatusController.abort()
-    }
-    favoriteStatusController = controller
-  }
-  const activeSignal = signal ?? controller?.signal
-  const requestToken = ++favoriteStatusToken
+  const controller = new AbortController()
+  favoriteStatusController = controller
+  favoriteRequestToken += 1
+  const request = captureFavoriteRequest()
 
   try {
-    const res = await favoriteService.check(
-      postId,
-      activeSignal ? { signal: activeSignal } : undefined
-    )
-    if (activeSignal?.aborted || requestToken !== favoriteStatusToken) return
+    const res = await favoriteService.check(postId, { signal: controller.signal })
+    if (!request.isCurrent()) return
     isFavorited.value = res.is_favorited
   } catch (error) {
-    if (activeSignal?.aborted || isAbortError(error) || requestToken !== favoriteStatusToken) return
+    if (!request.isCurrent() || isAbortError(error)) return
     isFavorited.value = false
   } finally {
-    if (
-      controller &&
-      favoriteStatusController === controller &&
-      requestToken === favoriteStatusToken
-    ) {
+    if (favoriteStatusController === controller) {
       favoriteStatusController = null
     }
   }
 }
 
 watch(
-  [() => props.postId, isAuthenticated],
+  [() => props.postId, () => authStore.user?.id, isAuthenticated, authSessionEpoch],
   () => {
-    const controller = new AbortController()
-    void fetchFavoriteStatus(controller.signal)
-    onWatcherCleanup(() => controller.abort())
+    abortFavoriteStatusRequest()
+    isFavorited.value = false
+    isFavoriteLoading.value = false
+    void fetchFavoriteStatus()
   },
   { immediate: true }
 )
@@ -213,36 +228,40 @@ watch(
 async function toggleFavorite() {
   if (!isAuthenticated.value) return
   if (isFavoriteLoading.value) return
-  if (!isUuidV7String(props.postId)) return
   const postId = props.postId
-  const ownerId = authStore.user?.id
+  if (!isUuidV7String(postId)) return
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
   abortFavoriteStatusRequest()
+  const request = captureFavoriteRequest()
+  const { ownerId } = request
 
   isFavoriteLoading.value = true
 
   try {
     if (isFavorited.value) {
-      await favoriteService.removeByPostId(props.postId)
+      await favoriteService.removeByPostId(postId)
+      if (!request.isCurrent()) return
       isFavorited.value = false
       toastStore.success(t('post.unfavorite'))
       return
     }
 
-    await favoriteService.create(props.postId)
+    await favoriteService.create(postId)
+    if (!request.isCurrent()) return
     isFavorited.value = true
     toastStore.success(t('post.favorite'))
   } catch (err) {
-    if (!navigator.onLine && ownerId && authStore.user?.id === ownerId && props.postId === postId) {
+    if (!request.isCurrent()) return
+    if (!navigator.onLine && ownerId) {
       try {
         const { addOfflineAction } = await import('@/utils/cache/offlineQueue')
-        if (authStore.user?.id !== ownerId || props.postId !== postId) return
+        if (!request.isCurrent()) return
         await addOfflineAction(actionType, postId, ownerId)
-        if (authStore.user?.id === ownerId && props.postId === postId) {
+        if (request.isCurrent()) {
           toastStore.info(t('post.offlineQueued'))
         }
       } catch {
-        toastStore.error(t('common.error'))
+        if (request.isCurrent()) toastStore.error(t('common.error'))
       }
       return
     }
@@ -257,11 +276,13 @@ async function toggleFavorite() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isFavoriteLoading.value = false
+    if (request.isCurrent()) isFavoriteLoading.value = false
   }
 }
 
 onBeforeUnmount(() => {
+  disposed = true
+  stopSessionSubscription()
   abortFavoriteStatusRequest()
 })
 

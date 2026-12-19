@@ -20,6 +20,21 @@ let autoSyncHandler: (() => void) | null = null
 let authSessionUnsubscribe: (() => void) | null = null
 let swSyncListenerAttached = false
 let swSyncHandler: ((event: MessageEvent) => void) | null = null
+const directSyncs = new Map<string, Promise<void>>()
+
+async function triggerDirectSync(ownerId: string): Promise<void> {
+  const previousSync = directSyncs.get(ownerId) ?? Promise.resolve()
+  const currentSync = previousSync
+    .catch(() => undefined)
+    .then(() => syncOfflineActions(ownerId))
+    .then(() => undefined)
+  directSyncs.set(ownerId, currentSync)
+  try {
+    await currentSync
+  } finally {
+    if (directSyncs.get(ownerId) === currentSync) directSyncs.delete(ownerId)
+  }
+}
 
 export async function syncOfflineActions(ownerId: string | null | undefined): Promise<{
   success: number
@@ -193,10 +208,10 @@ export async function triggerSync(ownerId: string | null | undefined): Promise<v
     } catch (error) {
       console.warn('[SyncManager] Background sync registration failed:', error)
       // Fallback to direct sync
-      await syncOfflineActions(ownerId)
+      await triggerDirectSync(ownerId)
     }
   } else {
-    await syncOfflineActions(ownerId)
+    await triggerDirectSync(ownerId)
   }
 }
 

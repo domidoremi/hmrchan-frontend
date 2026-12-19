@@ -84,6 +84,7 @@
                   />
 
                   <img
+                    ref="activeImageRef"
                     class="media-viewer-item"
                     :class="{ 'is-loaded': isMediaLoaded }"
                     :src="activeImageSrc"
@@ -113,7 +114,7 @@
                 >
                   <VideoPlayer
                     class="media-viewer-item is-loaded"
-                    :src="getMediaStreamUrl(activeMedia.id)"
+                    :src="getMediaStreamUrl(activeMedia.id, activeMedia.stream_url)"
                     :poster="getMediaThumbnailUrl(activeMedia.id, 'medium')"
                     :style="activeMediaElementStyle"
                     playsinline
@@ -343,7 +344,6 @@ import {
   onUnmounted,
   onActivated,
   onDeactivated,
-  onWatcherCleanup,
   useTemplateRef,
   nextTick,
 } from 'vue'
@@ -358,6 +358,7 @@ import {
   warmDecodedImage,
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
+import { reportClientError } from '@/utils/clientReporter'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
@@ -427,6 +428,7 @@ import {
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
   type PostDetailMediaTransition,
+  type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
 
 const PostActionStrip = defineAsyncComponent({
@@ -457,7 +459,7 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 
-const { isAuthenticated } = storeToRefs(authStore)
+const { user, isAuthenticated } = storeToRefs(authStore)
 const { settings } = storeToRefs(settingsStore)
 
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
@@ -466,21 +468,14 @@ const isLoading = ref(false)
 const error = ref<string | null>(null)
 const detailFetched = ref(false)
 let fetchPostToken = 0
+let postController: AbortController | null = null
+let loadPostOnActivation = false
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
-const { data: cachedPost, load: loadCachedPost } = useCachedPost<PostDetailResponse>(
-  postService.getPost,
-  {
-    onUpdate: () => {
-      if (cachedPost.value) {
-        post.value = cachedPost.value
-        syncPostMeta(cachedPost.value)
-      }
-    },
-    shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-  }
-)
+const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.getPost, {
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+})
 
 const activeMediaIndex = ref(0)
 const mediaTransitionName = ref('media-fade')
@@ -494,13 +489,14 @@ const shouldLoadComments = ref(false)
 const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
+const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
 const navigationContext = ref<PostNavigationContext | null>(null)
 let commentsObserver: IntersectionObserver | null = null
 let detachCommentsFallbackListeners: (() => void) | null = null
 let stageListenersAttached = false
-let stageListenersWanted = false
+let pageActive = false
 let clearPendingStageListenerArming: (() => void) | null = null
 let cancelIdleStageListenerArming: (() => void) | null = null
 let cancelIdlePostViewTracking: (() => void) | null = null
@@ -523,7 +519,7 @@ const handleScroll = throttleRAF(() => {
   })
 })
 
-const isSwitchingPost = ref(false)
+let switchingPost: PostDetailNavigationTarget | null = null
 const wheelAccumulator = ref(0)
 const touchStartX = ref<number | null>(null)
 const touchStartY = ref<number | null>(null)
@@ -674,7 +670,8 @@ function nextMedia(): boolean {
   )
 }
 
-function onMediaLoad() {
+function onMediaLoad(event?: Event) {
+  if (event && event.currentTarget !== activeImageRef.value) return
   isMediaLoaded.value = true
 
   if (allowAdjacentMediaPreload.value) {
@@ -683,8 +680,19 @@ function onMediaLoad() {
 }
 
 function startAutoPlay() {
-  if (!hasMultipleMedia.value || !isImageSequence.value || isAutoPlayPaused.value) return
   stopAutoPlay()
+  if (
+    !pageActive ||
+    document.hidden ||
+    isLoading.value ||
+    isLightboxOpen.value ||
+    post.value?.id !== postId.value ||
+    !hasMultipleMedia.value ||
+    !isImageSequence.value ||
+    isAutoPlayPaused.value
+  ) {
+    return
+  }
   autoPlayTimer.value = window.setInterval(() => {
     advanceMedia()
   }, 4500)
@@ -830,6 +838,21 @@ function observeCommentsSection() {
   }
 }
 
+function resetPostNavigationGestures() {
+  switchingPost = null
+  pendingPostNav.value = null
+  wheelAccumulator.value = 0
+  lastWheelTime.value = 0
+  touchStartX.value = null
+  touchStartY.value = null
+  peekDirection.value = null
+  postNavHint.value = null
+  if (peekTimer !== null) window.clearTimeout(peekTimer)
+  if (postNavHintTimer !== null) window.clearTimeout(postNavHintTimer)
+  peekTimer = null
+  postNavHintTimer = null
+}
+
 function showPeek(direction: 'left' | 'right') {
   peekDirection.value = direction
   if (peekTimer) window.clearTimeout(peekTimer)
@@ -846,34 +869,33 @@ function showPostNavHint(direction: 'left' | 'right') {
   }, 900)
 }
 
-function navigateToOffset(offset: 1 | -1) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+async function requestPostNavigate(direction: 1 | -1) {
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
-    offset,
+    offset: direction,
   })
-  if (!target) return
+  if (!target) {
+    resetPostNavigationGestures()
+    return
+  }
 
-  isSwitchingPost.value = true
-
-  optionalSessionStorage.setItem('post-detail-transition', target.transition)
-
-  updatePostNavigationIndex(target.index)
-  router.push(`/post/${target.postId}`)
-}
-
-function requestPostNavigate(direction: 1 | -1) {
-  const now = Date.now()
   const request = resolvePostDetailNavigationRequest({
     direction,
     pending: pendingPostNav.value,
-    now,
+    now: Date.now(),
   })
 
   if (request.action === 'navigate') {
-    pendingPostNav.value = null
-    navigateToOffset(direction)
+    resetPostNavigationGestures()
+    switchingPost = target
+    try {
+      await router.push(`/post/${target.postId}`)
+    } catch (error) {
+      reportClientError('post.navigation_failed', error)
+    } finally {
+      if (switchingPost === target) switchingPost = null
+    }
     return
   }
 
@@ -884,11 +906,11 @@ function requestPostNavigate(direction: 1 | -1) {
 
 function applyPostNavigationDirection(direction: 1 | -1) {
   if (direction > 0 ? nextMedia() : prevMedia()) return
-  requestPostNavigate(direction)
+  void requestPostNavigate(direction)
 }
 
 function handleWheel(event: WheelEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
@@ -909,7 +931,7 @@ function handleWheel(event: WheelEvent) {
 }
 
 function handleTouchStart(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (event.touches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
@@ -919,7 +941,7 @@ function handleTouchStart(event: TouchEvent) {
 }
 
 function handleTouchEnd(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+  if (!canSwipeNavigate.value || switchingPost) return
   if (isLightboxOpen.value) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
@@ -970,14 +992,36 @@ function cancelPostDetailIdleWork() {
 }
 
 function schedulePostViewTracking(currentPostId: string, requestToken: number) {
-  if (typeof window === 'undefined') return
   cancelIdlePostViewTracking?.()
+  cancelIdlePostViewTracking = null
+  if (
+    typeof window === 'undefined' ||
+    !pageActive ||
+    !isAuthenticated.value ||
+    post.value?.id !== currentPostId ||
+    isUsingFallback.value ||
+    error.value
+  )
+    return
   cancelIdlePostViewTracking = runWhenIdle(() => {
     cancelIdlePostViewTracking = null
-    if (requestToken !== fetchPostToken || postId.value !== currentPostId) return
+    if (
+      !pageActive ||
+      requestToken !== fetchPostToken ||
+      postId.value !== currentPostId ||
+      post.value?.id !== currentPostId ||
+      isUsingFallback.value ||
+      error.value
+    )
+      return
     void trackPostView(currentPostId, isAuthenticated.value)
   }, 1500)
 }
+
+watch(
+  () => user.value?.id ?? null,
+  () => schedulePostViewTracking(postId.value, fetchPostToken)
+)
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
@@ -1024,7 +1068,18 @@ async function redirectToPostNotFound(currentPostId: string) {
   })
 }
 
-async function fetchPost(signal?: AbortSignal) {
+function cancelPostRequest() {
+  fetchPostToken += 1
+  postController?.abort()
+  postController = null
+}
+
+async function fetchPost() {
+  cancelPostRequest()
+  if (!pageActive) {
+    loadPostOnActivation = Boolean(postId.value)
+    return
+  }
   if (!postId.value) return
   if (!getContractResourceId(postId.value)) {
     error.value = null
@@ -1033,7 +1088,9 @@ async function fetchPost(signal?: AbortSignal) {
     return
   }
 
-  const requestToken = ++fetchPostToken
+  const requestToken = fetchPostToken
+  postController = new AbortController()
+  const { signal } = postController
   const currentPostId = postId.value
 
   isLoading.value = true
@@ -1052,7 +1109,7 @@ async function fetchPost(signal?: AbortSignal) {
 
   try {
     const cached = await postCache.getPostEntity(currentPostId)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    if (signal.aborted) return
 
     if (cached) {
       applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
@@ -1061,31 +1118,29 @@ async function fetchPost(signal?: AbortSignal) {
 
       schedulePostViewTracking(currentPostId, requestToken)
 
-      void loadCachedPost(currentPostId, signal ? { signal } : undefined)
-        .then((result) => {
-          if (signal?.aborted || requestToken !== fetchPostToken) return
-          detailFetched.value = true
-          dataSource.value = result.fromCache ? 'cached' : 'live'
-        })
-        .catch((err) => {
-          if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken)
-            return
-          const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
-          if (fallbackPost) {
-            applyFallbackPost(fallbackPost)
-          }
-        })
+      const result = await loadCachedPost(currentPostId, { signal })
+      if (signal.aborted) return
+      const refreshedMediaCount = result.data.media_files?.length ?? 0
+      activeMediaIndex.value =
+        refreshedMediaCount === 0
+          ? 0
+          : Math.min(Math.max(activeMediaIndex.value, 0), refreshedMediaCount - 1)
+      post.value = result.data
+      syncPostMeta(result.data)
+      detailFetched.value = true
+      dataSource.value = result.fromCache ? 'cached' : 'live'
+      schedulePostViewTracking(currentPostId, requestToken)
       return
     }
 
-    const res = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
+    const res = await loadCachedPost(currentPostId, { signal })
+    if (signal.aborted) return
 
     applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
 
     schedulePostViewTracking(currentPostId, requestToken)
   } catch (err) {
-    if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken) return
+    if (signal.aborted || isPostDetailAbortError(err)) return
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1112,39 +1167,53 @@ async function fetchPost(signal?: AbortSignal) {
         error.value = t('common.error')
     }
   } finally {
-    if (requestToken === fetchPostToken) {
+    if (!signal.aborted) {
+      postController = null
       isLoading.value = false
     }
   }
 }
 
 onMounted(() => {
-  stageListenersWanted = true
+  pageActive = true
+  document.addEventListener('visibilitychange', startAutoPlay)
+  syncPostAccessTracking()
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
 })
 
-const accessStartTime = Date.now()
+let activePostAccess: { postId: string; startedAt: number } | null = null
 
-onUnmounted(() => {
-  const timeSpent = Date.now() - accessStartTime
-  if (postId.value) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', postId.value, timeSpent).catch(() => {
-        // ignore non-critical cache telemetry failures
-      })
+function syncPostAccessTracking() {
+  const currentPostId = pageActive ? postId.value : ''
+  if (currentPostId === (activePostAccess?.postId ?? '')) return
+
+  const previous = activePostAccess
+  const now = Date.now()
+  activePostAccess = currentPostId ? { postId: currentPostId, startedAt: now } : null
+  if (!previous) return
+
+  const timeSpent = now - previous.startedAt
+  void import('@/utils/cache/smartPrefetch')
+    .then(({ recordAccess }) => recordAccess('post', previous.postId, timeSpent))
+    .catch(() => {
+      // Ignore non-critical cache telemetry failures.
     })
-  }
-})
+}
 
 watch(postId, (nextId, prevId) => {
-  fetchPostToken += 1
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
+  syncPostAccessTracking()
+  isLightboxOpen.value = false
+  closeTextModal()
+  if (nextId && nextId !== post.value?.id) {
+    post.value = null
+    dataSource.value = 'live'
+  }
+  resetAutoPlay()
+  resetPostNavigationGestures()
 
   cancelPostDetailIdleWork()
-  isSwitchingPost.value = false
 
   if (prevId && prevId !== nextId) {
     optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
@@ -1156,7 +1225,7 @@ watch(postId, (nextId, prevId) => {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   syncNavigationContext()
-  void fetchPost(controller.signal)
+  void fetchPost()
 })
 
 watch(
@@ -1170,7 +1239,14 @@ watch(
   { flush: 'post' }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen], () => {
+watch(
+  () => post.value?.media_files?.length ?? 0,
+  (count) => {
+    if (count === 0) isLightboxOpen.value = false
+  }
+)
+
+watch([hasMultipleMedia, isImageSequence, isLightboxOpen, isLoading], () => {
   if (isLightboxOpen.value) {
     stopAutoPlay()
     return
@@ -1211,6 +1287,7 @@ function attachStageListeners() {
 }
 
 function detachStageListeners() {
+  resetPostNavigationGestures()
   cancelIdleStageListenerArming?.()
   cancelIdleStageListenerArming = null
   clearPendingStageListenerArming?.()
@@ -1230,7 +1307,7 @@ function detachStageListeners() {
 function scheduleStageListeners() {
   if (
     typeof window === 'undefined' ||
-    !stageListenersWanted ||
+    !pageActive ||
     stageListenersAttached ||
     clearPendingStageListenerArming
   ) {
@@ -1238,7 +1315,7 @@ function scheduleStageListeners() {
   }
 
   const activate = () => {
-    if (!stageListenersWanted || stageListenersAttached) return
+    if (!pageActive || stageListenersAttached) return
     cancelIdleStageListenerArming?.()
     cancelIdleStageListenerArming = null
     clearPendingStageListenerArming?.()
@@ -1265,17 +1342,29 @@ function scheduleStageListeners() {
 }
 
 onActivated(() => {
-  stageListenersWanted = true
+  pageActive = true
+  document.addEventListener('visibilitychange', startAutoPlay)
+  syncPostAccessTracking()
+  if (loadPostOnActivation) {
+    loadPostOnActivation = false
+    void fetchPost()
+  } else {
+    schedulePostViewTracking(postId.value, fetchPostToken)
+  }
   scheduleStageListeners()
   resumeTextModalBindings()
   if (!isLightboxOpen.value) startAutoPlay()
 })
 
 onDeactivated(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
+  pageActive = false
+  document.removeEventListener('visibilitychange', startAutoPlay)
+  syncPostAccessTracking()
+  loadPostOnActivation = postController !== null
+  cancelPostRequest()
   isLoading.value = false
   isTextModalOpen.value = false
+  isLightboxOpen.value = false
   cancelPostDetailIdleWork()
   resetAutoPlay()
   detachStageListeners()
@@ -1285,8 +1374,10 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
+  pageActive = false
+  document.removeEventListener('visibilitychange', startAutoPlay)
+  syncPostAccessTracking()
+  cancelPostRequest()
   isLoading.value = false
   cancelPostDetailIdleWork()
   detachStageListeners()
@@ -1294,16 +1385,6 @@ onUnmounted(() => {
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   releaseTextModalBindings()
-
-  if (peekTimer) {
-    window.clearTimeout(peekTimer)
-    peekTimer = null
-  }
-
-  if (postNavHintTimer) {
-    window.clearTimeout(postNavHintTimer)
-    postNavHintTimer = null
-  }
 
   optionalSessionStorage.removeItem(`post-thumbnail-${postId.value}`)
 })

@@ -90,6 +90,39 @@ describe('ThemeModeSwitch', () => {
     wrapper.unmount()
   })
 
+  it('navigates theme choices with arrow keys and one tab stop', async () => {
+    const wrapper = createWrapper()
+    try {
+      const choices = wrapper.findAll<HTMLButtonElement>('[role="radio"]')
+      const expectSelection = (index: number) => {
+        expect(document.activeElement).toBe(choices[index]!.element)
+        expect(choices[index]!.attributes('aria-checked')).toBe('true')
+        expect(choices.map((choice) => choice.attributes('tabindex'))).toEqual(
+          choices.map((_, itemIndex) => (itemIndex === index ? '0' : '-1'))
+        )
+      }
+      const press = async (key: string, nextIndex: number, value: 'light' | 'dark' | 'auto') => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.activeElement?.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+        expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([value])
+        await wrapper.setProps({ modelValue: value })
+        expectSelection(nextIndex)
+      }
+
+      choices[1]!.element.focus()
+      expectSelection(1)
+      await press('ArrowRight', 2, 'dark')
+      await press('ArrowDown', 0, 'light')
+      await press('ArrowLeft', 2, 'dark')
+      await press('Home', 0, 'light')
+      await press('End', 2, 'dark')
+      await press('ArrowUp', 1, 'auto')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('commits a pointer click once when the follow-up click event reaches the choice', async () => {
     const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
     const track = wrapper.get('.theme-mode-switch__track')

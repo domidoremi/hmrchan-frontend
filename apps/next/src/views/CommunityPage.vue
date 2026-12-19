@@ -161,6 +161,7 @@
             :total="undefined"
             :has-more="searchHasMore"
             :loading="isSearchingMore"
+            :error-message="searchLoadMoreError"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -438,6 +439,7 @@ const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
 const searchError = ref<string | null>(null)
+const searchLoadMoreError = ref<string | null>(null)
 const searchSource = ref<PublicPageDataSource>('live')
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
@@ -666,6 +668,7 @@ function clearSearch() {
   isSearching.value = false
   isSearchingMore.value = false
   searchError.value = null
+  searchLoadMoreError.value = null
   searchSource.value = 'live'
   searchNextCursor.value = null
   searchHasMore.value = false
@@ -695,7 +698,10 @@ async function searchDiscussions(
   reset = true
 ): Promise<boolean> {
   const token = requestToken ?? ++searchRequestToken
+  if (signal?.aborted || token !== searchRequestToken) return false
+
   const requestCursor = reset ? null : searchNextCursor.value
+  searchLoadMoreError.value = null
   if (reset) {
     isSearching.value = true
     searchError.value = null
@@ -763,7 +769,12 @@ async function searchDiscussions(
       searchError.value = null
       return true
     }
-    searchError.value = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (reset) {
+      searchError.value = message
+    } else {
+      searchLoadMoreError.value = message
+    }
     return false
   } finally {
     if (token === searchRequestToken) {
@@ -780,6 +791,7 @@ watch(
       clearTimeout(searchDebounceTimer)
       searchDebounceTimer = null
     }
+    searchLoadMoreError.value = null
 
     if (!query) {
       searchRequestToken += 1
@@ -792,6 +804,14 @@ watch(
       searchHasMore.value = false
       return
     }
+
+    searchResults.value = []
+    isSearching.value = true
+    isSearchingMore.value = false
+    searchError.value = null
+    searchSource.value = 'live'
+    searchNextCursor.value = null
+    searchHasMore.value = false
 
     const controller = new AbortController()
     const requestToken = ++searchRequestToken
@@ -816,6 +836,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     isPageActive.value &&
     ((searchQuery.value.trim() &&
       searchHasMore.value &&
+      !searchLoadMoreError.value &&
       !isSearching.value &&
       !isSearchingMore.value) ||
       (!searchQuery.value.trim() &&

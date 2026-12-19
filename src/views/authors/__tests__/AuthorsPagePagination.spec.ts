@@ -37,7 +37,7 @@ const page = (items: AuthorListItem[], cursor?: string): Page => ({
   has_more: cursor !== undefined,
 })
 
-let intersections: Map<Element, IntersectionObserverCallback>
+let intersections: Map<Element, () => void>
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -48,7 +48,12 @@ beforeEach(() => {
     class {
       constructor(private callback: IntersectionObserverCallback) {}
       observe(element: Element) {
-        intersections.set(element, this.callback)
+        intersections.set(element, () =>
+          this.callback(
+            [{ target: element, isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver
+          )
+        )
       }
       unobserve(element: Element) {
         intersections.delete(element)
@@ -66,14 +71,32 @@ const render = () => mount(AuthorsPage, { global: { mocks: { $t: (key: string) =
 const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
   wrapper.findAll('.authors-grid article').map((card) => card.text())
 
-function intersect(target: Element) {
-  intersections.get(target)?.(
-    [{ target, isIntersecting: true } as IntersectionObserverEntry],
-    {} as IntersectionObserver
-  )
-}
-
 describe('Author directory pagination', () => {
+  it('deduplicates the first nonempty page after an empty initial page', async () => {
+    listAuthors
+      .mockResolvedValueOnce(page([], 'A'))
+      .mockResolvedValueOnce(page([author('first'), author('first', 'duplicate'), author('last')]))
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
+  it('shows the empty state only when there are no more pages', async () => {
+    listAuthors.mockResolvedValueOnce(page([], 'A')).mockResolvedValueOnce(page([]))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()
@@ -116,12 +139,65 @@ describe('Author directory pagination', () => {
     await flushPromises()
 
     const sentinel = wrapper.get('.scroll-sentinel').element
-    intersect(sentinel)
+    const intersect = intersections.get(sentinel)
+    if (!intersect) throw new Error('Expected the author list sentinel to be observed')
+    intersect()
     await flushPromises()
     expect(listAuthors).toHaveBeenCalledTimes(2)
-    intersect(sentinel)
+    expect(intersections.has(sentinel)).toBe(false)
+    intersect()
     await flushPromises()
     expect(listAuthors).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([null, '', '   '])(
+    'keeps the first cards and retries from the start when the initial cursor is %j',
+    async (nextCursor) => {
+      listAuthors
+        .mockResolvedValueOnce({ items: [author('old')], next_cursor: nextCursor, has_more: true })
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockResolvedValueOnce(page([author('new')], 'A'))
+        .mockResolvedValueOnce(page([author('last')]))
+      const wrapper = render()
+      await flushPromises()
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(visibleAuthors(wrapper)).toEqual(['old'])
+        expect(intersections.size).toBe(0)
+        const retry = wrapper.get('.load-more-btn')
+        expect(retry.text()).toBe('common.retry')
+        await retry.trigger('click')
+        await flushPromises()
+      }
+
+      expect(visibleAuthors(wrapper)).toEqual(['new'])
+      expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
+      expect(intersections.has(wrapper.get('.scroll-sentinel').element)).toBe(true)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        null,
+        'A',
+      ])
+      expect(visibleAuthors(wrapper)).toEqual(['new', 'last'])
+    }
+  )
+
+  it('offers manual retry instead of an empty state when the first cursor is missing', async () => {
+    listAuthors
+      .mockResolvedValueOnce({ items: [], has_more: true })
+      .mockResolvedValueOnce(page([author('first')]))
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator').exists()).toBe(false)
+    expect(intersections.size).toBe(0)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(visibleAuthors(wrapper)).toEqual(['first'])
   })
 
   it.each([null, '   ', 'second-cursor', 'first-cursor'])(

@@ -23,6 +23,7 @@
       class="theme-mode-switch__track"
       role="radiogroup"
       :aria-label="label"
+      @keydown="handleRadioGroupKeydown"
       @pointerdown="handlePointerDown"
       @pointermove="handlePointerMove"
       @pointerup="handlePointerUp"
@@ -85,6 +86,7 @@
           :data-theme-value="option.value"
           role="radio"
           :aria-checked="modelValue === option.value"
+          :tabindex="modelValue === option.value ? 0 : -1"
           :aria-label="option.label"
           @click="handleChoiceClick(option.value)"
         >
@@ -99,6 +101,7 @@
 import { computed, ref, type CSSProperties } from 'vue'
 import { motion, useReducedMotion } from 'motion-v'
 import type { Theme } from '@/types'
+import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
 
 const props = defineProps<{
   modelValue: Theme

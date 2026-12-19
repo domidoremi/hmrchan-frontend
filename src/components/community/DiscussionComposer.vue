@@ -10,6 +10,7 @@
         ><input
           ref="journalTitle"
           v-model="title"
+          v-on="titleInput.events"
           class="composer-title-input"
           name="title"
           placeholder="聊点什么？"
@@ -30,6 +31,7 @@
         ><span>正文</span
         ><textarea
           v-model="content"
+          v-on="bodyInput.events"
           class="composer-textarea"
           name="body"
           placeholder="写在这里"
@@ -193,9 +195,9 @@
           v-model="tagInput"
           type="text"
           class="tag-input"
+          maxlength="100"
           :placeholder="$t('community.addTags')"
-          @keydown.enter.prevent="addTag"
-          @keydown.space.prevent="addTag"
+          @keydown="handleTagKeydown"
         />
         <div v-if="tags.length > 0" class="tags-list">
           <span v-for="tag in tags" :key="tag" class="tag-badge">
@@ -227,7 +229,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef, nextTick } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  onDeactivated,
+  useTemplateRef,
+  nextTick,
+  type Ref,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -238,8 +250,10 @@ import {
 } from '@/api'
 import { useToastStore, useAuthStore } from '@/stores'
 import { useDiscussionDraft } from '@/composables/useDiscussionDraft'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
+import { createTextComposition } from '@/utils/textComposition'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -282,7 +296,8 @@ const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
-const isSubmitting = ref(false)
+const submission = useAuthEntryAttempt()
+const isSubmitting = submission.busy
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -290,8 +305,31 @@ const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
 
+function journalInput(field: Ref<string>) {
+  const composing = ref(false)
+  const { handle } = createTextComposition(
+    () => {
+      composing.value = true
+    },
+    (value, resumed) => {
+      if (!resumed) return
+      field.value = value
+      composing.value = false
+    }
+  )
+  return {
+    composing,
+    events: { compositionstart: handle, input: handle, compositionend: handle, change: handle },
+  }
+}
+const titleInput = journalInput(title)
+const bodyInput = journalInput(content)
 const canSubmit = computed(
-  () => title.value.trim().length >= TITLE_MIN && content.value.trim().length >= CONTENT_MIN
+  () =>
+    !titleInput.composing.value &&
+    !bodyInput.composing.value &&
+    title.value.trim().length >= TITLE_MIN &&
+    content.value.trim().length >= CONTENT_MIN
 )
 const shouldBlockUpdate = computed(() => {
   return (
@@ -344,10 +382,26 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   }
 }, 300)
 
-onUnmounted(() => {
+function cancelMentionSearch() {
+  mentionSearchToken += 1
   mentionSearchController?.abort()
   mentionSearchController = null
   debouncedSearchPosts.cancel?.()
+  isSearching.value = false
+  searchResults.value = []
+  showMentions.value = false
+}
+
+watch(content, cancelMentionSearch, { flush: 'sync' })
+watch(() => authStore.user?.id, submission.cancel, { flush: 'sync' })
+
+onDeactivated(() => {
+  submission.cancel()
+  cancelMentionSearch()
+})
+
+onUnmounted(() => {
+  cancelMentionSearch()
 })
 
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
@@ -369,17 +423,15 @@ function handleInput() {
       showMentions.value = true
       debouncedSearchPosts(query)
     } else {
-      mentionSearchController?.abort()
       showMentions.value = true
-      searchResults.value = []
     }
   } else {
-    mentionSearchController?.abort()
     showMentions.value = false
   }
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (!showMentions.value) return
 
   if (e.key === 'ArrowDown') {
@@ -392,7 +444,7 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     selectMention(searchResults.value[selectedIndex.value]!)
   } else if (e.key === 'Escape') {
-    showMentions.value = false
+    cancelMentionSearch()
   }
 }
 
@@ -413,6 +465,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
+  cancelMentionSearch()
   if (!selectedPosts.value.some((p) => p.id === post.id)) {
     selectedPosts.value.push(post)
   }
@@ -424,7 +477,6 @@ function selectMention(post: PostReference) {
     content.value = before + `@${post.title} ` + after
   }
 
-  showMentions.value = false
   selectedIndex.value = 0
   textareaRef.value?.el?.focus()
 }
@@ -448,6 +500,14 @@ function extractTagsFromContent(text: string): string[] {
   return extracted
 }
 
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' && event.key !== ' ') return
+
+  event.preventDefault()
+  addTag()
+}
+
 function addTag() {
   if (tags.value.length >= 5) {
     tagInput.value = ''
@@ -467,7 +527,10 @@ function removeTag(tag: string) {
 async function handleSubmit() {
   if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
-  const submittingOwner = authStore.user.id
+  const attempt = submission.begin()
+  if (!attempt) return
+  const isCurrentSubmission = attempt.isCurrent
+  const config = { signal: attempt.signal, skipErrorToast: true }
   const readForm = () =>
     JSON.stringify([
       title.value,
@@ -478,8 +541,6 @@ async function handleSubmit() {
       category.value,
     ])
   const submittedForm = readForm()
-
-  isSubmitting.value = true
 
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
@@ -499,15 +560,15 @@ async function handleSubmit() {
   }
 
   try {
-    const discussion = await discussionService.create(payload)
+    const discussion = await discussionService.create(payload, config)
 
-    if (authStore.user?.id !== submittingOwner) return
-    if (readForm() === submittedForm) draft.discard()
+    if (!isCurrentSubmission()) return
+    if (readForm() === submittedForm) draft.discardPublished()
 
     toastStore.success(t('community.publishSuccess'))
     emit('created', discussion)
   } catch (err) {
-    if (authStore.user?.id !== submittingOwner) return
+    if (!isCurrentSubmission()) return
     const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
     const canRetry = status === 422 && (payload.tags?.length || payload.referenced_post_id)
     if (canRetry) {
@@ -517,15 +578,16 @@ async function handleSubmit() {
           content: payload.content,
           category: payload.category,
         }
-        const discussion = await discussionService.create(fallbackPayload)
+        const discussion = await discussionService.create(fallbackPayload, config)
 
-        if (authStore.user?.id !== submittingOwner) return
-        if (readForm() === submittedForm) draft.discard()
+        if (!isCurrentSubmission()) return
+        if (readForm() === submittedForm) draft.discardPublished()
 
         toastStore.success(t('community.publishSuccess'))
         emit('created', discussion)
         return
       } catch {
+        if (!isCurrentSubmission()) return
         // fall through to error handling
       }
     }
@@ -538,7 +600,7 @@ async function handleSubmit() {
       toastStore.error(t('community.publishFailed'))
     }
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 

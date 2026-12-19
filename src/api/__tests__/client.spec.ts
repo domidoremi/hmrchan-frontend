@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiClient } from '../client'
+import { handleTransportError } from '../client/error-mapping'
 import { userService } from '../userService'
 import {
   clearAuthRuntimeSession,
@@ -21,6 +22,7 @@ const mockClientSecurity = vi.hoisted(() => ({
 }))
 const mockEnsureVerificationToken = vi.hoisted(() => vi.fn())
 const mockReportClientEvent = vi.hoisted(() => vi.fn())
+const mockToastError = vi.hoisted(() => vi.fn())
 const mockFetch = vi.hoisted(() => vi.fn())
 
 global.fetch = mockFetch
@@ -53,7 +55,7 @@ vi.mock('@/i18n', () => ({
 
 vi.mock('@/stores/toast', () => ({
   useToastStore: () => ({
-    error: vi.fn(),
+    error: mockToastError,
     success: vi.fn(),
   }),
 }))
@@ -135,7 +137,39 @@ describe('ApiError', () => {
     expect(error.status).toBe(500)
     expect(error.code).toBeUndefined()
     expect(error.details).toBeUndefined()
+    expect(error.messageKey).toBeUndefined()
   })
+
+  it.each([
+    {
+      name: 'timeout',
+      error: Object.assign(new Error('aborted'), { name: 'AbortError' }),
+      status: 408,
+      messageKey: 'error.timeout',
+    },
+    {
+      name: 'fetch',
+      error: new TypeError('fetch failed'),
+      status: 503,
+      messageKey: 'error.serviceUnavailable',
+    },
+    {
+      name: 'body-read',
+      error: new SyntaxError('Unexpected end of JSON input'),
+      status: 0,
+      messageKey: 'error.networkError',
+    },
+  ])(
+    'keeps a translation key for $name transport errors',
+    async ({ error, status, messageKey }) => {
+      await expect(handleTransportError(error, true)).rejects.toMatchObject({
+        name: 'ApiError',
+        message: messageKey,
+        status,
+        messageKey,
+      })
+    }
+  )
 })
 
 describe('apiClient', () => {
@@ -158,6 +192,7 @@ describe('apiClient', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.useRealTimers()
     clearCsrfCookie()
     clearAuthRuntimeSession()
   })
@@ -380,6 +415,271 @@ describe('apiClient', () => {
 
       await expect(requestPromise).rejects.toBeInstanceOf(Error)
       expect(capturedSignal?.aborted).toBe(true)
+    })
+
+    describe.each(['json', 'text', 'blob'] as const)('%s response lifetime', (responseType) => {
+      it.each(['timeout', 'cancel'] as const)(
+        'keeps %s active while consuming the response body',
+        async (action) => {
+          vi.useFakeTimers()
+          const controller = new AbortController()
+          let capturedSignal: AbortSignal | null | undefined
+          let bodyController!: ReadableStreamDefaultController<Uint8Array>
+          const response = new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                bodyController = streamController
+              },
+            })
+          )
+          mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+            capturedSignal = init?.signal
+            capturedSignal?.addEventListener(
+              'abort',
+              () =>
+                bodyController.error(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+              { once: true }
+            )
+            return Promise.resolve(response)
+          })
+          const result = apiClient
+            .request('/download', {
+              responseType,
+              timeout: 1000,
+              signal: controller.signal,
+              skipSecurity: true,
+              skipErrorToast: true,
+            })
+            .catch((error: unknown) => error)
+
+          try {
+            await vi.waitFor(() => expect(response.bodyUsed).toBe(true))
+            if (action === 'timeout') await vi.advanceTimersByTimeAsync(1000)
+            else controller.abort()
+
+            expect(capturedSignal?.aborted).toBe(true)
+            expect(await result).toMatchObject({
+              name: 'ApiError',
+              message: 'error.timeout',
+              status: 408,
+            })
+          } finally {
+            bodyController.error(new Error('Test finished'))
+          }
+        }
+      )
+    })
+
+    describe.each([403, 500])('%s error response lifetime', (status) => {
+      it.each(['timeout', 'cancel'] as const)(
+        'keeps %s active while reading the error body',
+        async (action) => {
+          vi.useFakeTimers()
+          const controller = new AbortController()
+          let capturedSignal: AbortSignal | null | undefined
+          let bodyController!: ReadableStreamDefaultController<Uint8Array>
+          const response = new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                bodyController = streamController
+              },
+            }),
+            { status }
+          )
+          const readBody = vi.spyOn(response, 'clone')
+          mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+            capturedSignal = init?.signal
+            capturedSignal?.addEventListener(
+              'abort',
+              () =>
+                bodyController.error(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+              { once: true }
+            )
+            return Promise.resolve(response)
+          })
+          const result = apiClient
+            .get('/interrupted-error', {
+              timeout: 1000,
+              signal: controller.signal,
+              skipSecurity: true,
+              skipErrorToast: true,
+            })
+            .catch((error: unknown) => error)
+
+          try {
+            await vi.waitFor(() => expect(readBody).toHaveBeenCalledOnce())
+            if (action === 'timeout') await vi.advanceTimersByTimeAsync(1000)
+            else controller.abort()
+
+            expect(capturedSignal?.aborted).toBe(true)
+            expect(await result).toMatchObject({
+              name: 'ApiError',
+              message: 'error.timeout',
+              status: 408,
+            })
+            expect(mockFetch).toHaveBeenCalledOnce()
+            expect(mockEnsureVerificationToken).not.toHaveBeenCalled()
+          } finally {
+            bodyController.error(new Error('Test finished'))
+            await result
+          }
+        }
+      )
+    })
+
+    it.each([
+      { status: 401, body: { detail: 'Unauthorized' } },
+      {
+        status: 403,
+        body: { error: { code: 'PERMISSION_VERSION_STALE', message: 'Permission version stale' } },
+      },
+    ])(
+      'keeps the session when a $status error body completes after cancellation',
+      async ({ status, body }) => {
+        const controller = new AbortController()
+        const errorBody = Promise.withResolvers<unknown>()
+        const response = jsonResponse(body, { status })
+        const clonedResponse = response.clone()
+        const readBody = vi.spyOn(clonedResponse, 'json').mockReturnValueOnce(errorBody.promise)
+        vi.spyOn(response, 'clone').mockReturnValueOnce(clonedResponse)
+        mockFetch.mockResolvedValueOnce(response)
+        establishRuntimeSession(3)
+        const session = getAuthRuntimeSession()
+        const logoutHandler = vi.fn()
+        window.addEventListener('auth:logout', logoutHandler)
+
+        const result = apiClient
+          .get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+          })
+          .catch((error: unknown) => error)
+
+        try {
+          await vi.waitFor(() => expect(readBody).toHaveBeenCalledOnce())
+          errorBody.resolve(body)
+          controller.abort()
+
+          expect(await result).toMatchObject({ name: 'ApiError', status: 408 })
+          expect(logoutHandler).not.toHaveBeenCalled()
+          expect(getAuthRuntimeSession()).toEqual(session)
+          expect(mockFetch).toHaveBeenCalledOnce()
+        } finally {
+          window.removeEventListener('auth:logout', logoutHandler)
+        }
+      }
+    )
+
+    it('ignores an upgrade response when cancellation precedes response handling', async () => {
+      const controller = new AbortController()
+      const hardReloadHandler = vi.fn()
+      window.addEventListener('app:hard-reload-required', hardReloadHandler)
+      mockFetch.mockImplementationOnce(() => {
+        queueMicrotask(() => controller.abort())
+        return Promise.resolve(jsonResponse({ detail: 'Upgrade required' }, { status: 426 }))
+      })
+
+      try {
+        await expect(
+          apiClient.get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+          })
+        ).rejects.toMatchObject({ name: 'ApiError', status: 408 })
+        expect(hardReloadHandler).not.toHaveBeenCalled()
+        expect(mockFetch).toHaveBeenCalledOnce()
+      } finally {
+        window.removeEventListener('app:hard-reload-required', hardReloadHandler)
+      }
+    })
+
+    it('keeps the session when cancellation occurs while skipping client reinitialization', async () => {
+      const controller = new AbortController()
+      const response = jsonResponse({ detail: 'Unauthorized' }, { status: 401 })
+      const readHeader = response.headers.get.bind(response.headers)
+      vi.spyOn(response.headers, 'get').mockImplementation((name) => {
+        if (name === 'X-Client-Reinit-Required') {
+          queueMicrotask(() => controller.abort())
+          return 'true'
+        }
+        return readHeader(name)
+      })
+      mockFetch.mockResolvedValueOnce(response)
+      establishRuntimeSession(3)
+      const session = getAuthRuntimeSession()
+      const logoutHandler = vi.fn()
+      window.addEventListener('auth:logout', logoutHandler)
+
+      try {
+        await expect(
+          apiClient.get('/auth/me', {
+            signal: controller.signal,
+            skipSecurity: true,
+            skipErrorToast: true,
+            skipClientReinitRetry: true,
+          })
+        ).rejects.toMatchObject({ name: 'ApiError', status: 408 })
+        expect(logoutHandler).not.toHaveBeenCalled()
+        expect(getAuthRuntimeSession()).toEqual(session)
+        expect(mockClientSecurity.init).not.toHaveBeenCalled()
+        expect(mockFetch).toHaveBeenCalledOnce()
+      } finally {
+        window.removeEventListener('auth:logout', logoutHandler)
+      }
+    })
+
+    it.each(['json', 'text', 'blob', 'response'] as const)(
+      'releases timeout and abort forwarding after returning a %s response',
+      async (responseType) => {
+        vi.useFakeTimers()
+        const controller = new AbortController()
+        let capturedSignal: AbortSignal | null | undefined
+        mockFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+          capturedSignal = init?.signal
+          return Promise.resolve(jsonResponse({ ok: true }))
+        })
+
+        await apiClient.request('/ready', {
+          responseType,
+          timeout: 1000,
+          signal: controller.signal,
+          skipSecurity: true,
+        })
+        await vi.advanceTimersByTimeAsync(2000)
+        controller.abort()
+
+        expect(capturedSignal?.aborted).toBe(false)
+      }
+    )
+
+    it('releases the original timeout while interactive verification is pending', async () => {
+      vi.useFakeTimers()
+      const verification = Promise.withResolvers<string>()
+      mockEnsureVerificationToken.mockReturnValueOnce(verification.promise)
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { detail: 'verification required' },
+            { status: 403, headers: { 'X-Verification-Required': 'true' } }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+      const result = apiClient.post(
+        '/settings',
+        { value: 1 },
+        { timeout: 1000, verificationAction: 'update_security_settings' }
+      )
+      await vi.waitFor(() => expect(mockEnsureVerificationToken).toHaveBeenCalledOnce())
+      const originalSignal = getLastRequestInit().signal
+
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(originalSignal?.aborted).toBe(false)
+      verification.resolve('fixture-verification-token')
+
+      await expect(result).resolves.toEqual({ ok: true })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
     })
 
     it('raises the hard reload gate on 426 upgrade required responses', async () => {
@@ -670,6 +970,85 @@ describe('apiClient', () => {
     })
   })
 
+  it.each([
+    { name: 'Retry-After', retryAfter: '2', waitMs: 2000 },
+    { name: 'the default cooldown', retryAfter: undefined, waitMs: 5000 },
+  ])(
+    'holds a queued request for $name after an active request is rate-limited',
+    async ({ retryAfter, waitMs }) => {
+      vi.resetModules()
+      const { apiClient: isolatedApiClient } = await import('../client')
+      vi.useFakeTimers()
+      const responses = Array.from({ length: 4 }, () => Promise.withResolvers<Response>())
+      mockFetch.mockImplementation(async () => jsonResponse({ ok: true }))
+      for (const response of responses) mockFetch.mockReturnValueOnce(response.promise)
+      const config = { skipSecurity: true, skipErrorToast: true }
+      const active = responses.map((_, index) =>
+        isolatedApiClient
+          .get(`/rate-limit-active-${index}`, config)
+          .catch((error: unknown) => error)
+      )
+      const queued = isolatedApiClient.get('/rate-limit-queued', config)
+      const queuedOutcome = queued.catch((error: unknown) => error)
+
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mockFetch).toHaveBeenCalledTimes(4)
+        responses[0]?.resolve(
+          jsonResponse(
+            { error: { code: 'RATE_LIMITED', message: 'Too many requests' } },
+            { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} }
+          )
+        )
+
+        await vi.advanceTimersByTimeAsync(waitMs - 1)
+        expect(mockFetch).toHaveBeenCalledTimes(4)
+        await vi.advanceTimersByTimeAsync(1)
+        await expect(queued).resolves.toEqual({ ok: true })
+        expect(mockFetch).toHaveBeenCalledTimes(5)
+        await expect(active[0]).resolves.toMatchObject({ status: 429 })
+      } finally {
+        for (const response of responses) response.resolve(jsonResponse({ ok: true }))
+        await vi.advanceTimersByTimeAsync(waitMs)
+        await Promise.all([...active, queuedOutcome])
+      }
+    }
+  )
+
+  it('ignores a rate-limit response received after cancellation', async () => {
+    vi.resetModules()
+    const { apiClient: isolatedApiClient } = await import('../client')
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const config = { skipSecurity: true, skipErrorToast: true }
+    mockFetch.mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort())
+      return Promise.resolve(
+        jsonResponse(
+          { detail: 'Too many requests' },
+          { status: 429, headers: { 'Retry-After': '2' } }
+        )
+      )
+    })
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true }))
+    const cancelled = isolatedApiClient
+      .get('/cancelled-rate-limit', { ...config, signal: controller.signal })
+      .catch((error: unknown) => error)
+
+    await vi.advanceTimersByTimeAsync(0)
+    await expect(cancelled).resolves.toMatchObject({ name: 'ApiError', status: 408 })
+    const next = isolatedApiClient.get('/after-cancelled-rate-limit', config)
+    const nextOutcome = next.catch((error: unknown) => error)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      await expect(next).resolves.toEqual({ ok: true })
+    } finally {
+      await vi.runAllTimersAsync()
+      await nextOutcome
+    }
+  })
+
   describe('avatar upload contract', () => {
     const busyBody = {
       success: false,
@@ -687,6 +1066,26 @@ describe('apiClient', () => {
     function busyAvatarResponse(): Response {
       return jsonResponse(busyBody, { status: 503, headers: { 'Retry-After': '1' } })
     }
+
+    it('forwards avatar upload cancellation to the in-flight fetch', async () => {
+      establishRuntimeSession()
+      const controller = new AbortController()
+      const pending = Promise.withResolvers<Response>()
+      mockFetch.mockReturnValueOnce(pending.promise)
+      const file = new File(['avatar-fixture'], 'avatar.png', { type: 'image/png' })
+      const upload = userService.uploadAvatar(file, {
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1))
+      const signal = getLastRequestInit().signal
+      expect(signal?.aborted).toBe(false)
+      controller.abort()
+      pending.reject(new DOMException('Aborted', 'AbortError'))
+      await expect(upload).rejects.toBeInstanceOf(Error)
+      expect(signal?.aborted).toBe(true)
+    })
 
     it('surfaces a busy avatar upload without retrying or logging out', async () => {
       establishRuntimeSession()
@@ -740,6 +1139,58 @@ describe('apiClient', () => {
   })
 
   describe('error handling', () => {
+    it.each([false, true])(
+      'normalizes malformed successful JSON with skipErrorToast=%s',
+      async (skipErrorToast) => {
+        mockFetch.mockResolvedValueOnce(new Response('{"items":'))
+
+        await expect(apiClient.get('/feed', { skipErrorToast })).rejects.toMatchObject({
+          name: 'ApiError',
+          message: 'error.networkError',
+          messageKey: 'error.networkError',
+          status: 0,
+        })
+        expect(mockToastError).toHaveBeenCalledTimes(skipErrorToast ? 0 : 1)
+        expect(mockReportClientEvent).toHaveBeenCalledWith(
+          'client.request.transport_failed',
+          { endpoint: '/feed', method: 'GET' },
+          expect.any(Object)
+        )
+      }
+    )
+
+    it.each(['json', 'text', 'blob'] as const)(
+      'normalizes an interrupted %s response body',
+      async (responseType) => {
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new Error('Response body interrupted'))
+          },
+        })
+        mockFetch.mockResolvedValueOnce(new Response(body))
+
+        await expect(
+          apiClient.request('/download', { responseType, skipErrorToast: true })
+        ).rejects.toMatchObject({
+          name: 'ApiError',
+          message: 'error.networkError',
+          messageKey: 'error.networkError',
+          status: 0,
+        })
+      }
+    )
+
+    it('returns raw responses without consuming the body', async () => {
+      const response = new Response('event: ready\ndata: {}\n\n')
+      mockFetch.mockResolvedValueOnce(response)
+
+      const result = await apiClient.response('/inbox/stream')
+
+      expect(result).toBe(response)
+      expect(result.bodyUsed).toBe(false)
+      expect(mockReportClientEvent).not.toHaveBeenCalled()
+    })
+
     it('throws ApiError for 404 responses', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ detail: 'Not found' }, { status: 404 }))
 

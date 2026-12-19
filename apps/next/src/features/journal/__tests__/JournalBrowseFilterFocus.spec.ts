@@ -119,7 +119,7 @@ describe.each([
     expect(button.isConnected).toBe(false)
     expect(document.activeElement).toBe(input.element)
     expect(wrapper.get(inputSelector).element).toBe(input.element)
-    expect(input.element.value).toBe('Unsubmitted search draft')
+    expect(input.element.value).toBe(component === ArchiveHome ? '' : 'Unsubmitted search draft')
     expect(data.posts[0]?.id).toBe(record.id)
   })
 

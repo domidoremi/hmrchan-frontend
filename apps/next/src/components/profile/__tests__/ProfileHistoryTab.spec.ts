@@ -1,6 +1,16 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+enableAutoUnmount(afterEach)
+
+type HistorySummary = { history?: number | null }
+
+const pageSize = ref(20)
+const locale = ref('en')
+const authState = reactive<{ user: { id: string } | null }>({ user: { id: 'user-a' } })
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -9,14 +19,16 @@ const state = vi.hoisted(() => ({
     success: vi.fn(),
     error: vi.fn(),
   },
+  clearBrowsingHistory: vi.fn(),
   getBrowsingHistory: vi.fn(),
-  getStats: vi.fn(),
-  getSummary: vi.fn(),
+  getStats: vi.fn<(config?: RequestConfig) => Promise<HistorySummary>>(),
+  getSummary: vi.fn<(config?: RequestConfig) => Promise<HistorySummary>>(),
 }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
+    locale,
   }),
 }))
 
@@ -27,13 +39,14 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => authState,
   useToastStore: () => state.toastStore,
 }))
 
 vi.mock('@/api', () => ({
   ApiError: class MockApiError extends Error {},
   historyService: {
-    clearBrowsingHistory: vi.fn(),
+    clearBrowsingHistory: state.clearBrowsingHistory,
     getBrowsingHistory: state.getBrowsingHistory,
     getStats: state.getStats,
     getSummary: state.getSummary,
@@ -47,21 +60,23 @@ vi.mock('@/api/summaryCounts', () => ({
 }))
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => pageSize,
 }))
 
 vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: state.cachePreview,
 }))
 
-vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
-  default: { template: '<div class="profile-tab-header-stub"><slot name="actions" /></div>' },
-}))
 vi.mock('@/components/ui/Button.vue', () => ({
   default: { template: '<button type="button" class="button-stub"><slot /></button>' },
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: { template: '<div class="load-more-section-stub" />' },
+  default: {
+    props: ['total', 'loading', 'errorMessage'],
+    emits: ['load-more'],
+    template:
+      '<button type="button" class="load-more-section-stub" :data-total="total" :disabled="loading" @click="$emit(\'load-more\')">{{ errorMessage }}</button>',
+  },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: { template: '<div class="state-indicator-stub" />' },
@@ -70,7 +85,13 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: { template: '<div class="skeleton-stub" />' },
 }))
 vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: { template: '<div class="confirm-dialog-stub" />' },
+  default: {
+    name: 'ConfirmDialog',
+    props: ['isOpen'],
+    emits: ['confirm', 'update:isOpen'],
+    template:
+      '<button v-if="isOpen" type="button" class="confirm-dialog-stub" @click="$emit(\'confirm\'); $emit(\'update:isOpen\', false)">Confirm</button>',
+  },
 }))
 vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
   default: {
@@ -83,19 +104,40 @@ vi.mock('@/components/profile/ProfilePostPreviewCard.vue', () => ({
         @click="$emit('select', preview)"
       >
         {{ preview.title }}|{{ preview.thumbnailUrl || 'empty' }}|{{ preview.target }}|{{ emptyLabel }}|{{ emptyHint }}
+        <slot name="badge" />
       </button>
     `,
   },
 }))
 
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
+import ProfileTabHeader from '../ProfileTabHeader.vue'
+
+function mountHistoryTab(showHeader = false) {
+  return mount(ProfileHistoryTab, {
+    props: { showHeader },
+    global: { mocks: { $t: (key: string) => key } },
+  })
+}
+
+async function confirmHistoryClear(wrapper: ReturnType<typeof mountHistoryTab>) {
+  await wrapper.get('.button-stub').trigger('click')
+  await wrapper.get('.confirm-dialog-stub').trigger('click')
+  await flushPromises()
+}
 
 describe('ProfileHistoryTab', () => {
   beforeEach(() => {
+    pageSize.value = 20
+    locale.value = 'en'
+    authState.user = { id: 'user-a' }
+    transitionAuthSessionScope('user-a')
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
+    state.clearBrowsingHistory.mockReset()
+    state.clearBrowsingHistory.mockResolvedValue(undefined)
     state.getStats.mockReset()
     state.getSummary.mockReset()
     state.getBrowsingHistory.mockReset()
@@ -130,9 +172,246 @@ describe('ProfileHistoryTab', () => {
           content_preview: null,
         },
       ],
+      has_more: true,
+      next_cursor: 'next-page',
+    })
+  })
+
+  it('updates history time badges when the application language changes without reloading history', async () => {
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const dates = [new Date('2026-04-14T10:00:00Z'), new Date('2026-04-14T11:00:00Z')]
+
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ja', 'en']) {
+      locale.value = language
+      await nextTick()
+      const formatter = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' })
+      expect(wrapper.findAll('.card-time').map((badge) => badge.text())).toEqual(
+        dates.map((date) => formatter.format(date))
+      )
+    }
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['2026-11-02', '2026-11-01T04:30:00Z', 'common.yesterday'],
+    ['2026-11-02', '2026-10-26T04:30:00Z', 'common.thisWeek'],
+    ['2026-03-09', '2026-03-08T04:30:00Z', 'common.thisWeek'],
+    ['2026-03-09', '2026-03-02T04:30:00Z', 'common.earlier'],
+  ])(
+    'on %s groups %s by local midnight across daylight saving changes',
+    async (day, date, label) => {
+      vi.stubEnv('TZ', 'America/New_York')
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(day + 'T12:00:00'))
+        state.getBrowsingHistory.mockResolvedValueOnce({
+          items: [{ id: 1, content_uuid: 'post-1', created_at: date }],
+          has_more: false,
+        })
+        const wrapper = mountHistoryTab()
+        await flushPromises()
+        expect(wrapper.get('.group-label').text()).toBe(label)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('regroups loaded history at successive local midnights without fetching again', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(new Date('2026-03-07T23:59:59'))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [{ id: 1, content_uuid: 'post-1', created_at: '2026-03-07T12:00:00' }],
+        has_more: false,
+      })
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+      await vi.advanceTimersByTimeAsync(23 * 60 * 60 * 1000)
+      expect(wrapper.get('.group-label').text()).toBe('common.thisWeek')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('catches up after a hidden tab misses midnight and stops scheduling when cleared', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      vi.setSystemTime(new Date('2026-04-14T18:00:00'))
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [{ id: 1, content_uuid: 'post-1', created_at: '2026-04-14T12:00:00' }],
+        has_more: false,
+      })
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+      expect(wrapper.get('.group-label').text()).toBe('common.today')
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(vi.getTimerCount()).toBe(0)
+      vi.setSystemTime(new Date('2026-04-15T08:00:00'))
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+      expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      await confirmHistoryClear(wrapper)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores history loaded by the previous account after a session switch', async () => {
+    const stale = Promise.withResolvers<{
+      items: Array<Record<string, unknown>>
+      has_more: boolean
+      next_cursor: string | null
+    }>()
+    state.getBrowsingHistory.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+      items: [
+        {
+          id: 3,
+          content_uuid: 'new-account-post',
+          post_title: 'New account history',
+          created_at: '2026-04-14T12:00:00Z',
+        },
+      ],
       has_more: false,
       next_cursor: null,
     })
+    state.getStats.mockResolvedValue({ history: 1 })
+
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const staleConfig = state.getBrowsingHistory.mock.calls[0]?.[1]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(staleConfig?.signal?.aborted).toBe(true)
+
+    stale.resolve({
+      items: [
+        {
+          id: 4,
+          content_uuid: 'old-account-post',
+          post_title: 'Old account history',
+          created_at: '2026-04-14T11:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('New account history')
+    expect(wrapper.text()).not.toContain('Old account history')
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('ignores a history count from the previous account after a session switch', async () => {
+    const stale = Promise.withResolvers<HistorySummary>()
+    state.getStats.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ history: 7 })
+
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const staleConfig = state.getStats.mock.calls[0]?.[0]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(staleConfig?.signal?.aborted).toBe(true)
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(7)
+
+    stale.resolve({ history: 99 })
+    await flushPromises()
+
+    expect(Reflect.get(wrapper.vm, 'total')).toBe(7)
+    wrapper.unmount()
+  })
+
+  it('dismisses the old clear dialog and ignores a late confirmation on sign-out', async () => {
+    const wrapper = mountHistoryTab(true)
+    await flushPromises()
+    await wrapper.get('.button-stub').trigger('click')
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(true)
+
+    authState.user = null
+    transitionAuthSessionScope(null)
+    wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a clear completion from the previous account after a session switch', async () => {
+    const pendingClear = Promise.withResolvers<void>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 1,
+            content_uuid: 'old-account-post',
+            post_title: 'Old account history',
+            created_at: '2026-04-14T10:00:00Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 2,
+            content_uuid: 'new-account-post',
+            post_title: 'New account history',
+            created_at: '2026-04-14T12:00:00Z',
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+    state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
+
+    const wrapper = mountHistoryTab(true)
+    await flushPromises()
+    await confirmHistoryClear(wrapper)
+    const clearConfig = state.clearBrowsingHistory.mock.calls[0]?.[0]
+
+    authState.user = { id: 'user-b' }
+    transitionAuthSessionScope('user-b')
+    await nextTick()
+    await flushPromises()
+    expect(clearConfig?.signal?.aborted).toBe(true)
+    expect(Reflect.get(wrapper.vm, 'isClearing')).toBe(false)
+
+    pendingClear.resolve()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('New account history')
+    expect(wrapper.text()).not.toContain('Old account history')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('prefers preview thumbnail fields, preserves placeholder fallback, and routes using the normalized preview target', async () => {
@@ -178,4 +457,362 @@ describe('ProfileHistoryTab', () => {
       '/post/post-1?mediaId=323e4567-e89b-12d3-a456-426614174000'
     )
   })
+
+  it('renders and opens legacy image and video history records without thumbnail fields', async () => {
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [
+        {
+          id: 3,
+          content_uuid: 'post-image',
+          post_media_id: '423e4567-e89b-12d3-a456-426614174000',
+          post_media_type: 'image',
+          post_stream_url:
+            'https://momichan.com/api/v1/media/423e4567-e89b-12d3-a456-426614174000/stream',
+        },
+        {
+          id: 4,
+          content_uuid: 'post-video',
+          content_preview: {
+            media_id: '523e4567-e89b-12d3-a456-426614174000',
+            media_type: 'video',
+            stream_url:
+              'https://momichan.com/api/v1/media/523e4567-e89b-12d3-a456-426614174000/stream',
+          },
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    const cards = wrapper.findAll('.profile-post-preview-card-stub')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]?.text()).toContain(
+      'profile.unknownPost|/api/v1/media/423e4567-e89b-12d3-a456-426614174000/stream|/post/post-image?mediaId=423e4567-e89b-12d3-a456-426614174000'
+    )
+    expect(cards[1]?.text()).toContain(
+      'profile.unknownPost|/api/v1/media/523e4567-e89b-12d3-a456-426614174000/thumbnail?size=large&format=jpeg&v=2|/post/post-video?mediaId=523e4567-e89b-12d3-a456-426614174000'
+    )
+
+    await cards[1]!.trigger('click')
+    expect(state.cachePreview).toHaveBeenCalledExactlyOnceWith(
+      'post-video',
+      '/api/v1/media/523e4567-e89b-12d3-a456-426614174000/thumbnail?size=large&format=jpeg&v=2'
+    )
+    expect(state.routerPush).toHaveBeenCalledExactlyOnceWith(
+      '/post/post-video?mediaId=523e4567-e89b-12d3-a456-426614174000'
+    )
+  })
+
+  it('offers a confirmed clear without repeating the routed history heading', async () => {
+    const wrapper = mountHistoryTab(false)
+    await flushPromises()
+    expect(wrapper.find('h2').exists()).toBe(false)
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
+    const clear = wrapper.get('.button-stub')
+    expect(clear.text()).toBe('profile.clearHistory')
+    await clear.trigger('click')
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    await wrapper.get('.confirm-dialog-stub').trigger('click')
+    await flushPromises()
+
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
+  it('waits for the final page before showing empty history, including after a retry', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-two' })
+      .mockRejectedValueOnce(new Error('Page unavailable'))
+      .mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.button-stub').exists()).toBe(false)
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    const retry = wrapper.get('.load-more-section-stub')
+    expect(retry.text()).toBe('journal.browse.moreRetryHint')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options.cursor)).toEqual([
+      null,
+      'page-two',
+      'page-two',
+    ])
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+  })
+
+  it('keeps history visible and retries a failed page with the same cursor', async () => {
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    state.getBrowsingHistory.mockRejectedValueOnce(new Error('Page unavailable'))
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    const retry = wrapper.get('.load-more-section-stub')
+    expect(retry.text()).toBe('journal.browse.moreRetryHint')
+    const page = Promise.withResolvers<unknown>()
+    state.getBrowsingHistory.mockReturnValueOnce(page.promise)
+    await retry.trigger('click')
+    expect(retry.text()).toBe('')
+    expect(retry.attributes('disabled')).toBeDefined()
+    page.resolve({
+      items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T09:00:00Z' }],
+      has_more: true,
+      next_cursor: 'last-page',
+    })
+    await flushPromises()
+
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options.cursor)).toEqual([
+      null,
+      'next-page',
+      'next-page',
+    ])
+    expect(wrapper.text()).toContain('/post/post-3')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(retry.text()).toBe('')
+  })
+
+  it('continues history from the loaded cursor after a page size refresh fails', async () => {
+    state.getStats.mockResolvedValueOnce({ history: 3 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+    const page = Promise.withResolvers<unknown>()
+    const refresh = Promise.withResolvers<unknown>()
+    state.getBrowsingHistory.mockReturnValueOnce(page.promise).mockReturnValueOnce(refresh.promise)
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    const config = state.getBrowsingHistory.mock.calls[1]?.[1] as RequestConfig
+    pageSize.value = 30
+    await nextTick()
+    expect(config.signal?.aborted).toBe(true)
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Preview title')
+    refresh.reject(new Error('Refresh unavailable'))
+    await flushPromises()
+    page.reject(new Error('Stale page'))
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').text()).toBe('')
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T09:00:00Z' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+
+    expect(state.getBrowsingHistory.mock.calls.map(([options]) => options)).toEqual([
+      { limit: 20, cursor: null, include_preview: true },
+      { limit: 20, cursor: 'next-page', include_preview: true },
+      { limit: 30, cursor: null, include_preview: true },
+      { limit: 30, cursor: 'next-page', include_preview: true },
+    ])
+    expect(wrapper.text()).toContain('Preview title')
+    expect(wrapper.text()).toContain('/post/post-3')
+    expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+  })
+
+  it('publishes the stats count with an independent cancellable, silent request', async () => {
+    state.getStats.mockResolvedValue({ history: 12 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('12')
+    expect(state.getSummary).not.toHaveBeenCalled()
+    expect(state.getStats).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(state.getStats.mock.calls[0]?.[0]?.signal).not.toBe(
+      state.getBrowsingHistory.mock.calls[0]?.[1]?.signal
+    )
+  })
+
+  it('uses the same cancellable, silent request for the summary fallback', async () => {
+    state.getStats.mockResolvedValue({})
+    state.getSummary.mockResolvedValue({ history: 24 })
+    const wrapper = mountHistoryTab()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('24')
+    expect(state.getStats).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(state.getSummary).toHaveBeenCalledWith(state.getStats.mock.calls[0]?.[0])
+  })
+
+  it.each(['stats', 'summary'] as const)(
+    'keeps the loaded count when the current %s request fails',
+    async (stage) => {
+      if (stage === 'stats') {
+        state.getStats.mockRejectedValueOnce(new Error('Stats unavailable'))
+      } else {
+        state.getStats.mockResolvedValueOnce({})
+        state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+      }
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+      expect(state.getSummary).toHaveBeenCalledTimes(stage === 'stats' ? 0 : 1)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  describe.each(['page size reset', 'unmount', 'history clear'] as const)(
+    'after %s',
+    (transition) => {
+      it.each([
+        { stage: 'stats', outcome: 'count' },
+        { stage: 'stats', outcome: 'missing count' },
+        { stage: 'stats', outcome: 'failure' },
+        { stage: 'summary', outcome: 'count' },
+        { stage: 'summary', outcome: 'failure' },
+      ] as const)('ignores the old $stage request with $outcome', async ({ stage, outcome }) => {
+        const pending = Promise.withResolvers<HistorySummary>()
+        state.getStats.mockResolvedValue({ history: 120 })
+        if (stage === 'stats') {
+          state.getStats.mockReturnValueOnce(pending.promise)
+        } else {
+          state.getStats.mockResolvedValueOnce({})
+          state.getSummary.mockReturnValueOnce(pending.promise)
+        }
+        const wrapper = mountHistoryTab(transition === 'history clear')
+        await flushPromises()
+
+        const config =
+          stage === 'stats'
+            ? state.getStats.mock.calls[0]?.[0]
+            : state.getSummary.mock.calls[0]?.[0]
+        const nextList = Promise.withResolvers<unknown>()
+        if (transition === 'page size reset') {
+          state.getBrowsingHistory.mockReturnValueOnce(nextList.promise)
+          pageSize.value = 30
+          await nextTick()
+        } else if (transition === 'history clear') {
+          await confirmHistoryClear(wrapper)
+        } else {
+          wrapper.unmount()
+        }
+        expect.soft(config?.signal?.aborted).toBe(true)
+        expect(state.getStats).toHaveBeenCalledTimes(1)
+        if (transition === 'page size reset') {
+          nextList.resolve({
+            items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T12:00:00Z' }],
+            has_more: true,
+            next_cursor: 'next-reset-page',
+          })
+          await flushPromises()
+        }
+        const publishedTotal: unknown = Reflect.get(wrapper.vm, 'total')
+        expect(publishedTotal).toBe(
+          transition === 'page size reset' ? 120 : transition === 'history clear' ? 0 : null
+        )
+
+        if (outcome === 'failure') {
+          pending.reject(new Error('Old request failed'))
+        } else {
+          pending.resolve(outcome === 'count' ? { history: 99 } : {})
+        }
+        await flushPromises()
+
+        expect(Reflect.get(wrapper.vm, 'total')).toBe(publishedTotal)
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'stats' ? 0 : 1)
+        expect(state.getStats).toHaveBeenCalledTimes(transition === 'page size reset' ? 2 : 1)
+        expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(config?.signal?.aborted).toBe(true)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      })
+    }
+  )
+
+  it.each(['reset', 'load more'] as const)(
+    'keeps history empty when an old %s request resolves after clearing',
+    async (requestKind) => {
+      const wrapper = mountHistoryTab(true)
+      await flushPromises()
+      const pending = Promise.withResolvers<unknown>()
+      state.getBrowsingHistory.mockReturnValueOnce(pending.promise)
+      if (requestKind === 'reset') {
+        pageSize.value = 30
+        await nextTick()
+      } else {
+        await wrapper.get('.load-more-section-stub').trigger('click')
+      }
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      const config = state.getBrowsingHistory.mock.calls[1]?.[1] as RequestConfig
+
+      await confirmHistoryClear(wrapper)
+      expect.soft(config.signal?.aborted).toBe(true)
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+      expect(wrapper.getComponent(ProfileTabHeader).props('count')).toBe(0)
+
+      pending.resolve({
+        items: [{ id: 3, content_uuid: 'post-3', created_at: '2026-04-14T12:00:00Z' }],
+        has_more: true,
+        next_cursor: 'old-next-page',
+      })
+      await flushPromises()
+
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+      expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+      expect(Reflect.get(wrapper.vm, 'isLoading')).toBe(false)
+      expect(Reflect.get(wrapper.vm, 'isLoadingMore')).toBe(false)
+      expect(state.getStats).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('prevents overlapping clears and keeps loaded history on failure so clearing can be retried', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.clearBrowsingHistory.mockReturnValueOnce(pending.promise)
+    const wrapper = mountHistoryTab(true)
+    await flushPromises()
+    await confirmHistoryClear(wrapper)
+    wrapper.getComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')
+    expect.soft(state.clearBrowsingHistory).toHaveBeenCalledExactlyOnceWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+
+    pending.reject(new Error('Clear unavailable'))
+    await flushPromises()
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+
+    await confirmHistoryClear(wrapper)
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(0)
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.historyCleared')
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a pending clear %s after the tab unmounts',
+    async (outcome) => {
+      const pending = Promise.withResolvers<void>()
+      state.clearBrowsingHistory.mockReturnValueOnce(pending.promise)
+      const wrapper = mountHistoryTab(true)
+      await flushPromises()
+      await confirmHistoryClear(wrapper)
+      wrapper.unmount()
+
+      if (outcome === 'success') {
+        pending.resolve()
+      } else {
+        pending.reject(new Error('Clear unavailable'))
+      }
+      await flushPromises()
+
+      expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 })

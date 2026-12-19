@@ -1,4 +1,5 @@
 import { normalizeHttpUrl } from '@/utils/security'
+import { parseLocalDate } from '@/utils/browseState'
 import type {
   ScheduleCalendarItem,
   ScheduleCategory,
@@ -399,10 +400,7 @@ export function resolveScheduleDateJumpValue({
 }
 
 export function parseScheduleDateJumpValue(value: string | null | undefined): Date | null {
-  if (!value) return null
-
-  const parsed = new Date(`${value}T00:00:00`)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  return parseLocalDate(value)
 }
 
 export function resolveScheduleAgendaJumpTargetDate({
@@ -638,7 +636,13 @@ export function linkifyScheduleDescriptionLine(text: string): string {
 }
 
 export function isSameScheduleDate(a: string, b: string): boolean {
-  return a.slice(0, 10) === b.slice(0, 10)
+  const start = new Date(a)
+  const end = new Date(b)
+  return (
+    Number.isFinite(start.getTime()) &&
+    Number.isFinite(end.getTime()) &&
+    formatCalendarDateKey(start) === formatCalendarDateKey(end)
+  )
 }
 
 export function resolveScheduleDetailLinks(

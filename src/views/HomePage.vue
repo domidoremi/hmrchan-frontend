@@ -2272,11 +2272,14 @@ function deactivateHomeRuntime() {
 
 onDeactivated(deactivateHomeRuntime)
 let homeRequestController: AbortController | null = null
+let homeRequestToken = 0
 let homePublicPrewarmToken: symbol | null = null
 
 function abortHomeRequest() {
+  homeRequestToken += 1
   homeRequestController?.abort()
   homeRequestController = null
+  isLoading.value = false
 }
 
 function cancelPublicHomePrewarm() {
@@ -2388,6 +2391,7 @@ function runHomeSupportRefresh() {
 
 async function fetchHomeData(): Promise<boolean> {
   abortHomeRequest()
+  const requestToken = ++homeRequestToken
   abortHomeSupportRefresh()
   isLoading.value = true
   isLoadingMore.value = false
@@ -2426,11 +2430,11 @@ async function fetchHomeData(): Promise<boolean> {
     schedulePublicHomePrewarm(fallbackPayload)
     return false
   } finally {
-    if (homeRequestController === controller) {
+    if (homeRequestToken === requestToken && homeRequestController === controller) {
       homeRequestController = null
+      isLoading.value = false
+      scheduleSceneSetup()
     }
-    isLoading.value = false
-    scheduleSceneSetup()
   }
 }
 

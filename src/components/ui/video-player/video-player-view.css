@@ -316,6 +316,7 @@
 
 .vp__volume-track {
   width: 0;
+  min-height: 1.25rem;
   opacity: 0;
   overflow: hidden;
   display: flex;
@@ -325,7 +326,8 @@
     opacity 0.15s ease;
 }
 
-.vp__volume:hover .vp__volume-track {
+.vp__volume:hover .vp__volume-track,
+.vp__volume-track:where(:focus-within) {
   width: 4.5rem;
   opacity: 1;
 }
@@ -340,6 +342,11 @@
   border-radius: var(--radius-full);
   outline: none;
   cursor: pointer;
+}
+
+.vp__slider:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 3px;
 }
 
 .vp__slider::-webkit-slider-thumb {

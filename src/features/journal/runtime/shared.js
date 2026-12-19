@@ -160,6 +160,7 @@ export function installUI(runtime, environment) {
   }
   let dialogView,
     dialogTrail = [],
+    dialogActive = false,
     returning = false,
     outsideFocus
   function dialogSnapshot() {
@@ -212,6 +213,7 @@ export function installUI(runtime, environment) {
     refreshBackLabel()
     hydrate(el)
     prepareDialogLinks(el)
+    dialogActive = true
     document.body.classList.add('app-dialog-open')
     if (!wasOpen) el.showModal()
     if (toastElement?.classList.contains('visible')) el.append(toastElement)
@@ -278,13 +280,15 @@ export function installUI(runtime, environment) {
   }
   function finishDialogClose() {
     const el = document.querySelector('#app-dialog')
-    if (disposed || el.open) return
+    if (disposed || el.open || !dialogActive) return
+    dialogActive = false
     document.body.classList.remove('app-dialog-open')
     if (toastElement) document.body.append(toastElement)
     dialogTrail = []
     dialogView = null
     const focus = outsideFocus
     outsideFocus = null
+    document.dispatchEvent(new Event('dialogclosed'))
     if (focus?.isConnected) focus.focus({ preventScroll: true })
   }
   function read(key, fallback) {

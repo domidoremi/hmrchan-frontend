@@ -1,4 +1,14 @@
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import {
+  createApp,
+  defineComponent,
+  h,
+  KeepAlive,
+  nextTick,
+  reactive,
+  ref,
+  type App,
+  type Ref,
+} from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authorService } from '@/api/authorService'
 import type { AuthorResponse } from '@/api/authorService'
@@ -10,10 +20,15 @@ vi.mock('@/api/authorService', () => ({
 
 const mounted: Array<{ app: App; host: HTMLElement }> = []
 
-function renderPortrait(props: Record<string, unknown> = {}) {
+function renderPortrait(props: Record<string, unknown> = {}, active?: Ref<boolean>) {
   const host = document.createElement('div')
   document.body.append(host)
-  const app = createApp(defineComponent(() => () => h(PublicAuthorAvatar, { size: 48, ...props })))
+  const app = createApp(
+    defineComponent(() => () => {
+      const portrait = () => h(PublicAuthorAvatar, { size: 48, ...props })
+      return active ? h(KeepAlive, () => (active.value ? portrait() : null)) : portrait()
+    })
+  )
   app.mount(host)
   mounted.push({ app, host })
   return host
@@ -24,6 +39,7 @@ afterEach(() => {
     entry.app.unmount()
     entry.host.remove()
   }
+  vi.restoreAllMocks()
 })
 
 describe('PublicAuthorAvatar', () => {
@@ -40,8 +56,155 @@ describe('PublicAuthorAvatar', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
   })
 
+  it.each([false, true])(
+    'ignores a removed portrait error after replacing the source (restore: %s)',
+    async (restore) => {
+      const portrait = 'https://pbs.twimg.com/profile_images/123/profile.jpg'
+      const replacement = 'https://pbs.twimg.com/profile_images/456/profile.jpg'
+      const props = reactive({ src: portrait })
+      const host = renderPortrait(props)
+      const previousImage = host.querySelector('img')!
+
+      props.src = replacement
+      await nextTick()
+      if (restore) {
+        props.src = portrait
+        await nextTick()
+      }
+      const currentImage = host.querySelector('img')!
+
+      previousImage.dispatchEvent(new Event('error'))
+      await nextTick()
+
+      expect(host.querySelector('img')).toBe(currentImage)
+      expect(currentImage.getAttribute('src')).toBe(restore ? portrait : replacement)
+      expect(currentImage.dataset['avatarState']).toBe('resolved')
+
+      currentImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    }
+  )
+
   it('uses the mascot only when no usable portrait is supplied', () => {
     expect(renderPortrait().querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+  })
+
+  it.each(['supplied', 'looked up'] as const)(
+    'retries a failed %s portrait when connectivity returns',
+    async (source) => {
+      const addListener = vi.spyOn(window, 'addEventListener')
+      const removeListener = vi.spyOn(window, 'removeEventListener')
+      const id = '01a1b5a5-0c10-7d5d-9ba8-39318248b260'
+      const portrait = 'https://pbs.twimg.com/profile_images/123/profile.jpg'
+      vi.mocked(authorService.getAuthor).mockResolvedValue({
+        id,
+        avatar_url: portrait,
+      } as AuthorResponse)
+      const props = reactive<Record<string, unknown>>({
+        src: source === 'supplied' ? portrait : undefined,
+        authorId: id,
+        alt: 'Author name',
+      })
+      const host = renderPortrait(props)
+      await vi.waitFor(() => expect(host.querySelector('img')?.getAttribute('src')).toBe(portrait))
+      const firstImage = host.querySelector('img')!
+      const lookupCalls = vi.mocked(authorService.getAuthor).mock.calls.length
+
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('img')).toBe(firstImage)
+      expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(0)
+
+      firstImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      const fallback = host.querySelector('img')!
+      expect(fallback.getAttribute('src')).toBe('/journal/mascot.webp')
+      fallback.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('img')).toBe(fallback)
+      const firstRetry = addListener.mock.calls.find(([type]) => type === 'online')?.[1]
+
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      const retriedImage = host.querySelector('img')!
+      expect(retriedImage.getAttribute('src')).toBe(portrait)
+      expect(retriedImage).not.toBe(firstImage)
+      expect(retriedImage.alt).toBe('Author name')
+      expect(retriedImage.getAttribute('loading')).toBe('lazy')
+      expect(retriedImage.dataset['avatarState']).toBe('resolved')
+      expect(firstRetry).toEqual(expect.any(Function))
+      expect(removeListener).toHaveBeenCalledWith('online', firstRetry)
+      expect(vi.mocked(authorService.getAuthor).mock.calls).toHaveLength(lookupCalls)
+
+      firstImage.dispatchEvent(new Event('error'))
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('img')).toBe(retriedImage)
+
+      retriedImage.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+      const retries = addListener.mock.calls.filter(([type]) => type === 'online')
+      expect(retries).toHaveLength(2)
+
+      props['src'] = 'https://pbs.twimg.com/profile_images/456/profile.jpg'
+      await nextTick()
+      const replacement = host.querySelector('img')!
+      expect(replacement.getAttribute('src')).toBe(props['src'])
+      expect(removeListener).toHaveBeenCalledWith('online', retries[1]?.[1])
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(host.querySelector('img')).toBe(replacement)
+    }
+  )
+
+  it('retries on reactivation and releases recovery listeners when inactive or unmounted', async () => {
+    const addListener = vi.spyOn(window, 'addEventListener')
+    const removeListener = vi.spyOn(window, 'removeEventListener')
+    const active = ref(true)
+    const portrait = 'https://pbs.twimg.com/profile_images/123/profile.jpg'
+    const host = renderPortrait({ src: portrait }, active)
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    const firstRetry = addListener.mock.calls.find(([type]) => type === 'online')?.[1]
+
+    active.value = false
+    await nextTick()
+    expect(host.querySelector('img')).toBeNull()
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(portrait)
+    expect(firstRetry).toEqual(expect.any(Function))
+    expect(removeListener).toHaveBeenCalledWith('online', firstRetry)
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+
+    const image = host.querySelector('img')!
+    active.value = false
+    await nextTick()
+    image.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(1)
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(portrait)
+
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    const retries = addListener.mock.calls.filter(([type]) => type === 'online')
+    expect(retries).toHaveLength(2)
+    const entry = mounted.pop()
+    expect(entry).toBeDefined()
+    entry?.app.unmount()
+    entry?.host.remove()
+    expect(removeListener).toHaveBeenCalledWith('online', retries[1]?.[1])
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
   })
 
   it('loads the exact public author portrait without showing the mascot while pending', async () => {

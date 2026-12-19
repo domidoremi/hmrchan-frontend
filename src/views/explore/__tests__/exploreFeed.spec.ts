@@ -29,6 +29,11 @@ describe('exploreFeed helpers', () => {
       nextCursor: null,
       hasMore: false,
     })
+
+    expect(extractExploreCursorState({ next_cursor: '  ', has_more: true })).toEqual({
+      nextCursor: '  ',
+      hasMore: false,
+    })
   })
 
   it('deduplicates posts by id when appending new pages', () => {

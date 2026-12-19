@@ -5,6 +5,7 @@ export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
   file_path?: string | null
+  stream_url?: string | null
   width?: number | null
   height?: number | null
   subtitles?: SubtitleTrack[] | null
@@ -336,7 +337,7 @@ export function resolvePostDetailNavigationTarget({
   currentPostId: string
   offset: PostDetailNavigationDirection
 }): PostDetailNavigationTarget | null {
-  if (!context) return null
+  if (!context || context.ids[context.index] !== currentPostId) return null
 
   const nextIndex = context.index + offset
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null

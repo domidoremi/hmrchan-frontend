@@ -83,6 +83,114 @@ describe('video settings optional persistence', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([-0.1, 1.1, null, '0.4', false])(
+    'restores default volume for an invalid persisted value %j without discarding other preferences',
+    async (volume) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, volume }))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({
+        ...localPreferences,
+        volume: resetPreferences.volume,
+        brightness: 0.35,
+      })
+      const video = document.createElement('video')
+      expect(() => {
+        video.volume = state.settings.value.volume
+      }).not.toThrow()
+    }
+  )
+
+  it.each([0, -1, 16, null, '1.25', false])(
+    'restores default playback rate for an invalid persisted value %j without discarding other preferences',
+    async (playbackRate) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, playbackRate }))
+      session.values.set(BRIGHTNESS_KEY, '0.35')
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({
+        ...localPreferences,
+        playbackRate: resetPreferences.playbackRate,
+        brightness: 0.35,
+      })
+    }
+  )
+
+  it.each([
+    ['subtitleOffset', -1],
+    ['subtitleOffset', 5.1],
+    ['subtitleOffset', 1.5],
+    ['subtitleFontSize', 0.5],
+    ['subtitleFontSize', 2.1],
+    ['subtitleFontSize', '1.25'],
+    ['subtitleBgOpacity', -0.1],
+    ['subtitleBgOpacity', 1.1],
+    ['subtitleBgOpacity', null],
+  ] as const)(
+    'restores the default %s for invalid persisted value %j without discarding other preferences',
+    async (field, value) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, [field]: value }))
+
+      const state = await loadVideoSettings()
+      const expectedValue = {
+        subtitleOffset: resetPreferences.subtitleOffset,
+        subtitleFontSize: resetPreferences.subtitleFontSize,
+        subtitleBgOpacity: resetPreferences.subtitleBgOpacity,
+      }[field]
+
+      expect(state.settings.value[field]).toBe(expectedValue)
+      expect(state.settings.value.volume).toBe(localPreferences.volume)
+      expect(state.settings.value.subtitleLanguage).toBe(localPreferences.subtitleLanguage)
+      expect(state.settings.value.subtitleColor).toBe(localPreferences.subtitleColor)
+    }
+  )
+
+  it.each([
+    ['muted', 'true', resetPreferences.muted],
+    ['loop', 1, resetPreferences.loop],
+    ['subtitleLanguage', 3, resetPreferences.subtitleLanguage],
+    ['subtitleColor', 'red', resetPreferences.subtitleColor],
+    ['subtitleBgColor', '#12xz00', resetPreferences.subtitleBgColor],
+    ['subtitleShadow', 'glow', resetPreferences.subtitleShadow],
+    ['subtitleAlign', 'justify', resetPreferences.subtitleAlign],
+  ] as const)(
+    'restores the default %s for an invalid persisted value %j',
+    async (field, value, expected) => {
+      local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, [field]: value }))
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value[field]).toBe(expected)
+      expect(state.settings.value.volume).toBe(localPreferences.volume)
+      expect(state.settings.value.subtitleOffset).toBe(localPreferences.subtitleOffset)
+    }
+  )
+
+  it.each(['null', '[]', '"invalid"', '7'])(
+    'uses defaults when persisted settings are not an object: %s',
+    async (value) => {
+      local.values.set(SETTINGS_KEY, value)
+
+      const state = await loadVideoSettings()
+
+      expect(state.settings.value).toEqual({ ...resetPreferences, brightness: 1 })
+    }
+  )
+
+  it.each([
+    { volume: 0, playbackRate: 0.25 },
+    { volume: 1, playbackRate: 2 },
+  ])('preserves valid media setting boundaries %j', async (preferences) => {
+    local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, ...preferences }))
+
+    const state = await loadVideoSettings()
+
+    expect(state.settings.value).toEqual({ ...localPreferences, ...preferences, brightness: 1 })
+  })
+
   it.each(['getter', 'read'] as const)(
     'preserves local preferences and later edits when the session %s fails',
     async (failure) => {

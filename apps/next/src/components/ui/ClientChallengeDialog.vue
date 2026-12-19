@@ -52,7 +52,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ClientChallengeDialog' })
 
-import { computed, ref, watch, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -73,6 +73,8 @@ const isSubmitting = ref(false)
 const isPreparing = ref(false)
 const errorMessage = ref('')
 const errorDetail = ref('')
+let requestController: AbortController | null = null
+let disposed = false
 
 const turnstileRef = useTemplateRef<{
   reset: () => void
@@ -83,33 +85,45 @@ const turnstileRef = useTemplateRef<{
 const isOpen = computed(() => clientChallengeState.isOpen.value)
 const resolvedSiteKey = computed(() => clientChallengeState.turnstileSiteKey.value)
 
+function resetRequestState() {
+  requestController?.abort()
+  requestController = null
+  isPreparing.value = false
+  isSubmitting.value = false
+  errorMessage.value = ''
+  errorDetail.value = ''
+}
+
+function isCurrentRequest(controller: AbortController) {
+  return !disposed && isOpen.value && requestController === controller && !controller.signal.aborted
+}
+
 watch(
   isOpen,
   (open) => {
-    if (open) {
-      errorMessage.value = ''
-      errorDetail.value = ''
-      void ensureSiteKey()
-      return
-    }
-
-    isPreparing.value = false
-    isSubmitting.value = false
-    errorMessage.value = ''
-    errorDetail.value = ''
+    resetRequestState()
+    if (open) void ensureSiteKey()
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
 
-async function ensureSiteKey() {
-  if (resolvedSiteKey.value || isPreparing.value) return
+onBeforeUnmount(() => {
+  disposed = true
+  resetRequestState()
+})
 
+async function ensureSiteKey() {
+  if (disposed || !isOpen.value || resolvedSiteKey.value || isPreparing.value) return
+
+  const controller = new AbortController()
+  requestController = controller
   isPreparing.value = true
   errorMessage.value = ''
   errorDetail.value = ''
 
   try {
-    const status = await clientSecurityService.getStatus()
+    const status = await clientSecurityService.getStatus({ signal: controller.signal })
+    if (!isCurrentRequest(controller)) return
     if (status.turnstile_site_key) {
       setClientChallengeSiteKey(status.turnstile_site_key)
     }
@@ -117,43 +131,56 @@ async function ensureSiteKey() {
       resolveClientChallenge()
     }
   } catch (error) {
+    if (!isCurrentRequest(controller)) return
     errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.turnstileFailed')
     errorDetail.value = error instanceof Error ? error.message : ''
   } finally {
-    isPreparing.value = false
+    if (isCurrentRequest(controller)) {
+      isPreparing.value = false
+      requestController = null
+    }
   }
 }
 
 async function handleTurnstileVerify(token: string) {
-  if (isSubmitting.value) return
+  if (disposed || !isOpen.value || isPreparing.value || isSubmitting.value) return
 
+  const controller = new AbortController()
+  requestController = controller
   isSubmitting.value = true
   errorMessage.value = ''
   errorDetail.value = ''
 
   try {
-    await clientSecurityService.verify(token)
+    await clientSecurityService.verify(token, { signal: controller.signal })
+    if (!isCurrentRequest(controller)) return
     resolveClientChallenge()
   } catch (error) {
+    if (!isCurrentRequest(controller)) return
     errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.turnstileFailed')
     errorDetail.value = error instanceof Error ? error.message : ''
   } finally {
-    isSubmitting.value = false
+    if (isCurrentRequest(controller)) {
+      isSubmitting.value = false
+      requestController = null
+    }
   }
 }
 
 function handleTurnstileExpire() {
+  if (disposed || !isOpen.value) return
   errorMessage.value = t('auth.error.turnstileRequired')
   errorDetail.value = ''
 }
 
 function handleTurnstileError(error?: Error) {
+  if (disposed || !isOpen.value) return
   errorMessage.value = t(getTurnstileErrorMessageKey(error))
   errorDetail.value = extractTurnstileErrorCode(error) || ''
 }
 
 async function handleRetry() {
-  if (isSubmitting.value) return
+  if (disposed || !isOpen.value || isSubmitting.value) return
   errorMessage.value = ''
   errorDetail.value = ''
 
@@ -171,7 +198,7 @@ async function handleRetry() {
 }
 
 function handleCancel() {
-  if (isSubmitting.value) return
+  if (disposed || !isOpen.value || isSubmitting.value) return
   dismissClientChallenge()
 }
 

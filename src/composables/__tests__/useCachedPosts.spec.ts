@@ -397,6 +397,57 @@ describe('useCachedPosts', () => {
       expect(postCache.deletePostEntity).toHaveBeenCalledWith('1')
     })
 
+    it('does not let invalidated in-flight requests restore the post cache', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi.fn().mockReturnValue(response.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+
+      const first = useCachedPost(mockFetch)
+      const second = useCachedPost(mockFetch)
+      const firstLoad = expectAbortError(first.load('1'))
+      const secondLoad = expectAbortError(second.load('1'))
+      await flushPromises()
+
+      await first.invalidate('1')
+      response.resolve({ id: 'stale' })
+      await Promise.all([firstLoad, secondLoad])
+
+      expect(postCache.setPostEntity).not.toHaveBeenCalled()
+      expect(first.data.value).toBeNull()
+      expect(second.data.value).toBeNull()
+      expect(first.state.value.loading).toBe(false)
+      expect(second.state.value.loading).toBe(false)
+    })
+
+    it('does not clear a newer request state when invalidating an older post', async () => {
+      const firstResponse = Promise.withResolvers<{ id: string }>()
+      const secondResponse = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi
+        .fn()
+        .mockReturnValueOnce(firstResponse.promise)
+        .mockReturnValueOnce(secondResponse.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const { load, invalidate, data, state } = useCachedPost(mockFetch)
+
+      const firstLoad = expectAbortError(load('first'))
+      await flushPromises()
+      const secondLoad = load('second')
+      await flushPromises()
+
+      await invalidate('first')
+
+      expect(state.value.loading).toBe(true)
+      firstResponse.resolve({ id: 'first' })
+      await firstLoad
+      expect(state.value.loading).toBe(true)
+
+      secondResponse.resolve({ id: 'second' })
+      await expect(secondLoad).resolves.toMatchObject({ data: { id: 'second' } })
+      expect(data.value).toEqual({ id: 'second' })
+      expect(state.value.loading).toBe(false)
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith('second', { id: 'second' })
+    })
+
     it('keeps the newer post when an older network response arrives last', async () => {
       const firstResponse = Promise.withResolvers<{ id: string }>()
       const firstPost = { id: 'first' }

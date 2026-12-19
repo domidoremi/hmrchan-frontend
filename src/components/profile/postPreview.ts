@@ -77,10 +77,10 @@ export function buildHistoryPostPreview(
   const title = normalizeTitle(item.content_preview?.title ?? item.post_title, fallbackTitle)
   const authorName = item.content_preview?.author_name ?? item.author_name ?? undefined
   const mediaTarget = buildPostTarget(postId, {
-    media_id: item.content_preview?.media_id ?? item.post_media_id,
-    media_type: item.content_preview?.media_type ?? item.post_media_type,
-    stream_url: item.content_preview?.stream_url ?? item.post_stream_url,
-    thumbnail_url: item.content_preview?.thumbnail_url ?? item.post_thumbnail_url,
+    media_id: item.content_preview?.media_id?.trim() || item.post_media_id,
+    media_type: item.content_preview?.media_type?.trim() || item.post_media_type,
+    stream_url: item.content_preview?.stream_url?.trim() || item.post_stream_url,
+    thumbnail_url: item.content_preview?.thumbnail_url?.trim() || item.post_thumbnail_url,
   })
 
   return {

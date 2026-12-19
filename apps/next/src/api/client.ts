@@ -28,7 +28,6 @@ import {
   buildRequestUrl,
   fetchWithTransportGuards,
   parseSuccessfulResponse,
-  setRateLimitCooldown,
 } from './client/transport'
 import { applyRequestSecurityHeaders } from './client/request-security'
 import type { ApiResponse, CursorCollectionResponse, RequestConfig } from './client/types'
@@ -39,14 +38,8 @@ export type { ApiResponse, CursorCollectionResponse, RequestConfig }
 const textEncoder = new TextEncoder()
 const inflightRequests = new Map<string, Promise<unknown>>()
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeout: number,
-  useTransportGuards = false
-): Promise<Response> {
+function createRequestTimeout(externalSignal: AbortSignal | null | undefined, timeout: number) {
   const timeoutController = new AbortController()
-  const externalSignal = init.signal
   const timeoutId = setTimeout(() => timeoutController.abort(), timeout)
 
   const forwardAbort = () => {
@@ -61,20 +54,12 @@ async function fetchWithTimeout(
     }
   }
 
-  try {
-    const requestInit = {
-      ...init,
-      signal: timeoutController.signal,
-    }
-
-    return useTransportGuards
-      ? await fetchWithTransportGuards(url, requestInit)
-      : await fetch(url, requestInit)
-  } finally {
-    clearTimeout(timeoutId)
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', forwardAbort)
-    }
+  return {
+    signal: timeoutController.signal,
+    dispose() {
+      clearTimeout(timeoutId)
+      externalSignal?.removeEventListener('abort', forwardAbort)
+    },
   }
 }
 
@@ -141,11 +126,15 @@ function triggerHardReloadGate(): never {
   throw new ApiError('Client upgrade required', 426, 'CLIENT_UPGRADE_REQUIRED')
 }
 
-async function readErrorMeta(response: Response): Promise<{ code?: string; message: string }> {
+async function readErrorMeta(
+  response: Response,
+  signal: AbortSignal
+): Promise<{ code?: string; message: string }> {
   try {
     const body = await response.clone().json()
     return extractApiErrorMeta(body)
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw error
     return { message: '' }
   }
 }
@@ -445,20 +434,22 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     credentials: 'include',
   }
 
+  const requestTimeout = createRequestTimeout(requestInit.signal, timeout)
   try {
-    const response = await fetchWithTimeout(url, requestInit, timeout, true)
-
-    if (response.status === 429) {
-      const retryAfter = response.headers.get('Retry-After')
-      const waitSeconds = retryAfter ? Math.min(parseInt(retryAfter, 10) || 5, 60) : 5
-      setRateLimitCooldown(waitSeconds * 1000)
-    }
+    const response = await fetchWithTransportGuards(url, {
+      ...requestInit,
+      signal: requestTimeout.signal,
+    })
+    requestTimeout.signal.throwIfAborted()
 
     if (isClientUpgradeRequired(response)) {
       triggerHardReloadGate()
     }
 
-    const errorMeta = response.ok ? null : await readErrorMeta(response)
+    const errorMeta = response.ok ? null : await readErrorMeta(response, requestTimeout.signal)
+    requestTimeout.signal.throwIfAborted()
+    // Error bodies are buffered before interactive verification or a separate retry starts.
+    if (!response.ok) requestTimeout.dispose()
 
     if (!response.ok && errorMeta?.code === 'CLIENT_CONTRACT_MISMATCH') {
       triggerHardReloadGate()
@@ -479,6 +470,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         },
         !skipClientReinitRetry
       )
+      requestInit.signal?.throwIfAborted()
 
       if (retried !== null) {
         return retried
@@ -487,7 +479,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
     if (response.status === 304) {
       onResponseHeaders?.(response.headers)
-      return parseSuccessfulResponse<T>(response, responseType)
+      return await parseSuccessfulResponse<T>(response, responseType)
     }
 
     if (!response.ok && errorMeta?.code === 'PERMISSION_VERSION_STALE') {
@@ -557,7 +549,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     onResponseHeaders?.(response.headers)
-    return parseSuccessfulResponse<T>(response, responseType)
+    return await parseSuccessfulResponse<T>(response, responseType)
   } catch (error) {
     if (error instanceof ApiError) {
       throw error
@@ -577,6 +569,8 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       }
     )
     return handleTransportError(error, skipErrorToast)
+  } finally {
+    requestTimeout.dispose()
   }
 }
 

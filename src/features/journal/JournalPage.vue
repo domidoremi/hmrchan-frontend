@@ -19,7 +19,11 @@
       :platform="platform"
       :sort="sort"
       :month="month"
-      v-bind="designEdition === 'archive' ? { query, layout, hasMore, retry: retryBrowse } : {}"
+      v-bind="
+        designEdition === 'archive'
+          ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
+          : {}
+      "
       v-on="designEdition === 'archive' ? { change, reset: resetFilters } : {}"
       @save="save"
       @open="dialogs.openPost($event)"
@@ -30,6 +34,7 @@
     />
     <JournalBrowse
       v-else-if="page === 'explore' || page === 'favorites'"
+      :key="page === 'favorites' ? (auth.user?.id ?? 'guest') : 'explore'"
       :posts="visiblePosts"
       :all-posts="posts"
       :saved-posts="savedPosts"
@@ -55,18 +60,19 @@
       v-else-if="page === 'schedule'"
       :events="events"
       :month="month"
-      :selected-day="param('day', 'all')"
-      :view="param('calendar', 'week')"
+      :selected-day="selectedDay"
+      :view="param('calendar')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
       :loading="loading"
+      :failed="Boolean(error)"
       @change="change"
       ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
     ></JournalSchedule>
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
-      :category="param('category', '全部')"
+      :category="selectedCategory"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
@@ -114,8 +120,7 @@ import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
-import { discussionModel } from './models'
-import type { JournalPost } from './models'
+import { discussionCategories, type JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -147,6 +152,7 @@ const runtime = useJournal(),
   root = ref<HTMLElement>()
 const discussionDialog = useJournalDiscussion(runtime)
 const appContext = getCurrentInstance()!.appContext
+let disposed = false
 let composerHost: HTMLElement | null = null
 function unmountComposer() {
   if (composerHost) render(null, composerHost)
@@ -167,6 +173,7 @@ const {
   posts,
   events,
   discussions,
+  addDiscussion,
   resourceStates,
   loading,
   error,
@@ -196,7 +203,7 @@ async function loadBrowseMore() {
   browseContinuationStarted.value = true
   await load(true)
   return (
-    browseState.value === 'ready' &&
+    resourceStates.value.posts === 'ready' &&
     route.path === path &&
     route.query === query &&
     (page.value !== 'favorites' || auth.user?.id === account)
@@ -214,15 +221,31 @@ async function loadCommunityMore() {
     return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
-const param = (key: string, fallback = '') =>
-  typeof route.query[key] === 'string' ? (route.query[key] as string) : fallback
-const query = computed(() => param('q')),
-  platform = computed(() => param('platform', 'all')),
-  sort = computed(() => param('sort', 'latest'))
+const queryDefaults: Readonly<Record<string, string>> = {
+  platform: 'all',
+  sort: 'latest',
+  type: '全部',
+  category: '全部',
+  day: 'all',
+  calendar: 'week',
+}
+function param(key: string) {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
+}
+const selectedDay = computed(() => {
+  const value = param('day')
+  if (!/^\d{1,2}$/.test(value)) return 'all'
+  const day = new Date(`${month.value}-${value.padStart(2, '0')}`).getUTCDate()
+  return day === Number(value) ? String(day) : 'all'
+})
+const query = computed(() => param('q').trim()),
+  platform = computed(() => param('platform')),
+  sort = computed(() => param('sort'))
 const defaultLayout = computed(
   () => getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
 )
-const contentType = computed(() => param('type', '全部')),
+const contentType = computed(() => param('type')),
   layout = computed(() =>
     ['grid', 'list', 'wall'].includes(param('view')) ? param('view') : defaultLayout.value
   )
@@ -241,10 +264,14 @@ const visiblePosts = computed(() => {
     ? values.toSorted((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
     : values
 })
+const selectedCategory = computed(() => {
+  const category = param('category')
+  return discussionCategories.get(category) ?? category
+})
 const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
-      (param('category', '全部') === '全部' || item.category === param('category')) &&
+      (selectedCategory.value === '全部' || item.category === selectedCategory.value) &&
       (!query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
@@ -293,36 +320,58 @@ watch(
   },
   { immediate: true }
 )
-function change(key: string, value: string) {
-  const next: LocationQueryRaw = { ...route.query }
-  if (!value || ['all', 'latest', '全部', 'week'].includes(value)) delete next[key]
+let pendingFilterQuery: LocationQueryRaw | undefined
+watch(
+  () => route.fullPath,
+  () => {
+    pendingFilterQuery = undefined
+  },
+  { flush: 'sync' }
+)
+async function replaceFilters(query: LocationQueryRaw) {
+  pendingFilterQuery = query
+  try {
+    await router.replace({ path: route.path, query })
+  } finally {
+    if (pendingFilterQuery === query) pendingFilterQuery = undefined
+  }
+}
+function change(key: string, input: string) {
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
+  const value = key === 'q' ? input.trim() : input
+  if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...route.query }
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 async function requireAccount() {
+  const user = auth.user?.id
+  const currentSession = operations.capture()
+  const isCurrent = () => !disposed && (!user || currentSession())
   try {
     await ensureAuthStoreLoaded({ initialize: true })
   } catch {
-    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-    return false
+    if (isCurrent())
+      runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
+    return null
   }
-  if (auth.isAuthenticated) return true
+  if (!isCurrent()) return null
+  if (auth.isAuthenticated) return user ? currentSession : operations.capture()
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
-  return false
+  return null
 }
 async function save(post: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
-  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
-  const currentSession = operations.capture()
+  const currentSession = await requireAccount()
+  if (!currentSession?.() || pendingSaves.has(post.id)) return
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
@@ -409,7 +458,11 @@ function documentClick(event: MouseEvent) {
   handleClick(event)
 }
 async function compose() {
-  if ((!fixture.value && !(await requireAccount())) || !runtime.value) return
+  if (!fixture.value) {
+    const currentSession = await requireAccount()
+    if (!currentSession?.()) return
+  }
+  if (!runtime.value) return
   renderComposer()
 }
 function renderComposer() {
@@ -426,14 +479,15 @@ function renderComposer() {
   render(vnode, composerHost)
 }
 function created(item: Discussion) {
-  discussionDialog.open(discussionModel(item))
+  discussionDialog.open(addDiscussion(item))
 }
 function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
   confirmedSaves.value.set(value.id, value.saved)
 }
 function storage(event: StorageEvent) {
-  if (event.key === reminderKey.value) readReminders()
+  if (event.storageArea === localStorage && (event.key === null || event.key === reminderKey.value))
+    readReminders()
 }
 watch(
   [visiblePosts, () => auth.user?.id],
@@ -490,15 +544,18 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
+  document.addEventListener('dialogclosed', unmountComposer)
   window.addEventListener('storage', storage)
   document.addEventListener('journalreminderschange', readReminders)
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
+  disposed = true
   saveObserver?.disconnect()
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
+  document.removeEventListener('dialogclosed', unmountComposer)
   window.removeEventListener('storage', storage)
   document.removeEventListener('journalreminderschange', readReminders)
   document.removeEventListener('journalfavoritechange', favoriteChanged)

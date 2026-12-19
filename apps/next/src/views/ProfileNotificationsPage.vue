@@ -7,7 +7,7 @@
       >
         <template #actions>
           <div class="notifications-header-actions">
-            <Button variant="ghost" size="sm" @click="togglePreferencesPanel">
+            <Button variant="ghost" size="sm" @click="preferencesOpen = !preferencesOpen">
               <SlidersHorizontal :size="14" />
               {{ $t('profile.notificationPreferences') }}
             </Button>
@@ -165,11 +165,15 @@
           <div
             v-if="notifStore.preferencesError"
             class="notifications-feedback notifications-feedback--inline"
+            role="alert"
           >
             <p>{{ $t(notifStore.preferencesError) }}</p>
           </div>
+          <p v-else-if="!notifStore.preferencesLoaded" role="status">
+            {{ $t('common.loading') }}
+          </p>
 
-          <div class="notification-preference-list">
+          <div v-if="notifStore.preferencesLoaded" class="notification-preference-list">
             <article
               v-for="row in preferenceRows"
               :key="row.category"
@@ -186,9 +190,14 @@
                 <label class="notification-preference-toggle">
                   <span>{{ $t('profile.notificationInApp') }}</span>
                   <Switch
+                    :label="`${row.label} ${$t('profile.notificationInApp')}`"
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="
+                      notifStore.isPreferencesLoading ||
+                      Boolean(notifStore.preferencesError) ||
+                      notifStore.savingPreferences[row.category]
+                    "
                     @update:model-value="handleInboxPreferenceChange(row.category, $event)"
                   />
                 </label>
@@ -196,9 +205,14 @@
                 <label class="notification-preference-toggle">
                   <span>{{ $t('profile.notificationEmail') }}</span>
                   <Switch
+                    :label="`${row.label} ${$t('profile.notificationEmail')}`"
                     :model-value="row.preference.email_enabled"
                     size="sm"
-                    :disabled="notifStore.savingPreferences[row.category]"
+                    :disabled="
+                      notifStore.isPreferencesLoading ||
+                      Boolean(notifStore.preferencesError) ||
+                      notifStore.savingPreferences[row.category]
+                    "
                     @update:model-value="handleEmailPreferenceChange(row.category, $event)"
                   />
                 </label>
@@ -209,7 +223,7 @@
       </Transition>
 
       <section class="notifications-body glass-surface--editorial">
-        <ProfileNotificationsTab />
+        <ProfileNotificationsTab :key="sessionEpoch" />
       </section>
     </div>
   </div>
@@ -218,7 +232,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileNotificationsPage' })
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Archive,
@@ -234,6 +248,12 @@ import {
 } from '@lucide/vue'
 import { useNotificationsStore, useToastStore } from '@/stores'
 import type { InboxCategory } from '@/api/inboxService'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+  type AuthSessionSnapshot,
+} from '@/services/authSessionScope'
 import { ControlButton, ControlGroup } from '@/components/appearance'
 import ProfileNotificationsTab from '@/components/profile/ProfileNotificationsTab.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
@@ -245,8 +265,19 @@ const notifStore = useNotificationsStore()
 const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
+let pageDisposed = false
+
+onScopeDispose(
+  subscribeAuthSessionScope((session) => {
+    sessionEpoch.value = session.epoch
+    if (!session.principalId) preferencesOpen.value = false
+    isMarkingAllRead.value = false
+    isArchivingRead.value = false
+  })
+)
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -367,7 +398,13 @@ onMounted(() => {
   void notifStore.initialize()
 })
 
+// Let the session controller finish resetting private stores before reloading the inbox.
+watch(sessionEpoch, () => {
+  if (captureAuthSessionSnapshot().principalId) void notifStore.initialize()
+})
+
 onBeforeUnmount(() => {
+  pageDisposed = true
   notifStore.stopStream()
 })
 
@@ -380,68 +417,77 @@ function formatOptionalCount(count: number, isCapped: boolean): string | undefin
   return formatSummaryCount(count, isCapped)
 }
 
-async function ensurePreferencesLoaded() {
-  if (!notifStore.preferencesLoaded || notifStore.preferencesError) {
-    await notifStore.fetchPreferences(Boolean(notifStore.preferencesError))
+watch([preferencesOpen, sessionEpoch], ([open]) => {
+  if (open && (!notifStore.preferencesLoaded || notifStore.preferencesError)) {
+    void notifStore.fetchPreferences(Boolean(notifStore.preferencesError))
   }
-}
-
-async function togglePreferencesPanel() {
-  preferencesOpen.value = !preferencesOpen.value
-
-  if (preferencesOpen.value) {
-    await ensurePreferencesLoaded()
-  }
-}
+})
 
 async function refreshPreferences() {
   await notifStore.fetchPreferences(true)
 }
 
+function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
+  return !pageDisposed && isAuthSessionSnapshotCurrent(session)
+}
+
 async function handleMarkAllRead() {
+  if (pageDisposed || isMarkingAllRead.value) return
+  const session = captureAuthSessionSnapshot()
   isMarkingAllRead.value = true
   try {
     const ok = await notifStore.markAllAsRead()
+    if (!isCurrentPageSession(session)) return
     if (ok) {
       toastStore.success(t('profile.allMarkedRead'))
       return
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isMarkingAllRead.value = false
+    if (isCurrentPageSession(session)) isMarkingAllRead.value = false
   }
 }
 
 async function handleArchiveRead() {
+  if (pageDisposed || isArchivingRead.value) return
+  const session = captureAuthSessionSnapshot()
   isArchivingRead.value = true
   try {
     const ok = await notifStore.archiveRead()
+    if (!isCurrentPageSession(session)) return
     if (ok) {
       toastStore.success(t('profile.archiveReadSuccess'))
       return
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    isArchivingRead.value = false
+    if (isCurrentPageSession(session)) isArchivingRead.value = false
   }
 }
 
 async function handleRetryStream() {
+  if (pageDisposed) return
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.retryStream()
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
   }
 }
 
 async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
 }
 
 async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
+  const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { email_enabled: value })
+  if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }

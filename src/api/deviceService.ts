@@ -1,6 +1,11 @@
 import { apiClient, type RequestConfig } from './client'
 import { ensureVerificationToken } from './verificationBridge'
 import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 
 export interface Device {
   id: PublicResourceId
@@ -34,6 +39,27 @@ export interface DeviceListResponse {
   current_fingerprint?: string | null
 }
 
+async function revokeDevices<T>(endpoint: string): Promise<T> {
+  const session = captureAuthSessionSnapshot()
+  const operation = session.principalId ? createAuthSessionOperation(session.principalId) : null
+  try {
+    const verificationToken = await ensureVerificationToken('revoke_sessions')
+    if (!isAuthSessionSnapshotCurrent(session)) {
+      throw new DOMException('The session changed before devices could be revoked.', 'AbortError')
+    }
+    return await apiClient.delete<T>(endpoint, {
+      ...(operation ? { signal: operation.signal } : {}),
+      securityPolicy: 'sensitive',
+      skipErrorToast: true,
+      headers: {
+        'X-Verification-Token': verificationToken,
+      },
+    })
+  } finally {
+    operation?.dispose()
+  }
+}
+
 export const deviceService = {
   async getDevices(config?: RequestConfig): Promise<DeviceListResponse> {
     const response = await apiClient.get<DeviceListResponse>('/devices', {
@@ -47,9 +73,11 @@ export const deviceService = {
   },
 
   async untrustDevice(deviceId: PublicResourceId): Promise<{ success: boolean }> {
-    return apiClient.post('/devices/untrust', {
-      device_id: assertUuidV7String(deviceId, 'device id'),
-    })
+    return apiClient.post(
+      '/devices/untrust',
+      { device_id: assertUuidV7String(deviceId, 'device id') },
+      { skipErrorToast: true }
+    )
   },
 
   async getCurrentDevice(config?: RequestConfig): Promise<Device> {
@@ -61,13 +89,7 @@ export const deviceService = {
 
   async revokeDevice(deviceId: PublicResourceId): Promise<void> {
     const publicDeviceId = assertUuidV7String(deviceId, 'device id')
-    const verificationToken = await ensureVerificationToken('revoke_sessions')
-    await apiClient.delete(`/devices/${publicDeviceId}`, {
-      securityPolicy: 'sensitive',
-      headers: {
-        'X-Verification-Token': verificationToken,
-      },
-    })
+    await revokeDevices<void>(`/devices/${publicDeviceId}`)
   },
 
   async revokeAllDevices(): Promise<{
@@ -75,13 +97,7 @@ export const deviceService = {
     success?: boolean
     revoked_count?: number
   }> {
-    const verificationToken = await ensureVerificationToken('revoke_sessions')
-    return apiClient.delete('/devices', {
-      securityPolicy: 'sensitive',
-      headers: {
-        'X-Verification-Token': verificationToken,
-      },
-    })
+    return revokeDevices('/devices')
   },
 
   async trustDevice(deviceId: PublicResourceId): Promise<{ success: boolean }> {
@@ -90,6 +106,7 @@ export const deviceService = {
       { device_id: assertUuidV7String(deviceId, 'device id') },
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
         verificationAction: 'update_security_settings',
       }
     )
@@ -107,6 +124,7 @@ export const deviceService = {
       },
       {
         securityPolicy: 'sensitive',
+        skipErrorToast: true,
       }
     )
   },

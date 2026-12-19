@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getPublicPostDetail } from '../cache/publicContentCache'
 
 const mocks = vi.hoisted(() => ({
   reportClientError: vi.fn(),
@@ -16,13 +17,15 @@ const mocks = vi.hoisted(() => ({
   getPublicAuthorList: vi.fn(),
   getPublicPostDetail: vi.fn(),
   homeViewLoaded: vi.fn(),
-  exploreViewLoaded: vi.fn(),
+  journalViewLoaded: vi.fn(),
   searchViewLoaded: vi.fn(),
   postDetailViewLoaded: vi.fn(),
   authorsViewLoaded: vi.fn(),
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
+  profileSectionViewLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
+  aboutViewLoaded: vi.fn(),
 }))
 
 vi.mock('../clientReporter', () => ({
@@ -54,13 +57,14 @@ vi.mock('@/api/commentService', () => ({
   },
 }))
 
-vi.mock('@/utils/cache', () => ({
+vi.mock('../cache/postCache', () => ({
   postCache: {
-    getPostEntity: (...args: Parameters<typeof mocks.getPostEntity>) =>
-      mocks.getPostEntity(...args),
-    setPostEntity: (...args: Parameters<typeof mocks.setPostEntity>) =>
-      mocks.setPostEntity(...args),
+    getPostEntity: mocks.getPostEntity,
+    setPostEntity: mocks.setPostEntity,
   },
+}))
+
+vi.mock('@/utils/cache', () => ({
   getPublicPostList: (...args: Parameters<typeof mocks.getPublicPostList>) =>
     mocks.getPublicPostList(...args),
   getPublicAuthorList: (...args: Parameters<typeof mocks.getPublicAuthorList>) =>
@@ -71,11 +75,6 @@ vi.mock('@/utils/cache', () => ({
 
 vi.mock('@/views/HomePage.vue', () => {
   mocks.homeViewLoaded()
-  return { default: {} }
-})
-vi.mock('@/features/journal/JournalPage.vue', () => {
-  mocks.exploreViewLoaded()
-  mocks.communityViewLoaded()
   return { default: {} }
 })
 vi.mock('@/views/SearchPage.vue', () => {
@@ -143,15 +142,30 @@ describe('prefetch utilities', () => {
     mocks.getPublicAuthorList.mockReset()
     mocks.getPublicAuthorList.mockImplementation(async (params, fetcher) => fetcher(params))
     mocks.getPublicPostDetail.mockReset()
-    mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher) => fetcher(postId))
+    mocks.getPublicPostDetail.mockImplementation(getPublicPostDetail)
     mocks.homeViewLoaded.mockClear()
-    mocks.exploreViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
     mocks.postDetailViewLoaded.mockClear()
     mocks.authorsViewLoaded.mockClear()
     mocks.communityViewLoaded.mockClear()
     mocks.profileViewLoaded.mockClear()
+    mocks.profileSectionViewLoaded.mockClear()
     mocks.settingsViewLoaded.mockClear()
+    mocks.aboutViewLoaded.mockClear()
+    vi.doMock('@/views/AboutPage.vue', () => {
+      mocks.aboutViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/features/journal/JournalPage.vue', () => {
+      mocks.journalViewLoaded()
+      mocks.communityViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/profile/ProfileSectionPage.vue', () => {
+      mocks.profileSectionViewLoaded()
+      return { default: {} }
+    })
     setConnection({ effectiveType: '4g', saveData: false })
     Object.defineProperty(document, 'readyState', {
       configurable: true,
@@ -214,13 +228,13 @@ describe('prefetch utilities', () => {
 
     prefetchCriticalRoutes()
 
-    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
 
     window.dispatchEvent(new Event('load'))
     await vi.runOnlyPendingTimersAsync()
     await flushMicrotasks()
 
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.journalViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.searchViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.postDetailViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.authorsViewLoaded).toHaveBeenCalledTimes(1)
@@ -254,7 +268,7 @@ describe('prefetch utilities', () => {
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
     const idleCleanup = vi.fn()
-    mocks.runWhenIdle.mockImplementation(() => idleCleanup)
+    mocks.runWhenIdle.mockImplementationOnce(() => idleCleanup)
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')
 
     Object.defineProperty(document, 'readyState', {
@@ -269,28 +283,158 @@ describe('prefetch utilities', () => {
     vi.advanceTimersByTime(1000)
 
     disposePrefetch()
+    await vi.dynamicImportSettled()
+    await flushMicrotasks()
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('load', expect.any(Function))
     expect(idleCleanup).toHaveBeenCalled()
+    expect(mocks.runWhenIdle).toHaveBeenCalledTimes(1)
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.searchViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.postDetailViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.authorsViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.profileViewLoaded).not.toHaveBeenCalled()
   })
 
-  it('prefetches hovered internal routes and removes listeners on dispose', async () => {
+  it.each([false, true])(
+    'stops an in-flight batch after disposal while allowing a new batch (rejected: %s)',
+    async (reject) => {
+      const { prefetchRoutes, disposePrefetch } = await loadPrefetchModule()
+      const inFlight = Promise.withResolvers<void>()
+      const firstImport = vi.fn(() => inFlight.promise)
+      const abandonedImport = vi.fn().mockResolvedValue({})
+      const replacementImport = vi.fn().mockResolvedValue({})
+      const batch = prefetchRoutes([
+        { name: 'in-flight', importFn: firstImport },
+        { name: 'abandoned', importFn: abandonedImport },
+      ])
+      expect(firstImport).toHaveBeenCalledTimes(1)
+
+      disposePrefetch()
+      await prefetchRoutes([{ name: 'replacement', importFn: replacementImport }])
+      if (reject) inFlight.reject(new Error('Import failed'))
+      else inFlight.resolve()
+      await batch
+
+      expect(abandonedImport).not.toHaveBeenCalled()
+      expect(replacementImport).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('allows a fresh batch after cancelling an idle batch', async () => {
+    const { prefetchRoutes, disposePrefetch } = await loadPrefetchModule()
+    mocks.runWhenIdle.mockImplementationOnce(() => vi.fn())
+    const firstImport = vi.fn().mockResolvedValue({})
+    const nextImport = vi.fn().mockResolvedValue({})
+    const batch = prefetchRoutes([
+      { name: 'cancelled', importFn: firstImport },
+      { name: 'next', importFn: nextImport },
+    ])
+
+    disposePrefetch()
+    await batch
+    expect(firstImport).not.toHaveBeenCalled()
+    expect(nextImport).not.toHaveBeenCalled()
+
+    await prefetchRoutes([{ name: 'next', importFn: nextImport }])
+    expect(nextImport).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { path: '/profile/settings', viewLoaded: mocks.settingsViewLoaded },
+    { path: '/profile/favorites', viewLoaded: mocks.journalViewLoaded },
+  ])('prefetches $path on hover and removes listeners on dispose', async ({ path, viewLoaded }) => {
     const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
     const removeEventListenerSpy = vi.spyOn(document, 'removeEventListener')
 
-    document.body.innerHTML = `<a id="profile-settings" href="${window.location.origin}/profile/settings">settings</a>`
+    document.body.innerHTML = `<a href="${window.location.origin}${path}">Profile</a>`
 
     setupHoverPrefetch()
-    document
-      .getElementById('profile-settings')
-      ?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    await vi.advanceTimersByTimeAsync(100)
-    await flushMicrotasks()
+    try {
+      document.querySelector('a')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
 
-    expect(mocks.settingsViewLoaded).toHaveBeenCalledTimes(1)
-
-    disposeHoverPrefetch()
+      expect(mocks.profileSectionViewLoaded).not.toHaveBeenCalled()
+      expect(viewLoaded).toHaveBeenCalledTimes(1)
+    } finally {
+      disposeHoverPrefetch()
+    }
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
+    expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseout', expect.any(Function))
+  })
+
+  it.each(['button', 'external link'])(
+    'cancels pending hover prefetch when moving to a %s',
+    async (destinationType) => {
+      const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+      const link = document.createElement('a')
+      link.href = `${window.location.origin}/about`
+      const destination = document.createElement(destinationType === 'button' ? 'button' : 'a')
+      destination.setAttribute('href', 'https://elsewhere.invalid/')
+      document.body.append(link, destination)
+
+      setupHoverPrefetch()
+      try {
+        link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(50)
+        destination.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        await vi.advanceTimersByTimeAsync(100)
+        await vi.dynamicImportSettled()
+
+        expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+        expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+      } finally {
+        disposeHoverPrefetch()
+      }
+    }
+  )
+
+  it('cancels pending hover prefetch when the pointer leaves the document', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = `${window.location.origin}/about`
+    document.body.append(link)
+
+    setupHoverPrefetch()
+    try {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(50)
+      link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: null }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+
+      expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+      expect(mocks.aboutViewLoaded).not.toHaveBeenCalled()
+    } finally {
+      disposeHoverPrefetch()
+    }
+  })
+
+  it('keeps the original hover delay when moving between a link label and its SVG icon', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = `${window.location.origin}/about`
+    const label = document.createElement('span')
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    svg.append(path)
+    link.append(label, svg)
+    document.body.append(link)
+
+    setupHoverPrefetch()
+    try {
+      label.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(60)
+      label.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: path }))
+      path.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: label }))
+      await vi.advanceTimersByTimeAsync(40)
+      await vi.dynamicImportSettled()
+
+      expect(mocks.aboutViewLoaded).toHaveBeenCalledTimes(1)
+    } finally {
+      disposeHoverPrefetch()
+    }
   })
 
   it('prefetches post detail using cache when available and comments when requested', async () => {
@@ -340,15 +484,48 @@ describe('prefetch utilities', () => {
 
   it('does not request a post when its session changes during the local detail read', async () => {
     let current = true
-    mocks.getPublicPostDetail.mockImplementationOnce(async (postId, fetcher) => {
+    mocks.getPostEntity.mockImplementationOnce(async () => {
       current = false
-      return fetcher(postId)
     })
     const { prefetchPostDetail } = await loadPrefetchModule()
 
     await prefetchPostDetail('post-stale', { canStart: () => current })
 
-    expect(mocks.getPublicPostDetail).toHaveBeenCalledTimes(1)
+    expect(mocks.getPostEntity).toHaveBeenCalledTimes(1)
     expect(mocks.getPost).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'discards detail responses from an expired session (cache hit: %s)',
+    async (cacheHit) => {
+      const { prefetchPostDetail } = await loadPrefetchModule()
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      mocks.getPostEntity.mockResolvedValue(cacheHit ? { id: 'post-stale' } : undefined)
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      let current = true
+      const pending = prefetchPostDetail('post-stale', { canStart: () => current })
+      await started.promise
+      current = false
+      response.resolve({ id: 'post-stale' })
+      await pending
+      await flushMicrotasks()
+
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it('caches a detail response while the prefetch session is current', async () => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    const post = { id: 'post-current' }
+    mocks.getPost.mockResolvedValueOnce(post)
+
+    await prefetchPostDetail(post.id, { canStart: () => true })
+
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(post.id, { skipErrorToast: true })
+    expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith(post.id, post)
   })
 })

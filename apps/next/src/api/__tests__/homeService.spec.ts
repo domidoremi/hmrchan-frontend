@@ -309,6 +309,53 @@ describe('homeService', () => {
     expect(result.payload.version).toBe('home.v1.cached')
   })
 
+  it('stops homepage bootstrap before reading cache when the request is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockGetPublicSnapshot).not.toHaveBeenCalled()
+    expect(mockApiClient.get).not.toHaveBeenCalled()
+  })
+
+  it('does not start support requests after the aggregate request is aborted', async () => {
+    const controller = new AbortController()
+    mockApiClient.get.mockImplementationOnce(() => {
+      controller.abort()
+      return Promise.reject(controller.signal.reason)
+    })
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockApiClient.get).toHaveBeenCalledOnce()
+    expect(mockSetPublicSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('propagates cancellation while loading homepage support data', async () => {
+    const controller = new AbortController()
+    let requestCount = 0
+    mockGetPublicSnapshot.mockResolvedValueOnce(buildHomepageBootstrapFallback())
+    mockApiClient.get.mockImplementation(() => {
+      requestCount += 1
+      if (requestCount === 1) return Promise.reject(new Error('aggregate unavailable'))
+
+      controller.abort()
+      return Promise.reject(controller.signal.reason)
+    })
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockApiClient.get).toHaveBeenCalledTimes(7)
+    expect(mockSetPublicSnapshot).not.toHaveBeenCalled()
+  })
+
   it('drops retired v4 post deep links from home payloads while preserving non-post links', async () => {
     const retiredPostId = 'dd8173a9-7ecc-4ecb-a362-0286d0eee53c'
     const validAuthorId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a001'

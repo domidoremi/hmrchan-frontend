@@ -1,5 +1,6 @@
 <template>
   <img
+    ref="imageRef"
     :key="activeSource"
     class="public-author-avatar"
     :src="activeSource"
@@ -18,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, useTemplateRef, watch } from 'vue'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -38,7 +39,9 @@ const props = withDefaults(
 const source = computed(() => publicAuthorAvatar(props.src))
 const verified = ref<string>()
 const failed = ref<string>()
+const isActive = ref(true)
 const pendingLookup = ref(false)
+const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const candidate = computed(() => source.value ?? verified.value)
 const activeSource = computed(() =>
   candidate.value && candidate.value !== failed.value
@@ -67,7 +70,31 @@ watch(
   { immediate: true }
 )
 
+function retryImage() {
+  failed.value = undefined
+}
+
+watch(
+  [failed, isActive],
+  ([failedSource, active], _, onCleanup) => {
+    if (!failedSource || !active) return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryImage()
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
 function onError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   const image = event.currentTarget as HTMLImageElement
   if (image.getAttribute('src') === candidate.value) failed.value = candidate.value
 }

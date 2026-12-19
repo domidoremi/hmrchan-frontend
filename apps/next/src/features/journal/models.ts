@@ -41,6 +41,7 @@ export interface JournalDiscussion {
   replies: number
   time: string
   pinned?: boolean
+  closed?: boolean
   avatar: string
   tone: string
 }
@@ -145,18 +146,26 @@ export function favoriteModel(
     tags: favorite.tags || [],
   }
 }
+export const discussionCategories: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    general: '日常闲聊',
+    question: '提问',
+    sharing: '分享',
+    feedback: '反馈',
+  } satisfies Record<Discussion['category'], string>)
+)
+
 export function discussionModel(item: Discussion): JournalDiscussion {
   return {
     id: item.id,
     title: item.title,
     text: item.content,
     author: item.author.username,
-    category:
-      { general: '日常闲聊', question: '提问', sharing: '分享', feedback: '反馈' }[item.category] ||
-      '日常闲聊',
+    category: discussionCategories.get(item.category) ?? '日常闲聊',
     replies: item.comments_count,
     time: formatRelativeTime(item.created_at),
     pinned: Boolean(item.is_pinned),
+    closed: Boolean(item.is_closed),
     avatar: item.author.username.slice(0, 1),
     tone: '',
   }

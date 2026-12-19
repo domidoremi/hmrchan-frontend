@@ -1,12 +1,23 @@
 <template>
-  <div class="comment-favorites-tab" data-testid="profile-comment-favorites-tab">
+  <div
+    ref="root"
+    class="comment-favorites-tab"
+    data-testid="profile-comment-favorites-tab"
+    tabindex="-1"
+  >
     <ProfileTabHeader
       v-if="showHeader"
       :title="$t('profile.tabs.commentFavorites')"
       :count="displayTotal"
     />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchFavorites" />
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchFavorites"
+    />
 
     <div v-else-if="isLoading && items.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -21,12 +32,13 @@
 
     <template v-else>
       <StateIndicator
-        v-if="items.length === 0"
+        v-if="isEmpty"
         variant="empty"
         :description="$t('profile.noCommentFavorites')"
+        tabindex="-1"
       />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="items.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(item, idx) in items"
           :key="item.id"
@@ -55,11 +67,7 @@
               <div v-if="item.post_title" class="card-source">
                 <Bookmark :size="12" class="source-icon" />
                 <span>{{ $t('profile.commentOn') }}</span>
-                <button
-                  type="button"
-                  class="post-link"
-                  @click="goToPost(item.post_uuid || item.post_id)"
-                >
+                <button type="button" class="post-link" @click="goToPost(getSourcePostId(item))">
                   {{ item.post_title }}
                 </button>
               </div>
@@ -71,8 +79,8 @@
                 <button
                   type="button"
                   class="unfav-btn"
-                  :disabled="unfavoritingId === item.id"
-                  @click.stop="handleUnfavorite(item)"
+                  :aria-disabled="unfavoritingId === item.id || undefined"
+                  @click.stop="handleUnfavorite(item, $event)"
                 >
                   <BookmarkMinus :size="12" />
                   <span>{{ $t('profile.unfavorite') }}</span>
@@ -84,11 +92,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="items.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -99,25 +108,32 @@
       :message="$t('profile.confirmUnfavoriteCommentMessage')"
       variant="warning"
       :confirm-text="$t('profile.unfavorite')"
+      :confirm-disabled="unfavoritingId !== null"
       @confirm="confirmUnfavorite"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, defineAsyncComponent, watch } from 'vue'
+import { ref, computed, onUnmounted, defineAsyncComponent, watch, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, Bookmark, BookmarkMinus } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyCommentFavoriteItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
 
@@ -131,8 +147,16 @@ withDefaults(
 )
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.unfav-btn')
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 
 type CommentFavorite = MyCommentFavoriteItem & {
   id: MyCommentFavoriteItem['comment_id']
@@ -145,34 +169,76 @@ const showConfirmDialog = ref(false)
 const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
+const paginationFailed = ref(false)
 const error = ref<string | null>(null)
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
+let disposed = false
+let scopeVersion = 0
+let activeFavoritesScope: (() => boolean) | null = null
+let pendingUnfavoriteScope: (() => boolean) | null = null
 let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
+let pendingFavoriteRemovals: Set<string> | null = null
+let commentFavoritesSummaryController: AbortController | null = null
+let commentFavoritesSummaryRequestToken = 0
+let unfavoriteController: AbortController | null = null
+let unfavoriteRequestToken = 0
 
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => items.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (items.value.length || undefined))
 
+function captureFavoritesScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
+
 function abortCommentFavoritesRequest() {
+  commentFavoritesRequestToken += 1
   commentFavoritesController?.abort()
   commentFavoritesController = null
+  pendingFavoriteRemovals = null
+}
+
+function cancelCommentFavoritesSummary() {
+  commentFavoritesSummaryRequestToken += 1
+  commentFavoritesSummaryController?.abort()
+  commentFavoritesSummaryController = null
+}
+
+function abortUnfavoriteRequest() {
+  unfavoriteRequestToken += 1
+  unfavoriteController?.abort()
+  unfavoriteController = null
 }
 
 async function fetchFavorites(reset = true): Promise<boolean> {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return false
   if (reset) {
     abortCommentFavoritesRequest()
+    cancelCommentFavoritesSummary()
     isLoading.value = true
-    nextCursor.value = null
+    isLoadingMore.value = false
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
+  paginationFailed.value = false
   error.value = null
   const controller = new AbortController()
   commentFavoritesController = controller
+  const removedIds = new Set<string>()
+  pendingFavoriteRemovals = removedIds
   const requestToken = ++commentFavoritesRequestToken
 
   try {
@@ -186,13 +252,17 @@ async function fetchFavorites(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    const nextItems = (res.items ?? []).map((item): CommentFavorite => ({
-      ...item,
-      id: item.id ?? item.comment_id,
-      created_at: item.created_at ?? item.favorited_at,
-      content: item.content ?? item.comment_content ?? '',
-    }))
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)
+      return false
+    const nextItems = (res.items ?? [])
+      .map((item): CommentFavorite => ({
+        ...item,
+        id: item.id ?? item.comment_id,
+        created_at: item.created_at ?? item.favorited_at,
+        content: item.content ?? item.comment_content ?? '',
+        author_username: item.author_username ?? item.comment_author ?? '',
+      }))
+      .filter((item) => !removedIds.has(String(item.id)))
 
     if (reset) {
       items.value = nextItems
@@ -207,17 +277,21 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     }
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== commentFavoritesRequestToken) return false
-    if (items.value.length === 0) {
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)
+      return false
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (isEmpty.value) {
       error.value = err instanceof ApiError ? err.message : t('common.error')
     }
     return false
   } finally {
-    if (requestToken === commentFavoritesRequestToken) {
+    if (isCurrent() && requestToken === commentFavoritesRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (commentFavoritesController === controller) {
         commentFavoritesController = null
+        pendingFavoriteRemovals = null
       }
     }
   }
@@ -229,32 +303,98 @@ async function loadMore() {
 }
 
 async function refreshCommentFavoritesSummary() {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return
+  cancelCommentFavoritesSummary()
+  const controller = new AbortController()
+  commentFavoritesSummaryController = controller
+  const requestToken = commentFavoritesSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await historyService.getSummary()
+    const summary = await historyService.getSummary(config)
+    if (
+      !isCurrent() ||
+      controller.signal.aborted ||
+      requestToken !== commentFavoritesSummaryRequestToken
+    )
+      return
     const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.commentFavorites
-    if (total.value === null) {
-      const stats = await historyService.getStats()
-      total.value = normalizeHistorySummaryCounts(stats).commentFavorites
+    let count = counts.commentFavorites
+    if (count === null) {
+      const stats = await historyService.getStats(config)
+      if (
+        !isCurrent() ||
+        controller.signal.aborted ||
+        requestToken !== commentFavoritesSummaryRequestToken
+      )
+        return
+      count = normalizeHistorySummaryCounts(stats).commentFavorites
     }
+    total.value = count ?? total.value
   } catch {
-    total.value = items.value.length > 0 ? items.value.length : null
+    if (
+      !isCurrent() ||
+      controller.signal.aborted ||
+      requestToken !== commentFavoritesSummaryRequestToken
+    )
+      return
+    total.value ??= items.value.length > 0 ? items.value.length : null
+  } finally {
+    if (isCurrent() && commentFavoritesSummaryController === controller) {
+      commentFavoritesSummaryController = null
+    }
   }
+}
+
+function getSourcePostId(item: MyCommentFavoriteItem) {
+  return item.post_uuid || item.post_id
 }
 
 function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
   return [
     item.id,
+    locale.value,
+    unfavoritingId.value === item.id,
+    item.content,
     item.created_at,
     item.likes_count ?? 0,
     item.author_username ?? '',
-    item.post_id ?? item.post_uuid ?? '',
+    getSourcePostId(item),
     item.post_title ?? '',
   ]
 }
 
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    scopeVersion += 1
+    activeFavoritesScope = null
+    abortCommentFavoritesRequest()
+    cancelCommentFavoritesSummary()
+    abortUnfavoriteRequest()
+    items.value = []
+    nextCursor.value = null
+    total.value = null
+    hasMoreState.value = false
+    paginationFailed.value = false
+    error.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    unfavoritingId.value = null
+    showConfirmDialog.value = false
+    pendingUnfavoriteItem.value = null
+    pendingUnfavoriteScope = null
+    if (currentUserId.value) {
+      activeFavoritesScope = captureFavoritesScope()
+      void fetchFavorites(true)
+    }
+  },
+  { immediate: true }
+)
+
 watch(pageSize, () => {
-  if (items.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchFavorites(true)
 })
 
@@ -266,37 +406,65 @@ function goToPost(postId?: string) {
   if (postId) router.push(`/post/${postId}`)
 }
 
-function handleUnfavorite(item: CommentFavorite) {
+function handleUnfavorite(item: CommentFavorite, event?: MouseEvent) {
+  if (!activeFavoritesScope?.() || unfavoritingId.value === item.id) return
+  removalFocus.remember(event)
   pendingUnfavoriteItem.value = item
+  pendingUnfavoriteScope = activeFavoritesScope
   showConfirmDialog.value = true
 }
 
 async function confirmUnfavorite() {
-  if (!pendingUnfavoriteItem.value) return
+  if (unfavoritingId.value !== null || !pendingUnfavoriteItem.value || !pendingUnfavoriteScope?.())
+    return
+  const isCurrent = pendingUnfavoriteScope
   const item = pendingUnfavoriteItem.value
+  const restoreFocus = removalFocus.prepareRemoval()
+  abortUnfavoriteRequest()
+  cancelCommentFavoritesSummary()
+  const controller = new AbortController()
+  unfavoriteController = controller
+  const requestToken = unfavoriteRequestToken
   unfavoritingId.value = item.id
 
   try {
-    await commentService.unfavoriteComment(String(item.id))
+    await commentService.unfavoriteComment(String(item.id), {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
+    pendingFavoriteRemovals?.add(String(item.id))
+    const index = items.value.findIndex((c) => c.id === item.id)
     items.value = items.value.filter((c) => c.id !== item.id)
+    void restoreFocus(index, () => isCurrent() && requestToken === unfavoriteRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
     toastStore.success(t('profile.unfavoriteSuccess'))
+    void refreshCommentFavoritesSummary()
   } catch (err) {
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unfavoritingId.value = null
-    pendingUnfavoriteItem.value = null
+    if (isCurrent() && requestToken === unfavoriteRequestToken) {
+      unfavoritingId.value = null
+      if (pendingUnfavoriteItem.value?.id === item.id) {
+        pendingUnfavoriteItem.value = null
+        pendingUnfavoriteScope = null
+      }
+      if (unfavoriteController === controller) {
+        unfavoriteController = null
+      }
+    }
   }
 }
 
-onMounted(() => {
-  void fetchFavorites()
-})
-
 onUnmounted(() => {
+  disposed = true
+  unsubscribeSession()
+  cancelCommentFavoritesSummary()
   abortCommentFavoritesRequest()
+  abortUnfavoriteRequest()
 })
 </script>
 
@@ -528,17 +696,18 @@ onUnmounted(() => {
     background var(--duration-fast) var(--ease-smooth);
 }
 
-.timeline-card:hover .unfav-btn {
+.timeline-card:hover .unfav-btn,
+.unfav-btn:focus-visible {
   opacity: 1;
 }
 
-.unfav-btn:hover:not(:disabled) {
+.unfav-btn:hover:not([aria-disabled='true']) {
   border-color: #f59e0b;
   color: #f59e0b;
   background: rgba(245, 158, 11, 0.08);
 }
 
-.unfav-btn:disabled {
+.unfav-btn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
 }

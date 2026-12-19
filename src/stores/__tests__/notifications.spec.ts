@@ -36,6 +36,7 @@ import {
   type InboxListResponse,
   type InboxMessage,
   type InboxMessageActionResponse,
+  type InboxPreferencesResponse,
   type InboxStreamEvent,
   type InboxSummary,
 } from '@/api/inboxService'
@@ -186,6 +187,44 @@ describe('useNotificationsStore', () => {
     expect(store.items[0]?.aggregate_count).toBe(3)
     expect(store.nextCursor).toBeNull()
     expect(store.hasMore).toBe(false)
+  })
+
+  it('immediately removes rows that do not match the selected filters', async () => {
+    const unreadInteraction = createMessage('unread-interaction')
+    const readInteraction = createMessage('read-interaction', {
+      is_read: true,
+      read_at: '2026-03-30T01:00:00Z',
+    })
+    const unreadSecurity = createMessage('unread-security', { category: 'security' })
+    const unreadSystem = createMessage('unread-system', { category: 'system' })
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+      items: [unreadInteraction, readInteraction, unreadSecurity, unreadSystem],
+      has_more: false,
+    })
+    const statusRefresh = Promise.withResolvers<InboxListResponse>()
+    const categoryRefresh = Promise.withResolvers<InboxListResponse>()
+    vi.mocked(inboxService.getInbox)
+      .mockReturnValueOnce(statusRefresh.promise)
+      .mockReturnValueOnce(categoryRefresh.promise)
+
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    expect(store.items).toHaveLength(4)
+
+    store.setStatus('unread')
+    expect(store.items).toEqual([unreadSystem, unreadSecurity, unreadInteraction])
+    statusRefresh.resolve({
+      items: [unreadInteraction, unreadSecurity, unreadSystem],
+      has_more: false,
+    })
+    await flushPromises()
+
+    store.setCategory('security')
+    expect(store.items).toEqual([unreadSecurity])
+    categoryRefresh.resolve({ items: [unreadSecurity], has_more: false })
+    await flushPromises()
+
+    expect(store.items).toEqual([unreadSecurity])
   })
 
   it.each([
@@ -375,6 +414,53 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('does not share a pending read with a newer aggregation of the same notification', async () => {
+    const older = createMessage('aggregate')
+    const newer = { ...older, aggregate_count: 2 }
+    const pending = Promise.withResolvers<InboxMessageActionResponse>()
+    const summary = createSummary({ total: 0 })
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [older], has_more: false })
+      .mockResolvedValueOnce({ items: [newer], has_more: false })
+    apiMocks.markInboxRead
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ message: { ...newer, is_read: true }, summary })
+
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    const first = store.markAsRead(older.id)
+    await store.fetchNotifications(true)
+    const second = store.markAsRead(newer.id)
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+    await expect(second).resolves.toBe(true)
+    pending.resolve({ message: { ...older, is_read: true }, summary })
+    await expect(first).resolves.toBe(true)
+    expect(store.items).toEqual([{ ...newer, is_read: true }])
+  })
+
+  it('keeps a newer pending read for the same ID when an old session finishes', async () => {
+    const previous = Promise.withResolvers<InboxMessageActionResponse>()
+    const current = Promise.withResolvers<InboxMessageActionResponse>()
+    apiMocks.markInboxRead
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const store = useNotificationsStore()
+    const first = store.markAsRead('shared')
+    store.$reset()
+    const second = store.markAsRead('shared')
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+
+    previous.reject(new Error('Cancelled'))
+    await expect(first).resolves.toBe(false)
+    const repeated = store.markAsRead('shared')
+    expect(apiMocks.markInboxRead).toHaveBeenCalledTimes(2)
+    current.resolve({
+      message: createMessage('shared', { is_read: true }),
+      summary: createSummary({ total: 0 }),
+    })
+    await expect(Promise.all([second, repeated])).resolves.toEqual([true, true])
+  })
+
   it('ignores a read acknowledgement after the inbox session resets', async () => {
     const previous = createMessage('previous-session', { category: 'security' })
     const current = createMessage('current-session', { category: 'security' })
@@ -460,6 +546,238 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('enables inbox notifications when email is turned on from both channels off', async () => {
+    const store = useNotificationsStore()
+    vi.mocked(inboxService.getInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+    })
+    await store.fetchPreferences()
+
+    await store.savePreferences('system', { email_enabled: true })
+
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledExactlyOnceWith(
+      { system: { inbox_enabled: true, email_enabled: true } },
+      expect.objectContaining({ skipErrorToast: true })
+    )
+  })
+
+  it('prioritizes explicitly disabling inbox over enabling email in the same patch', async () => {
+    const store = useNotificationsStore()
+    await store.savePreferences('system', { inbox_enabled: false, email_enabled: true })
+
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledExactlyOnceWith(
+      { system: { inbox_enabled: false, email_enabled: false } },
+      expect.objectContaining({ skipErrorToast: true })
+    )
+  })
+
+  it('reports a refresh failure after a successful preference save without replacing the cached preferences', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences(true)
+    const previousPreferences = store.preferences
+    const refresh = Promise.withResolvers<InboxPreferencesResponse>()
+    vi.mocked(inboxService.getInboxPreferences).mockReturnValueOnce(refresh.promise)
+
+    const pending = store.savePreferences('interaction', { email_enabled: true })
+    await flushPromises()
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+    expect(store.savingPreferences.interaction).toBe(true)
+
+    refresh.reject(new Error('Preference refresh failed'))
+
+    await expect(pending).resolves.toBe(false)
+    expect(store.preferences).toBe(previousPreferences)
+    expect(store.preferencesByCategory.interaction.email_enabled).toBe(false)
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.savingPreferences.interaction).toBe(false)
+    expect(store.isPreferencesLoading).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'does not misreport a replaced preference refresh when the newer category save ends with %s',
+    async (outcome) => {
+      const previousRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentPreferences: InboxPreferencesResponse = {
+        items: [
+          { category: 'interaction', inbox_enabled: true, email_enabled: true },
+          { category: 'security', inbox_enabled: false, email_enabled: false },
+          { category: 'system', inbox_enabled: true, email_enabled: true },
+        ],
+      }
+      vi.mocked(inboxService.getInboxPreferences)
+        .mockReturnValueOnce(previousRefresh.promise)
+        .mockReturnValueOnce(currentRefresh.promise)
+
+      const store = useNotificationsStore()
+      const previousPreferences = store.preferences
+      const previousSave = store.savePreferences('interaction', { email_enabled: true })
+      await flushPromises()
+      const previousSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[0]?.[0]?.signal
+      const currentSave = store.savePreferences('security', { inbox_enabled: false })
+      await flushPromises()
+      const currentSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[1]?.[0]?.signal
+
+      expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(2)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+      expect(previousSignal?.aborted).toBe(true)
+      expect(currentSignal?.aborted).toBe(false)
+
+      previousRefresh.resolve({
+        items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+      })
+
+      await expect(previousSave).resolves.toBe(true)
+      expect(store.preferences).toBe(previousPreferences)
+      expect(store.preferencesError).toBeNull()
+      expect(store.savingPreferences.interaction).toBe(false)
+      expect(store.savingPreferences.security).toBe(true)
+      expect(store.isPreferencesLoading).toBe(true)
+
+      if (outcome === 'success') currentRefresh.resolve(currentPreferences)
+      else currentRefresh.reject(new Error('Current preference refresh failed'))
+
+      await expect(currentSave).resolves.toBe(outcome === 'success')
+      expect(store.preferences).toEqual(
+        outcome === 'success' ? currentPreferences.items : previousPreferences
+      )
+      expect(store.preferences === previousPreferences).toBe(outcome === 'failure')
+      expect(store.preferencesError).toBe(
+        outcome === 'success' ? null : 'notification.error.preferencesFailed'
+      )
+      expect(store.savingPreferences.interaction).toBe(false)
+      expect(store.savingPreferences.security).toBe(false)
+      expect(store.isPreferencesLoading).toBe(false)
+    }
+  )
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a previous session preference save that finishes with %s while the current save is pending',
+    async (outcome) => {
+      const previousPatch = Promise.withResolvers<InboxPreferencesResponse>()
+      const currentPatch = Promise.withResolvers<InboxPreferencesResponse>()
+      const savedPreference = {
+        category: 'interaction' as const,
+        inbox_enabled: false,
+        email_enabled: false,
+      }
+      vi.mocked(inboxService.patchInboxPreferences)
+        .mockReturnValueOnce(previousPatch.promise)
+        .mockReturnValueOnce(currentPatch.promise)
+      vi.mocked(inboxService.getInboxPreferences).mockResolvedValue({ items: [savedPreference] })
+
+      const store = useNotificationsStore()
+      const previousSave = store.savePreferences('interaction', { email_enabled: true })
+      const previousSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]
+        ?.signal
+      store.$reset()
+      const resetPreferences = store.preferences
+      const currentSave = store.savePreferences('interaction', { inbox_enabled: false })
+      const currentSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[1]?.[1]?.signal
+
+      if (outcome === 'success') previousPatch.resolve({ items: [] })
+      else previousPatch.reject(new Error('Previous session save failed'))
+      const previousResult = await previousSave
+      const stateAfterPreviousSave = {
+        refreshCount: vi.mocked(inboxService.getInboxPreferences).mock.calls.length,
+        preferences: store.preferences,
+        error: store.preferencesError,
+        saving: store.savingPreferences.interaction,
+      }
+
+      currentPatch.resolve({ items: [savedPreference] })
+      const currentResult = await currentSave
+
+      expect(previousSignal).toBeInstanceOf(AbortSignal)
+      expect(previousSignal?.aborted).toBe(true)
+      expect(currentSignal).toBeInstanceOf(AbortSignal)
+      expect(currentSignal).not.toBe(previousSignal)
+      expect(currentSignal?.aborted).toBe(false)
+      expect(previousResult).toBe(false)
+      expect(stateAfterPreviousSave).toEqual({
+        refreshCount: 0,
+        preferences: resetPreferences,
+        error: null,
+        saving: true,
+      })
+      expect(currentResult).toBe(true)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+      expect(store.preferencesByCategory.interaction).toEqual(savedPreference)
+      expect(store.preferencesError).toBeNull()
+      expect(store.savingPreferences.interaction).toBe(false)
+    }
+  )
+
+  it('ignores a previous session preference refresh without releasing the current save', async () => {
+    const previousRefresh = Promise.withResolvers<InboxPreferencesResponse>()
+    const currentPatch = Promise.withResolvers<InboxPreferencesResponse>()
+    const savedPreference = {
+      category: 'interaction' as const,
+      inbox_enabled: false,
+      email_enabled: false,
+    }
+    vi.mocked(inboxService.patchInboxPreferences)
+      .mockResolvedValueOnce({ items: [] })
+      .mockReturnValueOnce(currentPatch.promise)
+    vi.mocked(inboxService.getInboxPreferences)
+      .mockReturnValueOnce(previousRefresh.promise)
+      .mockResolvedValueOnce({ items: [savedPreference] })
+
+    const store = useNotificationsStore()
+    const previousSave = store.savePreferences('interaction', { email_enabled: true })
+    await flushPromises()
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+    const previousPatchSignal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]
+      ?.signal
+    const previousRefreshSignal = vi.mocked(inboxService.getInboxPreferences).mock.calls[0]?.[0]
+      ?.signal
+
+    store.$reset()
+    const resetPreferences = store.preferences
+    const currentSave = store.savePreferences('interaction', { inbox_enabled: false })
+    previousRefresh.resolve({
+      items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+    })
+    const previousResult = await previousSave
+    const stateAfterPreviousSave = {
+      preferences: store.preferences,
+      error: store.preferencesError,
+      saving: store.savingPreferences.interaction,
+    }
+
+    currentPatch.resolve({ items: [savedPreference] })
+    const currentResult = await currentSave
+
+    expect(previousPatchSignal?.aborted).toBe(true)
+    expect(previousRefreshSignal?.aborted).toBe(true)
+    expect(previousResult).toBe(false)
+    expect(stateAfterPreviousSave).toEqual({
+      preferences: resetPreferences,
+      error: null,
+      saving: true,
+    })
+    expect(currentResult).toBe(true)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+    expect(store.preferencesByCategory.interaction).toEqual(savedPreference)
+    expect(store.preferencesError).toBeNull()
+    expect(store.savingPreferences.interaction).toBe(false)
+  })
+
+  it('reports a current preference save failure and releases its saving state', async () => {
+    const patch = Promise.withResolvers<InboxPreferencesResponse>()
+    vi.mocked(inboxService.patchInboxPreferences).mockReturnValueOnce(patch.promise)
+    const store = useNotificationsStore()
+    const pending = store.savePreferences('security', { inbox_enabled: false })
+    expect(store.savingPreferences.security).toBe(true)
+
+    patch.reject(new Error('Preference save failed'))
+
+    await expect(pending).resolves.toBe(false)
+    expect(inboxService.getInboxPreferences).not.toHaveBeenCalled()
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.savingPreferences.security).toBe(false)
+  })
+
   it('applies stream message updates by id and refreshes summary from snapshot events', async () => {
     vi.useFakeTimers()
     vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
@@ -530,7 +848,9 @@ describe('useNotificationsStore', () => {
           ? { event: 'snapshot', data: beforeRead }
           : { event: 'summary.updated', data: live }
         if (order !== 'http first') await emit(event)
-        expect(store.summary).toEqual(order === 'http first' ? afterRead : event.data)
+        expect(store.summary).toEqual(order === 'stream first' ? live : afterRead)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+        expect(getSummary.mock.calls[1]?.[0]?.signal?.aborted).toBe(false)
         refresh.resolve(afterRead)
         await expect(pending).resolves.toBe(true)
         if (order === 'http first') await emit(event)
@@ -549,6 +869,118 @@ describe('useNotificationsStore', () => {
       }
     }
   )
+
+  it.each(['single read', 'all reads'] as const)(
+    'keeps the confirmed unread summary when an opening snapshot arrives after %s refreshes',
+    async (action) => {
+      const unread = createMessage('read-1')
+      const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+      const beforeRead = createSummary({ total: 2, interaction: 2 })
+      const afterRead = createSummary({ total: 1, interaction: 1 })
+      const current = createSummary({ total: 2, interaction: 1, security: 1 })
+      const revalidation = Promise.withResolvers<InboxSummary>()
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [unread], has_more: false })
+        .mockResolvedValue({ items: [read], has_more: false })
+      vi.mocked(inboxService.markInboxRead).mockResolvedValue({
+        message: read,
+        summary: afterRead,
+      })
+      vi.mocked(inboxService.markAllInboxRead).mockResolvedValue({
+        count: 1,
+        summary: afterRead,
+      })
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getSummary
+        .mockResolvedValueOnce(beforeRead)
+        .mockResolvedValueOnce(afterRead)
+        .mockReturnValue(revalidation.promise)
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        const emit = await stream
+        const pending =
+          action === 'single read' ? store.markAsRead(unread.id) : store.markAllAsRead()
+        await expect(pending).resolves.toBe(true)
+        expect(store.items).toEqual([read])
+        expect(store.summary).toEqual(afterRead)
+        expect(store.isSummaryLoading).toBe(false)
+
+        await emit({ event: 'snapshot', data: beforeRead })
+
+        expect(store.summary).toEqual(afterRead)
+        expect(store.unreadDisplayCount).toBe('1')
+        expect(getSummary).toHaveBeenCalledTimes(3)
+        expect(store.isSummaryLoading).toBe(true)
+        revalidation.resolve(current)
+        await flushPromises()
+        expect(store.summary).toEqual(current)
+        expect(store.unreadDisplayCount).toBe('2')
+        expect(store.isSummaryLoading).toBe(false)
+      } finally {
+        store.stopStream()
+        revalidation.resolve(afterRead)
+        await flushPromises()
+      }
+    }
+  )
+
+  it('keeps a live summary when a read refresh starts before stream headers arrive', async () => {
+    const unread = createMessage('unread-a')
+    const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+    const pushed = createMessage('unread-b', { last_event_at: '2026-03-30T02:00:00Z' })
+    const beforeRead = createSummary({ total: 1 })
+    const afterRead = createSummary({ total: 0 })
+    const live = createSummary({ total: 1 })
+    const headers = Promise.withResolvers<Response>()
+    const refresh = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ items: [unread], has_more: false })
+    vi.mocked(inboxService.markInboxRead).mockResolvedValueOnce({
+      message: read,
+      summary: afterRead,
+    })
+    const getSummary = vi.mocked(inboxService.getInboxSummary)
+    getSummary.mockResolvedValueOnce(beforeRead).mockReturnValueOnce(refresh.promise)
+    apiMocks.openInboxStreamResponse.mockReturnValueOnce(headers.promise)
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      expect(store.streamState).toBe('connecting')
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      expect(apiMocks.consumeInboxStream).not.toHaveBeenCalled()
+
+      const pending = store.markAsRead(unread.id)
+      await flushPromises()
+      expect(getSummary).toHaveBeenCalledTimes(2)
+      expect(store.isSummaryLoading).toBe(true)
+      expect(store.items).toEqual([read])
+      expect(store.summary).toEqual(afterRead)
+
+      headers.resolve(new Response('ok'))
+      const emit = await stream
+      expect(store.streamState).toBe('live')
+      await emit({ event: 'message.created', data: pushed })
+      await emit({ event: 'summary.updated', data: live })
+      expect(store.summary).toEqual(live)
+
+      refresh.resolve(afterRead)
+      await expect(pending).resolves.toBe(true)
+
+      expect(store.items).toEqual([pushed, read])
+      expect.soft(store.summary).toEqual(live)
+      expect.soft(store.unreadCount).toBe(1)
+      expect(store.isSummaryLoading).toBe(false)
+      expect(store.summaryError).toBeNull()
+      expect(store.streamState).toBe('live')
+    } finally {
+      store.stopStream()
+      headers.resolve(new Response('ok'))
+      refresh.resolve(afterRead)
+      await flushPromises()
+    }
+  })
 
   it.each(['stream first', 'page first'])(
     'keeps a live notification across a refresh (%s)',
@@ -593,6 +1025,170 @@ describe('useNotificationsStore', () => {
       }
     }
   )
+
+  it('keeps the HTTP read confirmation after a bulk read and allows a newer aggregate to reopen', async () => {
+    const unread = createMessage('bulk-read')
+    const readAt = '2026-03-30T01:00:00Z'
+    const read = { ...unread, is_read: true, read_at: readAt, updated_at: readAt }
+    const newer = {
+      ...unread,
+      aggregate_count: 2,
+      last_event_at: '2026-03-30T02:00:00Z',
+      updated_at: '2026-03-30T02:00:00Z',
+    }
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({ items: [unread], has_more: false })
+      .mockResolvedValueOnce({ items: [read], has_more: false })
+      .mockResolvedValueOnce({ items: [], has_more: false })
+    vi.mocked(inboxService.markAllInboxRead).mockResolvedValueOnce({
+      count: 1,
+      summary: createSummary({ total: 0 }),
+    })
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      const emit = await stream
+      await expect(store.markAllAsRead()).resolves.toBe(true)
+      expect(store.items).toEqual([read])
+
+      store.setStatus('unread')
+      await flushPromises()
+      expect(store.items).toEqual([])
+      await emit({ event: 'message.updated', data: unread })
+      expect(store.items).toEqual([])
+      expect(store.unreadCount).toBe(0)
+
+      await emit({ event: 'message.updated', data: newer })
+      await emit({ event: 'summary.updated', data: createSummary({ total: 1 }) })
+      expect(store.items).toEqual([newer])
+      expect(store.unreadCount).toBe(1)
+      await emit({ event: 'message.updated', data: read })
+      expect(store.items).toEqual([newer])
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('keeps a continuation read confirmation after the unread filter removes the row', async () => {
+    const unread = createMessage('page-read')
+    const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+    const first = createMessage('first-page')
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({ items: [first], next_cursor: 'read-page', has_more: true })
+      .mockResolvedValueOnce({ items: [read], has_more: false })
+      .mockResolvedValueOnce({ items: [first], has_more: false })
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      const emit = await stream
+      await expect(store.loadMoreWithAddedIds()).resolves.toEqual(new Set([read.id]))
+      expect(store.items).toContainEqual(read)
+      store.setStatus('unread')
+      await flushPromises()
+      expect(store.items).toEqual([first])
+
+      await emit({ event: 'message.updated', data: unread })
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBeNull()
+      expect(store.hasMore).toBe(false)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it.each(['first-page', 'continuation'] as const)(
+    'keeps an HTTP archived confirmation from the %s after leaving archived status',
+    async (source) => {
+      const active = createMessage('http-archive', { is_read: true })
+      const archivedAt = '2026-03-30T01:00:00Z'
+      const archived = { ...active, archived_at: archivedAt, updated_at: archivedAt }
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [], has_more: false })
+        .mockResolvedValueOnce({
+          items: source === 'first-page' ? [archived] : [],
+          next_cursor: source === 'continuation' ? 'archived-page' : null,
+          has_more: source === 'continuation',
+        })
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        await store.initialize()
+        const emit = await stream
+        store.setStatus('archived')
+        await flushPromises()
+        if (source === 'continuation') {
+          vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+            items: [archived],
+            has_more: false,
+          })
+          await store.loadMore()
+        }
+        expect(store.items).toEqual([archived])
+        store.setStatus('all')
+        await flushPromises()
+        expect(store.items).toEqual([])
+
+        await emit({ event: 'message.updated', data: active })
+        expect(store.items).toEqual([])
+        expect(store.error).toBeNull()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it('clears HTTP confirmations when the inbox session resets', async () => {
+    const unread = createMessage('http-session')
+    const read = { ...unread, is_read: true, read_at: '2026-03-30T01:00:00Z' }
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({ items: [read], has_more: false })
+      .mockResolvedValueOnce({ items: [unread], has_more: false })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    expect(store.items).toEqual([read])
+
+    store.$reset()
+    await store.fetchNotifications(true)
+    expect(store.items).toEqual([unread])
+  })
+
+  it('keeps visible and recent read confirmations throughout a long paginated inbox session', async () => {
+    const unread = Array.from({ length: 301 }, (_, index) => createMessage(`history-${index}`))
+    const readAt = '2026-03-30T01:00:00Z'
+    const read = unread.map((message) => ({
+      ...message,
+      is_read: true,
+      read_at: readAt,
+      updated_at: readAt,
+    }))
+    for (let offset = 0; offset < read.length; offset += 20) {
+      const next = offset + 20
+      vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+        items: read.slice(offset, next),
+        next_cursor: next < read.length ? `history-${next}` : null,
+        has_more: next < read.length,
+      })
+    }
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      const emit = await stream
+      while (store.hasMore) await store.loadMore()
+      expect(store.items).toHaveLength(301)
+
+      await emit({ event: 'message.updated', data: unread[0]! })
+      expect(store.items.find(({ id }) => id === unread[0]!.id)).toEqual(read[0])
+      store.setStatus('unread')
+      await flushPromises()
+      await emit({ event: 'message.updated', data: unread[300]! })
+      expect(store.items).toEqual([])
+    } finally {
+      store.stopStream()
+    }
+  })
 
   it('keeps only the live rows recorded during the current filter request', async () => {
     const push = createMessage('cancelled-push', { category: 'security' })
@@ -679,6 +1275,432 @@ describe('useNotificationsStore', () => {
     } finally {
       streamController.close()
       store.stopStream()
+    }
+  })
+
+  it('shows connecting while a manual retry refreshes an earlier live stream', async () => {
+    const list = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+    const ready = mockLiveInbox()
+    const store = useNotificationsStore()
+
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      expect(store.streamState).toBe('live')
+      const previousSignal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[0]?.[0]
+        ?.signal
+      expect(previousSignal).toBeInstanceOf(AbortSignal)
+      expect(previousSignal?.aborted).toBe(false)
+
+      vi.mocked(inboxService.getInbox).mockReturnValueOnce(list.promise)
+      vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+      const currentReady = mockLiveInbox()
+      const pending = store.retryStream()
+
+      expect(previousSignal?.aborted).toBe(true)
+      expect(store.streamState).toBe('connecting')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+
+      list.resolve({ items: [createMessage('current')], has_more: false })
+      summary.resolve(createSummary({ total: 1 }))
+      await expect(pending).resolves.toBe(true)
+      await currentReady
+
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      const currentSignal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[1]?.[0]
+        ?.signal
+      expect(currentSignal).toBeInstanceOf(AbortSignal)
+      expect(currentSignal?.aborted).toBe(false)
+    } finally {
+      store.stopStream()
+      list.resolve({ items: [], has_more: false })
+      summary.resolve(createSummary({ total: 0 }))
+      await flushPromises()
+    }
+  })
+
+  it.each(['notifications', 'summary'] as const)(
+    'allows retry after initial %s loading fails',
+    async (failedRequest) => {
+      if (failedRequest === 'notifications') {
+        vi.mocked(inboxService.getInbox).mockRejectedValueOnce(new Error('List unavailable'))
+      } else {
+        vi.mocked(inboxService.getInboxSummary).mockRejectedValueOnce(
+          new Error('Summary unavailable')
+        )
+      }
+
+      const store = useNotificationsStore()
+      try {
+        await expect(store.initialize()).resolves.toBe(false)
+        expect(store.streamState).toBe('degraded')
+        expect(store.streamError).toBe('notification.error.streamDegraded')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const ready = mockLiveInbox()
+        await expect(store.retryStream()).resolves.toBe(true)
+        await ready
+
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each(['initialize', 'retryStream'] as const)(
+    'completes %s with the latest filter request when it replaces the first page',
+    async (start) => {
+      const firstPage = Promise.withResolvers<InboxListResponse>()
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(firstPage.promise)
+        .mockReturnValueOnce(filteredPage.promise)
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      const starting = store[start]()
+      const firstRequestSignal = vi.mocked(inboxService.getInbox).mock.calls[0]?.[1]?.signal
+
+      try {
+        store.setCategory('security')
+        expect(firstRequestSignal?.aborted).toBe(true)
+        firstPage.resolve({ items: [], has_more: false })
+        await flushPromises()
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const filteredMessage = createMessage('filtered-initial-page', { category: 'security' })
+        filteredPage.resolve({ items: [filteredMessage], has_more: false })
+
+        await expect(starting).resolves.toBe(true)
+        await stream
+
+        expect(store.items).toEqual([filteredMessage])
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+        firstPage.resolve({ items: [], has_more: false })
+        filteredPage.resolve({ items: [], has_more: false })
+        await flushPromises()
+      }
+    }
+  )
+
+  it.each(['initialize', 'retryStream'] as const)(
+    'keeps %s degraded when the replacement filter request fails',
+    async (start) => {
+      const firstPage = Promise.withResolvers<InboxListResponse>()
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(firstPage.promise)
+        .mockReturnValueOnce(filteredPage.promise)
+      const store = useNotificationsStore()
+      const starting = store[start]()
+
+      store.setCategory('security')
+      firstPage.resolve({ items: [], has_more: false })
+      filteredPage.reject(new Error('Filtered inbox unavailable'))
+
+      await expect(starting).resolves.toBe(false)
+      expect(store.streamState).toBe('degraded')
+      expect(store.streamError).toBe(
+        start === 'initialize' ? 'notification.error.streamDegraded' : null
+      )
+      expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+      store.stopStream()
+    }
+  )
+
+  it.each([
+    { start: 'initialize', action: 'markAsRead', fails: false, oldFirst: true },
+    { start: 'retryStream', action: 'archiveMessage', fails: false, oldFirst: false },
+    { start: 'initialize', action: 'archiveMessage', fails: true, oldFirst: false },
+    { start: 'retryStream', action: 'markAsRead', fails: true, oldFirst: true },
+  ] as const)(
+    'uses the summary refreshed by $action during $start (failure: $fails)',
+    async ({ start, action, fails, oldFirst }) => {
+      const original = Promise.withResolvers<InboxSummary>()
+      const replacement = Promise.withResolvers<InboxSummary>()
+      const getSummary = vi
+        .mocked(inboxService.getInboxSummary)
+        .mockReturnValueOnce(original.promise)
+        .mockReturnValueOnce(replacement.promise)
+      const id = action === 'markAsRead' ? 'read-1' : 'archived-1'
+      vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+        items: [createMessage(id)],
+        has_more: false,
+      })
+      const store = useNotificationsStore()
+      const starting = store[start]()
+      try {
+        await flushPromises()
+        expect(store.items[0]?.id).toBe(id)
+        const writing = store[action](id)
+        await flushPromises()
+        expect(getSummary.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+        await expect(store.fetchSummary()).resolves.toBe(false)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+
+        if (oldFirst) original.resolve(createSummary({ total: 9 }))
+        await flushPromises()
+        expect(store.streamState).toBe('connecting')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const ready = fails ? null : mockLiveInbox()
+        if (fails) replacement.reject(new Error('Summary unavailable'))
+        else replacement.resolve(createSummary({ total: 2 }))
+        await expect(writing).resolves.toBe(true)
+        if (!oldFirst) original.resolve(createSummary({ total: 9 }))
+
+        await expect(starting).resolves.toBe(!fails)
+        if (ready) await ready
+        expect(store.streamState).toBe(fails ? 'degraded' : 'live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(fails ? 0 : 1)
+        expect(store.summary.total.count).toBe(fails ? 0 : 2)
+        expect(store.summaryError).toBe(fails ? 'notification.error.summaryFailed' : null)
+      } finally {
+        store.stopStream()
+        original.resolve(createSummary())
+        replacement.resolve(createSummary())
+        await flushPromises()
+      }
+    }
+  )
+
+  it('keeps the reset stream idle when an earlier retry fails late', async () => {
+    const list = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+    vi.mocked(inboxService.getInbox).mockReturnValueOnce(list.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+    const store = useNotificationsStore()
+    const pending = store.retryStream()
+
+    store.$reset()
+    list.reject(new Error('Previous list request failed'))
+    summary.reject(new Error('Previous summary request failed'))
+
+    try {
+      await expect(pending).resolves.toBe(false)
+      expect(store.streamState).toBe('idle')
+      expect(store.hasInitialized).toBe(false)
+      expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it.each([
+    { start: 'initialize', stop: 'stopStream', fails: false, initialized: true },
+    { start: 'retryStream', stop: 'stopStream', fails: true, initialized: false },
+    { start: 'initialize', stop: '$reset', fails: false, initialized: false },
+  ] as const)(
+    'ignores an earlier $start refresh after $stop (failure: $fails)',
+    async ({ start, stop, fails, initialized }) => {
+      const list = Promise.withResolvers<InboxListResponse>()
+      const summary = Promise.withResolvers<InboxSummary>()
+      vi.mocked(inboxService.getInbox).mockReturnValueOnce(list.promise)
+      vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+      const store = useNotificationsStore()
+      const pending = store[start]()
+
+      store[stop]()
+      if (fails) {
+        list.reject(new Error('Previous list request failed'))
+        summary.reject(new Error('Previous summary request failed'))
+      } else {
+        list.resolve({ items: [createMessage('previous')], has_more: false })
+        summary.resolve(createSummary({ total: 1 }))
+      }
+
+      try {
+        await expect(pending).resolves.toBe(false)
+        expect(store.streamState).toBe('idle')
+        expect(store.streamError).toBeNull()
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+        expect(store.hasInitialized).toBe(initialized)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each([
+    { previousStart: 'initialize', currentStart: 'retryStream' },
+    { previousStart: 'retryStream', currentStart: 'initialize' },
+  ] as const)(
+    'keeps the newer $currentStart live when an earlier $previousStart finishes late',
+    async ({ previousStart, currentStart }) => {
+      const previousList = Promise.withResolvers<InboxListResponse>()
+      const previousSummary = Promise.withResolvers<InboxSummary>()
+      const currentMessage = createMessage('current')
+      const currentSummary = createSummary({ total: 2 })
+      vi.mocked(inboxService.getInbox)
+        .mockReturnValueOnce(previousList.promise)
+        .mockResolvedValueOnce({ items: [currentMessage], has_more: false })
+      vi.mocked(inboxService.getInboxSummary)
+        .mockReturnValueOnce(previousSummary.promise)
+        .mockResolvedValueOnce(currentSummary)
+      const ready = mockLiveInbox()
+      const store = useNotificationsStore()
+      const previous = store[previousStart]()
+
+      try {
+        await expect(store[currentStart]()).resolves.toBe(true)
+        await ready
+        expect(store.streamState).toBe('live')
+        const currentSignal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[0]?.[0]
+          ?.signal
+
+        previousList.resolve({ items: [createMessage('previous')], has_more: false })
+        previousSummary.resolve(createSummary({ total: 9 }))
+        await expect(previous).resolves.toBe(false)
+        await flushPromises()
+
+        expect(store.streamState).toBe('live')
+        expect(store.streamError).toBeNull()
+        expect(store.hasInitialized).toBe(true)
+        expect(store.items).toEqual([currentMessage])
+        expect(store.summary).toEqual(currentSummary)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        expect(currentSignal).toBeInstanceOf(AbortSignal)
+        expect(currentSignal?.aborted).toBe(false)
+      } finally {
+        store.stopStream()
+        previousList.resolve({ items: [], has_more: false })
+        previousSummary.resolve(createSummary({ total: 0 }))
+        await previous
+      }
+    }
+  )
+
+  it('waits for a read refresh replacing the summary during automatic reconnect', async () => {
+    vi.useFakeTimers()
+    const previous = Promise.withResolvers<InboxSummary>()
+    const current = Promise.withResolvers<InboxSummary>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Initial stream failed'))
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      await flushPromises()
+      vi.mocked(inboxService.getInboxSummary)
+        .mockReturnValueOnce(previous.promise)
+        .mockReturnValueOnce(current.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const ready = mockLiveInbox()
+      const read = store.markAsRead('read-1')
+      await flushPromises()
+      previous.resolve(createSummary({ total: 9 }))
+      await flushPromises()
+      const callsBeforeRead = apiMocks.openInboxStreamResponse.mock.calls.length
+
+      current.resolve(createSummary({ total: 2 }))
+      await read
+      const emit = await ready
+      await emit({ event: 'snapshot', data: createSummary({ total: 3 }) })
+      expect(callsBeforeRead).toBe(1)
+      expect(store.unreadCount).toBe(3)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('stops the active stream and its idle timer when the store is disposed', async () => {
+    vi.useFakeTimers()
+    const store = useNotificationsStore()
+    const ready = mockLiveInbox()
+    await store.initialize()
+    await ready
+    const signal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[0]?.[0]?.signal
+
+    store.$dispose()
+    expect(signal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the new live stream when a stopped reconnect refresh finishes late', async () => {
+    vi.useFakeTimers()
+    const previousList = Promise.withResolvers<InboxListResponse>()
+    const previousSummary = Promise.withResolvers<InboxSummary>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Initial stream failed'))
+    const store = useNotificationsStore()
+
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      vi.mocked(inboxService.getInbox).mockReturnValueOnce(previousList.promise)
+      vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(previousSummary.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(inboxService.getInbox).toHaveBeenCalledTimes(2)
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(2)
+
+      store.stopStream()
+      const ready = mockLiveInbox()
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      expect(store.streamState).toBe('live')
+      const currentSignal = vi.mocked(inboxService.openInboxStreamResponse).mock.calls[1]?.[0]
+        ?.signal
+
+      previousList.resolve({ items: [createMessage('previous')], has_more: false })
+      previousSummary.resolve(createSummary({ total: 9 }))
+      await flushPromises()
+
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(store.streamState).toBe('live')
+      expect(store.streamError).toBeNull()
+      expect(currentSignal).toBeInstanceOf(AbortSignal)
+      expect(currentSignal?.aborted).toBe(false)
+    } finally {
+      store.stopStream()
+      previousList.resolve({ items: [], has_more: false })
+      previousSummary.resolve(createSummary({ total: 0 }))
+      await flushPromises()
+    }
+  })
+
+  it('cancels the scheduled reconnect before a manual retry starts refreshing', async () => {
+    vi.useFakeTimers()
+    const list = Promise.withResolvers<InboxListResponse>()
+    const summary = Promise.withResolvers<InboxSummary>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Initial stream failed'))
+    const store = useNotificationsStore()
+
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      vi.mocked(inboxService.getInbox).mockReturnValueOnce(list.promise)
+      vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(summary.promise)
+      const ready = mockLiveInbox()
+      const pending = store.retryStream()
+      await vi.advanceTimersByTimeAsync(1_000)
+      const callsWhileRetryPending = {
+        list: vi.mocked(inboxService.getInbox).mock.calls.length,
+        summary: vi.mocked(inboxService.getInboxSummary).mock.calls.length,
+        stream: vi.mocked(inboxService.openInboxStreamResponse).mock.calls.length,
+      }
+
+      list.resolve({ items: [createMessage('current')], has_more: false })
+      summary.resolve(createSummary({ total: 1 }))
+      const result = await pending
+      await flushPromises()
+
+      expect(callsWhileRetryPending).toEqual({ list: 2, summary: 2, stream: 1 })
+      expect(result).toBe(true)
+      await ready
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(store.streamState).toBe('live')
+    } finally {
+      store.stopStream()
+      list.resolve({ items: [], has_more: false })
+      summary.resolve(createSummary({ total: 0 }))
+      await flushPromises()
     }
   })
 

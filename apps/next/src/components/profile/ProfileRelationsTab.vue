@@ -1,8 +1,10 @@
 <template>
   <div
+    ref="root"
     class="relations-tab"
     data-testid="profile-relations-tab"
     :data-profile-relations-mode="props.mode"
+    tabindex="-1"
   >
     <ProfileTabHeader v-if="props.showHeader" :title="tabTitle" :count="displayTotal" />
 
@@ -10,6 +12,7 @@
       v-if="error"
       variant="error"
       :description="error"
+      tabindex="-1"
       @action="() => fetchRelations(true)"
     />
 
@@ -25,9 +28,14 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="users.length === 0" variant="empty" :description="emptyDescription" />
+      <StateIndicator
+        v-if="isEmpty"
+        variant="empty"
+        :description="emptyDescription"
+        tabindex="-1"
+      />
 
-      <div v-else class="relations-list">
+      <div v-else-if="users.length > 0" class="relations-list">
         <article v-for="item in users" :key="item.id" class="relation-card glass-surface--elevated">
           <div class="relation-main">
             <Avatar
@@ -64,12 +72,20 @@
             </Button>
             <Button
               v-if="actionLabel && item.id !== currentUserId"
+              class="relation-action"
               type="button"
               :variant="props.mode === 'blocked' ? 'secondary' : 'ghost'"
               size="sm"
-              :loading="actionUserId === item.id"
-              @click="handleRelationAction(item)"
+              :aria-disabled="Boolean(actionUserId) || undefined"
+              :aria-busy="actionUserId === item.id || undefined"
+              @click="handleRelationAction(item, $event)"
             >
+              <Loader2
+                v-if="actionUserId === item.id"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ actionLabel }}
             </Button>
           </div>
@@ -89,7 +105,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { Loader2 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -98,12 +115,18 @@ import { normalizeRelationsSummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import Button from '@/components/ui/Button.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -122,6 +145,8 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const { user } = storeToRefs(authStore)
+const root = useTemplateRef<HTMLElement>('root')
+const removalFocus = useProfileRemovalFocus(root, '.relation-action')
 
 const users = ref<UserListItem[]>([])
 const nextCursor = ref<string | null>(null)
@@ -130,11 +155,24 @@ const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const actionUserId = ref<string | null>(null)
+let disposed = false
+let scopeVersion = 0
+let activeRelationsScope: (() => boolean) | null = null
+let relationsController: AbortController | null = null
+let relationsRequestToken = 0
+let pendingRelationRemovals: Set<string> | null = null
+let summaryController: AbortController | null = null
+let summaryRequestToken = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 const hasMoreState = ref(false)
 const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => users.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (users.value.length || undefined))
 
 const tabTitle = computed(() => {
@@ -174,34 +212,67 @@ const actionLabel = computed(() => {
   }
 })
 
+function captureRelationsScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
+
+function cancelRelations() {
+  relationsRequestToken += 1
+  relationsController?.abort()
+  relationsController = null
+  pendingRelationRemovals = null
+}
+
+function cancelRelationsSummary() {
+  summaryRequestToken += 1
+  summaryController?.abort()
+  summaryController = null
+}
+
 async function fetchRelations(reset = true): Promise<boolean> {
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.()) return false
   if (reset) {
+    cancelRelations()
+    cancelRelationsSummary()
     isLoading.value = true
-    nextCursor.value = null
+    isLoadingMore.value = false
   } else {
     if (isLoading.value || isLoadingMore.value) return false
     isLoadingMore.value = true
   }
 
   error.value = null
+  const controller = new AbortController()
+  relationsController = controller
+  const removedIds = new Set<string>()
+  pendingRelationRemovals = removedIds
+  const requestToken = ++relationsRequestToken
+  const options = {
+    limit: pageSize.value,
+    cursor: reset ? null : nextCursor.value,
+  }
+  const config = { signal: controller.signal, skipErrorToast: true }
 
   try {
     const response =
       props.mode === 'followers'
-        ? await userRelationsService.getFollowers({
-            limit: pageSize.value,
-            cursor: reset ? null : nextCursor.value,
-          })
+        ? await userRelationsService.getFollowers(options, config)
         : props.mode === 'following'
-          ? await userRelationsService.getFollowing({
-              limit: pageSize.value,
-              cursor: reset ? null : nextCursor.value,
-            })
-          : await userRelationsService.getBlockedUsers({
-              limit: pageSize.value,
-              cursor: reset ? null : nextCursor.value,
-            })
-    const nextItems = Array.isArray(response.items) ? response.items : []
+          ? await userRelationsService.getFollowing(options, config)
+          : await userRelationsService.getBlockedUsers(options, config)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
+      return false
+    const nextItems = Array.isArray(response.items)
+      ? response.items.filter((item) => !removedIds.has(item.id))
+      : []
 
     if (reset) {
       users.value = nextItems
@@ -216,13 +287,24 @@ async function fetchRelations(reset = true): Promise<boolean> {
     }
     return true
   } catch (err) {
-    if (users.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+    if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
+      return false
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (isEmpty.value) {
+      error.value = message
+    } else {
+      toastStore.error(message)
     }
     return false
   } finally {
-    isLoading.value = false
-    isLoadingMore.value = false
+    if (isCurrent() && requestToken === relationsRequestToken) {
+      isLoading.value = false
+      isLoadingMore.value = false
+      if (relationsController === controller) {
+        relationsController = null
+        pendingRelationRemovals = null
+      }
+    }
   }
 }
 
@@ -232,8 +314,19 @@ async function loadMore() {
 }
 
 async function refreshRelationsSummary() {
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.()) return
+  cancelRelationsSummary()
+  const controller = new AbortController()
+  summaryController = controller
+  const requestToken = summaryRequestToken
+
   try {
-    const summary = await userRelationsService.getSummary()
+    const summary = await userRelationsService.getSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
     const counts = normalizeRelationsSummaryCounts(summary)
     total.value =
       props.mode === 'followers'
@@ -242,7 +335,12 @@ async function refreshRelationsSummary() {
           ? counts.following
           : counts.blocked
   } catch {
-    total.value = users.value.length > 0 ? users.value.length : null
+    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
+    total.value ??= users.value.length > 0 ? users.value.length : null
+  } finally {
+    if (summaryController === controller) {
+      summaryController = null
+    }
   }
 }
 
@@ -254,40 +352,79 @@ function openUserProfile(userId: string) {
   void router.push({ name: 'user-public-profile', params: { id: userId } })
 }
 
-async function handleRelationAction(target: UserListItem) {
-  if (actionUserId.value || target.id === currentUserId.value) return
+function removeConfirmedRelation(userId: string) {
+  pendingRelationRemovals?.add(userId)
+  const index = users.value.findIndex((item) => item.id === userId)
+  users.value = users.value.filter((item) => item.id !== userId)
+  if (typeof total.value === 'number') {
+    total.value = Math.max(0, total.value - 1)
+  }
+  void refreshRelationsSummary()
+  return index
+}
+
+async function handleRelationAction(target: UserListItem, event?: MouseEvent) {
+  const isCurrent = activeRelationsScope
+  if (!isCurrent?.() || actionUserId.value || target.id === currentUserId.value) return
+  removalFocus.remember(event)
+  const restoreFocus = removalFocus.prepareRemoval()
 
   actionUserId.value = target.id
   try {
     if (props.mode === 'following') {
-      await userRelationsService.unfollowUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      await userRelationsService.unfollowUser(target.id, { skipErrorToast: true })
+      if (!isCurrent()) return
+      const index = removeConfirmedRelation(target.id)
+      void restoreFocus(index, isCurrent)
       toastStore.success(t('profile.unfollowSuccess'))
     } else if (props.mode === 'blocked') {
-      await userRelationsService.unblockUser(target.id)
-      users.value = users.value.filter((item) => item.id !== target.id)
-      if (typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
+      await userRelationsService.unblockUser(target.id, { skipErrorToast: true })
+      if (!isCurrent()) return
+      const index = removeConfirmedRelation(target.id)
+      void restoreFocus(index, isCurrent)
       toastStore.success(t('profile.unblockSuccess'))
     }
   } catch (err) {
+    if (!isCurrent()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    actionUserId.value = null
+    if (isCurrent()) actionUserId.value = null
   }
 }
 
-onMounted(() => {
-  void fetchRelations(true)
-})
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    scopeVersion += 1
+    activeRelationsScope = null
+    cancelRelations()
+    cancelRelationsSummary()
+    users.value = []
+    nextCursor.value = null
+    total.value = null
+    hasMoreState.value = false
+    error.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    actionUserId.value = null
+    if (currentUserId.value) {
+      activeRelationsScope = captureRelationsScope()
+      void fetchRelations(true)
+    }
+  },
+  { immediate: true }
+)
 
 watch(pageSize, () => {
   if (users.value.length === 0 && !isLoading.value) return
   void fetchRelations(true)
+})
+
+onUnmounted(() => {
+  disposed = true
+  unsubscribeSession()
+  cancelRelations()
+  cancelRelationsSummary()
 })
 </script>
 

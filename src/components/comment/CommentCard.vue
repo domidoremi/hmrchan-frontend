@@ -38,7 +38,12 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button type="button" class="menu-item" @click="handleFavorite">
+              <button
+                type="button"
+                class="menu-item"
+                :disabled="isFavoriting"
+                @click="handleFavorite"
+              >
                 <AnimatedIcon
                   name="explore"
                   :fallback-icon="Bookmark"
@@ -47,7 +52,13 @@
                 />
                 <span>{{ comment.is_favorited ? t('post.unfavorite') : t('post.favorite') }}</span>
               </button>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="isDeleting"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ t('common.delete') }}</span>
               </button>
@@ -100,7 +111,7 @@
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? t('profile.unlike') : t('post.likes')"
           :aria-pressed="comment.is_liked"
-          :disabled="!isAuthenticated"
+          :disabled="!isAuthenticated || isLiking"
           @click="handleLike"
         >
           <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" :active="comment.is_liked" />
@@ -232,7 +243,18 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import {
+  reactive,
+  ref,
+  computed,
+  inject,
+  nextTick,
+  onUnmounted,
+  onDeactivated,
+  watch,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -251,9 +273,14 @@ import type { Comment } from '@/types'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import CommentForm from './CommentForm.vue'
 import { commentTreeContextKey } from './commentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -309,13 +336,38 @@ const replyList = useTemplateRef<HTMLDivElement>('replyList')
 const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
+const isDeleting = ref(false)
+const liking = useAuthEntryAttempt()
+const isLiking = liking.busy
+const favoriting = useAuthEntryAttempt()
+const isFavoriting = favoriting.busy
 const showReportDialog = ref(false)
-const isSubmittingReport = ref(false)
+const reporting = useAuthEntryAttempt()
+const isSubmittingReport = reporting.busy
 const reportReason = ref('spam')
 const reportDescription = ref('')
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
+let isUnmounted = false
+
+function cancelCardActions() {
+  liking.cancel()
+  favoriting.cancel()
+  reporting.cancel()
+}
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) reporting.cancel()
+  },
+  { flush: 'sync' }
+)
+watch([() => props.comment.id, () => props.postId, () => user.value?.id], cancelCardActions, {
+  flush: 'sync',
+})
+onDeactivated(cancelCardActions)
 
 async function moveReplyFocus(id: string | null) {
   const button = repliesAction.value
@@ -388,8 +440,10 @@ const userLevelBadge = computed(() => {
   return props.comment.user.level ? badges[props.comment.user.level] || null : null
 })
 
+// Keep each image's fallback position when an interaction replaces the comment object.
+const imageAttachments = computed(() => props.comment.images)
 const commentImages = computed(() =>
-  (props.comment.images ?? []).flatMap((image) => {
+  (imageAttachments.value ?? []).flatMap((image) => {
     const url = normalizeHttpUrl(image.url)
     if (!url) return []
 
@@ -465,36 +519,65 @@ function closeMenu() {
 }
 
 async function handleLike() {
+  if (isLiking.value) return
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  if (props.comment.is_liked) {
-    await commentsStore.unlikeComment(props.comment.id)
-  } else {
-    await commentsStore.likeComment(props.comment.id)
+  const attempt = liking.begin()
+  if (!attempt) return
+  const wasLiked = props.comment.is_liked
+  try {
+    const result = wasLiked
+      ? await commentsStore.unlikeComment(props.comment.id)
+      : await commentsStore.likeComment(props.comment.id)
+    if (attempt.isCurrent() && !result.success) {
+      const errorKey = wasLiked ? 'comment.error.unlikeFailed' : 'comment.error.likeFailed'
+      toastStore.error(t(result.error || errorKey))
+    }
+  } finally {
+    attempt.dispose()
   }
 }
 
 async function handleFavorite() {
+  if (isFavoriting.value) return
   closeMenu()
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  if (props.comment.is_favorited) {
-    await commentsStore.unfavoriteComment(props.comment.id)
-  } else {
-    await commentsStore.favoriteComment(props.comment.id)
-    toastStore.success(t('comment.favoriteSuccess'))
+  const attempt = favoriting.begin()
+  if (!attempt) return
+  const wasFavorited = props.comment.is_favorited
+  try {
+    const result = wasFavorited
+      ? await commentsStore.unfavoriteComment(props.comment.id)
+      : await commentsStore.favoriteComment(props.comment.id)
+    if (!attempt.isCurrent()) return
+
+    if (!result.success) {
+      const errorKey = wasFavorited
+        ? 'comment.error.unfavoriteFailed'
+        : 'comment.error.favoriteFailed'
+      toastStore.error(t(result.error || errorKey))
+      return
+    }
+    if (!wasFavorited) toastStore.success(t('comment.favoriteSuccess'))
+  } finally {
+    attempt.dispose()
   }
 }
 
 function handleReply() {
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
+    return
+  }
+  if (showReplyForm.value) {
+    replyFormRef.value?.focus()
     return
   }
 
@@ -521,12 +604,22 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
-  const result = await commentsStore.deleteComment(props.postId, String(props.comment.id))
-  if (result.success) {
-    toastStore.success(t('comment.deleteSuccess'))
-    commentTreeContext?.onDeleted(String(props.comment.id))
-  } else {
-    toastStore.error(t('comment.error.deleteFailed'))
+  if (isDeleting.value || !canDelete.value) return
+  const session = captureAuthSessionSnapshot()
+  const commentId = String(props.comment.id)
+  isDeleting.value = true
+  try {
+    const result = await commentsStore.deleteComment(props.postId, commentId)
+    // A successful deletion can unmount this card before the store returns.
+    if (!isAuthSessionSnapshotCurrent(session)) return
+    if (result.success) {
+      toastStore.success(t('comment.deleteSuccess'))
+      commentTreeContext?.onDeleted(commentId)
+    } else if (!isUnmounted) {
+      toastStore.error(t('comment.error.deleteFailed'))
+    }
+  } finally {
+    isDeleting.value = false
   }
 }
 
@@ -548,15 +641,19 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!reportReason.value) return
-
-  isSubmittingReport.value = true
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const attempt = reporting.begin()
+  if (!attempt) return
+  const reason = reportReason.value
+  const description = reportDescription.value
   try {
     const result = await commentsStore.reportComment(
       String(props.comment.id),
-      reportReason.value,
-      reportDescription.value || undefined
+      reason,
+      description || undefined,
+      { signal: attempt.signal, skipErrorToast: true }
     )
+    if (!attempt.isCurrent()) return
 
     if (!result.success) {
       toastStore.error(t(result.error || 'comment.error.reportFailed'))
@@ -564,15 +661,18 @@ async function submitReport() {
     }
 
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportReason.value = 'spam'
-    reportDescription.value = ''
+    if (reportReason.value === reason && reportDescription.value === description) {
+      showReportDialog.value = false
+      reportReason.value = 'spam'
+      reportDescription.value = ''
+    }
   } finally {
-    isSubmittingReport.value = false
+    attempt.dispose()
   }
 }
 
 onUnmounted(() => {
+  isUnmounted = true
   fetchRepliesController?.abort()
 })
 </script>
