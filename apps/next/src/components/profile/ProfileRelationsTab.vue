@@ -105,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch, useTemplateRef } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch, useTemplateRef } from 'vue'
 import { Loader2 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -153,7 +153,14 @@ const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const relationsError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = relationsError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const actionUserId = ref<string | null>(null)
 let disposed = false
 let scopeVersion = 0
@@ -249,7 +256,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
 
-  error.value = null
+  relationsError.value = null
   const controller = new AbortController()
   relationsController = controller
   const removedIds = new Set<string>()
@@ -291,7 +298,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
       return false
     const message = err instanceof ApiError ? err.message : t('common.error')
     if (isEmpty.value) {
-      error.value = message
+      relationsError.value = err instanceof ApiError ? err : 'common.error'
     } else {
       toastStore.error(message)
     }
@@ -403,7 +410,7 @@ watch(
     nextCursor.value = null
     total.value = null
     hasMoreState.value = false
-    error.value = null
+    relationsError.value = null
     isLoading.value = false
     isLoadingMore.value = false
     actionUserId.value = null
