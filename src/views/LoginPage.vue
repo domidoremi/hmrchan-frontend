@@ -491,7 +491,10 @@ const { turnstileSiteKey, turnstileEnabled } = useTurnstileConfig()
 const loginIdentifier = ref('')
 const loginPassword = ref('')
 const showLoginPassword = ref(false)
-const credentialsError = ref('')
+const credentialsErrorKey = ref('')
+const credentialsError = computed(() =>
+  credentialsErrorKey.value ? t(credentialsErrorKey.value) : ''
+)
 const credentialsErrorCode = ref('')
 const requiresCredentialsTurnstile = ref(false)
 
@@ -659,7 +662,7 @@ async function executeTurnstileChallenge(
 }
 
 function clearInlineErrors() {
-  credentialsError.value = ''
+  credentialsErrorKey.value = ''
   credentialsErrorCode.value = ''
   riskErrorKey.value = ''
   mfaErrorKey.value = ''
@@ -667,7 +670,7 @@ function clearInlineErrors() {
 
 function setAttemptError(isRisk: boolean, key: string) {
   if (isRisk) riskErrorKey.value = key
-  else credentialsError.value = t(key)
+  else credentialsErrorKey.value = key
 }
 
 function getPrimaryFallbackRedirect(): string {
@@ -767,7 +770,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
         if (loginModel.shouldRequireCredentialsTurnstile(result)) {
           requiresCredentialsTurnstile.value = true
         }
-        credentialsError.value = t(result.error)
+        credentialsErrorKey.value = result.error
         credentialsErrorCode.value = result.code || ''
       }
       return
@@ -787,7 +790,7 @@ async function handleCredentialsSubmit() {
     password: loginPassword.value,
   })
   if (!validation.valid) {
-    credentialsError.value = t(validation.messageKey)
+    credentialsErrorKey.value = validation.messageKey
     return
   }
   nextRedirectTarget.value = redirectTo.value
@@ -887,7 +890,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
     if (handoffPreparation.status === 'error') {
       resetGoogleClientChallengeState()
       setGooglePopupStatus('error', handoffPreparation.messageKey)
-      credentialsError.value = t(handoffPreparation.messageKey)
+      credentialsErrorKey.value = handoffPreparation.messageKey
       return
     }
 
@@ -915,7 +918,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
     message.error === 'popup_blocked' || message.error === 'popup_closed' ? 'blocked' : 'error',
     errorKey
   )
-  credentialsError.value = t(errorKey)
+  credentialsErrorKey.value = errorKey
 }
 
 function handleGoogleClientChallengeExpire() {
@@ -938,7 +941,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
 
     if (!handoff) {
       setGooglePopupStatus('error', 'auth.error.callbackMissingHandoffCode')
-      credentialsError.value = t('auth.error.callbackMissingHandoffCode')
+      credentialsErrorKey.value = 'auth.error.callbackMissingHandoffCode'
       return
     }
 
@@ -954,7 +957,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
       if (loginModel.isExpiredGoogleHandoffResult(result)) {
         resetGoogleClientChallengeState()
         setGooglePopupStatus('error', 'auth.error.googleLoginExpired')
-        credentialsError.value = ''
+        credentialsErrorKey.value = ''
         return
       }
       googleClientChallengeError.value = t(result.error)
@@ -978,7 +981,7 @@ async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {
   restoreRequests.cancel()
   cancelPasskeyAttempt()
   if (!GOOGLE_AUTH_ENABLED) {
-    credentialsError.value = t('auth.error.googleLoginFailed')
+    credentialsErrorKey.value = 'auth.error.googleLoginFailed'
     return
   }
 
@@ -991,7 +994,7 @@ async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {
 
   if (result.status === 'error') {
     setGooglePopupStatus('error', result.error)
-    credentialsError.value = t(result.error)
+    credentialsErrorKey.value = result.error
   }
 }
 
