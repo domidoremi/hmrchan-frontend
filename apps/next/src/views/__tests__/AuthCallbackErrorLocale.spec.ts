@@ -350,6 +350,17 @@ async function switchErrorLanguages({
     }
     if (channel === 'risk') {
       expect(panel.getComponent(Input).element).toBe(inputs[0]?.element)
+      expect
+        .soft(error.attributes())
+        .toMatchObject({ id: 'callback-risk-code-error', role: 'alert' })
+      expect
+        .soft(wrapper.findAll('#callback-risk-code-error').map((node) => node.element))
+        .toEqual([error.element])
+      expect
+        .soft(wrapper.findAll('[role="alert"]').map((node) => node.element))
+        .toEqual([error.element])
+      expect.soft(inputs[0]?.attributes('aria-describedby')).toBe('callback-risk-code-error')
+      expect.soft(inputs[0]?.attributes('aria-invalid')).toBeUndefined()
       expect(panel.get('label').text()).toBe(auth.riskVerificationCode)
       expect(panel.get('.auth-helper--emphasis').element.textContent).toBe(riskInstruction)
       expect(panel.get('input').attributes('maxlength')).toBe('8')
@@ -429,11 +440,15 @@ async function retryRiskSuccessfully(wrapper: VueWrapper, previousRequests: numb
   const retry = deferred<AuthFlowResult>()
   const executions = mocks.turnstile.execute.mock.calls.length
   const resets = mocks.turnstile.reset.mock.calls.length
+  const input = wrapper.get<HTMLInputElement>('#callback-risk-code')
   mocks.authStore.verifyRiskLogin.mockReturnValueOnce(retry.promise)
   await wrapper.get('form button[type="submit"]').trigger('click')
   await flushPromises()
   expect(wrapper.find('.field-error').exists()).toBe(false)
-  expect(wrapper.get<HTMLInputElement>('#callback-risk-code').element.value).toBe(riskDraft)
+  expect(wrapper.find('#callback-risk-code-error').exists()).toBe(false)
+  expect(input.attributes('aria-describedby')).toBeUndefined()
+  expect(input.attributes('aria-invalid')).toBeUndefined()
+  expect(input.element.value).toBe(riskDraft)
   expect(wrapper.get<HTMLButtonElement>('form button[type="submit"]').element.disabled).toBe(true)
   expect(mocks.turnstile.execute).toHaveBeenCalledTimes(executions + 1)
   expect(mocks.authStore.verifyRiskLogin).toHaveBeenCalledTimes(previousRequests + 1)
@@ -523,7 +538,7 @@ describe('callback persistent error language', () => {
     }
   )
 
-  it.each(['local', 'returned'] as const)(
+  it.each(['local', 'returned', 'challenge'] as const)(
     'translates a %s risk-code error without discarding its pending token or draft',
     async (source) => {
       mocks.authStore.completeGoogleAuth.mockResolvedValueOnce(riskChallenge)
@@ -533,21 +548,31 @@ describe('callback persistent error language', () => {
           error: 'auth.error.riskVerificationInvalid',
         } satisfies AuthFlowResult)
       }
+      if (source === 'challenge') mocks.turnstile.execute.mockResolvedValueOnce('')
       const { wrapper, i18n } = await mountCallback()
       const input = wrapper.get<HTMLInputElement>('#callback-risk-code')
-      if (source === 'returned') await input.setValue(riskDraft)
+      expect(input.attributes('aria-describedby')).toBeUndefined()
+      expect(input.attributes('aria-invalid')).toBeUndefined()
+      expect(wrapper.find('#callback-risk-code-error').exists()).toBe(false)
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      if (source !== 'local') await input.setValue(riskDraft)
       await wrapper.get('form button[type="submit"]').trigger('click')
       await flushPromises()
-      expect(mocks.authStore.verifyRiskLogin).toHaveBeenCalledTimes(source === 'local' ? 0 : 1)
+      expect(mocks.authStore.verifyRiskLogin).toHaveBeenCalledTimes(source === 'returned' ? 1 : 0)
       expect(mocks.turnstile.execute).toHaveBeenCalledTimes(source === 'local' ? 0 : 1)
       if (source === 'local') await input.setValue(riskDraft)
       await switchErrorLanguages({
         wrapper,
         i18n,
         channel: 'risk',
-        errorKey: source === 'local' ? 'codeRequired' : 'riskVerificationInvalid',
+        errorKey:
+          source === 'local'
+            ? 'codeRequired'
+            : source === 'challenge'
+              ? 'turnstileRequired'
+              : 'riskVerificationInvalid',
       })
-      await retryRiskSuccessfully(wrapper, source === 'local' ? 0 : 1)
+      await retryRiskSuccessfully(wrapper, source === 'returned' ? 1 : 0)
     }
   )
 
