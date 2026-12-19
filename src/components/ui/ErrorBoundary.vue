@@ -89,7 +89,22 @@ onScopeDispose(invalidateCopy)
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
-onErrorCaptured((error: Error, instance, info: string) => {
+function normalizeCapturedError(value: unknown): Error {
+  if (value instanceof Error) return value
+  if (typeof value === 'string') return new Error(value)
+  if (
+    value &&
+    typeof value === 'object' &&
+    'message' in value &&
+    typeof value.message === 'string'
+  ) {
+    return new Error(value.message)
+  }
+  return new Error('An unexpected error occurred')
+}
+
+onErrorCaptured((caught: unknown, instance, info: string) => {
+  const error = normalizeCapturedError(caught)
   invalidateCopy()
   hasError.value = true
   errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
@@ -97,11 +112,10 @@ onErrorCaptured((error: Error, instance, info: string) => {
   timestamp.value = new Date().toLocaleString()
 
   if (props.logError) {
-    console.error('[ErrorBoundary] Caught error:', error)
+    console.error('[ErrorBoundary] Caught error:', caught)
     console.error('[ErrorBoundary] Component info:', info)
   }
 
-  props.onError?.(error, info)
   emit('error', error, info)
 
   return false
