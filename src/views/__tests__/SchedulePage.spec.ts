@@ -211,6 +211,97 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
   })
 
+  describe('detail scrolling motion preferences', () => {
+    const scrollIntoView = vi.fn()
+    let reducedMotion = false
+    let restoreEnvironment: (() => void)[] = []
+
+    function replaceProperty(target: object, key: string, value: unknown) {
+      const original = Object.getOwnPropertyDescriptor(target, key)
+      Object.defineProperty(target, key, { configurable: true, writable: true, value })
+      restoreEnvironment.push(() => {
+        if (original) Object.defineProperty(target, key, original)
+        else Reflect.deleteProperty(target, key)
+      })
+    }
+
+    beforeEach(() => {
+      scrollIntoView.mockClear()
+      reducedMotion = false
+      for (const [element, attribute] of [
+        [document.documentElement, 'data-motion'],
+        [document.documentElement, 'data-smooth-scroll'],
+        [document.body, 'data-motion'],
+      ] as const) {
+        const original = element.getAttribute(attribute)
+        element.removeAttribute(attribute)
+        restoreEnvironment.push(() => {
+          if (original === null) element.removeAttribute(attribute)
+          else element.setAttribute(attribute, original)
+        })
+      }
+      replaceProperty(Element.prototype, 'scrollIntoView', scrollIntoView)
+      replaceProperty(window, 'innerWidth', 390)
+      replaceProperty(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => {
+        callback(0)
+        return 0
+      })
+      replaceProperty(window, 'matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(() => true),
+      }))
+    })
+
+    afterEach(() => {
+      for (const restore of restoreEnvironment.reverse()) restore()
+      restoreEnvironment = []
+    })
+
+    it('uses the current system motion preference when opening an event on mobile', async () => {
+      const { wrapper } = await mountSchedule('/schedule')
+      await wrapper.get('.agenda-events-list .event-card').trigger('click')
+      await flushPromises()
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'smooth' })
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+        wrapper.get('.schedule-detail-shell').element
+      )
+
+      await wrapper.get('.schedule-detail-shell__close').trigger('click')
+      await flushPromises()
+      reducedMotion = true
+      await wrapper.get('.agenda-events-list .event-card').trigger('click')
+      await flushPromises()
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(2)
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'instant' })
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+        wrapper.get('.schedule-detail-shell').element
+      )
+    })
+
+    it.each(['none', 'reduced'])(
+      'uses an updated page motion preference of %s when opening an event on mobile',
+      async (motion) => {
+        const { wrapper } = await mountSchedule('/schedule')
+        document.documentElement.dataset['motion'] = motion
+        await wrapper.get('.agenda-events-list .event-card').trigger('click')
+        await flushPromises()
+
+        expect(scrollIntoView).toHaveBeenCalledTimes(1)
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
+        expect(scrollIntoView.mock.contexts[0]).toBe(wrapper.get('.schedule-detail-shell').element)
+      }
+    )
+  })
+
   describe('planner dates', () => {
     const plannerStubs = {
       PageHeroShell: { template: '<header><slot name="actions" /></header>' },

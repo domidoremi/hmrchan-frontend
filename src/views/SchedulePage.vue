@@ -737,6 +737,7 @@ import { ApiError } from '@/api'
 import { getFallbackScheduleById, getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
+import { getPreferredScrollBehavior } from '@/utils/performance'
 import { isBrowseDateInRange, MAX_BROWSE_YEAR, MIN_BROWSE_YEAR } from '@/utils/browseState'
 import {
   isServiceUnavailableError,
@@ -1383,7 +1384,7 @@ function scrollDetailPanelIntoView() {
     window.requestAnimationFrame(() => {
       detailPanelRef.value?.scrollIntoView({
         block: 'start',
-        behavior: 'smooth',
+        behavior: getPreferredScrollBehavior(),
       })
     })
   })

@@ -36,9 +36,9 @@ vi.mock('@/api', () => ({
   },
 }))
 vi.mock('@/stores', async () => {
-  const { reactive } = await import('vue')
+  const { reactive, toRef } = await import('vue')
   return {
-    useAuthStore: () => reactive(mocks.authState),
+    useAuthStore: () => ({ isAuthenticated: toRef(reactive(mocks.authState), 'isAuthenticated') }),
     useDiscussionsStore: () => reactive(mocks.discussionState),
   }
 })
@@ -134,6 +134,88 @@ beforeEach(() => {
   mocks.trending.mockResolvedValue({ items: [] })
   mocks.getSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.setSnapshot.mockResolvedValue(undefined)
+})
+
+describe('community anchor scrolling', () => {
+  const scrollIntoView = vi.fn()
+  let reducedMotion = false
+  let page: VueWrapper | undefined
+  let restoreEnvironment: (() => void)[] = []
+
+  beforeEach(() => {
+    reducedMotion = false
+    scrollIntoView.mockClear()
+    const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    })
+    restoreEnvironment.push(() => {
+      if (originalScroll) Object.defineProperty(Element.prototype, 'scrollIntoView', originalScroll)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    })
+    for (const [element, attribute] of [
+      [document.documentElement, 'data-motion'],
+      [document.documentElement, 'data-smooth-scroll'],
+      [document.body, 'data-motion'],
+    ] as const) {
+      const original = element.getAttribute(attribute)
+      element.removeAttribute(attribute)
+      restoreEnvironment.push(() => {
+        if (original === null) element.removeAttribute(attribute)
+        else element.setAttribute(attribute, original)
+      })
+    }
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+      }))
+    )
+  })
+
+  afterEach(() => {
+    page?.unmount()
+    page = undefined
+    vi.unstubAllGlobals()
+    for (const restore of restoreEnvironment.reverse()) restore()
+    restoreEnvironment = []
+  })
+
+  it.each([
+    { name: 'composer', index: 0, target: '.composer-section' },
+    { name: 'recent discussions', index: 1, target: '.community-section' },
+    { name: 'hot topics', index: 2, target: '.community-section' },
+  ])('uses the current motion preference when locating $name', async ({ index, target }) => {
+    mocks.authState.isAuthenticated = true
+    page = shallowMount(CommunityPage, {
+      global: {
+        ...globalOptions,
+        stubs: {
+          ...globalOptions.stubs,
+          Button: {
+            emits: ['click'],
+            template: '<button @click="$emit(\'click\')"><slot /></button>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    const action = page.findAll('.community-priority-card')[index]!.get('button')
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' })
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(page.get(target).element)
+
+    reducedMotion = true
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'instant', block: 'start' })
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(page.get(target).element)
+  })
 })
 
 describe('community request lifecycle', () => {
