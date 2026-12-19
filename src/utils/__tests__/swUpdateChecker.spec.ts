@@ -696,6 +696,69 @@ describe('sw-update-checker', () => {
     )
   })
 
+  it('keeps the manual update action pending until the registration query completes', async () => {
+    setRoute('/contact', 'prompt')
+    const { serviceWorker, registration } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const waitingWorker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+
+    const query = Promise.withResolvers<MockRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(query.promise)
+    const result = mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick()
+
+    try {
+      expect(result).toBeInstanceOf(Promise)
+      const completed = vi.fn()
+      const completion = Promise.resolve(result).then(completed)
+      await flushMicrotasks()
+
+      expect(completed).not.toHaveBeenCalled()
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+
+      query.resolve(registration)
+      await completion
+
+      expect(completed).toHaveBeenCalledOnce()
+      expect(waitingWorker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    } finally {
+      query.resolve(registration)
+      await flushMicrotasks()
+    }
+  })
+
+  it('rejects the manual update action when the registration query fails and allows retry', async () => {
+    setRoute('/contact', 'prompt')
+    const { serviceWorker, registration } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const waitingWorker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+
+    const query = Promise.withResolvers<MockRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(query.promise)
+    const action = mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick
+    const result = action?.()
+
+    try {
+      expect(result).toBeInstanceOf(Promise)
+      const error = new TypeError('Registration query failed')
+      query.reject(error)
+      await expect(result).rejects.toBe(error)
+
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+
+      await action?.()
+      expect(waitingWorker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    } finally {
+      query.resolve(registration)
+      await flushMicrotasks()
+    }
+  })
+
   it('manual update on protected pages activates without forcing a reload', async () => {
     setRoute('/contact', 'prompt')
 

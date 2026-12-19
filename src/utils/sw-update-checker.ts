@@ -174,9 +174,7 @@ function showAvailableToast(): void {
     title: updateTitle(),
     action: {
       label: updateNowLabel(),
-      onClick: () => {
-        void handleManualUpdateAction()
-      },
+      onClick: handleManualUpdateAction,
     },
   })
 }
