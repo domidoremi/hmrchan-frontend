@@ -84,6 +84,7 @@
                   />
 
                   <img
+                    ref="activeImageRef"
                     class="media-viewer-item"
                     :class="{ 'is-loaded': isMediaLoaded }"
                     :src="activeImageSrc"
@@ -484,6 +485,7 @@ const shouldLoadComments = ref(false)
 const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
+const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
 const navigationContext = ref<PostNavigationContext | null>(null)
@@ -671,7 +673,8 @@ function nextMedia(): boolean {
   )
 }
 
-function onMediaLoad() {
+function onMediaLoad(event?: Event) {
+  if (event && event.currentTarget !== activeImageRef.value) return
   isMediaLoaded.value = true
 
   if (allowAdjacentMediaPreload.value) {
@@ -679,7 +682,8 @@ function onMediaLoad() {
   }
 }
 
-function onActiveImageError(): void {
+function onActiveImageError(event: Event): void {
+  if (event.currentTarget !== activeImageRef.value) return
   if (activeImageCandidateIndex.value + 1 < activeImageCandidates.value.length) {
     activeImageCandidateIndex.value += 1
     isMediaLoaded.value = false

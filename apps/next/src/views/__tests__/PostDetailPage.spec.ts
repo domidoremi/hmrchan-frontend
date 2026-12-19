@@ -1488,6 +1488,37 @@ describe('PostDetailPage', () => {
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores load events from an image leaving the media viewer', async () => {
+    mocks.loadCachedPostMock.mockResolvedValue({ data: galleryPost, fromCache: false })
+    const wrapper = mountDetailPage({ attachToBody: true })
+
+    try {
+      await flushPromises()
+      const leavingImage = wrapper.get('img.media-viewer-item')
+      expect(leavingImage.attributes('src')).toBe('/media/media-1/large.jpg')
+
+      await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+      expect(leavingImage.element.isConnected).toBe(true)
+      expect(leavingImage.element.parentElement?.classList).toContain(
+        'media-slide-left-leave-active'
+      )
+      await leavingImage.trigger('load')
+
+      await vi.waitFor(() =>
+        expect(wrapper.get('img.media-viewer-item').element).not.toBe(leavingImage.element)
+      )
+      const currentImage = wrapper.get('img.media-viewer-item')
+      expect(currentImage.attributes('src')).toBe('/media/media-2/large.jpg')
+      expect(currentImage.classes()).not.toContain('is-loaded')
+
+      await currentImage.trigger('load')
+      expect(currentImage.classes()).toContain('is-loaded')
+    } finally {
+      wrapper.unmount()
+      await flushAnimationFrame()
+    }
+  })
+
   it('keeps the lightbox closed when media returns after an empty detail refresh', async () => {
     const refreshedPost = reactive({
       ...galleryPost,
