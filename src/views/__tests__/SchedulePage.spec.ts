@@ -419,6 +419,39 @@ describe('SchedulePage', () => {
       }
     )
 
+    it.each(
+      (['altKey', 'ctrlKey', 'metaKey'] as const).flatMap((modifier) =>
+        ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].map((key) => ({ modifier, key }))
+      )
+    )('does not intercept $modifier + $key in the calendar', async ({ modifier, key }) => {
+      const target = document.createElement('div')
+      document.body.append(target)
+      const { wrapper } = await mountSchedule(
+        '/schedule?view=month&month=2026-07',
+        plannerStubs,
+        target
+      )
+      try {
+        const cell = wrapper.get<HTMLButtonElement>('.calendar-cell--today')
+        cell.element.focus()
+        expect(document.activeElement).toBe(cell.element)
+        const event = new KeyboardEvent('keydown', {
+          key,
+          [modifier]: true,
+          bubbles: true,
+          cancelable: true,
+        })
+
+        cell.element.dispatchEvent(event)
+
+        expect(event.defaultPrevented).toBe(false)
+        expect(document.activeElement).toBe(cell.element)
+      } finally {
+        wrapper.unmount()
+        target.remove()
+      }
+    })
+
     it.each(['1969-12-31', '2101-01-01'])(
       'shows a detail dated %s without writing its date into the browse address',
       async (date) => {
