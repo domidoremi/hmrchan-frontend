@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testState = vi.hoisted(() => ({
   twoFactorService: {
@@ -103,7 +103,27 @@ function mountSection() {
   })
 }
 
+async function mountTotpSetup() {
+  testState.twoFactorService.setup.mockResolvedValueOnce({
+    secret: 'test-secret',
+    otpauth_url: 'otpauth://test',
+  })
+  const wrapper = mountSection()
+  await flushPromises()
+  await wrapper.get('.two-factor-status-card button').trigger('click')
+  await flushPromises()
+  expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(
+    'profile.twoFactorSetupReady'
+  )
+  expect(testState.toastStore.error).not.toHaveBeenCalled()
+  testState.toastStore.success.mockClear()
+  return wrapper
+}
+
 describe('ProfileSecurityMfaSection', () => {
+  const originalClipboard = navigator.clipboard
+  const originalExecCommand = document.execCommand
+
   beforeEach(() => {
     vi.restoreAllMocks()
     vi.clearAllMocks()
@@ -115,6 +135,74 @@ describe('ProfileSecurityMfaSection', () => {
     testState.toastStore.warning.mockReset()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
   })
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: originalClipboard,
+    })
+    document.execCommand = originalExecCommand
+  })
+
+  it.each([
+    { api: 'missing', fallback: true, copied: true },
+    { api: 'rejected', fallback: true, copied: true },
+    { api: 'available', fallback: false, copied: true },
+    { api: 'rejected', fallback: false, copied: false },
+  ])(
+    'reports copy results with clipboard=$api and fallback=$fallback',
+    async ({ api, fallback, copied }) => {
+      const writeText =
+        api === 'rejected'
+          ? vi.fn().mockRejectedValue(new Error('Clipboard unavailable'))
+          : vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: api === 'missing' ? undefined : { writeText },
+      })
+      const copy = vi.fn(() => {
+        expect(document.querySelector('textarea')?.value).toBe('test-secret')
+        return fallback
+      })
+      document.execCommand = copy
+      const wrapper = await mountTotpSetup()
+      try {
+        await wrapper.get('.two-factor-actions--stacked button').trigger('click')
+        await flushPromises()
+
+        expect(testState.toastStore.success.mock.calls).toEqual(
+          copied ? [['profile.twoFactorCopied']] : []
+        )
+        expect(testState.toastStore.error.mock.calls).toEqual(copied ? [] : [['common.error']])
+        expect(copy.mock.calls).toEqual(api === 'available' ? [] : [['copy']])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['resolve', 'reject'])(
+    'ignores a clipboard request that %ss after unmount',
+    async (outcome) => {
+      const writing = Promise.withResolvers<void>()
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: vi.fn().mockReturnValue(writing.promise) },
+      })
+      document.execCommand = vi.fn(() => true)
+      const wrapper = await mountTotpSetup()
+      await wrapper.get('.two-factor-actions--stacked button').trigger('click')
+      wrapper.unmount()
+
+      if (outcome === 'resolve') writing.resolve()
+      else writing.reject(new Error('Clipboard unavailable'))
+      await flushPromises()
+
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(document.execCommand).not.toHaveBeenCalled()
+    }
+  )
 
   it('renders passkey metadata from 2FA status', async () => {
     const wrapper = mountSection()
