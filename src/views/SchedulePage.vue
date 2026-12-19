@@ -1049,6 +1049,8 @@ function getDayAriaLabel(day: CalendarDay): string {
 }
 
 function handleCalendarKeydown(e: KeyboardEvent) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return
+
   const grid = calendarRef.value
   if (!grid) return
 
