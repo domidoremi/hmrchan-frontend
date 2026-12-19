@@ -250,7 +250,7 @@ defineOptions({ name: 'ProfileSecurityPage' })
 const authStore = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const activePanel = ref<SecurityPanelId>('credentials')
 const {
@@ -354,7 +354,7 @@ const activePanelCard = computed(() =>
 )
 
 function formatDateTime(value?: string | null): string {
-  return formatOptionalIntlDateTime(value, { fallback: '—' })
+  return formatOptionalIntlDateTime(value, { fallback: '—', locale: locale.value })
 }
 
 function currentPanelElement(): HTMLElement | null {

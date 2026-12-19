@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRouter, createMemoryHistory } from 'vue-router'
 
@@ -46,9 +46,12 @@ const deviceSessionState = reactive<{
   isRevoking: boolean
 }>({ sessions: [], isLoading: false, fetchFailed: false, isRevoking: false })
 
+const locale = ref('en')
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => (key === 'common.error' ? '出错了' : key),
+    locale,
   }),
 }))
 
@@ -164,6 +167,7 @@ function createTestRouter(initialPath = '/profile/security') {
 
 describe('ProfileSecurityPage', () => {
   beforeEach(() => {
+    locale.value = 'en'
     deviceSessionState.sessions = [
       { id: 'user-a-current', is_trusted: true },
       { id: 'user-a-other', is_trusted: false },
@@ -222,6 +226,27 @@ describe('ProfileSecurityPage', () => {
     expect(securityPageState.fetchSessions).toHaveBeenCalledTimes(1)
     expect(securityPageState.getProfile).toHaveBeenCalledTimes(1)
     wrapper.unmount()
+  })
+
+  it('reformats the loaded last-login overview when the application locale changes', async () => {
+    const router = await createTestRouter()
+    const wrapper = mount(ProfileSecurityPage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    const date = new Date('2026-04-28T00:00:00.000Z')
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ja', 'en']) {
+      locale.value = language
+      await flushPromises()
+
+      expect(wrapper.get('.security-stat:nth-child(3) .security-stat__hint').text()).toBe(
+        new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+      )
+    }
+    expect(securityPageState.getMySecuritySummary).toHaveBeenCalledTimes(1)
+    expect(securityPageState.getProfile).toHaveBeenCalledTimes(1)
+    expect(securityPageState.fetchSessions).toHaveBeenCalledTimes(1)
   })
 
   it('clears the previous account and ignores its late security responses after switching accounts', async () => {

@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuditActivityResponse } from '@/api/auditService'
 
@@ -8,9 +9,12 @@ const securityMocks = vi.hoisted(() => ({
   formatRelativeTime: vi.fn((value: string | null | undefined) => `relative:${value ?? 'none'}`),
 }))
 
+const locale = ref('en')
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
+    locale,
   }),
 }))
 
@@ -53,6 +57,7 @@ import ProfileSecurityTab from '../ProfileSecurityTab.vue'
 
 describe('ProfileSecurityTab', () => {
   beforeEach(() => {
+    locale.value = 'en'
     securityMocks.getMySecuritySummary.mockReset()
     securityMocks.getMyActivity.mockReset()
     securityMocks.formatRelativeTime.mockClear()
@@ -107,6 +112,26 @@ describe('ProfileSecurityTab', () => {
     expect(wrapper.text()).toContain('relative:2026-04-10T00:00:00.000Z')
     expect(wrapper.text()).toContain('/login')
     expect(wrapper.text()).toContain('127.0.0.1')
+  })
+
+  it('reformats loaded security timestamps when the application locale changes', async () => {
+    const wrapper = mount(ProfileSecurityTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    const dates = ['2026-04-10T00:00:00.000Z', '2026-04-09T00:00:00.000Z']
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ja', 'en']) {
+      locale.value = language
+      await flushPromises()
+
+      expect(wrapper.findAll('.summary-meta .meta-value').map((node) => node.text())).toEqual(
+        dates.map((value) => new Date(value).toLocaleString(language))
+      )
+    }
+    expect(securityMocks.getMySecuritySummary).toHaveBeenCalledTimes(1)
+    expect(securityMocks.getMyActivity).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
   it('shows error state and retries on action', async () => {

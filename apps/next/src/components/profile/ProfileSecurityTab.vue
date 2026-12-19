@@ -129,7 +129,7 @@ withDefaults(
   }
 )
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const summary = ref<SecuritySummary | null>(null)
 const activity = ref<AuditActivityItem[]>([])
@@ -140,7 +140,7 @@ let loadToken = 0
 
 function formatDate(value?: string | null) {
   if (!value) return '—'
-  return new Date(value).toLocaleString()
+  return new Date(value).toLocaleString(locale.value)
 }
 
 async function loadSecurityData() {
