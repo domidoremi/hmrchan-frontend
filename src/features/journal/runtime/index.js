@@ -37,6 +37,7 @@ export function createJournalRuntime(navigate, options = {}) {
     translate?.(enabled ? 'common.zoomOut' : 'common.zoomIn') ?? (enabled ? 'Zoom Out' : 'Zoom In')
   runtime.refreshLocalizedControls = () => {
     if (lifetime.signal.aborted) return
+    selection.refresh()
     runtime.UI.refreshBackLabel()
     const zoom = document.querySelector('#app-dialog[open] [data-gallery-zoom]')
     if (zoom)
