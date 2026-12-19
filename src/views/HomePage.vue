@@ -1195,6 +1195,11 @@ import {
 } from '@/views/homepage/bubbleRevealState'
 import { useHomeViewModel } from '@/views/homepage/useHomeViewModel'
 import { useHomeQuickNav } from '@/views/homepage/useHomeQuickNav'
+import {
+  cleanupHomeScrollTrigger as cleanupScrollTrigger,
+  createHomeScrollTriggerRuntime,
+  type HomeScrollTriggerInstance as ScrollTriggerInstance,
+} from '@/views/homepage/homeScrollTriggerRuntime'
 import Button from '@/components/ui/Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -1205,14 +1210,8 @@ import PhotoBook from '@/components/home/PhotoBook.vue'
 import { resolveHomeSpatialCards } from '@/components/home/homeSpatialCards'
 import { HeroSection, HomeQuickNav } from '@/components/home'
 import { createResizeObserver, createVisibilityObserver, scheduleTask } from '@/utils/modernAPIs'
-import { ensureSmoothScrollTriggerBridge } from '@/composables/useSmoothScroll'
 import { useHomeScrollPerformance } from '@/composables/useHomeScrollPerformance'
-type GsapModule = typeof import('gsap')
-type ScrollTriggerModule = typeof import('gsap/ScrollTrigger')
-type ScrollTriggerInstance = InstanceType<ScrollTriggerModule['ScrollTrigger']>
-let gsapModule: GsapModule['default'] | null = null
-let scrollTriggerModule: ScrollTriggerModule['ScrollTrigger'] | null = null
-let scrollTriggerReadyPromise: Promise<boolean> | null = null
+const { ensureScrollTriggerReady, createHomeProgressTrigger } = createHomeScrollTriggerRuntime()
 let homeEnhancementsDisposed = false
 let homeRuntimeActive = true
 const BUBBLE_EXIT_DURATION_MS = 420
@@ -2491,31 +2490,6 @@ function syncSceneProgressFromViewport() {
       : clamp(storyProgress.value)
 }
 
-function cleanupScrollTrigger(trigger: ScrollTriggerInstance | null) {
-  trigger?.animation?.kill()
-  trigger?.kill()
-}
-
-async function ensureScrollTriggerReady(): Promise<boolean> {
-  if (typeof window === 'undefined') return false
-  if (scrollTriggerModule && gsapModule) return true
-  if (!scrollTriggerReadyPromise) {
-    scrollTriggerReadyPromise = Promise.all([import('gsap'), import('gsap/ScrollTrigger')])
-      .then(async ([gsapImport, scrollTriggerImport]) => {
-        gsapModule = gsapImport.default
-        scrollTriggerModule = scrollTriggerImport.ScrollTrigger
-        gsapModule.registerPlugin(scrollTriggerModule)
-        await ensureSmoothScrollTriggerBridge().catch(() => undefined)
-        return true
-      })
-      .catch(() => false)
-      .finally(() => {
-        scrollTriggerReadyPromise = null
-      })
-  }
-  return scrollTriggerReadyPromise
-}
-
 function scheduleHomeEnhancements(delay = 1800) {
   if (
     !shouldScheduleHomeEnhancements({
@@ -2907,7 +2881,6 @@ async function setupSceneTriggers() {
   const ready = await ensureScrollTriggerReady()
   if (
     !ready ||
-    !scrollTriggerModule ||
     !scenesEnabled ||
     !shouldUseHomeScrollScrubScenes() ||
     setupGeneration !== sceneSetupGeneration
@@ -2916,34 +2889,24 @@ async function setupSceneTriggers() {
 
   const featuredElement = resolveSectionElement(featuredSectionRef.value)
   if (featuredElement && railSlideCount.value > 1 && !isCompactHomeViewport()) {
-    featuredRailTrigger = scrollTriggerModule.create({
+    featuredRailTrigger = createHomeProgressTrigger({
       trigger: featuredElement,
-      start: 'top top',
       end: () => `+=${resolveSceneTravelDistance(featuredElement, '.rail-sticky')}`,
-      invalidateOnRefresh: true,
       scrub: 0.16,
-      onUpdate: (self) => {
-        railProgress.value = self.progress
-      },
-      onRefresh: (self) => {
-        railProgress.value = self.progress
+      onProgress: (progress) => {
+        railProgress.value = progress
       },
     })
   }
 
   const storyElement = resolveSectionElement(storyDeckRef.value)
   if (storyElement && effectiveStoryCardCount.value > 1) {
-    storyDeckTrigger = scrollTriggerModule.create({
+    storyDeckTrigger = createHomeProgressTrigger({
       trigger: storyElement,
-      start: 'top top',
       end: () => `+=${resolveSceneTravelDistance(storyElement, '.story-stage')}`,
-      invalidateOnRefresh: true,
       scrub: 0.22,
-      onUpdate: (self) => {
-        storyProgress.value = self.progress
-      },
-      onRefresh: (self) => {
-        storyProgress.value = self.progress
+      onProgress: (progress) => {
+        storyProgress.value = progress
       },
     })
   }
