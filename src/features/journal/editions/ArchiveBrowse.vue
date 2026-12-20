@@ -38,7 +38,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import JournalIcon from '../JournalIcon.vue'
 import NextCollection from './NextCollection.vue'
@@ -96,12 +96,29 @@ const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
-const rememberSaveFocus = useBrowseFilterFocus(
+let saveFocus: { id: string; button: HTMLElement } | undefined
+// Move focus before the removed record's preview begins its leave transition.
+watch(
   () => props.posts.map((post) => post.id),
-  searchInput
+  (ids) => {
+    if (!saveFocus) return
+    const { id, button } = saveFocus
+    if (button.ownerDocument.activeElement !== button) {
+      saveFocus = undefined
+      return
+    }
+    if (ids.includes(id)) return
+    saveFocus = undefined
+    if (searchInput.value?.isConnected) searchInput.value.focus()
+  },
+  { flush: 'pre' }
 )
 function savePost(post: JournalPost, event: MouseEvent) {
-  rememberSaveFocus(event)
+  const button = event.currentTarget
+  saveFocus =
+    button instanceof HTMLElement && button.ownerDocument.activeElement === button
+      ? { id: post.id, button }
+      : undefined
   emit('save', post, event)
 }
 function resetFilters(event?: MouseEvent) {
