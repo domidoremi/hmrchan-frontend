@@ -210,10 +210,15 @@ interface HistoryItem {
 
 const searchHistory = ref<HistoryItem[]>([])
 
-const showDropdown = computed(
-  () => isFocused.value && isExpanded.value && (query.value || searchHistory.value.length > 0)
-)
 const hasSearchText = computed(() => Boolean(query.value.trim()))
+const showDropdown = computed(
+  () =>
+    isFocused.value &&
+    isExpanded.value &&
+    (hasSearchText.value
+      ? isLoading.value || suggestions.value.length > 0
+      : Boolean(query.value) || searchHistory.value.length > 0)
+)
 const visibleHistory = computed(() =>
   hasSearchText.value ? [] : searchHistory.value.slice(0, 5).map((item) => item.term)
 )

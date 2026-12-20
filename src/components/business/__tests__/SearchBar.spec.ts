@@ -250,6 +250,53 @@ describe('SearchBar keyboard options', () => {
     return nextTick()
   }
 
+  it.each(['empty', 'failed'])(
+    'hides the suggestion popup when the response is %s',
+    async (outcome) => {
+      if (outcome === 'empty') getSuggestions.mockResolvedValueOnce([])
+      else getSuggestions.mockRejectedValueOnce(new Error('Suggestions unavailable'))
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('absent')
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(300)
+      await nextTick()
+
+      expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(input.attributes('aria-controls')).toBeUndefined()
+      for (const key of ['ArrowDown', 'ArrowUp']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        input.element.dispatchEvent(event)
+        await nextTick()
+        expect(event.defaultPrevented).toBe(false)
+        expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+      }
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'absent' } })
+    }
+  )
+
+  it('reopens suggestions when typing after an empty response', async () => {
+    getSuggestions.mockResolvedValueOnce([])
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('a')
+    await vi.advanceTimersByTimeAsync(300)
+    await nextTick()
+    expect(wrapper.find('.search-dropdown').exists()).toBe(false)
+
+    await input.setValue('nor')
+    expect(wrapper.find('.dropdown-loading').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(300)
+    await nextTick()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(2)
+    expect(input.attributes('aria-expanded')).toBe('true')
+  })
+
   it.each(['search_history', null])(
     'does not restore history cleared in another tab (%s)',
     async (key) => {
