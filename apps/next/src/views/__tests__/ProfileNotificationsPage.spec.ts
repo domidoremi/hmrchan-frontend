@@ -306,18 +306,24 @@ describe('ProfileNotificationsPage', () => {
 
     expect(wrapper.attributes('data-testid')).toBe('profile-notifications-page')
 
-    const preferencesButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('profile.notificationPreferences'))
+    const preferencesButton = wrapper.get('.notifications-header-actions button')
 
-    expect(preferencesButton).toBeDefined()
+    expect(preferencesButton.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.notifications-preferences').exists()).toBe(false)
 
-    await preferencesButton!.trigger('click')
+    await preferencesButton.trigger('click')
     await flushPromises()
 
+    expect(preferencesButton.attributes('aria-expanded')).toBe('true')
     expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
+
+    await preferencesButton.trigger('click')
+
+    expect(preferencesButton.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.notifications-preferences').exists()).toBe(false)
+    expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
   })
 
   it('names each real switch by category and channel and saves the selected setting', async () => {
@@ -450,6 +456,8 @@ describe('ProfileNotificationsPage', () => {
 
   it('reloads an open panel for a new account and closes it on logout', async () => {
     const wrapper = await mountPreferencesPage()
+    const preferencesButton = wrapper.get('.notifications-header-actions button')
+    expect(preferencesButton.attributes('aria-expanded')).toBe('true')
     expect(wrapper.findAll('.switch-stub')).toHaveLength(6)
     transitionAuthSessionScope('user-b')
     notifications.preferencesLoaded = false
@@ -461,6 +469,7 @@ describe('ProfileNotificationsPage', () => {
     notifications.preferencesLoaded = false
     await flushPromises()
     expect(wrapper.find('.notifications-preferences').exists()).toBe(false)
+    expect(preferencesButton.attributes('aria-expanded')).toBe('false')
     expect(testState.store.fetchPreferences).toHaveBeenCalledTimes(2)
   })
 

@@ -7,7 +7,12 @@
       >
         <template #actions>
           <div class="notifications-header-actions">
-            <Button variant="ghost" size="sm" @click="preferencesOpen = !preferencesOpen">
+            <Button
+              variant="ghost"
+              size="sm"
+              :aria-expanded="preferencesOpen"
+              @click="preferencesOpen = !preferencesOpen"
+            >
               <SlidersHorizontal :size="14" />
               {{ $t('profile.notificationPreferences') }}
             </Button>
