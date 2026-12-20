@@ -3,6 +3,7 @@ import { nextTick, reactive, ref, type Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
 import { ApiError } from '@/api/client/error-mapping'
+import type { commentService } from '@/api/commentService'
 import type { historyService } from '@/api/historyService'
 import i18n from '@/i18n'
 import en from '@/i18n/locales/en.json'
@@ -10,6 +11,8 @@ import ja from '@/i18n/locales/ja.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
+import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 import ProfileLikesTab from '../ProfileLikesTab.vue'
 
@@ -17,11 +20,15 @@ const mocks = vi.hoisted(() => ({
   service: {
     getBrowsingHistory: vi.fn<typeof historyService.getBrowsingHistory>(),
     getMyLikes: vi.fn<typeof historyService.getMyLikes>(),
+    getMyComments: vi.fn<typeof historyService.getMyComments>(),
+    getMyCommentFavorites: vi.fn<typeof historyService.getMyCommentFavorites>(),
     getStats: vi.fn<typeof historyService.getStats>(),
     getSummary: vi.fn<typeof historyService.getSummary>(),
     clearBrowsingHistory: vi.fn<typeof historyService.clearBrowsingHistory>(),
   },
   unlike: vi.fn<(id: string, config?: RequestConfig) => Promise<void>>(),
+  deleteComment: vi.fn<typeof commentService.deleteComment>(),
+  unfavorite: vi.fn<typeof commentService.unfavoriteComment>(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
   toast: { error: vi.fn(), success: vi.fn() },
   cachePreview: vi.fn(),
@@ -49,7 +56,11 @@ vi.mock('@/i18n', async () => {
 vi.mock('@/api', async () => ({
   ApiError: (await import('@/api/client/error-mapping')).ApiError,
   historyService: mocks.service,
-  commentService: { unlikeComment: mocks.unlike },
+  commentService: {
+    unlikeComment: mocks.unlike,
+    deleteComment: mocks.deleteComment,
+    unfavoriteComment: mocks.unfavorite,
+  },
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
@@ -105,6 +116,26 @@ const tabCases = [
     list: '.timeline',
     emptyKey: 'noLikes',
   },
+  {
+    tab: 'comments',
+    component: ProfileCommentsTab,
+    request: 'getMyComments',
+    params: { limit: 20, cursor: null },
+    summary: 'getSummary',
+    loading: '.skeleton-timeline',
+    list: '.timeline',
+    emptyKey: 'noComments',
+  },
+  {
+    tab: 'comment favorites',
+    component: ProfileCommentFavoritesTab,
+    request: 'getMyCommentFavorites',
+    params: { limit: 20, cursor: null },
+    summary: 'getSummary',
+    loading: '.loading-skeleton',
+    list: '.timeline',
+    emptyKey: 'noCommentFavorites',
+  },
 ] as const
 const failureCases = [
   { kind: 'ordinary Error', failure: new Error('Synthetic profile list failure'), raw: null },
@@ -132,13 +163,19 @@ beforeEach(() => {
   transitionAuthSessionScope(auth.user.id)
   mocks.service.getBrowsingHistory.mockResolvedValue(emptyPage)
   mocks.service.getMyLikes.mockResolvedValue(emptyPage)
+  mocks.service.getMyComments.mockResolvedValue(emptyPage)
+  mocks.service.getMyCommentFavorites.mockResolvedValue(emptyPage)
   mocks.service.getStats.mockResolvedValue({
     browsing_history_count: 0,
     search_history_count: 0,
     top_searches: [],
     recent_browsing_trend: [],
   })
-  mocks.service.getSummary.mockResolvedValue({ likes_count: 0 })
+  mocks.service.getSummary.mockResolvedValue({
+    likes_count: 0,
+    comments_count: 0,
+    comment_favorites_count: 0,
+  })
 })
 
 function mountList(component: Component) {
@@ -160,10 +197,13 @@ function expectReadCounts(request: ListRequest, listCount: number, summaryCount 
         { signal: expect.any(AbortSignal), skipErrorToast: true },
       ])
     }
-    expect(mocks.service[candidate.summary]).toHaveBeenCalledTimes(
-      candidate.request === request ? summaryCount : 0
+  }
+  const targetSummary = tabCases.find((candidate) => candidate.request === request)?.summary
+  for (const summary of new Set(tabCases.map((candidate) => candidate.summary))) {
+    expect(mocks.service[summary]).toHaveBeenCalledTimes(
+      summary === targetSummary ? summaryCount : 0
     )
-    for (const call of mocks.service[candidate.summary].mock.calls) {
+    for (const call of mocks.service[summary].mock.calls) {
       expect(call).toEqual([{ signal: expect.any(AbortSignal), skipErrorToast: true }])
     }
   }
@@ -177,6 +217,8 @@ function expectNoSideEffects() {
   expect(mocks.toast.success).not.toHaveBeenCalled()
   expect(mocks.service.clearBrowsingHistory).not.toHaveBeenCalled()
   expect(mocks.unlike).not.toHaveBeenCalled()
+  expect(mocks.deleteComment).not.toHaveBeenCalled()
+  expect(mocks.unfavorite).not.toHaveBeenCalled()
   expect(mocks.cachePreview).not.toHaveBeenCalled()
 }
 

@@ -115,7 +115,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted, defineAsyncComponent, watch, useTemplateRef } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  onUnmounted,
+  defineAsyncComponent,
+  watch,
+  useTemplateRef,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, Bookmark, BookmarkMinus } from '@lucide/vue'
@@ -170,7 +178,12 @@ const pendingUnfavoriteItem = ref<CommentFavorite | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const paginationFailed = ref(false)
-const error = ref<string | null>(null)
+const errorSource = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const source = errorSource.value
+  if (source instanceof ApiError) return source.message
+  return source ? t(source) : null
+})
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
@@ -235,7 +248,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
   paginationFailed.value = false
-  error.value = null
+  errorSource.value = null
   const controller = new AbortController()
   commentFavoritesController = controller
   const removedIds = new Set<string>()
@@ -283,7 +296,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     if (!reset) {
       paginationFailed.value = true
     } else if (isEmpty.value) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+      errorSource.value = err instanceof ApiError ? err : 'common.error'
     }
     return false
   } finally {
@@ -379,7 +392,7 @@ watch(
     total.value = null
     hasMoreState.value = false
     paginationFailed.value = false
-    error.value = null
+    errorSource.value = null
     isLoading.value = false
     isLoadingMore.value = false
     unfavoritingId.value = null
