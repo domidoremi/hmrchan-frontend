@@ -344,6 +344,113 @@ describe('dialog view lifetimes', () => {
   })
 })
 
+describe('dialog backdrop gestures', () => {
+  beforeEach(() => {
+    document.querySelector('#outside').focus()
+    runtime.UI.openDialog(content('Details'), 'detail-dialog', { key: 'post:one' })
+    dialog.getBoundingClientRect = () => ({ left: 100, top: 100, right: 300, bottom: 300 })
+  })
+  function pointer(target, type, options = {}) {
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        pointerId: 1,
+        clientX: 50,
+        clientY: 150,
+        ...options,
+      })
+    )
+  }
+  function click(options = {}) {
+    pointer(dialog, 'click', { detail: 1, ...options })
+  }
+  function clickBackdrop() {
+    pointer(dialog, 'pointerdown')
+    pointer(dialog, 'pointerup')
+    click()
+  }
+
+  it('closes on a complete backdrop click and restores the opener focus', () => {
+    clickBackdrop()
+    expect(dialog.open).toBe(false)
+    expect(document.activeElement.id).toBe('outside')
+  })
+  it.each(['content', 'padding'])(
+    'keeps the dialog open after dragging from %s to the backdrop',
+    (start) => {
+      pointer(start === 'content' ? body.querySelector('button') : dialog, 'pointerdown', {
+        clientX: 150,
+        clientY: 150,
+      })
+      pointer(dialog, 'pointerup')
+      click()
+      expect(dialog.open).toBe(true)
+      clickBackdrop()
+      expect(dialog.open).toBe(false)
+    }
+  )
+  it('keeps the dialog open after dragging from the backdrop into its padding', () => {
+    pointer(dialog, 'pointerdown')
+    pointer(dialog, 'pointerup', { clientX: 150, clientY: 150 })
+    click({ clientX: 150, clientY: 150 })
+    expect(dialog.open).toBe(true)
+  })
+  it.each([
+    ['pointer cancellation', () => pointer(dialog, 'pointercancel')],
+    ['content refresh', () => runtime.UI.openDialog(content('Updated'), '', { key: 'post:one' })],
+    [
+      'UI close and reopen',
+      () => {
+        runtime.UI.closeDialog(true)
+        runtime.UI.openDialog(content('Reopened'), '', { key: 'post:two' })
+      },
+    ],
+    [
+      'native close and reopen',
+      () => {
+        dialog.close()
+        runtime.UI.openDialog(content('Reopened'), '', { key: 'post:two' })
+      },
+    ],
+  ])('ignores an old gesture after %s and accepts the next complete click', (_label, interrupt) => {
+    pointer(dialog, 'pointerdown')
+    interrupt()
+    pointer(dialog, 'pointerup')
+    click()
+    expect(dialog.open).toBe(true)
+    clickBackdrop()
+    expect(dialog.open).toBe(false)
+  })
+  it('does not combine pointer events from different pointers', () => {
+    pointer(dialog, 'pointerdown')
+    pointer(dialog, 'pointerup', { pointerId: 2 })
+    click()
+    expect(dialog.open).toBe(true)
+    clickBackdrop()
+    expect(dialog.open).toBe(false)
+  })
+  it('does not apply a completed gesture to a click from another pointer', () => {
+    pointer(dialog, 'pointerdown')
+    pointer(dialog, 'pointerup')
+    click({ pointerId: 2 })
+    expect(dialog.open).toBe(true)
+  })
+  it.each([
+    ['close button', () => dialog.querySelector('[data-close]').click()],
+    ['Escape', () => dialog.dispatchEvent(new Event('cancel', { cancelable: true }))],
+    ['non-pointer backdrop activation', () => click({ detail: 0 })],
+  ])('preserves %s closing without a pointer gesture', (_label, close) => {
+    close()
+    expect(dialog.open).toBe(false)
+  })
+  it('removes pointer and click handlers when disposed', () => {
+    runtime.UI.dispose()
+    clickBackdrop()
+    expect(runtime.Atelier.closeDialog).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(true)
+  })
+})
+
 describe('dialog keyboard boundaries', () => {
   function showActions() {
     runtime.UI.openDialog(
