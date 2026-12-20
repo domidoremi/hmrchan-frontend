@@ -23,13 +23,20 @@ const toastStore = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
+
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
-      locale: ref('en'),
+      t: (key: string) => translate(key),
+      locale: i18nLocale,
       getLocaleMessage: () => ({}),
     }),
   }
@@ -71,6 +78,7 @@ vi.mock('@/utils/pageMeta', () => ({
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     name: 'StateIndicator',
+    props: ['description', 'variant'],
     template: '<div data-testid="state-indicator" />',
   },
 }))
@@ -105,7 +113,7 @@ async function mountSchedule(
       plugins: [router],
       stubs: { ControlButton: false, ...stubs },
       mocks: {
-        $t: (key: string) => key,
+        $t: translate,
       },
     },
   })
@@ -131,6 +139,8 @@ describe('SchedulePage', () => {
     const futureStart = new Date(Date.now() + 24 * 60 * 60 * 1000)
     const futureEnd = new Date(futureStart.getTime() + 90 * 60 * 1000)
 
+    i18nLocale.value = 'en'
+    i18nMessages = {}
     scheduleApi.calendar.mockReset()
     scheduleApi.getById.mockReset()
     toastStore.success.mockReset()
@@ -1389,6 +1399,46 @@ describe('SchedulePage', () => {
     expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(true)
     expect(toastStore.error).not.toHaveBeenCalled()
   })
+
+  it.each([
+    {
+      name: 'generic errors',
+      error: new Error('Network unavailable'),
+      initialMessage: 'Unable to load schedule',
+      localizedMessage: '日程を読み込めませんでした',
+    },
+    {
+      name: 'API errors',
+      error: new ApiError('Schedule backend message', 500),
+      initialMessage: 'Schedule backend message',
+      localizedMessage: 'Schedule backend message',
+    },
+  ])(
+    'handles detail error locale changes for $name without refetching',
+    async ({ error, initialMessage, localizedMessage }) => {
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load schedule' },
+        ja: { 'common.error': '日程を読み込めませんでした' },
+      }
+      scheduleApi.getById.mockRejectedValueOnce(error)
+
+      const { wrapper } = await mountSchedule()
+      const detailState = wrapper.getComponent({ name: 'StateIndicator' })
+
+      expect(detailState.props('variant')).toBe('error')
+      expect(detailState.props('description')).toBe(initialMessage)
+      expect(scheduleApi.getById).toHaveBeenCalledTimes(1)
+      expect(scheduleApi.calendar).not.toHaveBeenCalled()
+
+      i18nLocale.value = 'ja'
+      await flushPromises()
+
+      expect(detailState.props('variant')).toBe('error')
+      expect(detailState.props('description')).toBe(localizedMessage)
+      expect(scheduleApi.getById).toHaveBeenCalledTimes(1)
+      expect(scheduleApi.calendar).not.toHaveBeenCalled()
+    }
+  )
 
   it('does not load a calendar after leaving a cached detail for another page', async () => {
     const { wrapper, router } = await mountSchedule()
