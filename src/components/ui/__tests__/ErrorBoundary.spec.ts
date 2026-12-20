@@ -82,21 +82,36 @@ function expectReportedError(
 }
 
 describe('ErrorBoundary captured values', () => {
-  it('preserves an Error identity, message, name, and stack', async () => {
-    const error = new Error('The detail could not load')
+  it.each([
+    {
+      label: 'a detailed message',
+      message: 'The detail could not load',
+      displayMessage: 'The detail could not load',
+    },
+    { label: 'an empty message', message: '', displayMessage: 'common.error' },
+    { label: 'a whitespace-only message', message: '   ', displayMessage: '   ' },
+  ])('preserves an Error with $label', async ({ message, displayMessage }) => {
+    const error = new Error(message)
+    const stack = `DetailError: ${message}\n    at detail-loader.ts:12:3`
     error.name = 'DetailError'
-    error.stack = 'DetailError: The detail could not load\n    at detail-loader.ts:12:3'
+    error.stack = stack
     const state = await captureFailure(error)
 
-    expect(state.wrapper.get('.error-message').text()).toBe(error.message)
-    expect(state.wrapper.get('.error-stack').text()).toContain(error.stack)
+    expect(state.wrapper.get('.error-message').element.textContent).toBe(displayMessage)
+    expect(state.wrapper.get('.error-stack').text()).toContain(stack)
     expect(state.wrapper.get('.error-stack').text()).toContain('Component: ThrowingChild')
-    expectReportedError(state, error.message, error)
+    expectReportedError(state, message, error)
+    expect(error).toMatchObject({ name: 'DetailError', stack })
   })
 
   it.each([
-    { label: 'null', thrown: null, message: genericMessage },
-    { label: 'undefined', thrown: undefined, message: genericMessage },
+    { label: 'null', thrown: null, message: genericMessage, displayMessage: 'common.error' },
+    {
+      label: 'undefined',
+      thrown: undefined,
+      message: genericMessage,
+      displayMessage: 'common.error',
+    },
     {
       label: 'a string',
       thrown: 'The detail is unavailable',
@@ -107,28 +122,62 @@ describe('ErrorBoundary captured values', () => {
       thrown: { message: 'The preview failed' },
       message: 'The preview failed',
     },
-    { label: 'a number', thrown: 42, message: genericMessage },
-    { label: 'an empty string', thrown: '', message: genericMessage },
+    { label: 'a number', thrown: 42, message: genericMessage, displayMessage: 'common.error' },
+    {
+      label: 'an empty string',
+      thrown: '',
+      message: genericMessage,
+      displayMessage: 'common.error',
+    },
+    {
+      label: 'a whitespace-only string',
+      thrown: '   ',
+      message: genericMessage,
+      displayMessage: 'common.error',
+    },
     {
       label: 'an object with a non-string message',
       thrown: { message: 42 },
       message: genericMessage,
+      displayMessage: 'common.error',
     },
-  ])('contains $label without an error in its own capture hook', async ({ thrown, message }) => {
-    const state = await captureFailure(thrown)
+    {
+      label: 'an object with a whitespace-only message',
+      thrown: { message: '   ' },
+      message: genericMessage,
+      displayMessage: 'common.error',
+    },
+  ])(
+    'contains $label without an error in its own capture hook',
+    async ({ thrown, message, displayMessage = message }) => {
+      const state = await captureFailure(thrown)
 
-    expect(state.wrapper.get('.error-message').text()).toBe(message)
-    expect(state.wrapper.get('.error-stack').text()).toContain(`Error: ${message}`)
-    expectReportedError(state, message)
-  })
+      expect(state.wrapper.get('.error-message').text()).toBe(displayMessage)
+      expect(state.wrapper.get('.error-stack').text()).toContain(`Error: ${message}`)
+      expectReportedError(state, message)
+    }
+  )
 
-  it('uses fallbackMessage for display while preserving the captured message in reports', async () => {
-    const state = await captureFailure('Network unavailable', 'Please try opening this page again')
+  it.each([
+    {
+      label: 'a nonempty override',
+      fallbackMessage: 'Please try opening this page again',
+      displayMessage: 'Please try opening this page again',
+    },
+    { label: 'an empty override', fallbackMessage: '', displayMessage: 'Network unavailable' },
+    { label: 'a whitespace-only override', fallbackMessage: '   ', displayMessage: '   ' },
+  ])(
+    'uses $label only at capture time while preserving the captured message in reports',
+    async ({ fallbackMessage, displayMessage }) => {
+      const state = await captureFailure('Network unavailable', fallbackMessage)
 
-    expect(state.wrapper.get('.error-message').text()).toBe('Please try opening this page again')
-    expect(state.wrapper.get('.error-stack').text()).toContain('Error: Network unavailable')
-    expectReportedError(state, 'Network unavailable')
-  })
+      expect(state.wrapper.get('.error-message').element.textContent).toBe(displayMessage)
+      await state.wrapper.setProps({ fallbackMessage: 'A later override' })
+      expect(state.wrapper.get('.error-message').element.textContent).toBe(displayMessage)
+      expect(state.wrapper.get('.error-stack').text()).toContain('Error: Network unavailable')
+      expectReportedError(state, 'Network unavailable')
+    }
+  )
 
   it('contains an undefined failure even when fallbackMessage already supplies the display text', async () => {
     const state = await captureFailure(undefined, 'Please try again')

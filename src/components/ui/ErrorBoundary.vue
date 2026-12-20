@@ -71,7 +71,8 @@ const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
-const errorMessage = ref('')
+const capturedMessage = ref<string | null>(null)
+const errorMessage = computed(() => capturedMessage.value ?? t('common.error'))
 const errorDetails = ref('')
 const timestamp = ref('')
 const copyLabelKey = ref<'error.copyReport' | 'error.copySuccess' | 'error.copyFailed'>(
@@ -85,24 +86,26 @@ const headline = computed(() => props.headline || t('error.componentError'))
 
 watch(() => route.fullPath, resetError)
 
-function normalizeCapturedError(value: unknown): Error {
-  if (value instanceof Error) return value
+function normalizeCapturedError(value: unknown): { error: Error; displayMessage: string | null } {
+  if (value instanceof Error) return { error: value, displayMessage: value.message || null }
   const message =
     typeof value === 'string'
       ? value
       : value && typeof value === 'object' && 'message' in value
         ? value.message
         : undefined
-  return new Error(
-    typeof message === 'string' && message.trim() ? message : 'An unexpected error occurred'
-  )
+  const displayMessage = typeof message === 'string' && message.trim() ? message : null
+  return {
+    error: new Error(displayMessage ?? 'An unexpected error occurred'),
+    displayMessage,
+  }
 }
 
 onErrorCaptured((captured: unknown, instance, info: string) => {
-  const error = normalizeCapturedError(captured)
+  const { error, displayMessage } = normalizeCapturedError(captured)
   resetError()
   hasError.value = true
-  errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
+  capturedMessage.value = props.fallbackMessage || displayMessage
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
   timestamp.value = new Date().toLocaleString()
 
@@ -119,7 +122,7 @@ onErrorCaptured((captured: unknown, instance, info: string) => {
 function resetError() {
   errorVersion += 1
   hasError.value = false
-  errorMessage.value = ''
+  capturedMessage.value = null
   errorDetails.value = ''
   timestamp.value = ''
   copyLabelKey.value = 'error.copyReport'
