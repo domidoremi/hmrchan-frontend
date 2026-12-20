@@ -332,7 +332,7 @@
         <StateIndicator
           v-if="!routeScheduleId && error && !isUsingFallback"
           variant="error"
-          :description="error"
+          :description="error.message ?? $t('common.error')"
           @action="fetchEvents"
         />
 
@@ -817,7 +817,7 @@ const { now: currentTime, today } = useScheduleClock()
 
 const events = ref<ScheduleCalendarItem[]>([])
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const eventsSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
 const browse = useScheduleBrowseState(today)
@@ -1457,7 +1457,7 @@ async function fetchEvents(signal?: AbortSignal) {
       error.value = null
       selectDefaultPlannerDay()
     } else {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+      error.value = { message: err instanceof ApiError ? err.message : null }
     }
   } finally {
     if (!signal?.aborted && fetchId === latestFetchId) {

@@ -1403,6 +1403,51 @@ describe('SchedulePage', () => {
   it.each([
     {
       name: 'generic errors',
+      error: new Error('Calendar request failed'),
+      initialMessage: 'Unable to load calendar',
+      localizedMessage: 'カレンダーを読み込めませんでした',
+    },
+    {
+      name: 'API errors',
+      error: new ApiError('Calendar backend message', 500),
+      initialMessage: 'Calendar backend message',
+      localizedMessage: 'Calendar backend message',
+    },
+  ])(
+    'handles calendar error locale changes for $name without refetching',
+    async ({ error, initialMessage, localizedMessage }) => {
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load calendar' },
+        ja: { 'common.error': 'カレンダーを読み込めませんでした' },
+      }
+      scheduleApi.calendar.mockRejectedValueOnce(error)
+
+      const { wrapper } = await mountSchedule('/schedule')
+      const findCalendarError = () =>
+        wrapper
+          .findAllComponents({ name: 'StateIndicator' })
+          .find((state) => state.props('variant') === 'error')
+      const calendarState = findCalendarError()
+
+      expect(calendarState?.props('variant')).toBe('error')
+      expect(calendarState?.props('description')).toBe(initialMessage)
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(1)
+      expect(scheduleApi.getById).not.toHaveBeenCalled()
+
+      i18nLocale.value = 'ja'
+      await flushPromises()
+
+      const localizedCalendarState = findCalendarError()
+      expect(localizedCalendarState?.props('variant')).toBe('error')
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(1)
+      expect(scheduleApi.getById).not.toHaveBeenCalled()
+      expect(localizedCalendarState?.props('description')).toBe(localizedMessage)
+    }
+  )
+
+  it.each([
+    {
+      name: 'generic errors',
       error: new Error('Network unavailable'),
       initialMessage: 'Unable to load schedule',
       localizedMessage: '日程を読み込めませんでした',
