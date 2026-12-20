@@ -17,7 +17,7 @@
         @focus="handleFocus"
         @click="isExpanded = true"
         @blur="handleBlur"
-        @compositionstart="resetSuggestions"
+        @compositionstart="handleCompositionStart"
         @input="handleInput"
         @keydown.enter="handleEnter"
         @keydown.escape="handleClose"
@@ -378,6 +378,11 @@ async function fetchSuggestions(normalizedQuery: string) {
       isLoading.value = false
     }
   }
+}
+
+function handleCompositionStart() {
+  searchRevision += 1
+  resetSuggestions()
 }
 
 function handleInput(event: Event) {

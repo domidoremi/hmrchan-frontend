@@ -444,6 +444,45 @@ describe('SearchBar keyboard options', () => {
     }
   )
 
+  it('preserves an IME draft when an earlier search navigation finishes', async () => {
+    const navigation = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(navigation.promise)
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('submitted query')
+    await input.trigger('keydown', { key: 'Enter' })
+
+    await input.trigger('compositionstart')
+    input.element.value = 'submitted queryzhong'
+    input.element.dispatchEvent(
+      new InputEvent('input', { bubbles: true, isComposing: true, data: 'zhong' })
+    )
+    navigation.resolve()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(350)
+
+    expect(input.element.value).toBe('submitted queryzhong')
+    expect(document.activeElement).toBe(input.element)
+    expect(getSuggestions).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: 'submitted query' },
+    })
+
+    input.element.value = 'submitted query中'
+    await input.trigger('compositionend', { data: '中' })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(getSuggestions).toHaveBeenCalledExactlyOnceWith(
+      'submitted query中',
+      expect.objectContaining({ limit: 10 })
+    )
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(push).toHaveBeenLastCalledWith({ name: 'search', query: { q: 'submitted query中' } })
+    expect(input.element.value).toBe('')
+  })
+
   it('lets only the latest search submission close the unchanged input', async () => {
     const first = Promise.withResolvers<void>()
     const second = Promise.withResolvers<void>()
