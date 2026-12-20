@@ -5,6 +5,25 @@ import Button from '../Button.vue'
 import buttonSource from '../Button.vue?raw'
 
 describe('Button', () => {
+  it('removes an interrupted ripple without affecting the next click', async () => {
+    const wrapper = mount(Button, { slots: { default: 'Save' } })
+    try {
+      await wrapper.trigger('click')
+      const interruptedRipple = wrapper.get('.btn-ripple')
+      await interruptedRipple.trigger('animationcancel')
+      expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+
+      await wrapper.trigger('click')
+      expect(wrapper.findAll('.btn-ripple')).toHaveLength(1)
+      expect(wrapper.get('.btn-ripple').element).not.toBe(interruptedRipple.element)
+      expect(wrapper.emitted('click')).toHaveLength(2)
+      await wrapper.get('.btn-ripple').trigger('animationend')
+      expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('applies its scoped animation to click ripples and removes them after completion', async () => {
     const wrapper = mount(Button, { attachTo: document.body, slots: { default: 'Save' } })
     const style = document.createElement('style')

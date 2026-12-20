@@ -149,6 +149,7 @@ function createRipple(event: MouseEvent) {
   rippleContainer.value.appendChild(ripple)
 
   ripple.addEventListener('animationend', () => ripple.remove(), { once: true })
+  ripple.addEventListener('animationcancel', () => ripple.remove(), { once: true })
 }
 
 function handleClick(event: MouseEvent) {
