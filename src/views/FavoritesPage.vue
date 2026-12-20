@@ -139,6 +139,8 @@
                     icon-only
                     :title="$t('favorites.remove')"
                     :aria-label="$t('favorites.remove')"
+                    :disabled="pendingFavoriteRemovals.has(favorite.id)"
+                    :aria-busy="pendingFavoriteRemovals.has(favorite.id) || undefined"
                     @click.stop="removeFavorite(favorite.id)"
                   >
                     <template #start>
@@ -290,6 +292,7 @@ const selectedTag = ref('')
 const showEditDialog = ref(false)
 const isLoadingFavoriteDetail = ref(false)
 const isSavingFavoriteMeta = ref(false)
+const pendingFavoriteRemovals = ref(new Map<string, symbol>())
 const editingFavorite = ref<FavoriteResponse | null>(null)
 const favoriteForm = ref({
   folderName: '',
@@ -335,6 +338,7 @@ function isBootstrapRunActive(runId: number): boolean {
 }
 
 function invalidateFavoritesBootstrap() {
+  pendingFavoriteRemovals.value.clear()
   nextBootstrapRunId()
   bootstrapPromise = null
   isBootstrapping.value = false
@@ -361,13 +365,14 @@ async function fetchFavoriteMetadata() {
 async function ensureFavoritesSessionReady(runId = bootstrapRunId): Promise<boolean> {
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
 
-  if (!ready) {
-    isProtectedDataReady.value = false
-    favStore.$reset()
+  if (!isBootstrapRunActive(runId)) {
     return false
   }
 
-  if (!isBootstrapRunActive(runId)) {
+  if (!ready) {
+    isProtectedDataReady.value = false
+    pendingFavoriteRemovals.value.clear()
+    favStore.$reset()
     return false
   }
 
@@ -380,7 +385,7 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     return bootstrapPromise
   }
 
-  bootstrapPromise = (async () => {
+  const promise = (async () => {
     const runId = nextBootstrapRunId()
     isBootstrapping.value = true
 
@@ -395,11 +400,14 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     }
     return favStore.fetchFavorites(reset)
   })().finally(() => {
-    isBootstrapping.value = false
-    bootstrapPromise = null
+    if (bootstrapPromise === promise) {
+      isBootstrapping.value = false
+      bootstrapPromise = null
+    }
   })
 
-  return bootstrapPromise
+  bootstrapPromise = promise
+  return promise
 }
 
 async function loadMore(): Promise<boolean> {
@@ -423,12 +431,27 @@ useInfiniteScroll(sentinelRef, loadMore, {
 })
 
 async function removeFavorite(favoriteId: string) {
-  const result = await favStore.removeFavorite(favoriteId)
-  if (result.success) {
-    toastStore.success(t('favorites.removed'))
-    await fetchFavoriteMetadata()
-  } else {
-    toastStore.error(t('common.error'))
+  if (
+    !isAuthenticated.value ||
+    isLogoutInvalidated.value ||
+    pendingFavoriteRemovals.value.has(favoriteId)
+  )
+    return
+  const operation = Symbol()
+  pendingFavoriteRemovals.value.set(favoriteId, operation)
+  try {
+    const result = await favStore.removeFavorite(favoriteId)
+    if (pendingFavoriteRemovals.value.get(favoriteId) !== operation) return
+    if (result.success) {
+      toastStore.success(t('favorites.removed'))
+      await fetchFavoriteMetadata()
+    } else {
+      toastStore.error(t('common.error'))
+    }
+  } finally {
+    if (pendingFavoriteRemovals.value.get(favoriteId) === operation) {
+      pendingFavoriteRemovals.value.delete(favoriteId)
+    }
   }
 }
 
@@ -561,8 +584,10 @@ watch([selectedFolder, selectedTag], () => {
 })
 
 watch(
-  isAuthenticated,
-  async (authenticated) => {
+  [isAuthenticated, () => authStore.user?.id],
+  async ([authenticated], [wasAuthenticated]) => {
+    pendingFavoriteRemovals.value.clear()
+    if (authenticated === wasAuthenticated) return
     if (!authenticated) {
       isLogoutInvalidated.value = true
       invalidateFavoritesBootstrap()
@@ -573,7 +598,7 @@ watch(
     isLogoutInvalidated.value = false
     await bootstrapFavoritesPage(true)
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
 
 function handleAuthLogout() {
@@ -597,6 +622,7 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  pendingFavoriteRemovals.value.clear()
   window.removeEventListener('auth:logout', handleAuthLogout)
   clearFavoriteEditor()
 })

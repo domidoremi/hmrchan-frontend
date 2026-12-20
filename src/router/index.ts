@@ -18,13 +18,14 @@ import {
   type SecurityLevel,
 } from '@/security/runtimeState'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
-import { prefersReducedMotion } from '@/utils/performance'
+import { getPreferredScrollBehavior } from '@/utils/performance'
 import {
   cancelPendingCommentScroll,
   getCommentScrollPosition,
   getLinkedCommentId,
 } from './commentAnchor'
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
+import { listenForScrollIntent } from './scrollIntent'
 import {
   buildLoginRedirect,
   getContractResourceRouteId,
@@ -552,22 +553,6 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-function getNavigationScrollBehavior(): ScrollBehavior {
-  if (typeof document === 'undefined') return 'smooth'
-  const root = document.documentElement
-  const motion = root.dataset['motion']
-  const journalMotion = document.body.dataset['motion']
-  if (
-    motion === 'none' ||
-    motion === 'reduced' ||
-    journalMotion === 'reduced' ||
-    (journalMotion !== 'full' && prefersReducedMotion())
-  ) {
-    return 'instant'
-  }
-  return root.dataset['smoothScroll'] ? 'auto' : 'smooth'
-}
-
 let cancelSavedScroll: (() => void) | undefined
 
 const router = createRouter({
@@ -576,7 +561,7 @@ const router = createRouter({
   scrollBehavior(to, from, savedPosition) {
     cancelSavedScroll?.()
     cancelPendingCommentScroll()
-    const smoothBehavior = getNavigationScrollBehavior()
+    const smoothBehavior = getPreferredScrollBehavior()
 
     if (savedPosition) {
       return new Promise((resolve) => {
@@ -588,8 +573,7 @@ const router = createRouter({
         const finish = (restore: boolean) => {
           cancelAnimationFrame(frame)
           window.clearTimeout(timeout)
-          window.removeEventListener('wheel', cancel)
-          window.removeEventListener('touchmove', cancel)
+          stopListening()
           cancelSavedScroll = undefined
           resolve(restore ? { left: targetLeft, top: targetTop, behavior: 'auto' } : false)
         }
@@ -608,8 +592,7 @@ const router = createRouter({
         }
 
         cancelSavedScroll = cancel
-        window.addEventListener('wheel', cancel, { passive: true })
-        window.addEventListener('touchmove', cancel, { passive: true })
+        const stopListening = listenForScrollIntent(cancel)
         const timeout = window.setTimeout(() => finish(true), maxWaitMs)
         frame = requestAnimationFrame(check)
       })

@@ -329,7 +329,7 @@
 }
 
 .planner-week-day.is-selected,
-.planner-week-day:hover {
+.planner-week-day:not(:disabled):hover {
   border-color: var(--planner-surface-border-strong);
   background: var(--planner-surface-bg-strong);
 }
@@ -450,7 +450,7 @@
   font: inherit;
 }
 
-.calendar-cell:hover {
+.calendar-cell:not(:disabled):hover {
   background: var(--surface-minimal-muted, var(--color-surface-variant));
 }
 
@@ -460,6 +460,12 @@
 }
 
 .calendar-cell--other {
+  opacity: 0.35;
+}
+
+.planner-week-day:disabled,
+.calendar-cell:disabled {
+  cursor: default;
   opacity: 0.35;
 }
 

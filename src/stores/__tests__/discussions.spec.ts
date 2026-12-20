@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDiscussionsStore } from '../discussions'
 import { ApiError } from '@/api/client'
-import type { Discussion } from '@/api/discussionService'
+import type { Discussion, DiscussionComment } from '@/api/discussionService'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -28,6 +28,15 @@ const discussion = (id: string): Discussion => ({
   view_count: 0,
   likes_count: 0,
   comments_count: 0,
+  created_at: '2026-11-08T00:00:00Z',
+})
+const comment = (id: string): DiscussionComment => ({
+  id,
+  discussion_id: 'post-1',
+  content: id,
+  user: { id: 'author', username: 'author' },
+  like_count: 0,
+  reply_count: 0,
   created_at: '2026-11-08T00:00:00Z',
 })
 
@@ -192,6 +201,118 @@ describe('public discussion counts', () => {
     expect(store.nextCursor).toBe('page-two')
   })
 
+  describe.each(['live', 'cached'] as const)('%s discussion comment pagination', (source) => {
+    function respondWith(
+      pages: Array<{
+        items: DiscussionComment[]
+        next_cursor?: string | null
+        has_more: boolean
+      }>
+    ) {
+      if (source === 'live') {
+        pages.forEach((page) => mocks.getComments.mockResolvedValueOnce(page))
+      } else {
+        mocks.getComments.mockRejectedValue(new Error('service unavailable'))
+        pages.forEach((page) => mocks.snapshot.mockResolvedValueOnce(page))
+      }
+    }
+
+    it.each(['page-two', 'page-three'])(
+      'rejects a repeated %s cursor without changing accepted comments and allows retry',
+      async (repeated) => {
+        respondWith([
+          { items: [comment('one')], next_cursor: 'page-two', has_more: true },
+          { items: [comment('two')], next_cursor: 'page-three', has_more: true },
+          { items: [comment('invalid')], next_cursor: repeated, has_more: true },
+          { items: [comment('three')], next_cursor: 'ignored', has_more: false },
+        ])
+        const store = useDiscussionsStore()
+        expect(await store.fetchComments('post-1', true)).toBe(true)
+        expect(await store.loadMoreComments('post-1')).toBe(true)
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        await expect(store.loadMoreComments('post-1')).resolves.toBe(false)
+        expect(store.currentComments.map(({ id }) => id)).toEqual(['one', 'two'])
+        expect(store.commentsTotal).toBe(2)
+        expect(store.hasMoreComments).toBe(true)
+        expect(store.commentsLoading).toBe(false)
+        expect(store.source).toBe(source)
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+
+        await expect(store.loadMoreComments('post-1')).resolves.toBe(true)
+        expect(mocks.getComments.mock.calls[3]?.[1]).toEqual({
+          limit: 20,
+          cursor: 'page-three',
+        })
+        expect(store.currentComments.map(({ id }) => id)).toEqual(['one', 'two', 'three'])
+        expect(store.commentsTotal).toBe(3)
+        expect(store.hasMoreComments).toBe(false)
+        await expect(store.loadMoreComments('post-1')).resolves.toBe(false)
+        expect(mocks.getComments).toHaveBeenCalledTimes(4)
+      }
+    )
+
+    it.each([undefined, '   '])(
+      'rejects a reset with invalid comment cursor %s without replacing accepted comments',
+      async (next_cursor) => {
+        respondWith([
+          { items: [comment('one')], has_more: false },
+          { items: [comment('invalid')], next_cursor, has_more: true },
+        ])
+        const store = useDiscussionsStore()
+        expect(await store.fetchComments('post-1', true)).toBe(true)
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        await expect(store.fetchComments('post-1', true)).resolves.toBe(false)
+        expect(store.currentComments.map(({ id }) => id)).toEqual(['one'])
+        expect(store.commentsTotal).toBe(1)
+        expect(store.hasMoreComments).toBe(false)
+        expect(store.commentsLoading).toBe(false)
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+      }
+    )
+
+    it('starts fresh comment cursor history after successful refreshes and store resets', async () => {
+      respondWith([
+        { items: [comment('old')], next_cursor: 'page-two', has_more: true },
+        { items: [comment('old-more')], next_cursor: 'page-three', has_more: true },
+        { items: [comment('fresh')], next_cursor: 'page-two', has_more: true },
+        { items: [comment('fresh-more')], next_cursor: 'page-three', has_more: true },
+        { items: [comment('after-reset')], next_cursor: 'page-two', has_more: true },
+      ])
+      const store = useDiscussionsStore()
+      expect(await store.fetchComments('post-1', true)).toBe(true)
+      expect(await store.loadMoreComments('post-1')).toBe(true)
+      expect(await store.fetchComments('post-1', true)).toBe(true)
+      expect(await store.loadMoreComments('post-1')).toBe(true)
+      expect(store.currentComments.map(({ id }) => id)).toEqual(['fresh', 'fresh-more'])
+
+      store.$reset()
+      expect(await store.fetchComments('post-1')).toBe(true)
+      expect(store.currentComments.map(({ id }) => id)).toEqual(['after-reset'])
+      expect(store.hasMoreComments).toBe(true)
+    })
+  })
+
+  it('deduplicates comments within each page and across accepted pages', async () => {
+    mocks.getComments
+      .mockResolvedValueOnce({
+        items: [comment('one'), comment('one')],
+        next_cursor: 'page-two',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [comment('one'), comment('two'), comment('two')],
+        has_more: false,
+      })
+    const store = useDiscussionsStore()
+    expect(await store.fetchComments('post-1', true)).toBe(true)
+    expect(store.currentComments.map(({ id }) => id)).toEqual(['one'])
+    expect(await store.loadMoreComments('post-1')).toBe(true)
+    expect(store.currentComments.map(({ id }) => id)).toEqual(['one', 'two'])
+    expect(store.commentsTotal).toBe(2)
+  })
+
   it('clears the detail error after a successful retry', async () => {
     mocks.get
       .mockRejectedValueOnce(new Error('request rejected'))
@@ -313,6 +434,54 @@ describe('public discussion counts', () => {
     expect(store.source).toBe('live')
   })
 
+  it.each(['live', 'cached'] as const)(
+    'keeps reset detail state when an externally controlled %s request completes',
+    async (source) => {
+      const response = Promise.withResolvers<Discussion>()
+      if (source === 'live') {
+        mocks.get.mockReturnValueOnce(response.promise)
+      } else {
+        mocks.get.mockRejectedValueOnce(new Error('service unavailable'))
+        mocks.snapshot.mockReturnValueOnce(response.promise)
+      }
+      const store = useDiscussionsStore()
+      const controller = new AbortController()
+      const request = store.fetchDiscussion('stale', { signal: controller.signal })
+      await vi.waitFor(() =>
+        expect(mocks.snapshot).toHaveBeenCalledTimes(source === 'cached' ? 1 : 0)
+      )
+
+      store.$reset()
+      expect(controller.signal.aborted).toBe(false)
+      response.resolve(discussion('stale'))
+
+      await expect(request).resolves.toBeNull()
+      expect(store.currentDiscussion).toBeNull()
+      expect(store.discussionError).toBeNull()
+      expect(store.error).toBeNull()
+      expect(store.source).toBe('live')
+      expect(mocks.setSnapshot).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps reset detail errors clear when an externally controlled request fails', async () => {
+    const response = Promise.withResolvers<Discussion>()
+    mocks.get.mockReturnValueOnce(response.promise)
+    const store = useDiscussionsStore()
+    const controller = new AbortController()
+    const request = store.fetchDiscussion('missing', { signal: controller.signal })
+
+    store.$reset()
+    response.reject(new ApiError('Discussion not found', 404))
+
+    await expect(request).resolves.toBeNull()
+    expect(controller.signal.aborted).toBe(false)
+    expect(store.currentDiscussion).toBeNull()
+    expect(store.discussionError).toBeNull()
+    expect(store.error).toBeNull()
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+  })
+
   it('does not apply a stale detail snapshot after a newer request completes', async () => {
     const staleSnapshot = Promise.withResolvers<Discussion>()
     mocks.get
@@ -338,15 +507,6 @@ describe('public discussion counts', () => {
       next_cursor?: string | null
       has_more: boolean
     }>()
-    const comment = (id: string): DiscussionComment => ({
-      id,
-      discussion_id: 'post-1',
-      content: id,
-      user: { id: 'author', username: 'author' },
-      like_count: 0,
-      reply_count: 0,
-      created_at: '2026-11-08T00:00:00Z',
-    })
     mocks.getComments
       .mockRejectedValueOnce(new Error('service unavailable'))
       .mockResolvedValueOnce({ items: [comment('fresh')], has_more: false })

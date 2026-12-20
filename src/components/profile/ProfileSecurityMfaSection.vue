@@ -303,6 +303,7 @@ import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import { copyToClipboard as copyTextToClipboard } from '@/utils/modernAPIs'
 import {
   type UserProfile,
   type UserResponse,
@@ -364,6 +365,7 @@ const isRefreshingStatus = ref(false)
 let statusRequestController: AbortController | null = null
 let statusRequestToken = 0
 let disposed = false
+const clipboardController = new AbortController()
 const isSettingUpTotp = ref(false)
 const isVerifyingTotp = ref(false)
 const isRegisteringPasskey = ref(false)
@@ -563,14 +565,12 @@ async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
 }
 
 async function copyToClipboard(text: string, successMessage: string) {
-  if (!canCopyMfaClipboardText(text)) return
+  if (disposed || !canCopyMfaClipboardText(text)) return
 
-  try {
-    await navigator.clipboard.writeText(text)
-    toastStore.success(successMessage)
-  } catch {
-    toastStore.error(t('common.error'))
-  }
+  const copied = await copyTextToClipboard(text, clipboardController.signal)
+  if (disposed) return
+  if (copied) toastStore.success(successMessage)
+  else toastStore.error(t('common.error'))
 }
 
 async function copySecret() {
@@ -745,6 +745,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  clipboardController.abort()
   statusRequestToken += 1
   statusRequestController?.abort()
   statusRequestController = null

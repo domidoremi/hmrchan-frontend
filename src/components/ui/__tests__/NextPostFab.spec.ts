@@ -74,6 +74,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   document.body.innerHTML = ''
+  delete document.documentElement.dataset['motion']
+  delete document.documentElement.dataset['smoothScroll']
+  delete document.body.dataset['motion']
 })
 
 describe('NextPostFab', () => {
@@ -138,6 +141,61 @@ describe('NextPostFab', () => {
     await wrapper.get('button').trigger('click')
 
     expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 600, behavior: 'smooth' })
+  })
+
+  describe.each([
+    { position: 'next card', cardTop: 550, distance: 250 },
+    { position: 'after the final card', cardTop: 200, distance: 600 },
+  ])('scroll motion $position', ({ cardTop, distance }) => {
+    it.each([
+      { name: 'disabled application motion', motion: 'none', behavior: 'instant' },
+      { name: 'reduced application motion', motion: 'reduced', behavior: 'instant' },
+      { name: 'reduced journal motion', journalMotion: 'reduced', behavior: 'instant' },
+      { name: 'system motion reduction', systemReduced: true, behavior: 'instant' },
+      {
+        name: 'explicit full journal motion',
+        journalMotion: 'full',
+        systemReduced: true,
+        behavior: 'smooth',
+      },
+      {
+        name: 'application reduction with full journal motion',
+        motion: 'reduced',
+        journalMotion: 'full',
+        behavior: 'instant',
+      },
+      { name: 'an active smooth-scroll controller', smoothScroll: true, behavior: 'auto' },
+      {
+        name: 'reduction with an active smooth-scroll controller',
+        motion: 'reduced',
+        smoothScroll: true,
+        behavior: 'instant',
+      },
+    ])('respects $name at activation time', async (preference) => {
+      document.body.innerHTML = `
+        <main class="posts-masonry-js"><div class="masonry-column"><article id="next"></article></div></main>
+      `
+      geometry('#next', cardTop, 200, 600 + cardTop)
+      const wrapper = await render()
+
+      if ('motion' in preference) document.documentElement.dataset['motion'] = preference.motion
+      if ('journalMotion' in preference) document.body.dataset['motion'] = preference.journalMotion
+      if ('smoothScroll' in preference && preference.smoothScroll)
+        document.documentElement.dataset['smoothScroll'] = 'normal'
+      vi.stubGlobal(
+        'matchMedia',
+        vi
+          .fn()
+          .mockReturnValue({ matches: 'systemReduced' in preference && preference.systemReduced })
+      )
+
+      await wrapper.get('button').trigger('click')
+
+      expect(window.scrollBy).toHaveBeenCalledExactlyOnceWith({
+        top: distance,
+        behavior: preference.behavior,
+      })
+    })
   })
 
   it('removes the teleported button while inactive and ignores scrolling on another page', async () => {

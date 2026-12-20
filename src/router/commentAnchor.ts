@@ -1,3 +1,5 @@
+import { listenForScrollIntent } from './scrollIntent'
+
 const prefix = '#comment-'
 const maxWaitMs = 10_000
 
@@ -23,16 +25,14 @@ function waitForComment(anchorId: string) {
     function finish(element: HTMLElement | null) {
       observer.disconnect()
       window.clearTimeout(timeout)
-      window.removeEventListener('wheel', cancel)
-      window.removeEventListener('touchmove', cancel)
+      stopListening()
       cancelPending = undefined
       resolve(element)
     }
 
     cancelPending = cancel
     observer.observe(document.body, { childList: true, subtree: true })
-    window.addEventListener('wheel', cancel, { passive: true })
-    window.addEventListener('touchmove', cancel, { passive: true })
+    const stopListening = listenForScrollIntent(cancel)
   })
 }
 

@@ -53,6 +53,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const seenCursors = new Set<string>()
   let fetchCommentsController: AbortController | null = null
   let fetchCommentsToken = 0
+  const seenCommentCursors = new Set<string>()
 
   const hasMoreState = ref(false)
   const hasMore = computed(() => hasMoreState.value)
@@ -230,66 +231,43 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         limit: 20,
         cursor: reset ? null : commentsNextCursor.value,
       }
-      const res = await discussionService.getComments(discussionId, params, {
-        signal: controller.signal,
-        skipErrorToast: true,
-      })
-      if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
-
-      if (reset) {
-        currentComments.value = res.items
-      } else {
-        const existingIds = new Set(currentComments.value.map((c) => c.id))
-        const newItems = res.items.filter((c) => !existingIds.has(c.id))
-        currentComments.value = [...currentComments.value, ...newItems]
-      }
-
-      commentsTotal.value = currentComments.value.length
-      commentsNextCursor.value = res.next_cursor ?? null
-      hasMoreCommentsState.value = Boolean(res.has_more && res.next_cursor)
-      source.value = 'live'
-      await setPublicSnapshot(
-        DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
-        { id: discussionId, cursor: params.cursor, limit: params.limit },
-        res
-      )
-      return true
-    } catch (err) {
-      if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
-
-      if (isServiceUnavailableError(err)) {
-        const snapshotParams = {
-          id: discussionId,
-          cursor: reset ? null : commentsNextCursor.value,
-          limit: 20,
-        }
+      let res: DiscussionCommentListResponse
+      let responseSource: PublicPageDataSource = 'live'
+      try {
+        res = await discussionService.getComments(discussionId, params, {
+          signal: controller.signal,
+          skipErrorToast: true,
+        })
+      } catch (err) {
+        if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
+        if (!isServiceUnavailableError(err)) throw err
         const cachedRes = await getPublicSnapshot<DiscussionCommentListResponse>(
           DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
-          snapshotParams
+          { id: discussionId, cursor: params.cursor, limit: params.limit }
         )
         if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
-        const fallbackRes: DiscussionCommentListResponse =
-          cachedRes ??
-          getFallbackDiscussionCommentsCursor(discussionId, {
-            limit: 20,
-            cursor: reset ? null : commentsNextCursor.value,
-          })
-
-        if (reset) {
-          currentComments.value = fallbackRes.items
-        } else {
-          const existingIds = new Set(currentComments.value.map((c) => c.id))
-          const newItems = fallbackRes.items.filter((c) => !existingIds.has(c.id))
-          currentComments.value = [...currentComments.value, ...newItems]
-        }
-
-        commentsTotal.value = currentComments.value.length
-        commentsNextCursor.value = fallbackRes.next_cursor ?? null
-        hasMoreCommentsState.value = Boolean(fallbackRes.has_more && fallbackRes.next_cursor)
-        source.value = cachedRes ? 'cached' : 'fallback'
-        return true
+        res = cachedRes ?? getFallbackDiscussionCommentsCursor(discussionId, params)
+        responseSource = cachedRes ? 'cached' : 'fallback'
       }
+      if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
 
+      const next = readFeedCursor(res, reset ? undefined : seenCommentCursors)
+      currentComments.value = mergeById(reset ? [] : currentComments.value, res.items)
+      if (reset || !next) seenCommentCursors.clear()
+      if (next) seenCommentCursors.add(next)
+      commentsTotal.value = currentComments.value.length
+      commentsNextCursor.value = next
+      hasMoreCommentsState.value = next !== null
+      source.value = responseSource
+      if (responseSource === 'live') {
+        await setPublicSnapshot(
+          DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
+          { id: discussionId, cursor: params.cursor, limit: params.limit },
+          res
+        )
+      }
+      return true
+    } catch {
       return false
     } finally {
       if (requestToken === fetchCommentsToken) {
@@ -392,6 +370,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function $reset() {
+    fetchDiscussionToken += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()
@@ -408,6 +387,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     currentComments.value = []
     commentsTotal.value = 0
     commentsNextCursor.value = null
+    seenCommentCursors.clear()
     commentsLoading.value = false
     hasMoreCommentsState.value = false
   }

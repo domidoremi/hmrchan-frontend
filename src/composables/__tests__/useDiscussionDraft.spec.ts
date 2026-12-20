@@ -320,21 +320,31 @@ describe('discussion drafts', () => {
       'thumbnail_url'
     )
   })
-  it('restores all selected post references after saving more than five', () => {
-    const state = setup()
-    const references = Array.from({ length: 6 }, (_, index) => ({
-      id: `post-${index + 1}`,
-      title: `Referenced post ${index + 1}`,
-    }))
-    state.fields.selectedPosts.value = references
-    vi.advanceTimersByTime(350)
-    expect(state.draft.status.value).toBe('saved')
-    mounted.pop()?.unmount()
+  it.each(['debounce', 'unmount'] as const)(
+    'restores every selected post reference after saving by %s',
+    (saveMode) => {
+      const state = setup()
+      const references = Array.from({ length: 6 }, (_, index) => ({
+        id: `post-${index + 1}`,
+        title: `Referenced post ${index + 1}`,
+      }))
+      const content = references.map(({ title }) => `@${title}`).join(' ')
+      state.fields.content.value = content
+      state.fields.selectedPosts.value = references
+      if (saveMode === 'debounce') vi.advanceTimersByTime(350)
+      expect(state.draft.status.value).toBe(saveMode === 'debounce' ? 'saved' : 'pending')
+      mounted.pop()?.unmount()
+      expect(state.draft.status.value).toBe('saved')
+      expect(
+        JSON.parse(localStorage.getItem('momichan:discussion-draft:v1:alice') ?? 'null')
+      ).toMatchObject({ content, selectedPosts: references })
 
-    const reopened = setup()
-    expect(reopened.fields.selectedPosts.value).toEqual(references)
-    expect(reopened.draft.status.value).toBe('saved')
-  })
+      const reopened = setup()
+      expect(reopened.fields.content.value).toBe(content)
+      expect(reopened.fields.selectedPosts.value).toEqual(references)
+      expect(reopened.draft.status.value).toBe('saved')
+    }
+  )
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()
     expect(decodeDiscussionDraft('x'.repeat(60001))).toBeNull()

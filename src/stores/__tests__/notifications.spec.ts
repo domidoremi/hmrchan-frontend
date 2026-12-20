@@ -394,8 +394,9 @@ describe('useNotificationsStore', () => {
   })
 
   it.each([
-    { interveningSummary: false, expectedCount: 1, badgeUpdates: [1] },
-    { interveningSummary: true, expectedCount: 3, badgeUpdates: [] },
+    { interveningSummary: 'none', expectedCount: 1, badgeUpdates: [1] },
+    { interveningSummary: 'success', expectedCount: 3, badgeUpdates: [] },
+    { interveningSummary: 'failure', expectedCount: 1, badgeUpdates: [1] },
   ])(
     'keeps the confirmed summary when the read refresh fails (intervening summary: $interveningSummary)',
     async ({ interveningSummary, expectedCount, badgeUpdates }) => {
@@ -418,8 +419,9 @@ describe('useNotificationsStore', () => {
       await store.fetchNotifications(true)
       await store.fetchSummary(true)
       const pending = store.markAsRead(unread.id)
-      if (interveningSummary) {
-        getSummary.mockResolvedValueOnce(newer)
+      if (interveningSummary !== 'none') {
+        if (interveningSummary === 'success') getSummary.mockResolvedValueOnce(newer)
+        else getSummary.mockRejectedValueOnce(new Error('intervening summary failed'))
         await store.fetchSummary(true)
       }
       getSummary.mockRejectedValueOnce(new Error('summary refresh failed'))
@@ -436,12 +438,87 @@ describe('useNotificationsStore', () => {
 
       expect(success).toBe(true)
       expect(store.items).toEqual([read])
-      expect(getSummary).toHaveBeenCalledTimes(interveningSummary ? 3 : 2)
+      expect(getSummary).toHaveBeenCalledTimes(interveningSummary === 'none' ? 2 : 3)
       expect(store.unreadCount).toBe(expectedCount)
-      expect(store.summary).toEqual(interveningSummary ? newer : confirmed)
+      expect(store.summary).toEqual(interveningSummary === 'success' ? newer : confirmed)
       expect(seen).toEqual(badgeUpdates)
     }
   )
+
+  it.each([false, true])(
+    'orders a pre-write summary behind the acknowledgement unless a snapshot intervenes (%s)',
+    async (interveningSnapshot) => {
+      const unread = createMessage('security-a', { category: 'security' })
+      const readAt = '2026-03-30T02:00:00Z'
+      const read = { ...unread, is_read: true, read_at: readAt, updated_at: readAt }
+      const beforeRead = createSummary({ total: 2, interaction: 0, security: 2 })
+      const confirmed = createSummary({ total: 1, interaction: 0, security: 1 })
+      const newer = createSummary({ total: 3, interaction: 1, security: 2 })
+      const oldSummary = Promise.withResolvers<InboxSummary>()
+      const acknowledgement = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ items: [unread], has_more: false })
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(acknowledgement.promise)
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getSummary
+        .mockResolvedValueOnce(beforeRead)
+        .mockReturnValueOnce(oldSummary.promise)
+        .mockRejectedValueOnce(new Error('summary refresh failed'))
+
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        await store.initialize()
+        const emit = await stream
+        const previous = store.fetchSummary()
+        const pending = store.markAsRead(unread.id)
+        if (interveningSnapshot) await emit({ event: 'snapshot', data: newer })
+        oldSummary.resolve(interveningSnapshot ? newer : beforeRead)
+        await previous
+        acknowledgement.resolve({ message: read, summary: confirmed })
+
+        await expect(pending).resolves.toBe(true)
+        expect(store.items).toEqual([read])
+        expect(store.summary).toEqual(interveningSnapshot ? newer : confirmed)
+        expect(store.unreadDisplayCount).toBe(interveningSnapshot ? '3' : '1')
+        expect(store.summaryError).toBe('notification.error.summaryFailed')
+        expect(store.isSummaryLoading).toBe(false)
+        expect(getSummary).toHaveBeenCalledTimes(3)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it('continues the initial summary read after a failed write', async () => {
+    const unread = createMessage('security-a', { category: 'security' })
+    const beforeRead = createSummary({ total: 2, interaction: 0, security: 2 })
+    const oldSummary = Promise.withResolvers<InboxSummary>()
+    const acknowledgement = Promise.withResolvers<InboxMessageActionResponse>()
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ items: [unread], has_more: false })
+    vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(acknowledgement.promise)
+    vi.mocked(inboxService.getInboxSummary).mockReturnValueOnce(oldSummary.promise)
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      const initializing = store.initialize()
+      await flushPromises()
+      const pending = store.markAsRead(unread.id)
+      acknowledgement.reject(new Error('write failed'))
+      await expect(pending).resolves.toBe(false)
+      expect(store.isSummaryLoading).toBe(true)
+      expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+      oldSummary.resolve(beforeRead)
+      await expect(initializing).resolves.toBe(true)
+      await stream
+      expect(store.summary).toEqual(beforeRead)
+      expect(store.isSummaryLoading).toBe(false)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+    } finally {
+      store.stopStream()
+    }
+  })
 
   it('ignores a read acknowledgement after the inbox session resets', async () => {
     const previous = createMessage('previous-session', { category: 'security' })

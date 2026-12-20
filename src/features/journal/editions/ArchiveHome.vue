@@ -188,7 +188,7 @@ const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : 
 watch(
   () => props.allPosts,
   (values) => {
-    if (props.query.trim() || props.platform !== 'all' || !values.length) return
+    if (props.query.trim() || !values.length) return
     const photos = values.filter((post) => post.image)
     featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
   },
@@ -217,6 +217,7 @@ function change(key: string, value: string, event?: MouseEvent) {
   else emit('change', key, value)
 }
 function resetFilters(event?: MouseEvent) {
+  clearTimeout(timer)
   if (event) rememberFilterFocus(event)
   emit('reset')
 }

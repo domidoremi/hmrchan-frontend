@@ -1,7 +1,7 @@
 import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs, toValue } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, disposePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useFavoritesStore as useRealFavoritesStore } from '@/stores/favorites'
 
@@ -23,6 +23,7 @@ const testState = vi.hoisted(() => {
     },
     authStore: {
       isAuthenticated: true,
+      user: { id: 'owner-one' } as { id: string } | null,
       ensureAuthInitialized: vi.fn().mockResolvedValue(undefined),
       ensureFreshAuthz: vi.fn().mockImplementation(
         () =>
@@ -205,6 +206,8 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactori
 
 import FavoritesPage from '../FavoritesPage.vue'
 
+enableAutoUnmount(afterEach)
+
 const globalConfig = {
   mocks: {
     $t: (key: string) => key,
@@ -252,9 +255,10 @@ describe('FavoritesPage', () => {
     testState.toastStore.error.mockReset()
 
     testState.authStore.isAuthenticated = true
+    testState.authStore.user = { id: 'owner-one' }
     testState.authStore.ensureAuthInitialized.mockClear()
     testState.authStore.ensureAuthInitialized.mockResolvedValue(undefined)
-    testState.authStore.ensureFreshAuthz.mockClear()
+    testState.authStore.ensureFreshAuthz.mockReset()
     testState.authStore.ensureFreshAuthz.mockImplementation(
       () =>
         new Promise<boolean>((resolve) => {
@@ -277,7 +281,7 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.loadMore.mockClear()
     testState.favoritesStore.setFilter.mockClear()
     testState.favoritesStore.updateFavorite.mockReset()
-    testState.favoritesStore.removeFavorite.mockClear()
+    testState.favoritesStore.removeFavorite.mockReset()
     testState.favoritesStore.$reset.mockClear()
   })
 
@@ -312,6 +316,115 @@ describe('FavoritesPage', () => {
 
     expect(testState.favoritesStore.$reset).toHaveBeenCalled()
   })
+
+  it('keeps the current session favorites when an older readiness check fails', async () => {
+    const oldReadiness = Promise.withResolvers<boolean>()
+    const currentReadiness = Promise.withResolvers<boolean>()
+    const favorite = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+      folder_name: 'New folder',
+    }
+    testState.favoriteServiceList.mockResolvedValue({
+      items: [favorite],
+      next_cursor: null,
+      has_more: false,
+    })
+    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+    const reset = vi.spyOn(store, '$reset')
+    testState.authStore.ensureFreshAuthz
+      .mockReturnValueOnce(oldReadiness.promise)
+      .mockReturnValueOnce(currentReadiness.promise)
+
+    try {
+      await flushPromises()
+      expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(1)
+
+      testState.authStore.isAuthenticated = false
+      await flushPromises()
+      expect(reset).toHaveBeenCalledTimes(1)
+
+      testState.authStore.isAuthenticated = true
+      await flushPromises()
+      expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+
+      currentReadiness.resolve(true)
+      await flushPromises()
+      expect(store.items).toEqual([favorite])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+
+      oldReadiness.resolve(false)
+      await flushPromises()
+      expect(store.items).toEqual([favorite])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(reset).toHaveBeenCalledTimes(1)
+
+      store.folders = [{ folder_name: favorite.folder_name, count: 1 }]
+      await flushPromises()
+      await wrapper.get('select[aria-label="favorites.allFolders"]').setValue(favorite.folder_name)
+      await flushPromises()
+      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(2)
+      expect(testState.favoriteServiceList).toHaveBeenLastCalledWith(
+        expect.objectContaining({ folder_name: favorite.folder_name, cursor: null }),
+        expect.any(Object)
+      )
+    } finally {
+      oldReadiness.resolve(false)
+      currentReadiness.resolve(true)
+      cleanup()
+    }
+  })
+
+  it.each([false, true])(
+    'preserves the current bootstrap across reactivation when old readiness returns %s',
+    async (oldReady) => {
+      const oldReadiness = Promise.withResolvers<boolean>()
+      const currentReadiness = Promise.withResolvers<boolean>()
+      const extraReadiness = Promise.withResolvers<boolean>()
+      testState.authStore.ensureFreshAuthz
+        .mockReturnValueOnce(oldReadiness.promise)
+        .mockReturnValueOnce(currentReadiness.promise)
+        .mockReturnValue(extraReadiness.promise)
+      const active = ref(true)
+      const host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (active.value ? h(FavoritesPage) : null) }),
+      })
+      const wrapper = mount(host, { global: globalConfig })
+
+      try {
+        await flushPromises()
+        expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(1)
+        testState.authStore.isAuthenticated = false
+        await flushPromises()
+        testState.authStore.isAuthenticated = true
+        await flushPromises()
+        expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+
+        oldReadiness.resolve(oldReady)
+        await flushPromises()
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+        active.value = false
+        await flushPromises()
+        active.value = true
+        await flushPromises()
+
+        expect.soft(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+        currentReadiness.resolve(true)
+        await flushPromises()
+        expect.soft(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(1)
+        expect.soft(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
+        expect.soft(testState.favoritesStore.fetchFavorites).toHaveBeenCalledExactlyOnceWith(true)
+      } finally {
+        oldReadiness.resolve(false)
+        currentReadiness.resolve(true)
+        extraReadiness.resolve(false)
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('keeps loaded favorites after a pagination failure and retries the same cursor manually', async () => {
     const first = {
@@ -612,6 +725,169 @@ describe('FavoritesPage', () => {
     }
     return { wrapper, active, first, second, saveButton, open }
   }
+
+  it('prevents duplicate removal of one favorite while allowing another removal', async () => {
+    const { wrapper, first, second } = await mountFavoriteEditors()
+    const firstRemoval = Promise.withResolvers<{ success: boolean }>()
+    const secondRemoval = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.removeFavorite.mockImplementation((id: string) =>
+      id === first.id ? firstRemoval.promise : secondRemoval.promise
+    )
+    const [firstButton, secondButton] = wrapper.findAll<HTMLButtonElement>(
+      'button[title="favorites.remove"]'
+    )
+    try {
+      firstButton!.element.click()
+      firstButton!.element.click()
+      await flushPromises()
+      expect.soft(testState.favoritesStore.removeFavorite).toHaveBeenCalledExactlyOnceWith(first.id)
+      expect.soft(firstButton!.element.disabled).toBe(true)
+      expect.soft(firstButton!.attributes('aria-busy')).toBe('true')
+      expect.soft(secondButton!.element.disabled).toBe(false)
+
+      secondButton!.element.click()
+      await flushPromises()
+      expect
+        .soft(testState.favoritesStore.removeFavorite.mock.calls)
+        .toEqual([[first.id], [second.id]])
+      firstRemoval.resolve({ success: true })
+      await flushPromises()
+      expect.soft(firstButton!.element.disabled).toBe(false)
+      expect.soft(secondButton!.element.disabled).toBe(true)
+      secondRemoval.resolve({ success: true })
+      await flushPromises()
+      expect
+        .soft(testState.toastStore.success.mock.calls)
+        .toEqual([['favorites.removed'], ['favorites.removed']])
+      expect.soft(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(2)
+      expect.soft(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(2)
+    } finally {
+      firstRemoval.resolve({ success: false })
+      secondRemoval.resolve({ success: false })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it('releases a failed removal so the same favorite can be retried', async () => {
+    const { wrapper, first } = await mountFavoriteEditors()
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    const retry = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.removeFavorite
+      .mockReturnValueOnce(removal.promise)
+      .mockReturnValueOnce(retry.promise)
+    const button = wrapper.get<HTMLButtonElement>('button[title="favorites.remove"]')
+    try {
+      button.element.click()
+      await flushPromises()
+      removal.resolve({ success: false })
+      await flushPromises()
+      expect(button.element.disabled).toBe(false)
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+
+      button.element.click()
+      await flushPromises()
+      expect(testState.favoritesStore.removeFavorite.mock.calls).toEqual([[first.id], [first.id]])
+      expect(button.element.disabled).toBe(true)
+      retry.resolve({ success: true })
+      await flushPromises()
+      expect(button.element.disabled).toBe(false)
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.removed')
+    } finally {
+      removal.resolve({ success: false })
+      retry.resolve({ success: false })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { reset: 'logout and login', success: true },
+    { reset: 'logout and login', success: false },
+    { reset: 'account change', success: true },
+    { reset: 'account change', success: false },
+  ])(
+    'keeps a new removal locked after $reset when the old result is $success',
+    async ({ reset, success }) => {
+      const { wrapper } = await mountFavoriteEditors()
+      const oldRemoval = Promise.withResolvers<{ success: boolean }>()
+      const currentRemoval = Promise.withResolvers<{ success: boolean }>()
+      testState.favoritesStore.removeFavorite
+        .mockReturnValueOnce(oldRemoval.promise)
+        .mockReturnValue(currentRemoval.promise)
+      const button = () => wrapper.get<HTMLButtonElement>('button[title="favorites.remove"]')
+      try {
+        button().element.click()
+        await flushPromises()
+        if (reset === 'account change') {
+          testState.authStore.user = { id: 'owner-two' }
+        } else {
+          testState.authStore.isAuthenticated = false
+          await flushPromises()
+          testState.authStore.isAuthenticated = true
+        }
+        await flushPromises()
+        expect(button().element.disabled).toBe(false)
+        button().element.click()
+        await flushPromises()
+        expect(testState.favoritesStore.removeFavorite).toHaveBeenCalledTimes(2)
+        testState.favoritesStore.fetchFolders.mockClear()
+        testState.favoritesStore.fetchTags.mockClear()
+
+        oldRemoval.resolve({ success })
+        await flushPromises()
+        expect(button().element.disabled).toBe(true)
+        expect(button().attributes('aria-busy')).toBe('true')
+        button().element.click()
+        await flushPromises()
+        expect(testState.favoritesStore.removeFavorite).toHaveBeenCalledTimes(2)
+        expect(testState.toastStore.success).not.toHaveBeenCalled()
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+        expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+        expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+
+        currentRemoval.resolve({ success: true })
+        await flushPromises()
+        expect(button().element.disabled).toBe(false)
+        expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.removed')
+        expect(testState.favoritesStore.fetchFolders).toHaveBeenCalledTimes(1)
+        expect(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
+      } finally {
+        oldRemoval.resolve({ success: false })
+        currentRemoval.resolve({ success: false })
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    { end: 'logout-event', success: true },
+    { end: 'logout-event', success: false },
+    { end: 'unmount', success: true },
+    { end: 'unmount', success: false },
+  ])('ignores a pending removal after $end (success=$success)', async ({ end, success }) => {
+    const { wrapper } = await mountFavoriteEditors(true)
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.removeFavorite.mockReturnValueOnce(removal.promise)
+    try {
+      await wrapper.get('button[title="favorites.remove"]').trigger('click')
+      if (end === 'logout-event') window.dispatchEvent(new Event('auth:logout'))
+      else wrapper.unmount()
+      await flushPromises()
+      removal.resolve({ success })
+      await flushPromises()
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+      expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+      expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+    } finally {
+      removal.resolve({ success: false })
+      await flushPromises()
+      if (end !== 'unmount') wrapper.unmount()
+    }
+  })
 
   it.each([
     { success: true, reopenIndex: 1 },

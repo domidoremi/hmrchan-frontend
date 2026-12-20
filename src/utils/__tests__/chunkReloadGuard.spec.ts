@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { claimChunkReload, createChunkReloadGuard } from '../chunkReloadGuard'
+import {
+  claimChunkReload,
+  createChunkErrorRecovery,
+  createChunkReloadGuard,
+} from '../chunkReloadGuard'
 import { setUpdateBlockerActive } from '../app-update/updateBlockers'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
@@ -26,6 +30,28 @@ function clickLink(
   // Stop JSDOM's unsupported default navigation after the guard observes it.
   window.addEventListener('click', (event) => event.preventDefault(), { once: true })
   link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...options }))
+}
+
+function createStorage() {
+  const values = new Map<string, string>()
+  return {
+    getItem: vi.fn((key: string) => values.get(key) ?? null),
+    setItem: vi.fn((key: string, value: string) => {
+      values.set(key, value)
+    }),
+  }
+}
+
+function failPreload(target: EventTarget, error: Error) {
+  const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), {
+    payload: error,
+  })
+  // Vite rethrows the original preload error unless its event is canceled.
+  const result = Promise.reject(error).catch((reason: unknown) => {
+    target.dispatchEvent(event)
+    if (!event.defaultPrevented) throw reason
+  })
+  return { event, result }
 }
 
 describe('chunk reload navigation guard', () => {
@@ -156,16 +182,6 @@ describe('chunk reload navigation guard', () => {
 })
 
 describe('chunk reload session marker', () => {
-  function createStorage() {
-    const values = new Map<string, string>()
-    return {
-      getItem: vi.fn((key: string) => values.get(key) ?? null),
-      setItem: vi.fn((key: string, value: string) => {
-        values.set(key, value)
-      }),
-    }
-  }
-
   it('persists the first reload and prevents another document from claiming it again', () => {
     const storage = createStorage()
 
@@ -209,5 +225,110 @@ describe('chunk reload session marker', () => {
 
     expect(claimChunkReload(() => storage)).toBe(false)
     expect(storage.getItem('__chunk_reload_once__')).toBeNull()
+  })
+})
+
+describe('chunk preload error recovery', () => {
+  it('cancels the first recovered error and preserves the next failure', async () => {
+    const storage = createStorage()
+    const reload = vi.fn()
+    const recovery = createChunkErrorRecovery({
+      canReload: () => true,
+      readStorage: () => storage,
+      reload,
+    })
+    const target = new EventTarget()
+    target.addEventListener('vite:preloadError', recovery.onPreloadError)
+    const first = failPreload(target, new Error('Failed to fetch dynamically imported module'))
+
+    await expect(first.result).resolves.toBeUndefined()
+    expect(first.event.defaultPrevented).toBe(true)
+    expect(reload).toHaveBeenCalledExactlyOnceWith(
+      'vite:preloadError: Failed to fetch dynamically imported module'
+    )
+
+    const error = new Error('ChunkLoadError')
+    const next = failPreload(target, error)
+
+    await expect(next.result).rejects.toBe(error)
+    expect(next.event.defaultPrevented).toBe(false)
+    expect(reload).toHaveBeenCalledOnce()
+    expect(storage.setItem).toHaveBeenCalledOnce()
+  })
+
+  it('preserves failures while a draft blocks reload and allows recovery after it clears', async () => {
+    guard = createChunkReloadGuard(window)
+    const storage = createStorage()
+    const reload = vi.fn()
+    const recovery = createChunkErrorRecovery({
+      canReload: guard.canReload,
+      readStorage: () => storage,
+      reload,
+    })
+    const target = new EventTarget()
+    target.addEventListener('vite:preloadError', recovery.onPreloadError)
+    setUpdateBlockerActive('discussion-composer:create', true)
+    const error = new Error('Importing a module script failed')
+    const blocked = failPreload(target, error)
+
+    await expect(blocked.result).rejects.toBe(error)
+    expect(blocked.event.defaultPrevented).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+    expect(storage.setItem).not.toHaveBeenCalled()
+
+    setUpdateBlockerActive('discussion-composer:create', false)
+    const retry = failPreload(target, error)
+
+    await expect(retry.result).resolves.toBeUndefined()
+    expect(retry.event.defaultPrevented).toBe(true)
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('preserves the preload rejection when session storage is unavailable', async () => {
+    const reload = vi.fn()
+    const recovery = createChunkErrorRecovery({
+      canReload: () => true,
+      readStorage: () => {
+        throw new DOMException('Storage unavailable', 'SecurityError')
+      },
+      reload,
+    })
+    const target = new EventTarget()
+    target.addEventListener('vite:preloadError', recovery.onPreloadError)
+    const error = new Error('Loading chunk page failed')
+    const failed = failPreload(target, error)
+
+    await expect(failed.result).rejects.toBe(error)
+    expect(failed.event.defaultPrevented).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('leaves unrelated errors and the reload allowance untouched', async () => {
+    const readStorage = vi.fn(createStorage)
+    const reload = vi.fn()
+    const recovery = createChunkErrorRecovery({ canReload: () => true, readStorage, reload })
+    const target = new EventTarget()
+    target.addEventListener('vite:preloadError', recovery.onPreloadError)
+    const error = new Error('Unable to load profile')
+    const failed = failPreload(target, error)
+
+    await expect(failed.result).rejects.toBe(error)
+    expect(failed.event.defaultPrevented).toBe(false)
+    expect(readStorage).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('shares the reload allowance with router and unhandled rejection recovery', () => {
+    const storage = createStorage()
+    const reload = vi.fn()
+    const recovery = createChunkErrorRecovery({
+      canReload: () => true,
+      readStorage: () => storage,
+      reload,
+    })
+
+    expect(recovery.recover('ChunkLoadError', 'router.onError')).toBe(true)
+    expect(recovery.recover(new Error('ChunkLoadError'), 'unhandledrejection')).toBe(false)
+    expect(reload).toHaveBeenCalledExactlyOnceWith('router.onError: ChunkLoadError')
   })
 })

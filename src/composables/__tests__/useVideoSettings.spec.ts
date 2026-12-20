@@ -24,6 +24,54 @@ async function loadSettings() {
 }
 
 describe('useVideoSettings', () => {
+  it.each([null, 42, true, {}, '', 'unsupported'])(
+    'restores default subtitle choices for an invalid saved value %j',
+    async (value) => {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ subtitleShadow: value, subtitleAlign: value, volume: 0.35 })
+      )
+      const { settings } = await loadSettings()
+
+      expect(settings.value).toMatchObject({
+        subtitleShadow: 'none',
+        subtitleAlign: 'center',
+        volume: 0.35,
+      })
+    }
+  )
+
+  it.each([
+    { subtitleShadow: 'none', subtitleAlign: 'center' },
+    { subtitleShadow: 'outline', subtitleAlign: 'left' },
+    { subtitleShadow: 'drop-shadow', subtitleAlign: 'right' },
+    { subtitleShadow: 'raised', subtitleAlign: 'center' },
+  ])('preserves supported saved subtitle choices %j', async (stored) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored))
+    const { settings } = await loadSettings()
+
+    expect(settings.value).toMatchObject(stored)
+  })
+
+  it.each([
+    {
+      stored: { subtitleShadow: 'unsupported', subtitleAlign: 'left' },
+      expected: { subtitleShadow: 'none', subtitleAlign: 'left' },
+    },
+    {
+      stored: { subtitleShadow: 'outline', subtitleAlign: 'unsupported' },
+      expected: { subtitleShadow: 'outline', subtitleAlign: 'center' },
+    },
+  ])(
+    'keeps the valid subtitle choice when the other is invalid (%j)',
+    async ({ stored, expected }) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored))
+      const { settings } = await loadSettings()
+
+      expect(settings.value).toMatchObject(expected)
+    }
+  )
+
   it.each(['false', null, {}, 0, 1])(
     'does not enable mute or loop for invalid saved booleans %j',
     async (value) => {
@@ -52,6 +100,46 @@ describe('useVideoSettings', () => {
     expect(settings.value).toMatchObject({ muted: value, loop: value })
     expect(video.muted).toBe(value)
     expect(video.loop).toBe(value)
+  })
+
+  it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', '123456'])(
+    'restores a renderable subtitle foreground for invalid saved color %j',
+    async (subtitleColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleColor, volume: 0.35 }))
+      const { settings } = await loadSettings()
+      const value = settings.value
+
+      expect(
+        buildSubtitlePreviewStyle({
+          color: value.subtitleColor,
+          backgroundColor: value.subtitleBgColor,
+          backgroundOpacity: value.subtitleBgOpacity,
+          shadow: value.subtitleShadow,
+        }).color
+      ).toBe('#ffffff')
+      expect(value.volume).toBe(0.35)
+    }
+  )
+
+  it.each(['#abc', '#Ab12EF', 'rgb(12, 34, 56)', 'rebeccapurple'])(
+    'preserves a supported subtitle foreground %s',
+    async (subtitleColor) => {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subtitleColor }))
+      const { settings } = await loadSettings()
+      expect(settings.value.subtitleColor).toBe(subtitleColor)
+    }
+  )
+
+  it('keeps the selected subtitle foreground when a new color is invalid', async () => {
+    const { settings, setSubtitleColor } = await loadSettings()
+    setSubtitleColor('#123456')
+    setSubtitleColor('#zzzzzz')
+    await nextTick()
+
+    expect(settings.value.subtitleColor).toBe('#123456')
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!)).toMatchObject({
+      subtitleColor: '#123456',
+    })
   })
 
   it.each([null, 42, true, {}, '', '#zzzzzz', '#12345', 'black'])(

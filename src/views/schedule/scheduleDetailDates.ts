@@ -1,6 +1,7 @@
 import type { ScheduleResponse } from '@/api/scheduleService'
 import type { LocationQuery } from 'vue-router'
 import { parseScheduleInstant, resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
+import { parseLocalDate } from '@/utils/browseState'
 
 export function resolveScheduleDetailDates(event: ScheduleResponse | null) {
   if (!event?.start_date) return null
@@ -31,7 +32,7 @@ export function scheduleReturnQuery(
     : instant && Number.isFinite(instant.getTime())
       ? taipeiDay.format(instant)
       : null
-  if (day) {
+  if (day && parseLocalDate(day)) {
     query['month'] = day.slice(0, 7)
     query['day'] = String(Number(day.slice(-2)))
   }

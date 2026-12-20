@@ -56,6 +56,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
   let fetchFavoritesController: AbortController | null = null
+  let fetchFavoritesReset = false
   let fetchFavoritesToken = 0
   let restoreSessionVersion = 0
   let summaryRequestToken = 0
@@ -69,6 +70,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
   function abortFetchFavorites() {
     fetchFavoritesController?.abort()
     fetchFavoritesController = null
+  }
+
+  function invalidateFavoritesAfterRemoval() {
+    if (fetchFavoritesController && fetchFavoritesReset) void fetchFavorites(true)
+    else abortFetchFavorites()
   }
 
   function abortFetchFolders() {
@@ -104,6 +110,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
     const controller = new AbortController()
     fetchFavoritesController = controller
+    fetchFavoritesReset = reset
     const requestToken = ++fetchFavoritesToken
     const initialIds = reset ? new Set(items.value.map(({ id }) => id)) : null
 
@@ -365,12 +372,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
-      abortFetchFavorites()
       items.value = items.value.filter((f) => f.id !== favoriteId)
       adjustTotal(-1)
       if (item) {
         rememberCheckedPost(item.post_id, false)
       }
+      invalidateFavoritesAfterRemoval()
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
@@ -389,10 +396,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
       else await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
-      abortFetchFavorites()
       items.value = items.value.filter((f) => f.post_id !== postId)
       adjustTotal(-1)
       rememberCheckedPost(postId, false)
+      invalidateFavoritesAfterRemoval()
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }

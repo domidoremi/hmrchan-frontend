@@ -223,6 +223,57 @@ describe('EmailCodeInput', () => {
     expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['923456'])
   })
 
+  it.each([
+    { name: 'composition start', isComposing: undefined },
+    { name: 'composing input flag', isComposing: true },
+    { name: 'element composition state', isComposing: false },
+  ])('preserves a correction from $name while an error reset is pending', async (options) => {
+    vi.useFakeTimers()
+    const input = render('123456')
+    const digits = input.findAll('input')
+    const current = digits[2]!.element
+    current.focus()
+    await input.vm.$nextTick()
+    await input.setProps({ error: true })
+    await vi.advanceTimersByTimeAsync(200)
+
+    current.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    if (options.isComposing !== undefined) {
+      current.value = '9'
+      current.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          data: '9',
+          inputType: 'insertCompositionText',
+          isComposing: options.isComposing,
+        })
+      )
+    }
+    await input.vm.$nextTick()
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(document.activeElement).toBe(current)
+    expect(digits.map((digit) => digit.element.value)).toEqual([
+      '1',
+      '2',
+      options.isComposing === undefined ? '3' : '9',
+      '4',
+      '5',
+      '6',
+    ])
+    expect(input.emitted('update:modelValue')).toBeUndefined()
+    expect(input.emitted('complete')).toBeUndefined()
+
+    current.value = '9'
+    current.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '9' }))
+    await input.vm.$nextTick()
+
+    expect(digits.map((digit) => digit.element.value)).toEqual(['1', '2', '9', '4', '5', '6'])
+    expect(input.emitted('update:modelValue')).toEqual([['129456']])
+    expect(input.emitted('complete')).toEqual([['129456']])
+    expect(document.activeElement).toBe(digits[3]!.element)
+  })
+
   it('cancels an error reset when the error is cleared', async () => {
     vi.useFakeTimers()
     const input = render('123456')

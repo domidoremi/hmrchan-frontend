@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import Dialog from '../Dialog.vue'
@@ -36,6 +37,47 @@ function createWrapper(props: Record<string, unknown>, content = '', { teleport 
       },
     },
   })
+}
+
+function createConfirmWrapper(props: Record<string, unknown> = {}, { teleport = false } = {}) {
+  return mount(ConfirmDialog, {
+    attachTo: document.body,
+    props: { isOpen: true, message: 'Delete item?', ...props },
+    global: {
+      plugins: [i18n],
+      stubs: { teleport: !teleport, transition: false, AnimatedIcon: true },
+    },
+  })
+}
+
+function createKeptAliveWrapper(component: Component, props: Record<string, unknown>) {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+  const active = ref(true)
+  const isOpen = ref(true)
+  const updateOpen = vi.fn()
+  const dismiss = vi.fn()
+  const Page = defineComponent({
+    setup: () => () =>
+      h(component, {
+        ...props,
+        isOpen: isOpen.value,
+        'onUpdate:isOpen': updateOpen,
+        ...(component === Dialog ? { onClose: dismiss } : { onCancel: dismiss }),
+      }),
+  })
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(Page) : null) }),
+    }),
+    {
+      attachTo: document.body,
+      global: {
+        plugins: [i18n],
+        stubs: { teleport: false, transition: false, AnimatedIcon: true },
+      },
+    }
+  )
+  return { wrapper, active, isOpen, updateOpen, dismiss }
 }
 
 function dispatchTouchEvent(
@@ -284,6 +326,85 @@ describe('Dialog', () => {
     expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
   })
 
+  it.each([
+    { start: '.confirm-dialog__message', end: '.confirm-dialog-overlay' },
+    { start: '.confirm-dialog-overlay', end: '.confirm-dialog__message' },
+  ])(
+    'keeps the confirmation open for a pointer gesture from $start to $end',
+    async ({ start, end }) => {
+      const confirmation = createConfirmWrapper()
+      await flushAnimationFrame()
+      const overlay = confirmation.get('.confirm-dialog-overlay')
+      dispatchPointerEvent(confirmation.get(start).element, 'pointerdown')
+      dispatchPointerEvent(confirmation.get(end).element, 'pointerup')
+      dispatchClick(overlay.element)
+      expect(confirmation.emitted('cancel')).toBeUndefined()
+      expect(confirmation.emitted('update:isOpen')).toBeUndefined()
+
+      dispatchPointerEvent(overlay.element, 'pointerdown')
+      dispatchPointerEvent(overlay.element, 'pointerup')
+      dispatchClick(overlay.element)
+      expect(confirmation.emitted('cancel')).toHaveLength(1)
+      expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
+  it.each([{ closeOnBackdrop: false }, { loading: true }])(
+    'preserves confirmation backdrop guards for %j and non-pointer activation',
+    async (props) => {
+      const confirmation = createConfirmWrapper(props)
+      const overlay = confirmation.get('.confirm-dialog-overlay')
+      dispatchPointerEvent(overlay.element, 'pointerdown')
+      dispatchPointerEvent(overlay.element, 'pointerup')
+      dispatchClick(overlay.element)
+      dispatchClick(overlay.element, 0)
+      expect(confirmation.emitted('cancel')).toBeUndefined()
+      expect(confirmation.emitted('update:isOpen')).toBeUndefined()
+
+      await confirmation.setProps({ closeOnBackdrop: true, loading: false })
+      dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+      dispatchClick(overlay.element, 0)
+      expect(confirmation.emitted('cancel')).toHaveLength(1)
+      expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
+  it('discards interrupted confirmation pointer gestures on cancellation and reopening', async () => {
+    const confirmation = createConfirmWrapper()
+    dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+    dispatchPointerEvent(confirmation.get('.confirm-dialog-overlay').element, 'pointercancel')
+    dispatchClick(confirmation.get('.confirm-dialog-overlay').element)
+    expect(confirmation.emitted('cancel')).toHaveLength(1)
+
+    dispatchPointerEvent(confirmation.get('.confirm-dialog__message').element, 'pointerdown')
+    await confirmation.setProps({ isOpen: false })
+    await confirmation.setProps({ isOpen: true })
+    dispatchClick(confirmation.get('.confirm-dialog-overlay').element)
+    expect(confirmation.emitted('cancel')).toHaveLength(2)
+    expect(confirmation.emitted('update:isOpen')).toEqual([[false], [false]])
+  })
+
+  it('only cancels the inner confirmation for a complete teleported backdrop click', async () => {
+    const outer = createWrapper({ isOpen: true }, '<button>Delete</button>', { teleport: true })
+    await flushAnimationFrame()
+    const confirmation = createConfirmWrapper({}, { teleport: true })
+    await flushAnimationFrame()
+    const page = new DOMWrapper(document.body)
+    const overlay = page.get('.confirm-dialog-overlay')
+    dispatchPointerEvent(page.get('.confirm-dialog__message').element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(confirmation.emitted('cancel')).toBeUndefined()
+    expect(outer.emitted('close')).toBeUndefined()
+
+    dispatchPointerEvent(overlay.element, 'pointerdown')
+    dispatchPointerEvent(overlay.element, 'pointerup')
+    dispatchClick(overlay.element)
+    expect(confirmation.emitted('cancel')).toHaveLength(1)
+    expect(confirmation.emitted('update:isOpen')).toEqual([[false]])
+    expect(outer.emitted('close')).toBeUndefined()
+  })
+
   it('keeps a fading confirmation from cancelling twice and returns focus to its opener', async () => {
     const outer = createWrapper({ isOpen: true }, '<button>Delete</button>')
     await flushAnimationFrame()
@@ -497,4 +618,101 @@ describe('Dialog', () => {
       expect(wrapper.emitted('close')).toHaveLength(1)
     }
   )
+
+  describe.each([
+    { name: 'Dialog', component: Dialog, props: { title: 'Details' }, selector: '.ui-dialog' },
+    {
+      name: 'ConfirmDialog',
+      component: ConfirmDialog,
+      props: { message: 'Delete item?' },
+      selector: '.confirm-dialog',
+    },
+  ])('$name in a cached page', ({ component, props, selector }) => {
+    it.each([false, true])(
+      'suspends the modal and restores it on activation (focus already set: %s)',
+      async (focusAlreadySet) => {
+        const pageButton = document.createElement('button')
+        document.body.append(pageButton)
+        pageButton.focus()
+        const { active, isOpen, updateOpen, dismiss } = createKeptAliveWrapper(component, props)
+        const originalDialog = document.querySelector(selector)
+        expect(originalDialog).not.toBeNull()
+        expect(document.body.style.position).toBe('fixed')
+        if (focusAlreadySet) await flushAnimationFrame()
+
+        active.value = false
+        await nextTick()
+        await flushAnimationFrame()
+
+        expect.soft(document.querySelector(selector)).toBeNull()
+        expect.soft(document.body.style.position).toBe('')
+        pageButton.focus()
+        const escape = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+        pageButton.dispatchEvent(escape)
+        await flushAnimationFrame()
+        expect.soft(escape.defaultPrevented).toBe(false)
+        expect.soft(document.activeElement).toBe(pageButton)
+        expect.soft(updateOpen).not.toHaveBeenCalled()
+        expect.soft(dismiss).not.toHaveBeenCalled()
+        expect.soft(isOpen.value).toBe(true)
+
+        active.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.querySelector(selector)).toBe(originalDialog)
+        expect(originalDialog?.hasAttribute('inert')).toBe(false)
+        expect(document.body.style.position).toBe('fixed')
+
+        active.value = false
+        await nextTick()
+        isOpen.value = false
+        await nextTick()
+        isOpen.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect.soft(document.querySelector(selector)).toBeNull()
+        expect.soft(document.body.style.position).toBe('')
+        expect.soft(document.activeElement).toBe(pageButton)
+
+        active.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        const dialog = document.querySelector<HTMLElement>(selector)
+        expect(dialog).not.toBeNull()
+        expect(dialog?.contains(document.activeElement)).toBe(true)
+        expect(document.body.style.position).toBe('fixed')
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(updateOpen).toHaveBeenCalledExactlyOnceWith(false)
+        expect(dismiss).toHaveBeenCalledOnce()
+
+        isOpen.value = false
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.body.style.position).toBe('')
+      }
+    )
+
+    it('does not release another modal lock when a cached page closes or unmounts', async () => {
+      const { wrapper, active, isOpen } = createKeptAliveWrapper(component, props)
+      await flushAnimationFrame()
+      active.value = false
+      await nextTick()
+      await flushAnimationFrame()
+      const nextDialog = createWrapper({ isOpen: true }, '', { teleport: true })
+      await flushAnimationFrame()
+
+      isOpen.value = false
+      await nextTick()
+      wrapper.unmount()
+      expect(document.body.style.position).toBe('fixed')
+
+      await nextDialog.setProps({ isOpen: false })
+      await flushAnimationFrame()
+      expect(document.body.style.position).toBe('')
+    })
+  })
 })

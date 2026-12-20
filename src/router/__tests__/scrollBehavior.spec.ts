@@ -181,6 +181,124 @@ describe('shared comment links', () => {
   })
 })
 
+describe.each(['comment', 'history'] as const)('pending %s scroll keyboard intent', (mode) => {
+  const scroll = router.options.scrollBehavior!
+  const route = router.resolve('/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-keyboard')
+  const startPending = () =>
+    scroll(route, START_LOCATION, mode === 'history' ? { left: 0, top: 120 } : null)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(async () => {
+    await scroll(router.resolve('/about'), START_LOCATION, null)
+    document.getElementById('keyboard-target')?.remove()
+    document.getElementById('comment-keyboard')?.remove()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'PageUp',
+    'PageDown',
+    'Home',
+    'End',
+    ' ',
+  ])('yields to the unhandled %j scroll key', async (key) => {
+    const pending = startPending()
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    document.body.dispatchEvent(event)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await pending).toBe(false)
+  })
+
+  it.each(['a', 'Enter', 'Escape', 'Tab'])('keeps waiting after the %j key', async (key) => {
+    const pending = startPending()
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    await vi.runAllTimersAsync()
+    expect(await pending).toEqual(
+      mode === 'history' ? { left: 0, top: 120, behavior: 'auto' } : false
+    )
+  })
+
+  it('keeps waiting when a scroll key has already been handled', async () => {
+    const pending = startPending()
+    const event = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    })
+    event.preventDefault()
+    document.body.dispatchEvent(event)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    window.dispatchEvent(new Event('wheel'))
+    expect(await pending).toBe(false)
+  })
+
+  it.each(['input', 'textarea', 'select', 'contenteditable', 'button'])(
+    'keeps waiting when a key operates a %s control',
+    async (type) => {
+      const target = document.createElement(type === 'contenteditable' ? 'div' : type)
+      target.id = 'keyboard-target'
+      if (type === 'contenteditable') target.setAttribute('contenteditable', 'true')
+      document.body.append(target)
+      const pending = startPending()
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: type === 'button' ? ' ' : 'ArrowDown',
+          bubbles: true,
+        })
+      )
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+      window.dispatchEvent(new Event('wheel'))
+      expect(await pending).toBe(false)
+    }
+  )
+
+  it.each(['input', 'timeout', 'navigation', 'success'])(
+    'removes the keyboard listener after %s',
+    async (completion) => {
+      const add = vi.spyOn(window, 'addEventListener')
+      const remove = vi.spyOn(window, 'removeEventListener')
+      const pending =
+        completion === 'success' && mode === 'history'
+          ? scroll(route, START_LOCATION, { left: 0, top: 0 })
+          : startPending()
+      const listener = add.mock.calls.find(([type]) => type === 'keydown')?.[1]
+      expect(listener).toBeTypeOf('function')
+
+      if (completion === 'input') {
+        window.dispatchEvent(new Event('wheel'))
+      } else if (completion === 'timeout') {
+        await vi.runAllTimersAsync()
+      } else if (completion === 'navigation') {
+        await scroll(router.resolve('/about'), START_LOCATION, null)
+      } else if (mode === 'comment') {
+        const target = document.createElement('div')
+        target.id = 'comment-keyboard'
+        document.body.append(target)
+      } else {
+        await vi.advanceTimersToNextFrame()
+      }
+
+      await pending
+      expect(remove).toHaveBeenCalledWith('keydown', listener)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+})
+
 describe('router scroll preservation', () => {
   it('preserves a feed position when its address filters change', () => {
     expect(

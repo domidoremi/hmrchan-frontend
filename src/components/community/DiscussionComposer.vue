@@ -2,7 +2,7 @@
   <template v-if="journal">
     <div class="compose-heading">
       <span class="eyebrow">COMMUNITY / NEW NOTE</span>
-      <h2 id="dialog-title">发起讨论</h2>
+      <h2 id="dialog-title">{{ t('community.newDiscussion') }}</h2>
     </div>
     <form id="discussion-form" class="form-stack" @submit.prevent="handleSubmit">
       <label class="field compose-title"
@@ -13,7 +13,7 @@
           v-model="title"
           class="composer-title-input"
           name="title"
-          placeholder="聊点什么？"
+          :placeholder="t('community.discussionTitle')"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
           :aria-invalid="titleTooLong || undefined"
@@ -34,7 +34,7 @@
           v-model="content"
           class="composer-textarea"
           name="body"
-          placeholder="写在这里"
+          :placeholder="t('community.discussionPlaceholder')"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
           :aria-invalid="contentTooLong || undefined"
@@ -44,9 +44,9 @@
       <div class="draft-meta">
         <span class="draft-status" role="status">{{
           draft.status.value === 'saved'
-            ? '草稿已保存'
+            ? t('spatial.draftSaved')
             : draft.status.value === 'failed'
-              ? '草稿暂时无法保存'
+              ? t('spatial.draftFailed')
               : ''
         }}</span><span class="draft-length">{{ content.length }} / {{ CONTENT_MAX }}</span>
       </div>
@@ -58,8 +58,7 @@
           data-draft-undo
           @click="draft.restore"
         >
-          撤销清空</button
-        ><button
+          {{ t('spatial.undo') }}</button><button
           v-else
           type="button"
           class="text-button"
@@ -67,9 +66,10 @@
           :disabled="isSubmitting"
           @click="draft.clear"
         >
-          清空草稿</button
+          {{ t('spatial.clearDraft') }}</button
         ><button class="button button-dark" type="submit" :disabled="!canSubmit || isSubmitting">
-          {{ isSubmitting ? '发布中…' : '发布讨论' }} <span aria-hidden="true">↗</span>
+          {{ t(isSubmitting ? 'common.loading' : 'community.publish') }}
+          <span aria-hidden="true">↗</span>
         </button>
       </div>
     </form>

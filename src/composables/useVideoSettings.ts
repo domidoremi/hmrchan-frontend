@@ -62,6 +62,10 @@ function normalizePlaybackRate(value: unknown, fallback: number): number {
   return PLAYBACK_SPEEDS.find((speed) => speed === value) ?? fallback
 }
 
+function normalizeSubtitleColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && CSS.supports('color', value) ? value : fallback
+}
+
 function normalizeSubtitleBackgroundColor(value: unknown, fallback: string): string {
   return typeof value === 'string' && /^#?(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)
     ? value
@@ -93,6 +97,7 @@ function loadSettings(): VideoSettings {
       0.75,
       2
     ),
+    subtitleColor: normalizeSubtitleColor(parsed?.subtitleColor, defaultSettings.subtitleColor),
     subtitleBgOpacity: normalizeNumberSetting(
       parsed?.subtitleBgOpacity,
       defaultSettings.subtitleBgOpacity
@@ -101,6 +106,13 @@ function loadSettings(): VideoSettings {
       parsed?.subtitleBgColor,
       defaultSettings.subtitleBgColor
     ),
+    subtitleShadow:
+      (['none', 'outline', 'drop-shadow', 'raised'] as const).find(
+        (preset) => preset === parsed?.subtitleShadow
+      ) ?? defaultSettings.subtitleShadow,
+    subtitleAlign:
+      (['left', 'center', 'right'] as const).find((align) => align === parsed?.subtitleAlign) ??
+      defaultSettings.subtitleAlign,
   }
 }
 
@@ -167,7 +179,7 @@ export function useVideoSettings() {
   }
 
   function setSubtitleColor(color: string) {
-    settings.value.subtitleColor = color
+    settings.value.subtitleColor = normalizeSubtitleColor(color, settings.value.subtitleColor)
   }
 
   function setSubtitleBgColor(color: string) {

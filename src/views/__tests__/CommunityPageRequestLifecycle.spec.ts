@@ -36,9 +36,9 @@ vi.mock('@/api', () => ({
   },
 }))
 vi.mock('@/stores', async () => {
-  const { reactive } = await import('vue')
+  const { reactive, toRef } = await import('vue')
   return {
-    useAuthStore: () => reactive(mocks.authState),
+    useAuthStore: () => ({ isAuthenticated: toRef(reactive(mocks.authState), 'isAuthenticated') }),
     useDiscussionsStore: () => reactive(mocks.discussionState),
   }
 })
@@ -132,8 +132,90 @@ beforeEach(() => {
   mocks.discussionState.loadMore.mockResolvedValue(false)
   mocks.discussionSearch.mockReset()
   mocks.trending.mockResolvedValue({ items: [] })
-  mocks.getSnapshot.mockResolvedValue(undefined)
+  mocks.getSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.setSnapshot.mockResolvedValue(undefined)
+})
+
+describe('community anchor scrolling', () => {
+  const scrollIntoView = vi.fn()
+  let reducedMotion = false
+  let page: VueWrapper | undefined
+  let restoreEnvironment: (() => void)[] = []
+
+  beforeEach(() => {
+    reducedMotion = false
+    scrollIntoView.mockClear()
+    const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    })
+    restoreEnvironment.push(() => {
+      if (originalScroll) Object.defineProperty(Element.prototype, 'scrollIntoView', originalScroll)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    })
+    for (const [element, attribute] of [
+      [document.documentElement, 'data-motion'],
+      [document.documentElement, 'data-smooth-scroll'],
+      [document.body, 'data-motion'],
+    ] as const) {
+      const original = element.getAttribute(attribute)
+      element.removeAttribute(attribute)
+      restoreEnvironment.push(() => {
+        if (original === null) element.removeAttribute(attribute)
+        else element.setAttribute(attribute, original)
+      })
+    }
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+      }))
+    )
+  })
+
+  afterEach(() => {
+    page?.unmount()
+    page = undefined
+    vi.unstubAllGlobals()
+    for (const restore of restoreEnvironment.reverse()) restore()
+    restoreEnvironment = []
+  })
+
+  it.each([
+    { name: 'composer', index: 0, target: '.composer-section' },
+    { name: 'recent discussions', index: 1, target: '.community-section' },
+    { name: 'hot topics', index: 2, target: '.community-section' },
+  ])('uses the current motion preference when locating $name', async ({ index, target }) => {
+    mocks.authState.isAuthenticated = true
+    page = shallowMount(CommunityPage, {
+      global: {
+        ...globalOptions,
+        stubs: {
+          ...globalOptions.stubs,
+          Button: {
+            emits: ['click'],
+            template: '<button @click="$emit(\'click\')"><slot /></button>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    const action = page.findAll('.community-priority-card')[index]!.get('button')
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' })
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(page.get(target).element)
+
+    reducedMotion = true
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'instant', block: 'start' })
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(page.get(target).element)
+  })
 })
 
 describe('community request lifecycle', () => {
@@ -274,6 +356,89 @@ describe('community request lifecycle', () => {
       await flushPromises()
 
       expect(wrapper.findAll('.topic-title').map((title) => title.text())).toEqual(['Fresh topic'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
+describe.each(['live', 'cached'] as const)('community %s search pagination', (source) => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function respondWith(
+    pages: Array<{ items: Discussion[]; next_cursor?: string | null; has_more: boolean }>
+  ) {
+    if (source === 'live') {
+      pages.forEach((page) => mocks.discussionSearch.mockResolvedValueOnce(page))
+    } else {
+      mocks.discussionSearch.mockRejectedValue(new Error('service unavailable'))
+      pages.forEach((page) => mocks.getSnapshot.mockResolvedValueOnce(page))
+    }
+  }
+
+  it.each(['page-two', 'page-three'])(
+    'rejects repeated cursor %s and restarts the query when retried',
+    async (repeated) => {
+      respondWith([
+        { items: [discussion('first')], next_cursor: 'page-two', has_more: true },
+        { items: [discussion('second')], next_cursor: 'page-three', has_more: true },
+        { items: [discussion('invalid')], next_cursor: repeated, has_more: true },
+        { items: [discussion('refreshed')], next_cursor: 'page-two', has_more: true },
+        { items: [discussion('last')], next_cursor: 'page-two', has_more: false },
+      ])
+      const wrapper = setup()
+      try {
+        await enterSearch(wrapper)
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'first',
+          'second',
+        ])
+        const savedPages = mocks.setSnapshot.mock.calls.length
+
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+
+        const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(errorState.props('variant')).toBe('error')
+        expect(errorState.props('description')).toBe('common.error')
+        expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+        expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
+
+        errorState.vm.$emit('action')
+        await flushPromises()
+        expect(mocks.discussionSearch.mock.calls[3]?.[1]).toEqual({ limit: 20, cursor: null })
+        expect(wrapper.get('.discussion-title').text()).toBe('refreshed')
+        wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+        expect(mocks.discussionSearch.mock.calls[4]?.[1]).toEqual({ limit: 20, cursor: 'page-two' })
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'refreshed',
+          'last',
+        ])
+        expect(wrapper.getComponent({ name: 'LoadMoreSection' }).props('hasMore')).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([undefined, '   '])('rejects a missing or blank cursor %j', async (next_cursor) => {
+    respondWith([{ items: [discussion('invalid')], next_cursor, has_more: true }])
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      const savedPages = mocks.setSnapshot.mock.calls.length
+      await enterSearch(wrapper)
+
+      const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+      expect(errorState.props('variant')).toBe('error')
+      expect(errorState.props('description')).toBe('common.error')
+      expect(wrapper.find('.discussion-title').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+      expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
     } finally {
       wrapper.unmount()
     }

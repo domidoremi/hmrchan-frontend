@@ -22,13 +22,19 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function mountBoundary() {
+async function mountBoundary(
+  failure: { value: unknown; message: string } = {
+    value: new Error('Synthetic page failure'),
+    message: 'Synthetic page failure',
+  },
+  onError?: (error: Error, info: string) => void
+) {
   const attempt = vi.fn()
   let broken = true
   const BrokenPage = defineComponent({
     setup() {
       attempt()
-      if (broken) throw new Error('Synthetic page failure')
+      if (broken) throw failure.value
       return () => h('p', 'Recovered page')
     },
     render: () => null,
@@ -45,7 +51,7 @@ async function mountBoundary() {
   await router.isReady()
   wrapper = mount(
     defineComponent({
-      setup: () => () => h(ErrorBoundary, { logError: false }, () => h(RouterView)),
+      setup: () => () => h(ErrorBoundary, { logError: false, onError }, () => h(RouterView)),
     }),
     {
       global: {
@@ -87,7 +93,7 @@ async function mountBoundary() {
     }
   )
   await flushPromises()
-  expect(wrapper.get('.error-message').text()).toBe('Synthetic page failure')
+  expect(wrapper.get('.error-message').text()).toBe(failure.message)
   expect(attempt).toHaveBeenCalledOnce()
   return {
     router,
@@ -100,6 +106,45 @@ async function mountBoundary() {
 }
 
 describe('ErrorBoundary navigation recovery', () => {
+  it.each([
+    { value: null, message: 'An unexpected error occurred' },
+    { value: undefined, message: 'An unexpected error occurred' },
+    { value: 'Plain thrown failure', message: 'Plain thrown failure' },
+    { value: 42, message: 'An unexpected error occurred' },
+    { value: { message: 'Object failure' }, message: 'Object failure' },
+    { value: { message: 42 }, message: 'An unexpected error occurred' },
+  ])('recovers after a child throws $value', async (failure) => {
+    const { view, recover } = await mountBoundary(failure)
+
+    expect(view.findComponent(ErrorBoundary).emitted('error')?.[0]).toEqual([
+      expect.any(Error),
+      expect.any(String),
+    ])
+    expect(eventError).not.toHaveBeenCalled()
+
+    recover()
+    await view.get('.error-actions button:first-child').trigger('click')
+    await flushPromises()
+
+    expect(view.find('.error-boundary').exists()).toBe(false)
+    expect(view.text()).toBe('Recovered page')
+  })
+
+  it('reports the original Error once through the error listener', async () => {
+    const error = new Error('Original child failure')
+    const onError = vi.fn()
+    const { view } = await mountBoundary(
+      { value: error, message: 'Original child failure' },
+      onError
+    )
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error, expect.any(String))
+    expect(view.findComponent(ErrorBoundary).emitted('error')).toEqual([
+      [error, expect.any(String)],
+    ])
+    expect(eventError).not.toHaveBeenCalled()
+  })
+
   it('renders a healthy route after leaving a failed page through navigation', async () => {
     const { router, view, attempt } = await mountBoundary()
     await router.push('/healthy')
@@ -212,6 +257,58 @@ describe('ErrorBoundary navigation recovery', () => {
       await flushPromises()
 
       expect(view.get('.error-actions button:nth-child(2)').text()).toBe('Copy report')
+    }
+  )
+
+  it.each(['route', 'retry', 'unmount', 'new error', 'newer copy'])(
+    'does not run a late fallback copy after %s invalidates the report',
+    async (change) => {
+      const { copyToClipboard: copyReportText } =
+        await vi.importActual<typeof import('@/utils/modernAPIs')>('@/utils/modernAPIs')
+      vi.mocked(copyToClipboard).mockImplementation(copyReportText)
+      const originalClipboard = navigator.clipboard
+      const originalExecCommand = document.execCommand
+      const writing = Promise.withResolvers<void>()
+      const writeText = vi.fn().mockReturnValueOnce(writing.promise).mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      document.execCommand = vi.fn(() => true)
+      try {
+        const { router, view, recover } = await mountBoundary()
+        await view.get('.error-actions button:nth-child(2)').trigger('click')
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('Synthetic page failure')
+        )
+
+        if (change === 'route') await router.push('/healthy')
+        else if (change === 'retry') {
+          recover()
+          await view.get('.error-actions button:first-child').trigger('click')
+        } else if (change === 'unmount') {
+          view.unmount()
+          wrapper = undefined
+        } else if (change === 'new error') await router.push('/broken?attempt=2')
+        else await view.get('.error-actions button:nth-child(2)').trigger('click')
+        await flushPromises()
+
+        writing.reject(new Error('Clipboard unavailable'))
+        await flushPromises()
+
+        expect(writeText).toHaveBeenCalledTimes(change === 'newer copy' ? 2 : 1)
+        expect(document.execCommand).not.toHaveBeenCalled()
+        expect(document.querySelector('textarea')).toBeNull()
+        expect(eventError).not.toHaveBeenCalled()
+      } finally {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: originalClipboard,
+        })
+        document.execCommand = originalExecCommand
+        writing.resolve()
+        vi.mocked(copyToClipboard).mockReset()
+      }
     }
   )
 

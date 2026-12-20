@@ -38,7 +38,7 @@
       type="button"
       class="action-btn"
       :class="{ active: isFavorited }"
-      :disabled="!isAuthenticated || isFavoriteLoading"
+      :disabled="!isAuthenticated || isFavoriteLoading || isFavoriteStatusLoading"
       :aria-label="isFavorited ? t('post.unfavorite') : t('post.favorite')"
       :aria-pressed="isFavorited"
       @click="toggleFavorite"
@@ -143,6 +143,7 @@ function navigateToLinkedPost(
 
 const isFavorited = ref(false)
 const isFavoriteLoading = ref(false)
+const isFavoriteStatusLoading = ref(false)
 let favoriteActionToken = 0
 let favoriteStatusController: AbortController | null = null
 let favoriteStatusToken = 0
@@ -158,6 +159,7 @@ function abortFavoriteStatusRequest() {
     favoriteStatusController = null
   }
   favoriteStatusToken += 1
+  isFavoriteStatusLoading.value = false
 }
 
 async function fetchFavoriteStatus(signal?: AbortSignal) {
@@ -179,6 +181,7 @@ async function fetchFavoriteStatus(signal?: AbortSignal) {
   }
   const activeSignal = signal ?? controller?.signal
   const requestToken = ++favoriteStatusToken
+  isFavoriteStatusLoading.value = true
 
   try {
     const res = await favoriteService.check(
@@ -191,6 +194,7 @@ async function fetchFavoriteStatus(signal?: AbortSignal) {
     if (activeSignal?.aborted || isAbortError(error) || requestToken !== favoriteStatusToken) return
     isFavorited.value = false
   } finally {
+    if (requestToken === favoriteStatusToken) isFavoriteStatusLoading.value = false
     if (
       controller &&
       favoriteStatusController === controller &&
@@ -206,6 +210,8 @@ watch(
   () => {
     favoriteActionToken += 1
     isFavoriteLoading.value = false
+    isFavorited.value = false
+    abortFavoriteStatusRequest()
     const controller = new AbortController()
     void fetchFavoriteStatus(controller.signal)
     onWatcherCleanup(() => controller.abort())
@@ -215,7 +221,7 @@ watch(
 
 async function toggleFavorite() {
   if (!isAuthenticated.value) return
-  if (isFavoriteLoading.value) return
+  if (isFavoriteLoading.value || isFavoriteStatusLoading.value) return
   if (!isUuidV7String(props.postId)) return
   const postId = props.postId
   const ownerId = authStore.user?.id

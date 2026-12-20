@@ -19,7 +19,7 @@
             class="input-with-icon"
             autocomplete="current-password"
             :placeholder="$t('auth.passwordPlaceholder')"
-            @keyup.enter="submitVerification"
+            @keydown.enter="handlePasswordKeydown"
           />
           <button
             type="button"
@@ -146,6 +146,11 @@ watch(
 
 onBeforeUnmount(cancelVerificationSubmission)
 
+function handlePasswordKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  void submitVerification()
+}
+
 async function submitVerification() {
   const request = currentRequest.value
   if (!isOpen.value || !request || isSubmitting.value || !password.value.trim()) return
@@ -157,7 +162,7 @@ async function submitVerification() {
 
   try {
     const response = await authService.verifyIdentity(
-      password.value.trim(),
+      password.value,
       request.action as VerificationAction,
       request.resourceId,
       { signal: controller.signal, skipErrorToast: true }

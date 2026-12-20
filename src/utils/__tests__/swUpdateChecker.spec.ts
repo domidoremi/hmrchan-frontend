@@ -225,6 +225,100 @@ describe('sw-update-checker', () => {
     expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
   })
 
+  it.each(['offline', 'invalid state'] as const)(
+    'resumes an installed update after draft and focus blockers clear despite %s checks',
+    async (failure) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      configureDocument({ activeElement: document.createElement('textarea') })
+      setUpdateBlockerActive('comment-form:post-1:root', true)
+      const { registration, serviceWorker, reloadSpy } = await prepareNativeActivation(
+        'https://momichan.com/sw-v1.js'
+      )
+      const worker = announceWaitingWorker(registration)
+      await flushMicrotasks()
+      expect(worker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.info).toHaveBeenCalledOnce()
+
+      const error =
+        failure === 'offline'
+          ? new TypeError('offline')
+          : new DOMException('Update already in progress', 'InvalidStateError')
+      registration.update.mockRejectedValue(error)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(worker.postMessage).not.toHaveBeenCalled()
+
+      setUpdateBlockerActive('comment-form:post-1:root', false)
+      await flushMicrotasks()
+      expect(worker.postMessage).not.toHaveBeenCalled()
+
+      activeElement = null
+      document.dispatchEvent(new FocusEvent('focusout'))
+      await flushMicrotasks()
+      expect(registration.update).toHaveBeenCalledTimes(4)
+      expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+      expect(mocks.reportClientError.mock.calls).toEqual(
+        failure === 'offline' ? Array(3).fill(['sw.update.check_failed', error]) : []
+      )
+      expect(reloadSpy).not.toHaveBeenCalled()
+
+      serviceWorker.controller = { scriptURL: worker.scriptURL }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      vi.advanceTimersByTime(14_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps an installed update on a protected route when a later check fails offline', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setRoute('/login', 'prompt')
+    const { registration, reloadSpy } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const worker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+    const error = new TypeError('offline')
+    registration.update.mockRejectedValue(error)
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    vi.advanceTimersByTime(15_000)
+
+    expect(registration.update).toHaveBeenCalledTimes(2)
+    expect(worker.postMessage).not.toHaveBeenCalled()
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).toHaveBeenCalledOnce()
+    expect(mocks.reportClientError).toHaveBeenCalledExactlyOnceWith('sw.update.check_failed', error)
+  })
+
+  it.each(['offline', 'invalid state'] as const)(
+    'continues future checks after an %s failure without an installed update',
+    async (failure) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { registration } = await prepareNativeActivation('https://momichan.com/sw-v1.js')
+      const error =
+        failure === 'offline'
+          ? new TypeError('offline')
+          : new DOMException('Update already in progress', 'InvalidStateError')
+      registration.update.mockRejectedValueOnce(error)
+
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(registration.update).toHaveBeenCalledTimes(2)
+      expect(mocks.reportClientError.mock.calls).toEqual(
+        failure === 'offline' ? [['sw.update.check_failed', error]] : []
+      )
+      expect(mocks.toastStore.info).not.toHaveBeenCalled()
+
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(registration.update).toHaveBeenCalledTimes(3)
+      expect(mocks.toastStore.info).not.toHaveBeenCalled()
+    }
+  )
+
   it('defers an installation notification until the service worker is ready', async () => {
     const ready = Promise.withResolvers<MockRegistration>()
     const registration: MockRegistration = {
@@ -315,57 +409,69 @@ describe('sw-update-checker', () => {
     expect(mocks.toastStore.info).not.toHaveBeenCalled()
   })
 
-  it('ignores a previous check after restarting without releasing the current check', async () => {
-    const previousCheck = Promise.withResolvers<void>()
-    const previous: MockRegistration = {
-      waiting: null,
-      update: vi.fn().mockReturnValue(previousCheck.promise),
-      active: {} as ServiceWorker,
-      installing: null,
+  it.each(['success', 'offline', 'invalid state'] as const)(
+    'ignores a previous %s check after restarting without releasing the current check',
+    async (result) => {
+      const previousCheck = Promise.withResolvers<void>()
+      const previous: MockRegistration = {
+        waiting: null,
+        update: vi.fn().mockReturnValue(previousCheck.promise),
+        active: {} as ServiceWorker,
+        installing: null,
+      }
+      vi.stubGlobal('navigator', {
+        serviceWorker: new MockServiceWorkerContainer(previous, 'https://momichan.com/sw-v1.js'),
+      })
+      swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+      await flushMicrotasks()
+      expect(previous.update).toHaveBeenCalledOnce()
+      swUpdateChecker.disposeSwUpdateChecker()
+
+      const currentCheck = Promise.withResolvers<void>()
+      const current: MockRegistration = {
+        waiting: null,
+        update: vi.fn().mockReturnValueOnce(currentCheck.promise).mockResolvedValue(undefined),
+        active: {} as ServiceWorker,
+        installing: null,
+      }
+      const currentServiceWorker = new MockServiceWorkerContainer(
+        current,
+        'https://momichan.com/sw-v1.js'
+      )
+      vi.stubGlobal('navigator', { serviceWorker: currentServiceWorker })
+      swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
+      await flushMicrotasks()
+      expect(current.update).toHaveBeenCalledOnce()
+
+      const previousWorker = { scriptURL: 'https://momichan.com/sw-old.js', postMessage: vi.fn() }
+      previous.waiting = previousWorker
+      if (result === 'success') {
+        previousCheck.resolve()
+      } else {
+        previousCheck.reject(
+          result === 'offline'
+            ? new TypeError('offline')
+            : new DOMException('Update already in progress', 'InvalidStateError')
+        )
+      }
+      await flushMicrotasks()
+      expect(previousWorker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.info).not.toHaveBeenCalled()
+      expect(mocks.reportClientError).not.toHaveBeenCalled()
+
+      const worker = announceWaitingWorker(current)
+      await flushMicrotasks()
+      expect(current.update).toHaveBeenCalledOnce()
+      expect(worker.postMessage).not.toHaveBeenCalled()
+
+      currentCheck.reject(new DOMException('Update already in progress', 'InvalidStateError'))
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(current.update).toHaveBeenCalledOnce()
+      expect(currentServiceWorker.getRegistration).toHaveBeenCalledTimes(2)
+      expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
     }
-    vi.stubGlobal('navigator', {
-      serviceWorker: new MockServiceWorkerContainer(previous, 'https://momichan.com/sw-v1.js'),
-    })
-    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
-    await flushMicrotasks()
-    expect(previous.update).toHaveBeenCalledOnce()
-    swUpdateChecker.disposeSwUpdateChecker()
-
-    const currentCheck = Promise.withResolvers<void>()
-    const current: MockRegistration = {
-      waiting: null,
-      update: vi.fn().mockReturnValueOnce(currentCheck.promise).mockResolvedValue(undefined),
-      active: {} as ServiceWorker,
-      installing: null,
-    }
-    const currentServiceWorker = new MockServiceWorkerContainer(
-      current,
-      'https://momichan.com/sw-v1.js'
-    )
-    vi.stubGlobal('navigator', { serviceWorker: currentServiceWorker })
-    swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
-    await flushMicrotasks()
-    expect(current.update).toHaveBeenCalledOnce()
-
-    const previousWorker = { scriptURL: 'https://momichan.com/sw-old.js', postMessage: vi.fn() }
-    previous.waiting = previousWorker
-    previousCheck.resolve()
-    await flushMicrotasks()
-    expect(previousWorker.postMessage).not.toHaveBeenCalled()
-    expect(mocks.toastStore.info).not.toHaveBeenCalled()
-
-    const worker = announceWaitingWorker(current)
-    await flushMicrotasks()
-    expect(current.update).toHaveBeenCalledOnce()
-    expect(worker.postMessage).not.toHaveBeenCalled()
-
-    currentCheck.reject(new DOMException('Update already in progress', 'InvalidStateError'))
-    await flushMicrotasks()
-    await flushMicrotasks()
-    expect(current.update).toHaveBeenCalledOnce()
-    expect(currentServiceWorker.getRegistration).toHaveBeenCalledTimes(2)
-    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
-  })
+  )
 
   it.each(['auto', 'prompt'] as const)(
     'leaves an installed update to the other leader on a %s route',
@@ -435,6 +541,68 @@ describe('sw-update-checker', () => {
 
     serviceWorker.dispatchEvent(new Event('controllerchange'))
     expect(reloadSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the pending idle reload when activation start arrives again over storage', async () => {
+    const channels: EventTarget[] = []
+    const postMessage = vi.fn()
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class extends EventTarget {
+        constructor() {
+          super()
+          channels.push(this)
+        }
+
+        postMessage = postMessage
+        close = vi.fn()
+      }
+    )
+    const scriptUrl = 'https://momichan.com/sw.js'
+    let peerVisible = true
+    const peer = new AppUpdateCoordinator({ isDocumentVisible: () => peerVisible })
+    peer.start()
+    const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptUrl)
+
+    try {
+      peer.publish({
+        type: 'activation-start',
+        senderTabId: peer.tabId,
+        timestamp: Date.now(),
+        scriptUrl,
+        mode: 'auto',
+      })
+      const broadcastPayload: unknown = postMessage.mock.lastCall?.[0]
+      const storagePayload = localStorage.getItem('__hmrchan_app_update_message__')
+      for (const channel of channels) {
+        channel.dispatchEvent(new MessageEvent('message', { data: broadcastPayload }))
+      }
+
+      peerVisible = false
+      peer.releaseLeadership('hidden')
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: '__hmrchan_app_update_leader__', newValue: null })
+      )
+      await flushMicrotasks()
+      serviceWorker.controller = { scriptURL: scriptUrl }
+      serviceWorker.dispatchEvent(new Event('controllerchange'))
+      expect(reloadSpy).not.toHaveBeenCalled()
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: '__hmrchan_app_update_message__',
+          newValue: storagePayload,
+        })
+      )
+
+      vi.advanceTimersByTime(14_999)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(20_000)
+      expect(reloadSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      peer.stop()
+    }
   })
 
   it.each(['before', 'after'] as const)(
@@ -632,6 +800,69 @@ describe('sw-update-checker', () => {
         title: expect.any(String),
       })
     )
+  })
+
+  it('keeps the manual update action pending until the registration query completes', async () => {
+    setRoute('/contact', 'prompt')
+    const { serviceWorker, registration } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const waitingWorker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+
+    const query = Promise.withResolvers<MockRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(query.promise)
+    const result = mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick()
+
+    try {
+      expect(result).toBeInstanceOf(Promise)
+      const completed = vi.fn()
+      const completion = Promise.resolve(result).then(completed)
+      await flushMicrotasks()
+
+      expect(completed).not.toHaveBeenCalled()
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+
+      query.resolve(registration)
+      await completion
+
+      expect(completed).toHaveBeenCalledOnce()
+      expect(waitingWorker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    } finally {
+      query.resolve(registration)
+      await flushMicrotasks()
+    }
+  })
+
+  it('rejects the manual update action when the registration query fails and allows retry', async () => {
+    setRoute('/contact', 'prompt')
+    const { serviceWorker, registration } = await prepareNativeActivation(
+      'https://momichan.com/sw-v1.js'
+    )
+    const waitingWorker = announceWaitingWorker(registration)
+    await flushMicrotasks()
+
+    const query = Promise.withResolvers<MockRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(query.promise)
+    const action = mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick
+    const result = action?.()
+
+    try {
+      expect(result).toBeInstanceOf(Promise)
+      const error = new TypeError('Registration query failed')
+      query.reject(error)
+      await expect(result).rejects.toBe(error)
+
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+
+      await action?.()
+      expect(waitingWorker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    } finally {
+      query.resolve(registration)
+      await flushMicrotasks()
+    }
   })
 
   it('manual update on protected pages activates without forcing a reload', async () => {

@@ -11,7 +11,10 @@ import type { PostListItem } from '@/api/postService'
 
 const mocks = vi.hoisted(() => ({
   layout: 'grid',
+  query: '',
+  sort: 'latest',
   getPublicPostList: vi.fn(),
+  resolveOriginalImageStream: vi.fn(),
   getFallbackPosts: vi.fn(),
   isUnavailable: vi.fn(),
   classifierStarted: vi.fn(),
@@ -44,7 +47,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { layout: mocks.layout } }),
+  useRoute: () => ({ query: { layout: mocks.layout, q: mocks.query, sort: mocks.sort } }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('@/api/client', () => ({ ApiError: class extends Error {} }))
@@ -60,7 +63,7 @@ vi.mock('@/utils/performance', () => ({
   prefersReducedMotion: () => true,
 }))
 vi.mock('@/components/business/post-card/postCardMediaQuality', () => ({
-  resolveOriginalImageStream: vi.fn(),
+  resolveOriginalImageStream: mocks.resolveOriginalImageStream,
 }))
 vi.mock('@/components/business/PostCard.vue', () => ({
   default: { name: 'PostCard', props: ['post'], template: '<article>{{ post.title }}</article>' },
@@ -121,6 +124,8 @@ beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
   mocks.layout = 'grid'
+  mocks.query = ''
+  mocks.sort = 'latest'
   mocks.createResizeObserver.mockReturnValue(null)
   MockIntersectionObserver.instances = []
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
@@ -243,6 +248,125 @@ function result(ids: string[], cursor: string | null = null) {
     source: 'network',
   }
 }
+
+describe('explore editorial image resolution', () => {
+  it('retries an image discarded while a smaller page temporarily removes its post', async () => {
+    mocks.layout = 'wall'
+    mocks.query = 'late-photo'
+    const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+    const thumbnail = `/api/v1/media/${mediaId}/thumbnail?size=small`
+    const stream = `/api/v1/media/${mediaId}/stream`
+    const pending = Promise.withResolvers<string | null>()
+    mocks.resolveOriginalImageStream.mockReturnValueOnce(pending.promise).mockResolvedValue(stream)
+    const initial = result([
+      ...Array.from({ length: 12 }, (_, index) => `first-${index}`),
+      'late-photo',
+    ])
+    initial.data[12] = { ...post('late-photo'), thumbnail_url: thumbnail, media_count: 1 }
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({
+        ...initial,
+        data: initial.data.slice(0, 12),
+        meta: { next_cursor: 'photo-page', has_more: true },
+      })
+      .mockResolvedValueOnce(initial)
+    const wrapper = await render()
+    await flushPromises()
+    expect(mocks.resolveOriginalImageStream).toHaveBeenCalledExactlyOnceWith(thumbnail)
+    expect(wrapper.get('.explore-story--lead').attributes('data-post-id')).toBe('late-photo')
+
+    pageSize.value = 12
+    await flushPromises()
+    expect(wrapper.find('.explore-story--lead').exists()).toBe(false)
+    pending.resolve(stream)
+    await flushPromises()
+
+    pageSize.value = 24
+    await flushPromises()
+    expect(wrapper.get('.explore-story--lead img').attributes('src')).toBe(stream)
+    expect(mocks.resolveOriginalImageStream).toHaveBeenCalledTimes(2)
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('explore popular masonry pagination', () => {
+  it.each([
+    { count: 8, source: 'network' },
+    { count: 18, source: 'network' },
+    { count: 8, source: 'fallback' },
+    { count: 18, source: 'fallback' },
+  ])(
+    'keeps the correct cards after $source pagination with $count initial posts',
+    async ({ count, source }) => {
+      mocks.layout = 'wall'
+      mocks.sort = 'popular'
+      const initialPosts = Array.from({ length: count }, (_, index) => ({
+        ...post(`p${index + 1}`),
+        like_count: count - index,
+      }))
+      const incoming = { ...post('popular-new'), like_count: 1000 }
+      mocks.getPublicPostList.mockResolvedValueOnce({
+        data: initialPosts,
+        total: count + 1,
+        meta: { next_cursor: 'next-cursor', has_more: true },
+        source: 'network',
+      })
+      if (source === 'fallback') {
+        holdFallbackModule('content').resolve()
+        mocks.getPublicPostList.mockRejectedValueOnce(new Error('service unavailable'))
+        mocks.getFallbackPosts.mockReturnValue({
+          items: [incoming],
+          next_cursor: null,
+          has_more: false,
+        })
+      } else {
+        mocks.getPublicPostList.mockResolvedValueOnce({
+          data: [incoming],
+          total: count + 1,
+          meta: { next_cursor: null, has_more: false },
+          source: 'network',
+        })
+      }
+      const wrapper = await render()
+      await flushPromises()
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        initialPosts
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+
+      const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+      more.vm.$emit('load-more')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      const sortedPosts = [incoming, ...initialPosts]
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        sortedPosts
+          .slice(0, 18)
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(more.props('hasMore')).toBe(count === 18)
+      if (count === 18) {
+        more.vm.$emit('load-more')
+        await flushPromises()
+      }
+      expect(visibleIds(wrapper).toSorted()).toEqual(
+        sortedPosts
+          .slice(7)
+          .map((item) => item.id)
+          .toSorted()
+      )
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(more.props('hasMore')).toBe(false)
+    }
+  )
+})
 
 describe('explore masonry resizing', () => {
   it('appends to the current shortest column after crossing breakpoints and returning', async () => {
@@ -427,6 +551,57 @@ describe('explore KeepAlive requests', () => {
       await setActive(true)
       expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
       expect(visibleIds(wrapper)).toEqual(ids)
+    }
+  )
+
+  it.each([
+    { count: 1, cursor: 'old-cursor' },
+    { count: 1, cursor: null },
+    { count: 24, cursor: 'old-cursor' },
+  ])(
+    'retries a failed page-size refresh without losing $count loaded cards (cursor: $cursor)',
+    async ({ count, cursor }) => {
+      holdFallbackModule('classifier').resolve()
+      mocks.isUnavailable.mockReturnValue(false)
+      const ids = Array.from({ length: count }, (_, index) => `existing-${index}`)
+      const retried = Promise.withResolvers<ReturnType<typeof result>>()
+      mocks.getPublicPostList
+        .mockResolvedValueOnce(result(ids, cursor))
+        .mockRejectedValueOnce(new Error('Refresh failed'))
+        .mockReturnValueOnce(retried.promise)
+      const { wrapper } = await renderKeptAlive()
+      await flushPromises()
+      const previousIds = visibleIds(wrapper)
+
+      pageSize.value = 12
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      expect(visibleIds(wrapper)).toEqual(previousIds)
+      const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(more.props('hasMore')).toBe(true)
+      expect(more.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+      MockIntersectionObserver.instances.at(-1)?.notify(wrapper.get('.scroll-sentinel').element)
+      await flushPromises()
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(visibleIds(wrapper)).toEqual(previousIds)
+      expect(more.props('loading')).toBe(true)
+      expect(more.props('hasMore')).toBe(true)
+      expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+      more.vm.$emit('load-more')
+      await flushPromises()
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+      expect(mocks.getPublicPostList.mock.calls[2]![0]).toEqual({ cursor: null, limit: 12 })
+      retried.resolve(result(['replacement'], 'new-cursor'))
+      await flushPromises()
+      expect(visibleIds(wrapper)).toEqual(['replacement'])
+      expect(more.props('loading')).toBe(false)
+      expect(more.props('errorMessage')).toBeFalsy()
+      expect(more.props('hasMore')).toBe(true)
     }
   )
 

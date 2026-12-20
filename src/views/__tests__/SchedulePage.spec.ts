@@ -75,7 +75,11 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
   },
 }))
 
-async function mountSchedule(path = '/schedule/event-1', stubs: Record<string, unknown> = {}) {
+async function mountSchedule(
+  path = '/schedule/event-1',
+  stubs: Record<string, unknown> = {},
+  attachTo?: Element
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -96,6 +100,7 @@ async function mountSchedule(path = '/schedule/event-1', stubs: Record<string, u
   await router.isReady()
 
   const wrapper = shallowMount(SchedulePage, {
+    attachTo,
     global: {
       plugins: [router],
       stubs: { ControlButton: false, ...stubs },
@@ -206,6 +211,97 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
   })
 
+  describe('detail scrolling motion preferences', () => {
+    const scrollIntoView = vi.fn()
+    let reducedMotion = false
+    let restoreEnvironment: (() => void)[] = []
+
+    function replaceProperty(target: object, key: string, value: unknown) {
+      const original = Object.getOwnPropertyDescriptor(target, key)
+      Object.defineProperty(target, key, { configurable: true, writable: true, value })
+      restoreEnvironment.push(() => {
+        if (original) Object.defineProperty(target, key, original)
+        else Reflect.deleteProperty(target, key)
+      })
+    }
+
+    beforeEach(() => {
+      scrollIntoView.mockClear()
+      reducedMotion = false
+      for (const [element, attribute] of [
+        [document.documentElement, 'data-motion'],
+        [document.documentElement, 'data-smooth-scroll'],
+        [document.body, 'data-motion'],
+      ] as const) {
+        const original = element.getAttribute(attribute)
+        element.removeAttribute(attribute)
+        restoreEnvironment.push(() => {
+          if (original === null) element.removeAttribute(attribute)
+          else element.setAttribute(attribute, original)
+        })
+      }
+      replaceProperty(Element.prototype, 'scrollIntoView', scrollIntoView)
+      replaceProperty(window, 'innerWidth', 390)
+      replaceProperty(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => {
+        callback(0)
+        return 0
+      })
+      replaceProperty(window, 'matchMedia', (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(() => true),
+      }))
+    })
+
+    afterEach(() => {
+      for (const restore of restoreEnvironment.reverse()) restore()
+      restoreEnvironment = []
+    })
+
+    it('uses the current system motion preference when opening an event on mobile', async () => {
+      const { wrapper } = await mountSchedule('/schedule')
+      await wrapper.get('.agenda-events-list .event-card').trigger('click')
+      await flushPromises()
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'smooth' })
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+        wrapper.get('.schedule-detail-shell').element
+      )
+
+      await wrapper.get('.schedule-detail-shell__close').trigger('click')
+      await flushPromises()
+      reducedMotion = true
+      await wrapper.get('.agenda-events-list .event-card').trigger('click')
+      await flushPromises()
+
+      expect(scrollIntoView).toHaveBeenCalledTimes(2)
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'instant' })
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+        wrapper.get('.schedule-detail-shell').element
+      )
+    })
+
+    it.each(['none', 'reduced'])(
+      'uses an updated page motion preference of %s when opening an event on mobile',
+      async (motion) => {
+        const { wrapper } = await mountSchedule('/schedule')
+        document.documentElement.dataset['motion'] = motion
+        await wrapper.get('.agenda-events-list .event-card').trigger('click')
+        await flushPromises()
+
+        expect(scrollIntoView).toHaveBeenCalledTimes(1)
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
+        expect(scrollIntoView.mock.contexts[0]).toBe(wrapper.get('.schedule-detail-shell').element)
+      }
+    )
+  })
+
   describe('planner dates', () => {
     const plannerStubs = {
       PageHeroShell: { template: '<header><slot name="actions" /></header>' },
@@ -237,7 +333,9 @@ describe('SchedulePage', () => {
     ) {
       const view = router.currentRoute.value.query.view
       expect(router.currentRoute.value.query).toMatchObject({ month: date.slice(0, 7), date })
-      expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(date)
+      expect(wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value).toBe(
+        view === 'month' ? `${date.slice(0, 7)}-01` : date
+      )
       expect(wrapper.get('.day-events-header h2').text()).toBe(
         new Date(`${date}T12:00:00`).toLocaleDateString('en', {
           month: 'long',
@@ -245,7 +343,11 @@ describe('SchedulePage', () => {
           weekday: 'long',
         })
       )
-      if (view === 'week') {
+      if (view === 'month') {
+        expect(wrapper.get('.calendar-cell--selected .day-number').text()).toBe(
+          String(Number(date.slice(-2)))
+        )
+      } else if (view === 'week') {
         expect(wrapper.get('.planner-week-day.is-selected .planner-week-day__date').text()).toBe(
           String(Number(date.slice(-2)))
         )
@@ -255,6 +357,230 @@ describe('SchedulePage', () => {
         )
       }
     }
+
+    it.each([
+      ['1970-01-02', '1970-01-01', '1969-12-31'],
+      ['2100-12-30', '2100-12-31', '2101-01-01'],
+    ])(
+      'accepts boundary date %s to %s and restores the input after rejecting %s',
+      async (initialDate, boundaryDate, outsideDate) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=day&month=${initialDate.slice(0, 7)}&date=${initialDate}&category=live`,
+          plannerStubs
+        )
+        try {
+          const input = mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input')
+          expect(input.attributes('min')).toBe('1970-01-01')
+          expect(input.attributes('max')).toBe('2100-12-31')
+          await input.setValue(boundaryDate)
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+
+          input.element.value = outsideDate
+          await input.trigger('input')
+          expect(mounted.router.currentRoute.value.query.date).toBe(boundaryDate)
+          expect(input.element.value).toBe(outsideDate)
+          await input.trigger('change')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+          expect(mounted.router.currentRoute.value.query.category).toBe('live')
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['1970-01-01', 'prevMonth', 'nextMonth'],
+      ['2100-12-01', 'nextMonth', 'prevMonth'],
+    ])('disables outward month navigation at %s', async (date, outward, inward) => {
+      const mounted = await mountSchedule(
+        `/schedule?view=month&month=${date.slice(0, 7)}&date=${date}`,
+        plannerStubs
+      )
+      try {
+        const outwardButton = mounted.wrapper.get<HTMLButtonElement>(
+          `.month-nav-btn[aria-label="schedule.${outward}"]`
+        )
+        expect(outwardButton.element.disabled).toBe(true)
+        expect(
+          mounted.wrapper.get<HTMLButtonElement>(`.month-nav-btn[aria-label="schedule.${inward}"]`)
+            .element.disabled
+        ).toBe(false)
+        await outwardButton.trigger('click')
+        await flushPromises()
+        expectPlannerDate(mounted, date)
+      } finally {
+        mounted.wrapper.unmount()
+      }
+    })
+
+    it.each([
+      ['week', '1970-01-05', '1970-01-01', 'prevMonth'],
+      ['week', '2100-12-27', '2100-12-31', 'nextMonth'],
+      ['day', '1970-01-02', '1970-01-01', 'prevMonth'],
+      ['day', '2100-12-30', '2100-12-31', 'nextMonth'],
+    ])(
+      'lets the %s planner step from %s to boundary %s before disabling %s',
+      async (view, initialDate, boundaryDate, outward) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=${initialDate.slice(0, 7)}&date=${initialDate}`,
+          plannerStubs
+        )
+        try {
+          const outwardButton = mounted.wrapper.get<HTMLButtonElement>(
+            `.month-nav-btn[aria-label="schedule.${outward}"]`
+          )
+          expect(outwardButton.element.disabled).toBe(false)
+          await outwardButton.trigger('click')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+          expect(outwardButton.element.disabled).toBe(true)
+
+          await outwardButton.trigger('click')
+          await flushPromises()
+          expectPlannerDate(mounted, boundaryDate)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['month', '1970-01-01', 'first'],
+      ['month', '2100-12-01', 'last'],
+      ['week', '1970-01-01', 'first'],
+      ['week', '2100-12-31', 'last'],
+    ])(
+      'keeps the %s selection at %s when its %s date cell is outside the supported range',
+      async (view, date, side) => {
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=${date.slice(0, 7)}&date=${date}`,
+          plannerStubs
+        )
+        try {
+          const cells = mounted.wrapper.findAll<HTMLButtonElement>(
+            view === 'month' ? '.calendar-cell' : '.planner-week-day'
+          )
+          const outsideCell = side === 'first' ? cells[0]! : cells.at(-1)!
+          expect(outsideCell.element.disabled).toBe(true)
+          outsideCell.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+          await flushPromises()
+          expectPlannerDate(mounted, date)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each([
+      ['1970-01', '3', 'ArrowUp', '1'],
+      ['1970-01', '1', 'ArrowLeft', '1'],
+      ['1970-01', '1', 'ArrowDown', '8'],
+      ['2100-12', '29', 'ArrowDown', '31'],
+      ['2100-12', '31', 'ArrowRight', '31'],
+      ['2100-12', '31', 'ArrowUp', '24'],
+    ])(
+      'moves calendar keyboard focus in %s from day %s with %s to day %s',
+      async (month, fromDay, key, toDay) => {
+        const target = document.createElement('div')
+        document.body.append(target)
+        const { wrapper } = await mountSchedule(
+          `/schedule?view=month&month=${month}`,
+          plannerStubs,
+          target
+        )
+        try {
+          const cells = wrapper.findAll<HTMLButtonElement>(
+            '.calendar-cell:not(.calendar-cell--other)'
+          )
+          const fromCell = cells.find((cell) => cell.get('.day-number').text() === fromDay)!
+          const toCell = cells.find((cell) => cell.get('.day-number').text() === toDay)!
+          fromCell.element.focus()
+          expect(document.activeElement).toBe(fromCell.element)
+
+          await fromCell.trigger('keydown', { key })
+
+          expect(document.activeElement).toBe(toCell.element)
+          expect(toCell.element.disabled).toBe(false)
+        } finally {
+          wrapper.unmount()
+          target.remove()
+        }
+      }
+    )
+
+    it.each(
+      (['altKey', 'ctrlKey', 'metaKey'] as const).flatMap((modifier) =>
+        ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].map((key) => ({ modifier, key }))
+      )
+    )('does not intercept $modifier + $key in the calendar', async ({ modifier, key }) => {
+      const target = document.createElement('div')
+      document.body.append(target)
+      const { wrapper } = await mountSchedule(
+        '/schedule?view=month&month=2026-07',
+        plannerStubs,
+        target
+      )
+      try {
+        const cell = wrapper.get<HTMLButtonElement>('.calendar-cell--today')
+        cell.element.focus()
+        expect(document.activeElement).toBe(cell.element)
+        const event = new KeyboardEvent('keydown', {
+          key,
+          [modifier]: true,
+          bubbles: true,
+          cancelable: true,
+        })
+
+        cell.element.dispatchEvent(event)
+
+        expect(event.defaultPrevented).toBe(false)
+        expect(document.activeElement).toBe(cell.element)
+      } finally {
+        wrapper.unmount()
+        target.remove()
+      }
+    })
+
+    it.each(['1969-12-31', '2101-01-01'])(
+      'shows a detail dated %s without writing its date into the browse address',
+      async (date) => {
+        const title = `Outside detail ${date}`
+        scheduleApi.getById.mockResolvedValue({
+          ...raceDetail('outside-detail', title, 20),
+          start_date: new Date(`${date}T12:00:00`).toISOString(),
+        })
+        const mounted = await mountSchedule(
+          '/schedule/outside-detail?view=month&month=2026-07&date=2026-07-20&category=live',
+          plannerStubs
+        )
+        try {
+          expect(mounted.wrapper.get('.schedule-detail-article__title').text()).toBe(title)
+          expect(mounted.router.currentRoute.value.query).toEqual({
+            view: 'month',
+            month: '2026-07',
+            date: '2026-07-20',
+            category: 'live',
+          })
+
+          await mounted.wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+          await flushPromises()
+          expect(mounted.router.currentRoute.value.name).toBe('schedule')
+          expect(mounted.router.currentRoute.value.query).toEqual({
+            calendar: 'month',
+            month: '2026-07',
+            category: 'live',
+          })
+          expect(
+            mounted.wrapper.get<HTMLInputElement>('.schedule-hero__date-input').element.value
+          ).toMatch(/^2026-07-\d{2}$/)
+          expect(mounted.wrapper.find('.schedule-detail-shell').exists()).toBe(false)
+        } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
 
     it.each([
       ['week', ''],
@@ -450,6 +776,53 @@ describe('SchedulePage', () => {
           expect(mounted.wrapper.get('.month-nav-title').text()).toBe(expectedPeriod)
           expect(scheduleApi.calendar).toHaveBeenCalledOnce()
         } finally {
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['week', 'day'] as const)(
+      'does not reopen a closed %s selection after an older month cache write completes',
+      async (view) => {
+        const pendingCache = Promise.withResolvers<void>()
+        const septemberEvent: ScheduleCalendarItem = {
+          ...octoberEvent,
+          id: 'september-event',
+          title: 'September live',
+          start: new Date(2026, 8, 1, 12).toISOString(),
+        }
+        scheduleApi.calendar
+          .mockResolvedValueOnce([septemberEvent])
+          .mockResolvedValueOnce([octoberEvent])
+        vi.mocked(setPublicSnapshot).mockReturnValueOnce(pendingCache.promise)
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=2026-09&date=2026-09-01`,
+          plannerStubs
+        )
+        try {
+          expect(setPublicSnapshot).toHaveBeenCalledWith(
+            'schedule/calendar',
+            expect.objectContaining({ start: expect.any(String), end: expect.any(String) }),
+            [septemberEvent]
+          )
+          await mounted.router.push(`/schedule?view=${view}&month=2026-10&date=2026-10-01`)
+          await flushPromises()
+          expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+          expect(mounted.wrapper.get('.day-events .event-title').text()).toBe(octoberEvent.title)
+
+          await mounted.wrapper.get('.day-events-header .close-btn').trigger('click')
+          await flushPromises()
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+
+          pendingCache.resolve()
+          await flushPromises()
+
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+          expect(mounted.router.currentRoute.value.query).toEqual({ view, month: '2026-10' })
+          expect(mounted.wrapper.text()).toContain(octoberEvent.title)
+          expect(mounted.wrapper.text()).not.toContain(septemberEvent.title)
+        } finally {
+          pendingCache.resolve()
           mounted.wrapper.unmount()
         }
       }

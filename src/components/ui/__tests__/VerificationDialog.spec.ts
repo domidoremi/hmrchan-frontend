@@ -49,13 +49,116 @@ beforeEach(() => {
 afterEach(closeVerificationDialog)
 
 describe('VerificationDialog request lifecycle', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'does not submit Enter handled by the input method (%j)',
+    async (keyboard) => {
+      const wrapper = renderVerification()
+      await wrapper.get('[aria-pressed]').trigger('click')
+      const input = wrapper.get('input')
+      await input.setValue('fixture-value')
+      await input.trigger('keydown', { key: 'Enter', ...keyboard })
+      await input.trigger('keyup', { key: 'Enter', ...keyboard })
+      await flushPromises()
+
+      expect(mocks.verifyIdentity).not.toHaveBeenCalled()
+      expect(mocks.resolveVerification).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps confirmed composition text until a separate Enter press submits it', async () => {
+    const wrapper = renderVerification()
+    await wrapper.get('[aria-pressed]').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('input')
+    await input.trigger('compositionstart')
+    input.element.value = 'queren'
+    await input.trigger('input', { isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    input.element.value = '确认文本'
+    await input.trigger('compositionend')
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).not.toHaveBeenCalled()
+    expect(input.element.value).toBe('确认文本')
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+      '确认文本',
+      'export_data',
+      undefined,
+      expect.objectContaining({ skipErrorToast: true })
+    )
+    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
+  })
+
+  it('does not resubmit when Enter keydown repeats after a response', async () => {
+    const wrapper = renderVerification()
+    const input = wrapper.get('input')
+    await input.setValue('fixture-value')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.verifyIdentity).toHaveBeenCalledOnce()
+
+    await input.trigger('keydown', { key: 'Enter', repeat: true })
+    await input.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.verifyIdentity).toHaveBeenCalledOnce()
+  })
+
+  it('still submits when the confirmation button is clicked', async () => {
+    const wrapper = renderVerification()
+    await wrapper.get('input').setValue('fixture-value')
+    await wrapper.get('button.btn-default').trigger('click')
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+      'fixture-value',
+      'export_data',
+      undefined,
+      expect.objectContaining({ skipErrorToast: true })
+    )
+    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { name: 'leading spaces', value: '  fixture-value' },
+    { name: 'trailing spaces', value: 'fixture-value  ' },
+    { name: 'surrounding spaces', value: '  fixture-value  ' },
+    { name: 'Unicode whitespace', value: '\u3000fixture-value\u00a0' },
+  ])('preserves $name in the submitted credential', async ({ value }) => {
+    const wrapper = renderVerification()
+    await wrapper.get('input').setValue(value)
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+      value,
+      'export_data',
+      undefined,
+      expect.objectContaining({ skipErrorToast: true })
+    )
+    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
+  })
+
+  it.each(['', '   ', '\u3000\u00a0'])('does not submit blank input %j', async (value) => {
+    const wrapper = renderVerification()
+    await wrapper.get('input').setValue(value)
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.verifyIdentity).not.toHaveBeenCalled()
+    expect(mocks.resolveVerification).not.toHaveBeenCalled()
+  })
+
   it('submits the current action once and resolves the current result', async () => {
     const pending = Promise.withResolvers<{ verification_token: string; verified: boolean }>()
     mocks.verifyIdentity.mockReturnValueOnce(pending.promise)
     const wrapper = renderVerification()
     await wrapper.get('input').setValue('fixture-value')
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
 
     expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
       'fixture-value',
@@ -78,7 +181,7 @@ describe('VerificationDialog request lifecycle', () => {
       mocks.verifyIdentity.mockReturnValueOnce(pending.promise)
       const wrapper = renderVerification()
       await wrapper.get('input').setValue('fixture-value')
-      await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
       const config = mocks.verifyIdentity.mock.calls[0]![3] as { signal?: AbortSignal }
 
       if (change === 'close') closeVerificationDialog()
@@ -100,18 +203,18 @@ describe('VerificationDialog request lifecycle', () => {
     mocks.verifyIdentity.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     const wrapper = renderVerification()
     await wrapper.get('input').setValue('first-value')
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     openVerificationDialog({ action: 'revoke_sessions' })
     await flushPromises()
     expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
     await wrapper.get('input').setValue('second-value')
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
 
     first.reject(new Error('old failure'))
     await flushPromises()
     expect(wrapper.find('.field-error').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('second-value')
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     expect(mocks.verifyIdentity).toHaveBeenCalledTimes(2)
 
     second.resolve({ verification_token: 'current-token' })
@@ -126,12 +229,12 @@ describe('VerificationDialog request lifecycle', () => {
     mocks.verifyIdentity.mockRejectedValueOnce(new Error('offline'))
     const wrapper = renderVerification()
     await wrapper.get('input').setValue('fixture-value')
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(wrapper.get('.field-error').text()).toBe('common.error')
     expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('fixture-value')
 
-    await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(mocks.verifyIdentity).toHaveBeenCalledTimes(2)
     expect(mocks.resolveVerification).toHaveBeenCalledOnce()

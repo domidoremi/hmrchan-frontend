@@ -90,6 +90,7 @@ function mountBrowse(component: Component) {
 
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.useRealTimers()
   document.body.innerHTML = ''
   localStorage.removeItem('momichan-journal:archive-density')
   vi.clearAllMocks()
@@ -234,5 +235,47 @@ describe('archive removable filter focus', () => {
     expect(sort.isConnected).toBe(false)
     expect(source.isConnected).toBe(true)
     expect(document.activeElement).toBe(source)
+  })
+})
+
+describe('home search after resetting filters', () => {
+  it('cancels the queued search while preserving the draft for an explicit submission', async () => {
+    vi.useFakeTimers()
+    const { wrapper, data, reset, change } = mountBrowse(ArchiveHome)
+    data.platform = 'official'
+    data.sort = 'latest'
+    await nextTick()
+    const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+    await input.setValue('  Pending search draft  ')
+    const button = wrapper.get<HTMLButtonElement>('.next-filter-selects > .text-button')
+    button.element.focus()
+    await button.trigger('click')
+    data.platform = 'all'
+    await nextTick()
+
+    expect(reset).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.value).toBe('  Pending search draft  ')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(change).not.toHaveBeenCalled()
+
+    await wrapper.get('form[role="search"]').trigger('submit')
+    expect(change).toHaveBeenCalledExactlyOnceWith('q', 'Pending search draft')
+  })
+
+  it('debounces new input normally after resetting filters', async () => {
+    vi.useFakeTimers()
+    const { wrapper, data, change } = mountBrowse(ArchiveHome)
+    const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+    await input.setValue('Old draft')
+    await wrapper.get('.next-filter-selects > .text-button').trigger('click')
+    data.sort = 'latest'
+    await nextTick()
+    await input.setValue('New draft')
+
+    await vi.advanceTimersByTimeAsync(299)
+    expect(change).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(change).toHaveBeenCalledExactlyOnceWith('q', 'New draft')
   })
 })

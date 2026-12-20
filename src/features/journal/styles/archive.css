@@ -1450,7 +1450,7 @@ body.site-body.next-body {
   }
   .site-body .journal-shell .archive-selection-dock {
     position: fixed;
-    z-index: 40;
+    z-index: 29;
     left: 12px;
     right: 12px;
     bottom: max(12px, env(safe-area-inset-bottom));

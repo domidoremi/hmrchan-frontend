@@ -5,6 +5,14 @@ export const feedSources = ['latest', 'youtube', 'tiktok', 'instagram', 'x'] as 
 export type FeedLayout = (typeof feedLayouts)[number]
 export type FeedSource = (typeof feedSources)[number]
 
+export const MIN_BROWSE_YEAR = 1970
+export const MAX_BROWSE_YEAR = 2100
+
+export function isBrowseDateInRange(date: Date): boolean {
+  const year = date.getFullYear()
+  return year >= MIN_BROWSE_YEAR && year <= MAX_BROWSE_YEAR
+}
+
 export function queryChoice<T extends string>(
   value: unknown,
   choices: readonly T[],
@@ -25,9 +33,11 @@ export function readBrowseState(query: LocationQuery) {
 export function parseLocalDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
   const [year, month, day] = value.split('-').map(Number) as [number, number, number]
-  if (year < 1970 || year > 2100) return null
   const date = new Date(year, month - 1, day, 12)
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+  return isBrowseDateInRange(date) &&
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day
     ? date
     : null
 }

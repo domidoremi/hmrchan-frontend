@@ -67,6 +67,7 @@ function installIndexedDB() {
 describe('durable IndexedDB enqueue and non-destructive recovery', () => {
   beforeEach(() => vi.resetModules())
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -486,6 +487,134 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     database.tx.oncomplete?.()
     await expect(recovered).resolves.toBeUndefined()
     expect(open).toHaveBeenCalledTimes(3)
+    expect(deleteDatabase).not.toHaveBeenCalled()
+  })
+
+  it.each(['cache', 'durable', 'strict'] as const)(
+    'settles a blocked %s operation and allows a later connection to recover',
+    async (mode) => {
+      const { open, requests, deleteDatabase } = installIndexedDB()
+      const { idbAddDurable, idbGetAll, idbSet } = await import('../idb')
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const operation =
+        mode === 'cache'
+          ? idbSet(STORES.META, { key: 'optional-cache' })
+          : mode === 'durable'
+            ? idbAddDurable(STORES.OFFLINE_QUEUE, { id: 'action-1' })
+            : idbGetAll(STORES.OFFLINE_QUEUE, { throwOnError: true })
+      const settled = vi.fn()
+      const result = operation.then(
+        (value) => ({ value, error: undefined }),
+        (error: unknown) => ({ value: undefined, error })
+      )
+      void result.then(settled)
+
+      requests[0]!.onblocked?.()
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), { timeout: 200 })
+      const outcome = await result
+      expect(outcome.value).toBeUndefined()
+      expect(outcome.error).toEqual(
+        mode === 'cache'
+          ? undefined
+          : new Error('IndexedDB schema upgrade blocked; close older tabs to continue')
+      )
+
+      await expect(idbAddDurable(STORES.OFFLINE_QUEUE, { id: 'still-blocked' })).rejects.toThrow(
+        'IndexedDB schema upgrade blocked'
+      )
+      expect(open).toHaveBeenCalledOnce()
+      requests[0]!.error = new DOMException('Abandoned upgrade aborted', 'AbortError')
+      requests[0]!.onerror?.()
+
+      const database = makeDatabase()
+      const recovered = idbAddDurable(STORES.OFFLINE_QUEUE, { id: 'action-2' })
+      requests[1]!.result = database.db
+      requests[1]!.onsuccess?.()
+      await vi.waitFor(() => expect(database.store.add).toHaveBeenCalledOnce())
+      database.tx.oncomplete?.()
+      await expect(recovered).resolves.toBeUndefined()
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(deleteDatabase).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['upgrade', 'success'] as const)(
+    'cleans up a late %s after a blocked open was rejected',
+    async (completion) => {
+      const { requests, deleteDatabase } = installIndexedDB()
+      const { openCacheDatabase } = await import('../idbConnection')
+      const outcome = openCacheDatabase().catch((error: unknown) => error)
+      const request = requests[0]!
+      request.onblocked?.()
+      await expect(outcome).resolves.toEqual(
+        new Error('IndexedDB schema upgrade blocked; close older tabs to continue')
+      )
+
+      const database = makeDatabase([STORES.POSTS], 6)
+      request.result = database.db
+      if (completion === 'upgrade') {
+        request.transaction = database.tx
+        request.onupgradeneeded?.({ oldVersion: 5 })
+        request.onerror?.()
+      } else {
+        request.onsuccess?.()
+      }
+      expect(database.tx.abort).toHaveBeenCalledTimes(completion === 'upgrade' ? 1 : 0)
+      expect(database.db.createObjectStore).not.toHaveBeenCalled()
+      expect(database.db.close).toHaveBeenCalledTimes(completion === 'success' ? 1 : 0)
+      expect(database.db.onversionchange).toBeNull()
+      expect(deleteDatabase).not.toHaveBeenCalled()
+
+      const recovered = openCacheDatabase()
+      const fresh = makeDatabase()
+      requests[1]!.result = fresh.db
+      requests[1]!.onsuccess?.()
+      await expect(recovered).resolves.toBe(fresh.db)
+    }
+  )
+
+  it('bounds a queued open that emits no events and closes its late connection', async () => {
+    vi.useFakeTimers()
+    const { requests, open } = installIndexedDB()
+    const { openCacheDatabase } = await import('../idbConnection')
+    const outcome = openCacheDatabase().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await outcome).toEqual(new Error('IndexedDB open timed out'))
+    await expect(openCacheDatabase()).rejects.toThrow('IndexedDB open timed out')
+    expect(open).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+
+    const late = makeDatabase()
+    requests[0]!.result = late.db
+    requests[0]!.onsuccess?.()
+    expect(late.db.close).toHaveBeenCalledOnce()
+
+    const recovered = openCacheDatabase()
+    const fresh = makeDatabase()
+    requests[1]!.result = fresh.db
+    requests[1]!.onsuccess?.()
+    await expect(recovered).resolves.toBe(fresh.db)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fresh.db.close).not.toHaveBeenCalled()
+  })
+
+  it('returns live posts when blocked persistence cannot cache the network result', async () => {
+    vi.useFakeTimers()
+    const { requests, open, deleteDatabase } = installIndexedDB()
+    const { getPublicPostList } = await import('../publicContentCache')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const post = { id: 'live-post', title: 'Live post' }
+    const fetcher = vi.fn().mockResolvedValue({ items: [post], next_cursor: null, has_more: false })
+    const settled = vi.fn()
+    const load = getPublicPostList({ limit: 24 }, fetcher)
+    void load.then(settled, settled)
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+    requests[0]!.onblocked?.()
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), { timeout: 200 })
+    await expect(load).resolves.toMatchObject({ data: [post], source: 'network', stale: false })
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledOnce()
     expect(deleteDatabase).not.toHaveBeenCalled()
   })
 

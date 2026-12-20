@@ -19,7 +19,7 @@ vi.mock('vue-i18n', () => ({
     },
   }),
 }))
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import StateIndicator from '../StateIndicator.vue'
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
@@ -73,6 +73,31 @@ describe('StateIndicator', () => {
     expect(host.querySelector('.state-indicator--loading')).toBeInstanceOf(HTMLElement)
     expect(host.textContent).toContain('Loading...')
     expect(host.querySelector('button')).toBeNull()
+  })
+
+  it('preserves page-owned status announcements while the visible state changes', async () => {
+    const state = reactive({ variant: 'loading', description: '' })
+    const { host } = mountStateIndicator(state)
+    const pageStatus = document.createElement('p')
+    pageStatus.setAttribute('role', 'status')
+    pageStatus.textContent = 'Loading the latest items...'
+    host.appendChild(pageStatus)
+
+    expect(host.querySelector('[role="status"]')).toBe(pageStatus)
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+    expect(host.querySelector('.state-indicator__visual')?.getAttribute('aria-hidden')).toBe('true')
+
+    state.variant = 'error'
+    state.description = 'Refresh the page or try again.'
+    await nextTick()
+
+    expect(host.querySelector('[role="status"]')).toBe(pageStatus)
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+    expect(host.querySelector('.state-indicator__content')?.textContent).toContain('Error')
+    expect(host.querySelector('.state-indicator__content')?.textContent).toContain(
+      'Refresh the page or try again.'
+    )
+    expect(host.querySelector('button')?.textContent).toContain('Retry')
   })
 
   it('renders service unavailable with recovery guidance and retry action', async () => {

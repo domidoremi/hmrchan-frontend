@@ -58,7 +58,7 @@ async function renderFailure() {
     },
   })
   await wrapper.get('input').setValue('fixture-value')
-  await wrapper.get('input').trigger('keyup', { key: 'Enter' })
+  await wrapper.get('input').trigger('keydown', { key: 'Enter' })
   await flushPromises()
   return { wrapper, i18n }
 }

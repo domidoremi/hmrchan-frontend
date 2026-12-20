@@ -50,6 +50,7 @@ type LeaderLease = {
 const DEFAULT_CHANNEL_NAME = 'hmrchan-app-update'
 const DEFAULT_LEADER_STORAGE_KEY = '__hmrchan_app_update_leader__'
 const DEFAULT_MESSAGE_STORAGE_KEY = '__hmrchan_app_update_message__'
+const MAX_RECENT_MESSAGE_IDS = 256
 
 function createTabId(now: () => number): string {
   return `tab-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -79,6 +80,7 @@ export class AppUpdateCoordinator {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private leadership = false
   private lastMessageCounter = 0
+  private readonly receivedMessageIds = new Set<string>()
   private readonly leaderStorageKey = DEFAULT_LEADER_STORAGE_KEY
   private readonly messageStorageKey = DEFAULT_MESSAGE_STORAGE_KEY
   private readonly boundHandleStorage = (event: StorageEvent) => this.handleStorage(event)
@@ -183,13 +185,14 @@ export class AppUpdateCoordinator {
   publish(message: AppUpdateCoordinatorMessage): void {
     if (typeof window === 'undefined') return
 
-    this.channel?.postMessage(message)
-
     this.lastMessageCounter += 1
+    const messageId = `${this.tabId}:${this.lastMessageCounter}`
+    this.channel?.postMessage({ ...message, messageId })
+
     optionalLocalStorage.setItem(
       this.messageStorageKey,
       JSON.stringify({
-        id: `${this.tabId}:${this.lastMessageCounter}`,
+        id: messageId,
         payload: message,
       })
     )
@@ -241,26 +244,40 @@ export class AppUpdateCoordinator {
 
     if (event.key === this.messageStorageKey && event.newValue) {
       try {
-        const parsed = JSON.parse(event.newValue) as { payload?: unknown }
-        this.handleIncomingMessage(parsed.payload)
+        const parsed = JSON.parse(event.newValue) as { id?: unknown; payload?: unknown }
+        this.handleIncomingMessage(parsed.payload, parsed.id)
       } catch {
         // Ignore malformed storage bus payloads.
       }
     }
   }
 
-  private handleIncomingMessage(rawMessage: unknown): void {
+  private handleIncomingMessage(rawMessage: unknown, storageMessageId?: unknown): void {
     if (!isCoordinatorMessage(rawMessage)) return
-    if (rawMessage.senderTabId === this.tabId) return
+    const { messageId: broadcastMessageId, ...message } =
+      rawMessage as AppUpdateCoordinatorMessage & {
+        messageId?: unknown
+      }
+    if (message.senderTabId === this.tabId) return
 
-    if (rawMessage.type === 'leader-heartbeat' && this.leadership) {
+    const messageId = storageMessageId ?? broadcastMessageId
+    if (typeof messageId === 'string') {
+      if (this.receivedMessageIds.has(messageId)) return
+      this.receivedMessageIds.add(messageId)
+      if (this.receivedMessageIds.size > MAX_RECENT_MESSAGE_IDS) {
+        const oldestMessageId = this.receivedMessageIds.values().next().value
+        if (oldestMessageId !== undefined) this.receivedMessageIds.delete(oldestMessageId)
+      }
+    }
+
+    if (message.type === 'leader-heartbeat' && this.leadership) {
       const currentLease = this.readLeaderLease()
       if (currentLease?.tabId !== this.tabId) {
         this.syncLeadership(false)
       }
     }
 
-    this.onMessage?.(rawMessage)
+    this.onMessage?.(message)
   }
 
   private syncLeadership(nextLeadership: boolean): void {

@@ -2,7 +2,7 @@ import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { optionalLocalStorage } from './utils/optionalStorage'
-import { claimChunkReload, createChunkReloadGuard } from './utils/chunkReloadGuard'
+import { createChunkErrorRecovery, createChunkReloadGuard } from './utils/chunkReloadGuard'
 
 import App from './App.vue'
 import router from './router'
@@ -199,66 +199,42 @@ if (shouldHandleEarlyGooglePopupBridge()) {
 const app = createApp(App)
 app.directive('click-outside', vClickOutside)
 
-const CHUNK_ERROR_RE =
-  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
 const chunkReloadGuard = typeof window === 'undefined' ? null : createChunkReloadGuard(window)
 
 // One session-scoped reload recovers stale chunk URLs after deployment without a reload loop.
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error ?? '')
-}
-
-function isChunkLoadError(error: unknown): boolean {
-  return CHUNK_ERROR_RE.test(toErrorMessage(error))
-}
-
-function reloadOnceForChunkError(reason: string): void {
+const chunkErrorRecovery = createChunkErrorRecovery({
   // Leaving a document can cancel imports; recovery must not replace that navigation.
-  if (typeof window === 'undefined' || !chunkReloadGuard?.canReload()) return
-
-  if (!claimChunkReload(() => window.sessionStorage)) {
+  canReload: () => chunkReloadGuard?.canReload() ?? false,
+  readStorage: () => window.sessionStorage,
+  reload(reason) {
     if (import.meta.env.DEV) {
-      console.warn('[Chunk Recovery] Skip automatic reload:', reason)
+      console.warn('[Chunk Recovery] Reloading due to chunk error:', reason)
     }
-    return
-  }
-
-  if (import.meta.env.DEV) {
-    console.warn('[Chunk Recovery] Reloading due to chunk error:', reason)
-  }
-  reportClientEvent(
-    'chunk.reload_requested',
-    {
-      reason,
-    },
-    { severity: 'warn' }
-  )
-  window.location.reload()
-}
+    reportClientEvent(
+      'chunk.reload_requested',
+      {
+        reason,
+      },
+      { severity: 'warn' }
+    )
+    window.location.reload()
+  },
+})
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => chunkReloadGuard?.dispose())
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', (event: Event) => {
-    const preloadEvent = event as Event & { payload?: unknown }
-    if (!isChunkLoadError(preloadEvent.payload)) return
-    event.preventDefault()
-    reloadOnceForChunkError(`vite:preloadError: ${toErrorMessage(preloadEvent.payload)}`)
-  })
+  window.addEventListener('vite:preloadError', chunkErrorRecovery.onPreloadError)
 
   window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
-    if (!isChunkLoadError(event.reason)) return
-    reloadOnceForChunkError(`unhandledrejection: ${toErrorMessage(event.reason)}`)
+    chunkErrorRecovery.recover(event.reason, 'unhandledrejection')
   })
 }
 
 router.onError((error) => {
-  if (!isChunkLoadError(error)) return
-  reloadOnceForChunkError(`router.onError: ${toErrorMessage(error)}`)
+  chunkErrorRecovery.recover(error, 'router.onError')
 })
 
 app.config.errorHandler = (err, instance, info) => {

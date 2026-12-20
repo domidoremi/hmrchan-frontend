@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   searchPosts: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
+  translate: vi.fn((key: string) => key),
 }))
 const auth = reactive({ user: { id: 'alice' } })
 vi.mock('@/api', () => ({
@@ -19,7 +20,7 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
   useToastStore: () => ({ success: mocks.success, error: mocks.error }),
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => mocks.translate(key) }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 const wrappers: Array<ReturnType<typeof mount>> = []
 const makeWrapper = (journal = false) => {
@@ -43,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.create.mockReset()
   mocks.searchPosts.mockReset()
+  mocks.translate.mockImplementation((key: string) => key)
   vi.useRealTimers()
 })
 afterEach(() => {
@@ -50,6 +52,79 @@ afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
+  it('localizes journal input prompts and draft feedback without replacing the editor', async () => {
+    const locale = ref('en')
+    mocks.translate.mockImplementation((key) => `${locale.value}:${key}`)
+    const wrapper = makeWrapper(true)
+    const title = wrapper.get<HTMLInputElement>('input[name=title]')
+    const body = wrapper.get<HTMLTextAreaElement>('textarea[name=body]')
+    expect(wrapper.get('#dialog-title').text()).toBe('en:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('en:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('en:community.discussionPlaceholder')
+    await title.setValue('Original title')
+    await body.setValue('Original discussion body')
+    body.element.setSelectionRange(2, 5)
+    window.dispatchEvent(new Event('pagehide'))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.draft-status').text()).toBe('en:spatial.draftSaved')
+    expect(wrapper.get('[data-draft-clear]').text()).toBe('en:spatial.clearDraft')
+    expect(wrapper.get('button[type=submit]').text()).toContain('en:community.publish')
+
+    locale.value = 'ja'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('#dialog-title').text()).toBe('ja:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('ja:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('ja:community.discussionPlaceholder')
+    expect(wrapper.get('.draft-status').text()).toBe('ja:spatial.draftSaved')
+    expect(wrapper.get('[data-draft-clear]').text()).toBe('ja:spatial.clearDraft')
+    expect(wrapper.get('textarea').element).toBe(body.element)
+    expect(body.element.value).toBe('Original discussion body')
+    expect([body.element.selectionStart, body.element.selectionEnd]).toEqual([2, 5])
+    await wrapper.get('[data-draft-clear]').trigger('click')
+    expect(wrapper.get('[data-draft-undo]').text()).toBe('ja:spatial.undo')
+    await wrapper.get('[data-draft-undo]').trigger('click')
+    expect(title.element.value).toBe('Original title')
+    expect(body.element.value).toBe('Original discussion body')
+
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    await wrapper.get('form').trigger('submit')
+    const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+    expect(submit.text()).toContain('ja:common.loading')
+    expect(submit.element.disabled).toBe(true)
+    locale.value = 'en'
+    await wrapper.vm.$nextTick()
+    expect(submit.text()).toContain('en:common.loading')
+    expect(mocks.create).toHaveBeenCalledOnce()
+    pending.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect(submit.text()).toContain('en:community.publish')
+  })
+
+  it('localizes a journal draft storage failure when the language changes', async () => {
+    const locale = ref('en')
+    mocks.translate.mockImplementation((key) => `${locale.value}:${key}`)
+    const wrapper = makeWrapper(true)
+    await wrapper.get('input[name=title]').setValue('Unstored draft')
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    try {
+      window.dispatchEvent(new Event('pagehide'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.draft-status').text()).toBe('en:spatial.draftFailed')
+      locale.value = 'ja'
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.draft-status').text()).toBe('ja:spatial.draftFailed')
+      expect(wrapper.get<HTMLInputElement>('input[name=title]').element.value).toBe(
+        'Unstored draft'
+      )
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   it.each([false, true])(
     'restores and undoes clearing a category-only draft (journal=%s)',
     async (journal) => {
@@ -333,6 +408,38 @@ describe('discussion publishing with a saved draft', () => {
     expect(wrapper.get('.mention-item').text()).toBe('Result')
     return { wrapper, field }
   }
+
+  it('restores all references selected across more than five mention searches', async () => {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper()
+    const field = wrapper.get<HTMLTextAreaElement>('textarea')
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      title: `Referenced post ${index + 1}`,
+    }))
+    for (const [index, reference] of references.entries()) {
+      mocks.searchPosts.mockResolvedValueOnce({ items: [reference] })
+      const nextText = `${field.element.value}@query-${index + 1}`
+      field.element.value = nextText
+      field.element.setSelectionRange(nextText.length, nextText.length)
+      await field.trigger('input')
+      await vi.advanceTimersByTimeAsync(300)
+      await wrapper.get('.mention-item').trigger('click')
+    }
+    expect(wrapper.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+    const content = field.element.value
+    await vi.advanceTimersByTimeAsync(350)
+    expect(wrapper.get('.draft-strip').text()).toContain('spatial.draftSaved')
+    wrapper.unmount()
+
+    const reopened = makeWrapper()
+    expect(reopened.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+    expect(reopened.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+  })
 
   it('does not replace subsequent text when clicking a suggestion after moving the caret', async () => {
     const { wrapper, field } = await showSuggestion()

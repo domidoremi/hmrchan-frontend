@@ -1345,4 +1345,104 @@ describe('favorites store', () => {
     expect(store.error).toBeNull()
     expect(store.nextCursor).toBe('cursor-2')
   })
+
+  it.each([
+    { operation: 'removeFavorite', filter: 'folder' },
+    { operation: 'removeFavorite', filter: 'tag' },
+    { operation: 'removeFavoriteByPostId', filter: 'folder' },
+    { operation: 'removeFavoriteByPostId', filter: 'tag' },
+  ] as const)(
+    'refreshes the active $filter page after $operation aborts its stale first page',
+    async ({ operation, filter }) => {
+      const removed = {
+        id: postId(10),
+        post_id: postId(1),
+        created_at: '2026-11-07',
+        folder_name: 'Selected',
+        tags: ['selected'],
+      } as FavoriteResponse
+      const replacement = {
+        ...removed,
+        id: postId(20),
+        post_id: postId(2),
+      } as FavoriteResponse
+      type FavoritePage = {
+        items: FavoriteResponse[]
+        has_more: boolean
+        next_cursor: string | null
+      }
+      const stalePage = Promise.withResolvers<FavoritePage>()
+      const replacementPage = Promise.withResolvers<FavoritePage>()
+      const pendingRemoval = Promise.withResolvers<void>()
+      const store = useFavoritesStore()
+      const filterOptions = filter === 'folder' ? { folder: 'Selected' } : { tag: 'selected' }
+      const requestParams = filter === 'folder' ? { folder_name: 'Selected' } : { tag: 'selected' }
+
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({
+          items: [removed],
+          has_more: true,
+          next_cursor: 'initial-page-2',
+        })
+        .mockReturnValueOnce(stalePage.promise)
+        .mockReturnValueOnce(replacementPage.promise)
+      favoriteServiceMocks.getSummary.mockResolvedValue({ total: 1 })
+      if (operation === 'removeFavorite') {
+        favoriteServiceMocks.remove.mockReturnValueOnce(pendingRemoval.promise)
+      } else {
+        favoriteServiceMocks.removeByPostId.mockReturnValueOnce(pendingRemoval.promise)
+      }
+
+      let removalRequest: Promise<{ success: boolean }> | undefined
+      try {
+        expect(await store.fetchFavorites(true)).toBe(true)
+
+        removalRequest =
+          operation === 'removeFavorite'
+            ? store.removeFavorite(removed.id)
+            : store.removeFavoriteByPostId(removed.post_id)
+        store.setFilter(filterOptions)
+        expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
+        expect(favoriteServiceMocks.list.mock.calls[1]?.[0]).toMatchObject({
+          cursor: null,
+          ...requestParams,
+        })
+        const staleSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
+          AbortSignal | undefined
+
+        pendingRemoval.resolve()
+
+        await vi.waitFor(() => expect(staleSignal?.aborted).toBe(true))
+        await vi.waitFor(() => expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(3))
+        expect(favoriteServiceMocks.list.mock.calls[2]?.[0]).toMatchObject({
+          cursor: null,
+          ...requestParams,
+        })
+
+        stalePage.resolve({
+          items: [removed],
+          has_more: true,
+          next_cursor: 'stale-page-2',
+        })
+        await stalePage.promise
+        await nextTick()
+        expect(store.items).not.toContainEqual(removed)
+        expect(store.nextCursor).not.toBe('stale-page-2')
+        expect(store.isLoading).toBe(true)
+
+        replacementPage.resolve({ items: [replacement], has_more: false, next_cursor: null })
+        await replacementPage.promise
+        await removalRequest
+        await vi.waitFor(() => expect(store.items).toEqual([replacement]))
+        expect(store.nextCursor).toBeNull()
+        expect(store.error).toBeNull()
+        expect(store.isLoading).toBe(false)
+      } finally {
+        pendingRemoval.resolve()
+        stalePage.resolve({ items: [], has_more: false, next_cursor: null })
+        replacementPage.resolve({ items: [], has_more: false, next_cursor: null })
+        await removalRequest?.catch(() => undefined)
+      }
+    }
+  )
 })

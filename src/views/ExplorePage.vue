@@ -213,8 +213,8 @@
             :count="visiblePosts.length"
             :total="loadMoreTotal"
             :has-more="hasMoreForUi"
-            :loading="isLoadingMore"
-            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+            :loading="isLoading || isLoadingMore"
+            :error-message="failedLoadMode ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -319,7 +319,7 @@ if (renderDebugEnabled) {
 const posts = ref<PostListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const paginationFailed = ref(false)
+const failedLoadMode = ref<'refresh' | 'more' | null>(null)
 const error = ref<string | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
@@ -431,10 +431,12 @@ watch(
   { immediate: true }
 )
 
-const lastVisibleCount = ref(0)
+let lastVisiblePosts: PostListItem[] = []
 const isActive = ref(true)
 
-const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const hasMoreForUi = computed(
+  () => isLoading.value || Boolean(failedLoadMode.value) || hasMore.value || hasMoreToRender.value
+)
 const heroBadgeLabel = computed(() => {
   if (visiblePosts.value.length > 0) {
     return `${visiblePosts.value.length} ${t('search.tab.posts')}`
@@ -512,7 +514,10 @@ async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
 
-  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) return
+  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) {
+    editorialImageResolutionKeys.delete(resolutionKey)
+    return
+  }
 
   editorialImageSources.value = {
     ...editorialImageSources.value,
@@ -599,7 +604,7 @@ async function fetchPosts(reset = true) {
   }
 
   error.value = null
-  paginationFailed.value = false
+  failedLoadMode.value = null
 
   try {
     const requestParams = buildExploreListParams({
@@ -682,9 +687,9 @@ async function fetchPosts(reset = true) {
       return true
     }
 
-    if (!reset) {
-      paginationFailed.value = true
-    } else if (posts.value.length === 0) {
+    if (!reset || posts.value.length > 0) {
+      failedLoadMode.value = reset ? 'refresh' : 'more'
+    } else {
       if (err instanceof ApiError) {
         error.value = err.message
       } else {
@@ -705,6 +710,9 @@ async function fetchPosts(reset = true) {
 }
 
 async function loadMore(): Promise<boolean> {
+  if (isLoading.value || isLoadingMore.value) return false
+  if (failedLoadMode.value === 'refresh') return fetchPosts()
+
   if (hasMoreToRender.value) {
     revealNextBatch()
     await nextTick()
@@ -712,7 +720,7 @@ async function loadMore(): Promise<boolean> {
     return true
   }
 
-  if (!hasMore.value || isLoading.value || isLoadingMore.value) return false
+  if (!hasMore.value) return false
 
   const ok = await fetchPosts(false)
   return ok
@@ -725,7 +733,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     hasMoreForUi.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
-    !paginationFailed.value,
+    !failedLoadMode.value,
 })
 
 function calculateColumnCount(): number {
@@ -785,7 +793,7 @@ const handleContainerResize = throttleRAF((width: number) => {
     initColumns()
     redistribute(masonryVisiblePosts.value, colWidth)
     updateCachedColumnHeights()
-    lastVisibleCount.value = masonryVisiblePosts.value.length
+    lastVisiblePosts = masonryVisiblePosts.value
   }
 })
 
@@ -822,22 +830,21 @@ function applyVisiblePosts(reset = false) {
   const current = masonryVisiblePosts.value
   if (current.length === 0) {
     initColumns()
-    lastVisibleCount.value = 0
+    lastVisiblePosts = []
     cachedColumnHeights.value = []
     return
   }
 
-  if (reset || lastVisibleCount.value === 0 || current.length < lastVisibleCount.value) {
+  const canAppend = lastVisiblePosts.every((post, index) => post === current[index])
+  if (reset || lastVisiblePosts.length === 0 || !canAppend) {
     updateMasonryLayout(current, true)
-    lastVisibleCount.value = current.length
-    return
+  } else {
+    const newItems = current.slice(lastVisiblePosts.length)
+    if (newItems.length > 0) {
+      updateMasonryLayout(newItems, false)
+    }
   }
-
-  const newItems = current.slice(lastVisibleCount.value)
-  if (newItems.length > 0) {
-    updateMasonryLayout(newItems, false)
-    lastVisibleCount.value = current.length
-  }
+  lastVisiblePosts = current
 }
 
 function updateCachedColumnHeights() {

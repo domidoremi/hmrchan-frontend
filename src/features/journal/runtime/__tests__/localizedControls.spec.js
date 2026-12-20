@@ -65,6 +65,47 @@ afterEach(() => {
 })
 
 describe('runtime language callbacks', () => {
+  it('realigns the selected filter after its localized label changes without replacing the control', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const main = document.querySelector('#main-content')
+    main.innerHTML = '<div class="chips" data-indicator><button aria-pressed="true"></button></div>'
+    const group = main.querySelector('[data-indicator]')
+    const button = group.querySelector('button')
+    button.textContent = i18n.global.t('common.all')
+    vi.spyOn(group, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      top: 200,
+      width: 300,
+      height: 48,
+    })
+    const measure = vi
+      .spyOn(button, 'getBoundingClientRect')
+      .mockImplementation(() =>
+        i18n.global.locale.value === 'ja'
+          ? { left: 112, top: 208, width: 120, height: 40 }
+          : { left: 108, top: 204, width: 80, height: 32 }
+      )
+    runtime.mount()
+    await vi.runAllTimersAsync()
+    const indicator = group.querySelector('.nav-indicator')
+    expect(indicator.style.width).toBe('80px')
+    expect(indicator.style.transform).toBe('translate(8px, 4px)')
+    button.focus()
+    measure.mockClear()
+
+    i18n.global.locale.value = 'ja'
+    button.textContent = i18n.global.t('common.all')
+    runtime.refreshLocalizedControls()
+    await vi.runAllTimersAsync()
+
+    expect(indicator.style.width).toBe('120px')
+    expect(indicator.style.height).toBe('40px')
+    expect(indicator.style.transform).toBe('translate(12px, 8px)')
+    expect(measure).toHaveBeenCalledOnce()
+    expect(group.querySelector('.nav-indicator')).toBe(indicator)
+    expect(group.querySelector('button')).toBe(button)
+    expect(document.activeElement).toBe(button)
+  })
   it('focuses the available Next search field when its keyboard shortcut is used', () => {
     document.querySelector('#main-content').innerHTML =
       '<form class="next-searchbar"><input type="search"></form>'
