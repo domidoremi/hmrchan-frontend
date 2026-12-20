@@ -34,9 +34,6 @@ function observeLCP(): void {
       if (import.meta.env.DEV) {
         console.log('LCP:', metrics.lcp, 'ms')
       }
-
-      observer.disconnect()
-      lcpObserver = null
     })
 
     lcpObserver = observer

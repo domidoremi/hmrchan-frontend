@@ -12,6 +12,55 @@ const navigation = {
 const getEntriesByType = vi.fn<(type: string) => Partial<PerformanceNavigationTiming>[]>()
 let monitor: typeof import('../performanceMonitor') | undefined
 
+class TestPerformanceObserver {
+  static instances: TestPerformanceObserver[] = []
+  options: PerformanceObserverInit | undefined
+  private active = false
+
+  constructor(private callback: PerformanceObserverCallback) {
+    TestPerformanceObserver.instances.push(this)
+  }
+
+  observe = vi.fn((options: PerformanceObserverInit) => {
+    this.options = options
+    this.active = true
+  })
+
+  disconnect = vi.fn(() => {
+    this.active = false
+  })
+
+  deliver(entries: PerformanceEntry[]) {
+    if (!this.active) return
+    const list: PerformanceObserverEntryList = {
+      getEntries: () => entries,
+      getEntriesByType: (type) => entries.filter((entry) => entry.entryType === type),
+      getEntriesByName: (name, type) =>
+        entries.filter((entry) => entry.name === name && (!type || entry.entryType === type)),
+    }
+    this.callback(list, this as unknown as PerformanceObserver)
+  }
+}
+
+function getLcpObserver() {
+  const observer = TestPerformanceObserver.instances.find(
+    (instance) => instance.options?.type === 'largest-contentful-paint'
+  )
+  if (!observer) throw new Error('LCP observer was not registered')
+  return observer
+}
+
+function lcpEntry(startTime: number, renderTime = startTime) {
+  return {
+    name: '',
+    entryType: 'largest-contentful-paint',
+    startTime,
+    renderTime,
+    duration: 0,
+    toJSON: () => ({}),
+  }
+}
+
 async function startMonitoring() {
   monitor = await import('../performanceMonitor')
   monitor.initPerformanceMonitoring()
@@ -31,13 +80,8 @@ beforeEach(() => {
   })
   getEntriesByType.mockImplementation((type) => (type === 'navigation' ? [navigation] : []))
   vi.stubGlobal('performance', { getEntriesByType, now: () => 0 })
-  vi.stubGlobal(
-    'PerformanceObserver',
-    class {
-      observe() {}
-      disconnect() {}
-    }
-  )
+  TestPerformanceObserver.instances = []
+  vi.stubGlobal('PerformanceObserver', TestPerformanceObserver)
   vi.spyOn(document, 'readyState', 'get').mockReturnValue('complete')
 })
 
@@ -48,6 +92,85 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+})
+
+describe('performance monitoring LCP lifecycle', () => {
+  it('keeps the latest candidate across deliveries for metrics, scoring, and the final report', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getLcpObserver()
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith({
+      type: 'largest-contentful-paint',
+      buffered: true,
+    })
+
+    observer.deliver([lcpEntry(700), lcpEntry(1400)])
+    expect(monitoring.getMetrics().lcp).toBe(1400)
+    observer.deliver([lcpEntry(4100)])
+    expect(monitoring.getMetrics().lcp).toBe(4100)
+    expect(monitoring.getPerformanceScore().details['lcp']).toMatchObject({ value: 4100, score: 0 })
+
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    window.dispatchEvent(new Event('visibilitychange'))
+    expect(reportPerformance).toHaveBeenCalledExactlyOnceWith(
+      'web-vitals.final',
+      expect.objectContaining({ lcp: 4100, score: 80, grade: 'B' })
+    )
+    expect(observer.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('falls back to startTime when the candidate has no render time', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getLcpObserver()
+    observer.deliver([lcpEntry(900)])
+    observer.deliver([lcpEntry(2200, 0)])
+    expect(monitoring.getMetrics().lcp).toBe(2200)
+  })
+
+  it('does not register another observer when initialization repeats after a candidate', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getLcpObserver()
+    observer.deliver([lcpEntry(900)])
+    monitoring.initPerformanceMonitoring()
+    const lcpObservers = TestPerformanceObserver.instances.filter(
+      (instance) => instance.options?.type === 'largest-contentful-paint'
+    )
+    expect(lcpObservers).toEqual([observer])
+    observer.deliver([lcpEntry(2200)])
+    expect(monitoring.getMetrics().lcp).toBe(2200)
+  })
+
+  it('disconnects the live observer and removes final reporting on disposal', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getLcpObserver()
+    observer.deliver([lcpEntry(900)])
+    expect(observer.disconnect).not.toHaveBeenCalled()
+    monitoring.disposePerformanceMonitoring()
+    expect(observer.disconnect).toHaveBeenCalledTimes(1)
+    observer.deliver([lcpEntry(4100)])
+    expect(monitoring.getMetrics().lcp).toBe(900)
+
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    window.dispatchEvent(new Event('visibilitychange'))
+    expect(reportPerformance).not.toHaveBeenCalled()
+  })
+
+  it('only accepts candidates from the new observer after monitoring restarts', async () => {
+    const monitoring = await startMonitoring()
+    const previousObserver = getLcpObserver()
+    previousObserver.deliver([lcpEntry(900)])
+    monitoring.disposePerformanceMonitoring()
+    monitoring.initPerformanceMonitoring()
+    const lcpObservers = TestPerformanceObserver.instances.filter(
+      (instance) => instance.options?.type === 'largest-contentful-paint'
+    )
+    expect(lcpObservers).toHaveLength(2)
+    const currentObserver = lcpObservers[1]
+    if (!currentObserver) throw new Error('Restarted LCP observer was not registered')
+    currentObserver.deliver([lcpEntry(2200)])
+    previousObserver.deliver([lcpEntry(4100)])
+    expect(monitoring.getMetrics().lcp).toBe(2200)
+    expect(previousObserver.disconnect).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('performance monitoring TTI lifecycle', () => {
