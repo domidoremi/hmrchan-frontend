@@ -5,6 +5,7 @@ import type { RequestConfig } from '@/api/client'
 import { ApiError } from '@/api/client/error-mapping'
 import type { commentService } from '@/api/commentService'
 import type { historyService } from '@/api/historyService'
+import type { reportService } from '@/api/reportService'
 import i18n from '@/i18n'
 import en from '@/i18n/locales/en.json'
 import ja from '@/i18n/locales/ja.json'
@@ -15,6 +16,7 @@ import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 import ProfileLikesTab from '../ProfileLikesTab.vue'
+import ProfileReportsTab from '../ProfileReportsTab.vue'
 
 const mocks = vi.hoisted(() => ({
   service: {
@@ -22,8 +24,10 @@ const mocks = vi.hoisted(() => ({
     getMyLikes: vi.fn<typeof historyService.getMyLikes>(),
     getMyComments: vi.fn<typeof historyService.getMyComments>(),
     getMyCommentFavorites: vi.fn<typeof historyService.getMyCommentFavorites>(),
+    getMyReports: vi.fn<typeof reportService.getMyReports>(),
     getStats: vi.fn<typeof historyService.getStats>(),
     getSummary: vi.fn<typeof historyService.getSummary>(),
+    getReportsSummary: vi.fn<typeof reportService.getSummary>(),
     clearBrowsingHistory: vi.fn<typeof historyService.clearBrowsingHistory>(),
   },
   unlike: vi.fn<(id: string, config?: RequestConfig) => Promise<void>>(),
@@ -56,6 +60,10 @@ vi.mock('@/i18n', async () => {
 vi.mock('@/api', async () => ({
   ApiError: (await import('@/api/client/error-mapping')).ApiError,
   historyService: mocks.service,
+  reportService: {
+    getMyReports: mocks.service.getMyReports,
+    getSummary: mocks.service.getReportsSummary,
+  },
   commentService: {
     unlikeComment: mocks.unlike,
     deleteComment: mocks.deleteComment,
@@ -136,6 +144,16 @@ const tabCases = [
     list: '.timeline',
     emptyKey: 'noCommentFavorites',
   },
+  {
+    tab: 'reports',
+    component: ProfileReportsTab,
+    request: 'getMyReports',
+    params: { limit: 20, cursor: null },
+    summary: 'getReportsSummary',
+    loading: '.reports-skeleton',
+    list: '.reports-list',
+    emptyKey: 'noReports',
+  },
 ] as const
 const failureCases = [
   { kind: 'ordinary Error', failure: new Error('Synthetic profile list failure'), raw: null },
@@ -165,6 +183,7 @@ beforeEach(() => {
   mocks.service.getMyLikes.mockResolvedValue(emptyPage)
   mocks.service.getMyComments.mockResolvedValue(emptyPage)
   mocks.service.getMyCommentFavorites.mockResolvedValue(emptyPage)
+  mocks.service.getMyReports.mockResolvedValue(emptyPage)
   mocks.service.getStats.mockResolvedValue({
     browsing_history_count: 0,
     search_history_count: 0,
@@ -176,6 +195,7 @@ beforeEach(() => {
     comments_count: 0,
     comment_favorites_count: 0,
   })
+  mocks.service.getReportsSummary.mockResolvedValue({ reports_count: 0 })
 })
 
 function mountList(component: Component) {

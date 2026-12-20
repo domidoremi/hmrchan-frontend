@@ -57,10 +57,10 @@ vi.mock('@/utils/date', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['loading', 'errorMessage'],
+    props: ['total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" :disabled="loading" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :data-total="total" :disabled="loading" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -539,10 +539,140 @@ describe('ProfileReportsTab', () => {
         const wrapper = mountReportsTab()
         await flushPromises()
 
-        expect(Reflect.get(wrapper.vm, 'total')).toBe(empty ? null : 1)
+        expect(
+          wrapper
+            .findAll('.load-more-section-stub')
+            .map((button) => button.attributes('data-total'))
+        ).toEqual(empty ? [] : ['1'])
+        expect(Reflect.get(wrapper.vm, 'total')).toBeNull()
         expect(wrapper.find('[data-variant="error"]').exists()).toBe(false)
       }
     )
+
+    describe('count sources across list resets', () => {
+      const loadedRows = Array.from(
+        { length: 4 },
+        (_, index) => reportPage(`count-${index + 1}`).items
+      ).flat()
+      const refreshedPage: ReportsPage = {
+        items: loadedRows,
+        has_more: true,
+        next_cursor: 'after-count-reset',
+      }
+
+      beforeEach(() => {
+        state.getMyReports
+          .mockResolvedValueOnce({
+            items: loadedRows.slice(0, 2),
+            has_more: true,
+            next_cursor: 'before-count-reset',
+          })
+          .mockResolvedValue(refreshedPage)
+      })
+
+      describe.each([40, 0])('with a confirmed count of %s', (knownCount) => {
+        it.each(['failure', 'missing count', 'exact count'] as const)(
+          'preserves the confirmed count during reset and handles the next summary %s',
+          async (outcome) => {
+            const pendingList = Promise.withResolvers<ReportsPage>()
+            const pendingSummary = Promise.withResolvers<ReportsSummary>()
+            state.getSummary
+              .mockResolvedValueOnce({ reports: knownCount })
+              .mockReturnValueOnce(pendingSummary.promise)
+            const wrapper = mountReportsTab()
+            await wrapper.setProps({ showHeader: true })
+            await flushPromises()
+            expect(wrapper.findAll('.report-card')).toHaveLength(2)
+            expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(
+              String(knownCount)
+            )
+
+            state.getMyReports.mockReturnValueOnce(pendingList.promise)
+            pageSize.value = 30
+            await nextTick()
+
+            expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
+            expect(wrapper.findAll('.profile-item-count').map((count) => count.text())).toEqual(
+              knownCount === 0 ? [] : [String(knownCount)]
+            )
+            expect(Reflect.get(wrapper.vm, 'total')).toBe(knownCount)
+            expect(state.getMyReports).toHaveBeenCalledTimes(2)
+            expect(state.getMyReports).toHaveBeenLastCalledWith(
+              { limit: 30, cursor: null },
+              { signal: expect.any(AbortSignal), skipErrorToast: true }
+            )
+            expect(state.getSummary).toHaveBeenCalledTimes(1)
+            pendingList.resolve(refreshedPage)
+            await flushPromises()
+
+            expect(wrapper.findAll('.report-card')).toHaveLength(4)
+            expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(
+              String(knownCount)
+            )
+            expect(Reflect.get(wrapper.vm, 'total')).toBe(knownCount)
+            expect(state.getSummary).toHaveBeenCalledTimes(2)
+            expect(state.getSummary).toHaveBeenLastCalledWith({
+              signal: expect.any(AbortSignal),
+              skipErrorToast: true,
+            })
+            if (outcome === 'failure') pendingSummary.reject(new Error('Summary unavailable'))
+            else pendingSummary.resolve(outcome === 'exact count' ? { reports: 24 } : {})
+            await flushPromises()
+
+            const expectedTotal = outcome === 'exact count' ? 24 : knownCount
+            expect.soft(Reflect.get(wrapper.vm, 'total')).toBe(expectedTotal)
+            expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(
+              String(expectedTotal)
+            )
+            expect(state.getSummary).toHaveBeenCalledTimes(2)
+            expect(wrapper.find('[data-variant="error"]').exists()).toBe(false)
+          }
+        )
+      })
+
+      it.each(['failure', 'missing count'] as const)(
+        'keeps an unknown count based on refreshed rows while pending and after summary %s',
+        async (outcome) => {
+          const pendingSummary = Promise.withResolvers<ReportsSummary>()
+          state.getSummary
+            .mockRejectedValueOnce(new Error('Initial summary unavailable'))
+            .mockReturnValueOnce(pendingSummary.promise)
+          const wrapper = mountReportsTab()
+          await flushPromises()
+
+          expect(wrapper.findAll('.report-card')).toHaveLength(2)
+          expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          pageSize.value = 30
+          await flushPromises()
+
+          expect(wrapper.findAll('.report-meta').map((report) => report.text())).toEqual([
+            'profile.reportIdLabel #count-1',
+            'profile.reportIdLabel #count-2',
+            'profile.reportIdLabel #count-3',
+            'profile.reportIdLabel #count-4',
+          ])
+          expect(state.getMyReports).toHaveBeenCalledTimes(2)
+          expect(state.getMyReports).toHaveBeenLastCalledWith(
+            { limit: 30, cursor: null },
+            { signal: expect.any(AbortSignal), skipErrorToast: true }
+          )
+          expect(state.getSummary).toHaveBeenCalledTimes(2)
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+          if (outcome === 'failure')
+            pendingSummary.reject(new Error('Refreshed summary unavailable'))
+          else pendingSummary.resolve({})
+          await flushPromises()
+
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+          expect(wrapper.findAll('.report-card')).toHaveLength(4)
+          expect(state.getSummary).toHaveBeenCalledTimes(2)
+          expect(wrapper.find('[data-variant="error"]').exists()).toBe(false)
+        }
+      )
+    })
 
     describe.each(['page size reset', 'unmount'] as const)('after %s', (transition) => {
       it.each(['count', 'missing count', 'failure'] as const)(

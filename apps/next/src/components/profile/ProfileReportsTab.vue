@@ -77,7 +77,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, reportService, type ReportItem, type ReportTargetType } from '@/api'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
@@ -114,7 +114,12 @@ const reports = ref<ReportItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const paginationFailed = ref(false)
-const error = ref<string | null>(null)
+const errorSource = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const source = errorSource.value
+  if (source instanceof ApiError) return source.message
+  return source ? t(source) : null
+})
 const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
@@ -167,7 +172,7 @@ async function fetchReports(reset = true): Promise<boolean> {
   }
 
   paginationFailed.value = false
-  error.value = null
+  errorSource.value = null
   const controller = new AbortController()
   reportsController = controller
   const requestToken = ++reportsRequestToken
@@ -205,7 +210,7 @@ async function fetchReports(reset = true): Promise<boolean> {
     if (!reset) {
       paginationFailed.value = true
     } else if (reports.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+      errorSource.value = err instanceof ApiError ? err : 'common.error'
     }
     return false
   } finally {
@@ -237,11 +242,9 @@ async function refreshReportsSummary() {
     const summary = await reportService.getSummary(config)
     if (!isCurrent() || controller.signal.aborted || requestToken !== reportsSummaryRequestToken)
       return
-    total.value = normalizeReportsSummaryCount(summary)
+    total.value = normalizeReportsSummaryCount(summary) ?? total.value
   } catch {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsSummaryRequestToken)
-      return
-    total.value = reports.value.length > 0 ? reports.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
   } finally {
     if (isCurrent() && reportsSummaryController === controller) {
       reportsSummaryController = null
@@ -285,7 +288,7 @@ watch(
     total.value = null
     hasMoreState.value = false
     paginationFailed.value = false
-    error.value = null
+    errorSource.value = null
     isLoading.value = false
     isLoadingMore.value = false
     if (currentUserId.value) {
