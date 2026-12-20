@@ -1174,6 +1174,28 @@ describe('VideoPlayer', () => {
       expect(loader.exists()).toBe(true)
     })
 
+    it('restores the paused controls after stopping buffered playback', async () => {
+      const wrapper = createWrapper({ src: '/buffering-pause.mp4' })
+      try {
+        const video = wrapper.get('video')
+        await video.trigger('play')
+        await video.trigger('waiting')
+        expect(wrapper.find('.vp__loader').exists()).toBe(true)
+
+        await video.trigger('pause')
+        expect(wrapper.find('.vp__loader').exists()).toBe(false)
+        expect(wrapper.find('.vp__center-play').exists()).toBe(true)
+        expect(wrapper.classes()).not.toContain('is-buffering')
+
+        await video.trigger('play')
+        await video.trigger('waiting')
+        expect(wrapper.find('.vp__loader').exists()).toBe(true)
+        expect(wrapper.find('.vp__center-play').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it('hides loading indicator when ready to play', async () => {
       const wrapper = createWrapper({
         src: 'https://example.com/video.mp4',
