@@ -488,6 +488,80 @@ describe('discussion tag keyboard input', () => {
 })
 
 describe('discussion post mentions', () => {
+  it.each(['ArrowDown', 'ArrowUp'])(
+    'leaves %s for caret movement while mention results are loading',
+    async (key) => {
+      const request = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+      mocks.searchPosts.mockReturnValueOnce(request.promise)
+      const wrapper = makeWrapper()
+      const textarea = wrapper.get('textarea')
+      await textarea.setValue('@alpha')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(wrapper.find('.mentions-loading').exists()).toBe(true)
+
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      textarea.element.dispatchEvent(event)
+      await nextTick()
+      expect(event.defaultPrevented).toBe(false)
+
+      request.resolve({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+      await flushPromises()
+      expect(wrapper.get('.mention-item.active').text()).toContain('Alpha post')
+      await textarea.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.get('.selected-post-tag').text()).toContain('@Alpha post')
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('@Alpha post ')
+    }
+  )
+
+  it('selects the first result when a new keyword replaces a longer result list', async () => {
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [
+          { id: 'alpha-one', title: 'Alpha one' },
+          { id: 'alpha-two', title: 'Alpha two' },
+          { id: 'alpha-three', title: 'Alpha three' },
+        ],
+      })
+      .mockResolvedValueOnce({ items: [{ id: 'beta-post', title: 'Beta post' }] })
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('@alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    await textarea.trigger('keydown', { key: 'ArrowDown' })
+    await textarea.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('.mention-item.active').text()).toContain('Alpha three')
+
+    await textarea.setValue('@beta')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(wrapper.get('.mention-item.active').text()).toContain('Beta post')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.selected-post-tag').text()).toContain('@Beta post')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('@Beta post ')
+  })
+
+  it('still cancels a loading mention search with Escape before results arrive', async () => {
+    const request = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('@alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(wrapper.find('.mentions-loading').exists()).toBe(true)
+    const signal = mocks.searchPosts.mock.calls[0]?.[1].signal as AbortSignal
+
+    await textarea.trigger('keydown', { key: 'Escape' })
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    request.resolve({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    await flushPromises()
+    expect(wrapper.find('.mention-item').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('@alpha')
+  })
+
   describe.each([
     { label: 'IME composition', isComposing: true, keyCode: 0 },
     { label: 'legacy IME confirmation', isComposing: false, keyCode: 229 },

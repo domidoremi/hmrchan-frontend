@@ -436,10 +436,10 @@ function handleKeydown(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return
   if (!showMentions.value) return
 
-  if (e.key === 'ArrowDown') {
+  if (e.key === 'ArrowDown' && searchResults.value.length > 0) {
     e.preventDefault()
     selectedIndex.value = Math.min(selectedIndex.value + 1, searchResults.value.length - 1)
-  } else if (e.key === 'ArrowUp') {
+  } else if (e.key === 'ArrowUp' && searchResults.value.length > 0) {
     e.preventDefault()
     selectedIndex.value = Math.max(selectedIndex.value - 1, 0)
   } else if (e.key === 'Enter' && searchResults.value.length > 0) {
