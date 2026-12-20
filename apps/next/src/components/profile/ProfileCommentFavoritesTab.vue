@@ -44,6 +44,8 @@
           :key="item.id"
           v-memo="getCommentFavoriteMemo(item)"
           class="timeline-item"
+          :data-pagination-id="item.id"
+          tabindex="-1"
           :style="{ '--stagger': idx }"
         >
           <div class="timeline-rail">
@@ -142,6 +144,7 @@ import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
 
@@ -159,6 +162,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.unfav-btn')
 const currentUserId = computed(() => authStore.user?.id ?? '')
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
@@ -268,6 +272,8 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)
       return false
+    const nextHasMore = Boolean(res.has_more && res.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = (res.items ?? [])
       .map((item): CommentFavorite => ({
         ...item,
@@ -285,10 +291,14 @@ async function fetchFavorites(reset = true): Promise<boolean> {
       items.value.push(...nextItems.filter((item) => !existingIds.has(String(item.id))))
     }
     nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshCommentFavoritesSummary()
     }
+    void restoreFocus?.(
+      () =>
+        isCurrent() && !controller.signal.aborted && requestToken === commentFavoritesRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)

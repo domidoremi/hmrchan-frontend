@@ -6,6 +6,7 @@ import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 import ProfileLikesTab from '../ProfileLikesTab.vue'
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
+import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 import { useProfilePaginationFocus } from '../useProfilePaginationFocus'
 
 const state = vi.hoisted(() => ({
@@ -26,11 +27,16 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api', () => ({
   ApiError: class extends Error {},
-  commentService: { deleteComment: state.remove, unlikeComment: state.remove },
+  commentService: {
+    deleteComment: state.remove,
+    unlikeComment: state.remove,
+    unfavoriteComment: state.remove,
+  },
   historyService: {
     getBrowsingHistory: state.list,
     getMyLikes: state.list,
     getMyComments: state.list,
+    getMyCommentFavorites: state.list,
     getSummary: state.summary,
     getStats: state.summary,
   },
@@ -73,7 +79,9 @@ beforeEach(() => {
   pageSize.value = 20
   state.list.mockReset()
   state.remove.mockReset().mockResolvedValue(undefined)
-  state.summary.mockReset().mockResolvedValue({ history: 4, likes: 4, comments: 4 })
+  state.summary
+    .mockReset()
+    .mockResolvedValue({ history: 4, likes: 4, comments: 4, commentFavorites: 4 })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     frames.set(++frameId, callback)
     return frameId
@@ -97,6 +105,7 @@ describe.each([
   ['history', ProfileHistoryTab, '.history-card'],
   ['likes', ProfileLikesTab, '.timeline-item'],
   ['comments', ProfileCommentsTab, '.timeline-item'],
+  ['comment favorites', ProfileCommentFavoritesTab, '.timeline-item'],
 ] as const)('Profile %s final-page focus', (_name, component, selector) => {
   async function render(initialPage = page([1, 2], true)) {
     state.list.mockResolvedValueOnce(initialPage)
@@ -284,6 +293,7 @@ describe.each([
 describe.each([
   ['likes', ProfileLikesTab, '.unlike-btn'],
   ['comments', ProfileCommentsTab, '.delete-btn'],
+  ['comment favorites', ProfileCommentFavoritesTab, '.unfav-btn'],
 ] as const)('Profile %s pagination with removal', (_name, component, action) => {
   it('focuses the added record after an earlier row is removed during pagination', async () => {
     state.list.mockResolvedValueOnce(page([1, 2], true))
