@@ -535,12 +535,14 @@ const riskPendingToken = ref('')
 const riskVerificationCode = ref('')
 const riskMessage = ref('')
 const riskExpiresIn = ref<number | null>(null)
-const riskError = ref('')
+const riskErrorKey = ref('')
+const riskError = computed(() => (riskErrorKey.value ? t(riskErrorKey.value) : ''))
 
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
 const mfaMessage = ref('')
-const mfaError = ref('')
+const mfaErrorKey = ref('')
+const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
 type EmailErrorState =
@@ -573,7 +575,7 @@ const {
   googlePopupErrorKey,
   pendingGoogleHandoffCode,
   googleClientChallengeSiteKey,
-  googleClientChallengeError,
+  googleClientChallengeErrorKey,
   googleClientChallengeDetail,
   googleClientChallengeStatus,
   googleBusy,
@@ -586,6 +588,9 @@ const {
   finishGoogleChallenge,
   listenForGooglePopup,
 } = useGooglePopupState(googleClientChallengeRef, () => route.query)
+const googleClientChallengeError = computed(() =>
+  googleClientChallengeErrorKey.value ? t(googleClientChallengeErrorKey.value) : ''
+)
 const riskTurnstileRef = useTemplateRef<TurnstileWidgetHandle>('riskTurnstileRef')
 
 const passwordStrengthResult = computed(() => checkPasswordStrength(password.value))
@@ -663,8 +668,8 @@ if (isAuthenticated.value) {
 
 function clearInlineErrors() {
   emailErrorState.value = null
-  riskError.value = ''
-  mfaError.value = ''
+  riskErrorKey.value = ''
+  mfaErrorKey.value = ''
 }
 
 function rememberPrimaryStep() {
@@ -679,11 +684,11 @@ function returnToPrimaryStep() {
   riskVerificationCode.value = ''
   riskMessage.value = ''
   riskExpiresIn.value = null
-  riskError.value = ''
+  riskErrorKey.value = ''
   pendingMfaLoginToken.value = ''
   mfaMethods.value = []
   mfaMessage.value = ''
-  mfaError.value = ''
+  mfaErrorKey.value = ''
   resetRiskTurnstile()
   resetGooglePopupState()
 }
@@ -880,7 +885,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       riskVerificationCode.value = ''
       riskMessage.value = result.message || ''
       riskExpiresIn.value = result.expiresIn ?? null
-      riskError.value = ''
+      riskErrorKey.value = ''
       resetRiskTurnstile()
       return
     case 'mfa':
@@ -890,13 +895,13 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       pendingMfaLoginToken.value = result.pendingMfaLoginToken
       mfaMethods.value = result.methods
       mfaMessage.value = result.message || ''
-      mfaError.value = ''
+      mfaErrorKey.value = ''
       return
     case 'error':
       if (step.value === 'risk-verification') {
-        riskError.value = t(result.error)
+        riskErrorKey.value = result.error
       } else if (step.value === 'mfa') {
-        mfaError.value = t(result.error)
+        mfaErrorKey.value = result.error
       } else {
         toastStore.error(t(result.error))
       }
@@ -912,7 +917,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
   if (message.status === 'success' && message.handoffCode) {
     nextRedirectTarget.value = resolveAuthRedirectTarget(message.redirectTo, redirectTo.value)
     pendingGoogleHandoffCode.value = message.handoffCode
-    googleClientChallengeError.value = ''
+    googleClientChallengeErrorKey.value = ''
     googleClientChallengeDetail.value = ''
 
     const handoffPreparation = await prepareGoogleAuthHandoff(
@@ -958,7 +963,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
 }
 
 function handleGoogleClientChallengeExpire() {
-  googleClientChallengeError.value = t('auth.error.turnstileRequired')
+  googleClientChallengeErrorKey.value = 'auth.error.turnstileRequired'
   googleClientChallengeDetail.value = ''
 }
 
@@ -995,7 +1000,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
         setGooglePopupStatus('error', 'auth.error.googleLoginExpired')
         return
       }
-      googleClientChallengeError.value = t(result.error)
+      googleClientChallengeErrorKey.value = result.error
       googleClientChallengeDetail.value = result.detail || ''
       return
     }
@@ -1003,7 +1008,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
   } catch (error) {
     if (!attempt.isCurrent()) return
     const resolvedError = resolveGoogleAuthSecurityError(error)
-    googleClientChallengeError.value = t(resolvedError.messageKey)
+    googleClientChallengeErrorKey.value = resolvedError.messageKey
     googleClientChallengeDetail.value = resolvedError.detail
     googleClientChallengeRef.value?.reset?.()
   } finally {
@@ -1268,7 +1273,7 @@ async function handleRiskVerificationSubmit() {
   clearInlineErrors()
   const code = riskVerificationCode.value.trim()
   if (!code) {
-    riskError.value = t('auth.error.codeRequired')
+    riskErrorKey.value = 'auth.error.codeRequired'
     return
   }
   const attempt = formRequests.begin()
@@ -1279,7 +1284,7 @@ async function handleRiskVerificationSubmit() {
       const token = await executeTurnstileChallenge(riskTurnstileRef.value)
       if (!attempt.isCurrent()) return
       if (!token) {
-        riskError.value = t('auth.error.turnstileRequired')
+        riskErrorKey.value = 'auth.error.turnstileRequired'
         return
       }
       riskTurnstileToken.value = token
@@ -1296,7 +1301,7 @@ async function handleRiskVerificationSubmit() {
     if (turnstileEnabled.value) resetRiskTurnstile()
     await applyAuthFlowResult(result)
   } catch (error) {
-    if (attempt.isCurrent()) riskError.value = t(getTurnstileErrorMessageKey(error))
+    if (attempt.isCurrent()) riskErrorKey.value = getTurnstileErrorMessageKey(error)
   } finally {
     attempt.dispose()
   }

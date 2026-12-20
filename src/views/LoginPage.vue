@@ -533,7 +533,7 @@ const {
   googlePopupErrorKey,
   pendingGoogleHandoffCode,
   googleClientChallengeSiteKey,
-  googleClientChallengeError,
+  googleClientChallengeErrorKey,
   googleClientChallengeDetail,
   googleClientChallengeStatus,
   googleBusy,
@@ -546,6 +546,9 @@ const {
   finishGoogleChallenge,
   listenForGooglePopup,
 } = useGooglePopupState(googleClientChallengeRef, () => route.query)
+const googleClientChallengeError = computed(() =>
+  googleClientChallengeErrorKey.value ? t(googleClientChallengeErrorKey.value) : ''
+)
 const riskTurnstileRef = useTemplateRef<TurnstileWidgetHandle>('riskTurnstileRef')
 const credentialsTurnstileToken = ref<string | null>(null)
 const credentialsTurnstileIssuedAt = ref<number | null>(null)
@@ -863,7 +866,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       getPrimaryFallbackRedirect()
     )
     pendingGoogleHandoffCode.value = message.handoffCode
-    googleClientChallengeError.value = ''
+    googleClientChallengeErrorKey.value = ''
     googleClientChallengeDetail.value = ''
 
     const handoffPreparation = await prepareGoogleAuthHandoff(
@@ -910,7 +913,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
 }
 
 function handleGoogleClientChallengeExpire() {
-  googleClientChallengeError.value = t('auth.error.turnstileRequired')
+  googleClientChallengeErrorKey.value = 'auth.error.turnstileRequired'
   googleClientChallengeDetail.value = ''
 }
 
@@ -948,7 +951,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
         credentialsErrorKey.value = ''
         return
       }
-      googleClientChallengeError.value = t(result.error)
+      googleClientChallengeErrorKey.value = result.error
       googleClientChallengeDetail.value = result.detail || ''
       return
     }
@@ -956,7 +959,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
   } catch (error) {
     if (!attempt.isCurrent()) return
     const resolvedError = resolveGoogleAuthSecurityError(error)
-    googleClientChallengeError.value = t(resolvedError.messageKey)
+    googleClientChallengeErrorKey.value = resolvedError.messageKey
     googleClientChallengeDetail.value = resolvedError.detail
     googleClientChallengeRef.value?.reset?.()
   } finally {
