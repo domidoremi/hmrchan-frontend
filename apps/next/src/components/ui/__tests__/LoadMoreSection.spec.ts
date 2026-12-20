@@ -21,6 +21,9 @@ import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue
 import LoadMoreSection from '../LoadMoreSection.vue'
 
 type LoadMoreSectionProps = InstanceType<typeof LoadMoreSection>['$props']
+type LoadMoreSectionState = {
+  -readonly [Key in keyof LoadMoreSectionProps]: LoadMoreSectionProps[Key]
+}
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 const loadMoreSectionSource = readFileSync(
@@ -103,7 +106,7 @@ describe('LoadMoreSection', () => {
   })
 
   it('keeps the focused action available through loading and a retry without duplicate requests', async () => {
-    const props = reactive<LoadMoreSectionProps>({
+    const props = reactive<LoadMoreSectionState>({
       count: 12,
       hasMore: true,
       loading: false,
@@ -150,7 +153,7 @@ describe('LoadMoreSection', () => {
   it.each([null, 'Try again'])(
     'does not move focus back when loading finishes with error %s',
     async (errorMessage) => {
-      const props = reactive<LoadMoreSectionProps>({
+      const props = reactive<LoadMoreSectionState>({
         count: 12,
         hasMore: true,
         loading: false,
