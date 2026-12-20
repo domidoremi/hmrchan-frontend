@@ -1,5 +1,11 @@
 <template>
-  <div class="image-cropper-overlay" @click.self="cancel">
+  <div
+    class="image-cropper-overlay"
+    @pointerdown="onBackdropPointerDown"
+    @pointerup="onBackdropPointerUp"
+    @pointercancel="resetBackdropPointerGesture"
+    @click="handleBackdropClick"
+  >
     <div
       ref="dialogRef"
       class="image-cropper empty-surface"
@@ -457,6 +463,40 @@ function crop() {
 function cancel() {
   resetCropState()
   emit('cancel')
+}
+
+let backdropPointerGesture: {
+  pointerId: number
+  startedOnBackdrop: boolean
+  endedOnBackdrop: boolean
+} | null = null
+
+function onBackdropPointerDown(event: PointerEvent) {
+  backdropPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnBackdrop: event.target === event.currentTarget,
+    endedOnBackdrop: false,
+  }
+}
+
+function onBackdropPointerUp(event: PointerEvent) {
+  if (backdropPointerGesture?.pointerId === event.pointerId) {
+    backdropPointerGesture.endedOnBackdrop = event.target === event.currentTarget
+  }
+}
+
+function resetBackdropPointerGesture() {
+  backdropPointerGesture = null
+}
+
+function handleBackdropClick(event: MouseEvent) {
+  const gesture = backdropPointerGesture
+  resetBackdropPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // Cross-boundary pointer clicks can target the backdrop as their common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnBackdrop || !gesture.endedOnBackdrop))
+    return
+  cancel()
 }
 
 useFocusTrap(dialogRef, () => true, {

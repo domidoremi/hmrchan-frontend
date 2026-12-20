@@ -176,6 +176,64 @@ describe('ImageCropper', () => {
     expect(confirm.element.disabled).toBe(false)
   })
 
+  it.each(['.crop-overlay', '.resize-handle.se'])(
+    'keeps the cropper open when a pointer starts on %s and ends on the backdrop',
+    async (selector) => {
+      const wrapper = createWrapper()
+      await loadImage(wrapper)
+      const backdrop = wrapper.get('.image-cropper-overlay')
+
+      await wrapper.get(selector).trigger('pointerdown', { pointerId: 1 })
+      await backdrop.trigger('pointerup', { pointerId: 1 })
+      backdrop.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+
+      expect(wrapper.emitted('cancel')).toBeUndefined()
+      expect(wrapper.find('.crop-overlay').exists()).toBe(true)
+      expect(
+        wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child').element.disabled
+      ).toBe(false)
+    }
+  )
+
+  it('keeps the cropper open when a backdrop pointer ends inside the dialog', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const backdrop = wrapper.get('.image-cropper-overlay')
+
+    await backdrop.trigger('pointerdown', { pointerId: 1 })
+    await wrapper.get('.crop-overlay').trigger('pointerup', { pointerId: 1 })
+    backdrop.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    expect(wrapper.find('.crop-overlay').exists()).toBe(true)
+  })
+
+  it('dismisses only after the same pointer starts and ends on the backdrop', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const backdrop = wrapper.get('.image-cropper-overlay')
+
+    await backdrop.trigger('pointerdown', { pointerId: 1 })
+    await backdrop.trigger('pointerup', { pointerId: 2 })
+    backdrop.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+
+    await backdrop.trigger('pointerdown', { pointerId: 3 })
+    await backdrop.trigger('pointerup', { pointerId: 3 })
+    backdrop.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    expect(wrapper.emitted('cancel')).toEqual([[]])
+  })
+
+  it('preserves direct backdrop dismissal without dismissing clicks inside the dialog', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+
+    await wrapper.get('.crop-overlay').trigger('click')
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    await wrapper.get('.image-cropper-overlay').trigger('click')
+    expect(wrapper.emitted('cancel')).toEqual([[]])
+  })
+
   it('moves and resizes the focused crop area by keyboard and exports that region', async () => {
     const { translate, scale } = stubCanvas()
     const wrapper = createWrapper()
