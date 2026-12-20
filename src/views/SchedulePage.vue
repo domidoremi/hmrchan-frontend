@@ -1415,6 +1415,7 @@ async function fetchEvents(signal?: AbortSignal) {
     events.value = result
     eventsSource.value = 'live'
     await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
+    if (signal?.aborted || fetchId !== latestFetchId) return
     selectDefaultPlannerDay()
   } catch (err) {
     if (signal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
