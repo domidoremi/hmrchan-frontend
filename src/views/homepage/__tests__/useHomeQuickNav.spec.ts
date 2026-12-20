@@ -125,6 +125,31 @@ describe('useHomeQuickNav', () => {
     }
   )
 
+  it('uses the current motion preference while home animations remain enabled', () => {
+    const originalMotion = document.documentElement.getAttribute('data-motion')
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    createSection('home-rail', 240)
+
+    try {
+      document.documentElement.setAttribute('data-motion', 'reduced')
+      quickNav.scrollToHomeSection('home-rail')
+
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'instant' })
+
+      document.documentElement.setAttribute('data-motion', 'standard')
+      quickNav.scrollToHomeSection('home-rail')
+
+      expect(window.scrollTo).toHaveBeenCalledTimes(2)
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'smooth' })
+    } finally {
+      if (originalMotion === null) document.documentElement.removeAttribute('data-motion')
+      else document.documentElement.setAttribute('data-motion', originalMotion)
+    }
+  })
+
   it('disconnects the current observer before observing a fresh section set', () => {
     const quickNav = useHomeQuickNav({
       setHomeQuickNavSide: vi.fn(),
