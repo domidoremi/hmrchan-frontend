@@ -771,6 +771,50 @@ describe('SearchBar keyboard options', () => {
     )
   })
 
+  it.each(['debouncing', 'in flight', 'completed'])(
+    'suspends %s suggestions until IME composition commits the new text',
+    async (phase) => {
+      const previous = Promise.withResolvers<typeof options>()
+      if (phase === 'in flight') getSuggestions.mockReturnValueOnce(previous.promise)
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('nor')
+      await vi.advanceTimersByTimeAsync(phase === 'debouncing' ? 100 : 300)
+      const previousSignal = getSuggestions.mock.calls[0]?.[1].signal as AbortSignal | undefined
+
+      await input.trigger('compositionstart')
+      input.element.value = 'norzhong'
+      input.element.dispatchEvent(
+        new InputEvent('input', { bubbles: true, isComposing: true, data: 'zhong' })
+      )
+      await vi.advanceTimersByTimeAsync(350)
+      const previousCalls = phase === 'debouncing' ? [] : ['nor']
+      expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(previousCalls)
+      expect(previousSignal?.aborted).toBe(
+        phase === 'debouncing' ? undefined : phase === 'in flight'
+      )
+      previous.resolve([{ id: 'obsolete', type: 'post', label: 'Obsolete result' }])
+      await flushPromises()
+      expect(input.element.value).toBe('norzhong')
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+      expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+
+      input.element.value = 'nor中'
+      await input.trigger('compositionend', { data: '中' })
+      await vi.advanceTimersByTimeAsync(299)
+      expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual(previousCalls)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(getSuggestions.mock.calls.map(([keyword]) => keyword)).toEqual([
+        ...previousCalls,
+        'nor中',
+      ])
+      expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+        options.map((item) => item.label)
+      )
+    }
+  )
+
   it('does not navigate or select when the key belongs to IME composition', async () => {
     const wrapper = mountBar()
     const input = await showSuggestions(wrapper)
