@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { KeepAlive, nextTick, reactive, ref } from 'vue'
+import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  NavigationFailureType,
+} from 'vue-router'
 import SearchBar from '../SearchBar.vue'
 
 const push = vi.fn()
@@ -14,7 +20,8 @@ const searchBarSource = readFileSync(
   'utf8'
 )
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
   useRouter: () => ({ push }),
   useRoute: () => route,
 }))
@@ -24,6 +31,32 @@ vi.mock('@/api/searchService', () => ({
     getSuggestions: (...args: unknown[]) => getSuggestions(...args),
   },
 }))
+
+async function createNavigationFailure(type: NavigationFailureType) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: ['/', '/search', '/other'].map((path) => ({ path, component: { render: () => null } })),
+  })
+  await router.push('/')
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  router.beforeEach(async (to) => {
+    if (to.path !== '/search') return true
+    if (type === NavigationFailureType.aborted) return false
+    entered.resolve()
+    await release.promise
+    return true
+  })
+  const navigation = router.push(type === NavigationFailureType.duplicated ? '/' : '/search')
+  if (type === NavigationFailureType.cancelled) {
+    await entered.promise
+    await router.push('/other')
+    release.resolve()
+  }
+  const failure = await navigation
+  if (!isNavigationFailure(failure, type)) throw new Error('Expected a router navigation failure')
+  return failure
+}
 
 const i18n = createI18n({
   legacy: false,
@@ -430,6 +463,43 @@ describe('SearchBar keyboard options', () => {
     expect(document.activeElement).toBe(input.element)
 
     second.resolve()
+    await flushPromises()
+
+    expect(input.element.value).toBe('')
+    expect(document.activeElement).not.toBe(input.element)
+  })
+
+  it.each([
+    { outcome: 'aborted', type: NavigationFailureType.aborted, submit: 'Enter' },
+    { outcome: 'cancelled', type: NavigationFailureType.cancelled, submit: 'click' },
+  ])('preserves the query for retry after $outcome navigation', async ({ type, submit }) => {
+    push.mockResolvedValueOnce(await createNavigationFailure(type))
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('submitted query')
+    if (submit === 'Enter') await input.trigger('keydown', { key: 'Enter' })
+    else await wrapper.get('.search-submit-btn').trigger('click')
+    await flushPromises()
+
+    expect(input.element.value).toBe('submitted query')
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.get<HTMLButtonElement>('.search-submit-btn').element.disabled).toBe(false)
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(push).toHaveBeenCalledTimes(2)
+    expect(push).toHaveBeenLastCalledWith({ name: 'search', query: { q: 'submitted query' } })
+    expect(input.element.value).toBe('')
+  })
+
+  it('still closes the query when the search destination is already current', async () => {
+    push.mockResolvedValueOnce(await createNavigationFailure(NavigationFailureType.duplicated))
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('submitted query')
+    await input.trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(input.element.value).toBe('')

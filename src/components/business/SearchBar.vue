@@ -140,7 +140,7 @@ import {
   useId,
   useTemplateRef,
 } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
@@ -401,7 +401,8 @@ async function handleSearch() {
   saveHistory(term)
 
   // Create a navigable history entry when user confirms (Enter)
-  await router.push({ name: 'search', query: { q: term } })
+  const failure = await router.push({ name: 'search', query: { q: term } })
+  if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
   if (revision !== searchRevision) return
   handleClose()
 }
