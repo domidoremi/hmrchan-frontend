@@ -19,6 +19,7 @@ let longTaskObserver: PerformanceObserver | null = null
 let resourceObserver: PerformanceObserver | null = null
 let visibilityHandler: (() => void) | null = null
 let ttiLoadHandler: (() => void) | null = null
+let ttiTimer: number | null = null
 
 function observeLCP(): void {
   if (!('PerformanceObserver' in window)) return
@@ -143,8 +144,10 @@ function measureTTFB(): void {
 function estimateTTI(): void {
   if (!('performance' in window)) return
 
-  ttiLoadHandler = () => {
-    setTimeout(() => {
+  const scheduleEstimate = () => {
+    ttiLoadHandler = null
+    ttiTimer = window.setTimeout(() => {
+      ttiTimer = null
       try {
         const navigationEntry = performance.getEntriesByType(
           'navigation'
@@ -159,13 +162,16 @@ function estimateTTI(): void {
         }
       } catch {
         // Fallback silently if API not supported
-      } finally {
-        ttiLoadHandler = null
       }
     }, 0)
   }
 
-  window.addEventListener('load', ttiLoadHandler, { once: true })
+  if (document.readyState === 'complete') {
+    scheduleEstimate()
+  } else {
+    ttiLoadHandler = scheduleEstimate
+    window.addEventListener('load', ttiLoadHandler, { once: true })
+  }
 }
 
 function observeLongTasks(): void {
@@ -290,6 +296,10 @@ export function disposePerformanceMonitoring(): void {
   if (ttiLoadHandler) {
     window.removeEventListener('load', ttiLoadHandler)
     ttiLoadHandler = null
+  }
+  if (ttiTimer !== null) {
+    window.clearTimeout(ttiTimer)
+    ttiTimer = null
   }
 
   isInitialized = false
