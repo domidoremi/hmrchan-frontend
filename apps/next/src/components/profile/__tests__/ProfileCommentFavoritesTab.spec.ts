@@ -98,7 +98,7 @@ vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
     props: ['count', 'total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button type="button" class="load-more-section-stub" :disabled="loading" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
+      '<button type="button" class="load-more-section-stub" :disabled="loading" :data-total="total" :data-error="errorMessage" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -651,6 +651,121 @@ describe('ProfileCommentFavoritesTab', () => {
       expect(state.toastStore.error).toHaveBeenCalledTimes(outcome === 'success' ? 0 : 1)
     }
   )
+
+  describe('summary counts while an unfavorite is pending', () => {
+    beforeEach(() => {
+      state.getMyCommentFavorites.mockResolvedValue({
+        ...favoritePage(),
+        items: [...favoritePage().items, ...favoritePage('remaining').items],
+      })
+      state.getSummary.mockResolvedValue({ commentFavorites: 40 })
+    })
+
+    it('keeps the confirmed total when a reset finishes before the unfavorite response', async () => {
+      const pendingUnfavorite = deferred<void>()
+      let writeStarted = false
+      let writeSettled = false
+      state.apiDelete.mockImplementationOnce(async () => {
+        writeStarted = true
+        await pendingUnfavorite.promise
+        writeSettled = true
+      })
+      state.getSummary.mockImplementation(async () => {
+        if (writeSettled) throw new Error('Final summary unavailable')
+        return { commentFavorites: writeStarted ? 39 : 40 }
+      })
+      const wrapper = mountFavoritesTab()
+      await flushPromises()
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+      await wrapper.get('.unfav-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      state.getMyCommentFavorites.mockResolvedValueOnce(favoritePage('remaining'))
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(wrapper.findAll('.card-text').map((item) => item.text())).toEqual([
+        'Favorite remaining',
+      ])
+      expect(state.getMyCommentFavorites).toHaveBeenLastCalledWith(
+        { limit: 30, cursor: null },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(1)
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+      expect(state.getStats).not.toHaveBeenCalled()
+      expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith(favoriteIds.initial, {
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(false)
+
+      pendingUnfavorite.resolve()
+      await flushPromises()
+
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unfavoriteSuccess')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each(['summary', 'stats'] as const)(
+      'resumes a cancelled %s read after unfavoriting fails',
+      async (stage) => {
+        const pendingCount = deferred<FavoritesSummary>()
+        const pendingUnfavorite = deferred<void>()
+        let refreshing = false
+        let writeSettled = false
+        state.getSummary.mockImplementation(async () => {
+          if (!refreshing || writeSettled) return { commentFavorites: 40 }
+          return stage === 'summary' ? pendingCount.promise : {}
+        })
+        state.getStats.mockImplementation(() => pendingCount.promise)
+        state.apiDelete.mockImplementationOnce(async () => {
+          try {
+            await pendingUnfavorite.promise
+          } finally {
+            writeSettled = true
+          }
+        })
+        const wrapper = mountFavoritesTab()
+        await flushPromises()
+        refreshing = true
+        pageSize.value = 30
+        await flushPromises()
+        const previousConfig =
+          stage === 'summary'
+            ? state.getSummary.mock.lastCall?.[0]
+            : state.getStats.mock.lastCall?.[0]
+        expect(previousConfig).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(previousConfig?.signal?.aborted).toBe(false)
+
+        await wrapper.get('.unfav-btn').trigger('click')
+        await wrapper.get('.confirm-dialog-confirm').trigger('click')
+        expect.soft(previousConfig?.signal?.aborted).toBe(true)
+        pendingCount.resolve({ commentFavorites: 999 })
+        await flushPromises()
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+        pendingUnfavorite.reject(new Error('Unfavorite failed'))
+        await flushPromises()
+
+        expect.soft(state.getSummary).toHaveBeenCalledTimes(3)
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'stats' ? 1 : 0)
+        expect(state.getSummary.mock.lastCall?.[0]?.signal).not.toBe(previousConfig?.signal)
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        expect(wrapper.findAll('.card-text').map((item) => item.text())).toEqual([
+          'Favorite initial',
+          'Favorite remaining',
+        ])
+        expect(state.apiDelete).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+      }
+    )
+  })
 
   describe('confirmed unfavorites during list requests', () => {
     beforeEach(() => {

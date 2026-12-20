@@ -171,6 +171,7 @@ let commentsRequestToken = 0
 let pendingCommentRemovals: Set<string> | null = null
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
+let summaryQueued = false
 const deleteControllers = new Map<string, AbortController>()
 
 const hasMoreState = ref(false)
@@ -299,6 +300,11 @@ function cancelCommentsSummary() {
 async function refreshCommentsSummary() {
   const isCurrent = activeCommentsScope
   if (!isCurrent?.()) return
+  if (deleteControllers.size > 0) {
+    summaryQueued = true
+    return
+  }
+  summaryQueued = false
   cancelCommentsSummary()
   const controller = new AbortController()
   summaryController = controller
@@ -370,6 +376,8 @@ async function confirmDelete() {
   const controller = new AbortController()
   deleteControllers.set(commentId, controller)
   deletingIds.value.add(commentId)
+  if (summaryController) summaryQueued = true
+  cancelCommentsSummary()
 
   try {
     await commentService.deleteComment(commentId, {
@@ -397,6 +405,7 @@ async function confirmDelete() {
       }
       deletingIds.value.delete(commentId)
       deleteControllers.delete(commentId)
+      if (summaryQueued && deleteControllers.size === 0) void refreshCommentsSummary()
     }
   }
 }
@@ -408,6 +417,7 @@ watch(
     scopeVersion += 1
     abortCommentsRequest()
     cancelCommentsSummary()
+    summaryQueued = false
     abortDeleteRequests()
     comments.value = []
     nextCursor.value = null
@@ -433,6 +443,7 @@ onUnmounted(() => {
   activeCommentsScope = null
   unsubscribeSession()
   cancelCommentsSummary()
+  summaryQueued = false
   abortCommentsRequest()
   abortDeleteRequests()
 })

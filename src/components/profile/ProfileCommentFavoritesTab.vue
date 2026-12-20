@@ -183,6 +183,7 @@ let commentFavoritesRequestToken = 0
 let pendingFavoriteRemovals: Set<string> | null = null
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
+let commentFavoritesSummaryQueued = false
 let unfavoriteController: AbortController | null = null
 let unfavoriteRequestToken = 0
 
@@ -305,6 +306,11 @@ async function loadMore() {
 async function refreshCommentFavoritesSummary() {
   const isCurrent = activeFavoritesScope
   if (!isCurrent?.()) return
+  if (unfavoritingId.value !== null) {
+    commentFavoritesSummaryQueued = true
+    return
+  }
+  commentFavoritesSummaryQueued = false
   cancelCommentFavoritesSummary()
   const controller = new AbortController()
   commentFavoritesSummaryController = controller
@@ -372,6 +378,7 @@ watch(
     activeFavoritesScope = null
     abortCommentFavoritesRequest()
     cancelCommentFavoritesSummary()
+    commentFavoritesSummaryQueued = false
     abortUnfavoriteRequest()
     items.value = []
     nextCursor.value = null
@@ -421,6 +428,7 @@ async function confirmUnfavorite() {
   const item = pendingUnfavoriteItem.value
   const restoreFocus = removalFocus.prepareRemoval()
   abortUnfavoriteRequest()
+  if (commentFavoritesSummaryController) commentFavoritesSummaryQueued = true
   cancelCommentFavoritesSummary()
   const controller = new AbortController()
   unfavoriteController = controller
@@ -455,6 +463,7 @@ async function confirmUnfavorite() {
       if (unfavoriteController === controller) {
         unfavoriteController = null
       }
+      if (commentFavoritesSummaryQueued) void refreshCommentFavoritesSummary()
     }
   }
 }
@@ -463,6 +472,7 @@ onUnmounted(() => {
   disposed = true
   unsubscribeSession()
   cancelCommentFavoritesSummary()
+  commentFavoritesSummaryQueued = false
   abortCommentFavoritesRequest()
   abortUnfavoriteRequest()
 })

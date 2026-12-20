@@ -627,6 +627,180 @@ describe('ProfileCommentsTab', () => {
     )
   })
 
+  describe('summary counts while deletes are pending', () => {
+    const firstPage = commentsPage('First comment')
+    const remainingPage = commentsPage('Remaining comment', 2)
+
+    beforeEach(() => {
+      state.getMyComments.mockResolvedValue({
+        ...firstPage,
+        items: [...firstPage.items, ...remainingPage.items],
+      })
+      state.getSummary.mockResolvedValue({ comments: 40 })
+    })
+
+    it('keeps the confirmed total when a reset finishes before the delete response', async () => {
+      const pendingDelete = Promise.withResolvers<void>()
+      let writeStarted = false
+      let writeSettled = false
+      state.apiDelete.mockImplementationOnce(async () => {
+        writeStarted = true
+        await pendingDelete.promise
+        writeSettled = true
+      })
+      state.getSummary.mockImplementation(async () => {
+        if (writeSettled) throw new Error('Final summary unavailable')
+        return { comments: writeStarted ? 39 : 40 }
+      })
+      const wrapper = mountSessionCommentsTab()
+      await flushPromises()
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+      await wrapper.get('.delete-btn').trigger('click')
+      const operation = invokeSetupMethod(wrapper, 'confirmDelete')
+      await nextTick()
+      state.getMyComments.mockResolvedValueOnce(remainingPage)
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(wrapper.findAll('.card-body').map((item) => item.text())).toEqual([
+        'Remaining comment',
+      ])
+      expect(state.getMyComments).toHaveBeenLastCalledWith(
+        { limit: 30, cursor: null },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(1)
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+      expect(state.getStats).not.toHaveBeenCalled()
+      expect(state.apiDelete.mock.calls.map(([id]) => id)).toEqual(
+        firstPage.items.map((item) => String(item.id))
+      )
+      expect(state.apiDelete.mock.calls[0]?.[1]).toEqual({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(false)
+
+      pendingDelete.resolve()
+      await operation
+      await flushPromises()
+
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(wrapper.get('.card-body').text()).toBe('Remaining comment')
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('refreshes once after the last delete fails when another delete already succeeded', async () => {
+      const firstDelete = Promise.withResolvers<void>()
+      const lastDelete = Promise.withResolvers<void>()
+      let firstSettled = false
+      let lastSettled = false
+      const summaryPhases: string[] = []
+      state.apiDelete
+        .mockReturnValueOnce(firstDelete.promise)
+        .mockReturnValueOnce(lastDelete.promise)
+      state.getSummary.mockImplementation(async () => {
+        summaryPhases.push(firstSettled ? (lastSettled ? 'settled' : 'pending') : 'initial')
+        return { comments: firstSettled ? 39 : 40 }
+      })
+      const wrapper = mountSessionCommentsTab()
+      await flushPromises()
+      await wrapper.get('.delete-btn').trigger('click')
+      const firstOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+      await wrapper.get('.timeline-item:nth-child(2) .delete-btn').trigger('click')
+      const lastOperation = invokeSetupMethod(wrapper, 'confirmDelete')
+      await nextTick()
+      expect(state.apiDelete).toHaveBeenCalledTimes(2)
+
+      firstSettled = true
+      firstDelete.resolve()
+      await firstOperation
+      await flushPromises()
+
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(wrapper.get('.card-body').text()).toBe('Remaining comment')
+      expect(wrapper.get('.delete-btn').attributes('aria-disabled')).toBe('true')
+      expect(state.apiDelete.mock.calls.map(([, config]) => config.signal.aborted)).toEqual([
+        false,
+        false,
+      ])
+
+      lastSettled = true
+      lastDelete.reject(new Error('Last delete failed'))
+      await lastOperation
+      await flushPromises()
+
+      expect(summaryPhases).toEqual(['initial', 'settled'])
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(wrapper.get('.delete-btn').attributes('aria-disabled')).toBeUndefined()
+      expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['summary', 'stats'] as const)(
+      'resumes a cancelled %s read after the delete fails',
+      async (stage) => {
+        const pendingCount = Promise.withResolvers<CommentsSummary>()
+        const pendingDelete = Promise.withResolvers<void>()
+        let refreshing = false
+        let writeSettled = false
+        state.getSummary.mockImplementation(async () => {
+          if (!refreshing || writeSettled) return { comments: 40 }
+          return stage === 'summary' ? pendingCount.promise : {}
+        })
+        state.getStats.mockImplementation(() => pendingCount.promise)
+        state.apiDelete.mockImplementationOnce(async () => {
+          try {
+            await pendingDelete.promise
+          } finally {
+            writeSettled = true
+          }
+        })
+        const wrapper = mountSessionCommentsTab()
+        await flushPromises()
+        refreshing = true
+        pageSize.value = 30
+        await flushPromises()
+        const previousConfig =
+          stage === 'summary'
+            ? state.getSummary.mock.lastCall?.[0]
+            : state.getStats.mock.lastCall?.[0]
+        expect(previousConfig).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(previousConfig?.signal?.aborted).toBe(false)
+
+        await wrapper.get('.delete-btn').trigger('click')
+        const operation = invokeSetupMethod(wrapper, 'confirmDelete')
+        await nextTick()
+        expect.soft(previousConfig?.signal?.aborted).toBe(true)
+        pendingCount.resolve({ comments: 999 })
+        await flushPromises()
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+        pendingDelete.reject(new Error('Delete failed'))
+        await operation
+        await flushPromises()
+
+        expect.soft(state.getSummary).toHaveBeenCalledTimes(3)
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'stats' ? 1 : 0)
+        expect(state.getSummary.mock.lastCall?.[0]?.signal).not.toBe(previousConfig?.signal)
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        expect(wrapper.findAll('.card-body').map((item) => item.text())).toEqual([
+          'First comment',
+          'Remaining comment',
+        ])
+        expect(state.apiDelete).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+      }
+    )
+  })
+
   describe('delete/read interleaving', () => {
     const firstComment = {
       id: 'comment-1',
