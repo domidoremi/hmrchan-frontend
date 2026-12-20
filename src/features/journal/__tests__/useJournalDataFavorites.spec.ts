@@ -1,5 +1,5 @@
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
-import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
+import { effectScope, nextTick, reactive, ref, watch, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestConfig } from '@/api/client'
@@ -84,6 +84,34 @@ afterEach(() => {
 })
 
 describe('journal favorites store synchronization', () => {
+  it('publishes hydrated details to shallow page watchers without replacing other records', async () => {
+    const first = Promise.withResolvers<unknown>()
+    const second = Promise.withResolvers<unknown>()
+    mocks.list.mockResolvedValue(favoritePage(2))
+    mocks.getPost.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const data = start()
+    await flushPromises()
+    const initial = data.posts.value
+    const published = vi.fn()
+    scope.run(() => watch(() => data.posts.value, published))
+
+    second.resolve({})
+    await flushPromises()
+    expect(data.posts.value).not.toBe(initial)
+    expect(data.posts.value[0]).toBe(initial[0])
+    expect(data.posts.value[1]).not.toBe(initial[1])
+    expect(published).toHaveBeenCalledOnce()
+    const afterSecond = data.posts.value
+
+    first.resolve({})
+    await flushPromises()
+    expect(data.posts.value).not.toBe(afterSecond)
+    expect(data.posts.value[0]).not.toBe(initial[0])
+    expect(data.posts.value[1]).toBe(afterSecond[1])
+    expect(published).toHaveBeenCalledTimes(2)
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
   it.each([10, 50])(
     'restarts an empty initial request when the page size changes to %s',
     async (pageSize) => {

@@ -1,4 +1,4 @@
-import { effectScope, reactive, ref, type EffectScope } from 'vue'
+import { effectScope, reactive, ref, watch, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' }, isAuthenticated: true },
   favorites: { items: [] as FavoriteResponse[] },
   getPost: vi.fn(),
+  modelsBuilt: vi.fn(),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
@@ -18,11 +19,14 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api/postService', () => ({ postService: { getPost: mocks.getPost } }))
 vi.mock('../models', () => ({
-  favoriteModel: (item: FavoriteResponse, detail?: { title: string; thumbnail_url?: string }) => ({
-    id: item.post_id,
-    title: detail?.title ?? item.post?.title ?? 'summary',
-    image: detail?.thumbnail_url ?? item.post?.thumbnail_url ?? null,
-  }),
+  favoriteModel: (item: FavoriteResponse, detail?: { title: string; thumbnail_url?: string }) => {
+    mocks.modelsBuilt()
+    return {
+      id: item.post_id,
+      title: detail?.title ?? item.post?.title ?? 'summary',
+      image: detail?.thumbnail_url ?? item.post?.thumbnail_url ?? null,
+    }
+  },
 }))
 let scope: EffectScope
 const item = (id: FavoriteResponse['post_id']): FavoriteResponse => ({
@@ -46,6 +50,78 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal favorite detail loading', () => {
+  it('builds each saved post once for its summary and once for its loaded detail', async () => {
+    const saved = savedItems(24)
+    mocks.favorites.items = saved
+    mocks.getPost.mockImplementation((id: string) => Promise.resolve({ title: `Detail ${id}` }))
+    const posts = start()
+    await flushPromises()
+
+    expect(posts.value.map((post) => post.title)).toEqual(
+      saved.map((favorite) => `Detail ${favorite.post_id}`)
+    )
+    expect(mocks.getPost).toHaveBeenCalledTimes(saved.length)
+    expect(mocks.modelsBuilt).toHaveBeenCalledTimes(saved.length * 2)
+  })
+
+  it('publishes partial details without replacing other saved post objects', async () => {
+    const saved = savedItems(3)
+    mocks.favorites.items = saved
+    const first = Promise.withResolvers<{ title: string }>()
+    const second = Promise.withResolvers<{ title: string }>()
+    const third = Promise.withResolvers<{ title: string }>()
+    mocks.getPost
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise)
+    const posts = start()
+    const initial = posts.value
+    const published = vi.fn()
+    scope.run(() => watch(posts, published))
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+    second.resolve({ title: 'Second detail' })
+    await flushPromises()
+    expect(posts.value).not.toBe(initial)
+    expect(posts.value[0]).toBe(initial[0])
+    expect(posts.value[1]?.title).toBe('Second detail')
+    expect(posts.value[2]).toBe(initial[2])
+    expect(published).toHaveBeenCalledOnce()
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
+    const afterSecond = posts.value
+
+    first.resolve({ title: 'First detail' })
+    await flushPromises()
+    expect(posts.value).not.toBe(afterSecond)
+    expect(posts.value[0]?.title).toBe('First detail')
+    expect(posts.value[1]).toBe(afterSecond[1])
+    expect(posts.value[2]).toBe(initial[2])
+
+    third.resolve({ title: 'Third detail' })
+    await flushPromises()
+    expect(posts.value.map((post) => post.title)).toEqual([
+      'First detail',
+      'Second detail',
+      'Third detail',
+    ])
+    expect(published).toHaveBeenCalledTimes(3)
+    expect(mocks.modelsBuilt).toHaveBeenCalledTimes(6)
+  })
+
+  it('keeps an unavailable detail as a summary while hydrating other saved posts', async () => {
+    mocks.favorites.items = savedItems(2)
+    mocks.getPost
+      .mockRejectedValueOnce(new Error('Detail unavailable'))
+      .mockResolvedValueOnce({ title: 'Available detail' })
+    const posts = start()
+    const unavailable = posts.value[0]
+    await flushPromises()
+
+    expect(posts.value[0]).toBe(unavailable)
+    expect(posts.value.map((post) => post.title)).toEqual(['summary', 'Available detail'])
+    expect(mocks.modelsBuilt).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps a removed favorite out when its detail request finishes late', async () => {
     let finish!: (value: { title: string }) => void
     mocks.getPost.mockReturnValue(

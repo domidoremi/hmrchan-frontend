@@ -81,7 +81,12 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
             if (!current()) return
             details.set(id, { detail, summary })
             trimDetails()
-            render()
+            const item = favorites.items.find((favorite) => favorite.post_id === id)
+            if (item) {
+              posts.value = posts.value.map((post) =>
+                post.id === id ? favoriteModel(item, detail) : post
+              )
+            }
           } catch {
             // Keep a saved entry available when its public detail cannot be loaded.
           }
