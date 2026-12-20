@@ -1,10 +1,17 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { discussionService } from '@/api'
+import { ApiError, discussionService } from '@/api'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
 
 enableAutoUnmount(afterEach)
+
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
 
 const state = vi.hoisted(() => ({
   pushSpy: vi.fn(),
@@ -50,7 +57,8 @@ vi.mock('vue-router', async () => {
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: translate,
+    locale: i18nLocale,
   }),
 }))
 
@@ -222,6 +230,8 @@ const DiscussionCommentListHarness = defineComponent({
 
 describe('DiscussionDetailPage', () => {
   beforeEach(() => {
+    i18nLocale.value = 'en'
+    i18nMessages = {}
     state.pushSpy.mockReset()
     state.backSpy.mockReset()
     state.replaceSpy.mockReset()
@@ -361,6 +371,81 @@ describe('DiscussionDetailPage', () => {
     await flushPromises()
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
   })
+
+  it.each([
+    {
+      name: 'store not-found errors',
+      load: async () => {
+        state.discussionStore.discussionError = 'common.notFound'
+      },
+      variant: 'not-found',
+      initialMessage: 'Discussion not found',
+      localizedMessage: 'ディスカッションが見つかりません',
+    },
+    {
+      name: 'store generic errors',
+      load: async () => {
+        state.discussionStore.discussionError = 'community.error.fetchFailed'
+      },
+      variant: 'error',
+      initialMessage: 'Unable to load discussion',
+      localizedMessage: 'ディスカッションを読み込めませんでした',
+    },
+    {
+      name: 'thrown generic errors',
+      load: async () => {
+        throw new Error('Discussion request failed')
+      },
+      variant: 'error',
+      initialMessage: 'Something went wrong',
+      localizedMessage: 'エラーが発生しました',
+    },
+    {
+      name: 'API errors',
+      load: async () => {
+        throw new ApiError('Discussion backend message', 500)
+      },
+      variant: 'error',
+      initialMessage: 'Discussion backend message',
+      localizedMessage: 'Discussion backend message',
+    },
+  ])(
+    'handles locale changes for $name without refetching',
+    async ({ load, variant, initialMessage, localizedMessage }) => {
+      i18nMessages = {
+        en: {
+          'common.notFound': 'Discussion not found',
+          'community.error.fetchFailed': 'Unable to load discussion',
+          'common.error': 'Something went wrong',
+        },
+        ja: {
+          'common.notFound': 'ディスカッションが見つかりません',
+          'community.error.fetchFailed': 'ディスカッションを読み込めませんでした',
+          'common.error': 'エラーが発生しました',
+        },
+      }
+      state.fetchDiscussion.mockImplementationOnce(load)
+      const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: translate } } })
+      await flushPromises()
+
+      expect(wrapper.getComponent('.state-indicator-stub').props()).toMatchObject({
+        variant,
+        description: initialMessage,
+      })
+      expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
+      expect(state.authStore.ensureAuthInitialized).toHaveBeenCalledTimes(1)
+
+      i18nLocale.value = 'ja'
+      await flushPromises()
+
+      expect(wrapper.getComponent('.state-indicator-stub').props()).toMatchObject({
+        variant,
+        description: localizedMessage,
+      })
+      expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
+      expect(state.authStore.ensureAuthInitialized).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('keeps a loaded discussion visible when the community list fails before detail persistence finishes', async () => {
     const persistence = Promise.withResolvers<void>()

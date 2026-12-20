@@ -19,7 +19,12 @@
         </template>
       </ProfileSubPageHeader>
 
-      <StateIndicator v-if="error" variant="error" :description="error" @action="fetchProfile()" />
+      <StateIndicator
+        v-if="error"
+        variant="error"
+        :description="error.message ?? t('common.error')"
+        @action="fetchProfile()"
+      />
 
       <template v-else-if="isLoading">
         <div class="settings-skeleton">
@@ -571,7 +576,7 @@ const profile = ref<UserProfile | null>(null)
 // ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const isDeletionStatusLoading = ref(false)
 const isExportingData = ref(false)
 const isDeletingAccount = ref(false)
@@ -735,11 +740,7 @@ async function fetchProfile(options: { resetForm?: boolean } = {}) {
     }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    error.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (requestToken === profileFetchToken) {
       isLoading.value = false
