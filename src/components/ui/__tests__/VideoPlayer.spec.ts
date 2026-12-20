@@ -289,6 +289,123 @@ describe('VideoPlayer', () => {
     }
   )
 
+  describe('panel completion focus', () => {
+    const panelActions = [
+      {
+        name: 'selecting a speed in Settings',
+        trigger: '[aria-label="Settings"]',
+        panel: '.vp__panel--settings',
+        choice: '1.5x',
+      },
+      {
+        name: 'closing Settings',
+        trigger: '[aria-label="Settings"]',
+        panel: '.vp__panel--settings',
+        choice: null,
+      },
+      {
+        name: 'selecting a language in CC',
+        trigger: '.vp__btn--cc',
+        panel: '.vp__panel--subs',
+        choice: 'Japanese',
+      },
+      {
+        name: 'turning subtitles Off in CC',
+        trigger: '.vp__btn--cc',
+        panel: '.vp__panel--subs',
+        choice: 'Off',
+      },
+      {
+        name: 'closing CC',
+        trigger: '.vp__btn--cc',
+        panel: '.vp__panel--subs',
+        choice: null,
+      },
+      {
+        name: 'selecting a subtitle language in Settings',
+        trigger: '[aria-label="Settings"]',
+        panel: '.vp__panel--settings',
+        choice: 'Japanese',
+      },
+    ] as const
+    let resetPreferences: (() => void) | undefined
+
+    beforeEach(async () => {
+      const { useVideoSettings } = await import('@/composables/useVideoSettings')
+      resetPreferences = useVideoSettings().resetSettings
+      resetPreferences()
+    })
+
+    afterEach(() => resetPreferences?.())
+
+    async function openPanelAction(action: (typeof panelActions)[number]) {
+      const wrapper = createWrapper(
+        {
+          src: '/fixture.mp4',
+          subtitles: [
+            { language: 'en', label: 'English', url: '/en.vtt' },
+            { language: 'ja', label: 'Japanese', url: '/ja.vtt' },
+          ],
+        },
+        document.body
+      )
+      const trigger = wrapper.get<HTMLButtonElement>(action.trigger).element
+      trigger.focus()
+      trigger.click()
+      await nextTick()
+      const panel = wrapper.get(action.panel)
+      const button =
+        action.choice === null
+          ? panel.get<HTMLButtonElement>('[aria-label="Close"]')
+          : panel
+              .findAll<HTMLButtonElement>('button')
+              .find((candidate) => candidate.text().replace('✓', '').trim() === action.choice)
+      if (!button) throw new Error(`Missing panel action: ${action.name}`)
+      return { wrapper, trigger, button: button.element }
+    }
+
+    it.each(panelActions)('returns focus to the opener after $name', async (action) => {
+      const { wrapper, trigger, button } = await openPanelAction(action)
+
+      try {
+        button.focus()
+        expect(document.activeElement).toBe(button)
+        button.click()
+        await flushPromises()
+
+        expect(wrapper.find(action.panel).exists()).toBe(false)
+        expect(trigger.getAttribute('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(trigger)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    describe.each(['before', 'after'] as const)('external focus moves %s the action', (phase) => {
+      it.each(panelActions)('does not steal external focus when $name', async (action) => {
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        const { wrapper, button } = await openPanelAction(action)
+
+        try {
+          button.focus()
+          expect(document.activeElement).toBe(button)
+          if (phase === 'before') outside.focus()
+          button.click()
+          if (phase === 'after') outside.focus()
+          expect(document.activeElement).toBe(outside)
+          await flushPromises()
+
+          expect(wrapper.find(action.panel).exists()).toBe(false)
+          expect(document.activeElement).toBe(outside)
+        } finally {
+          wrapper.unmount()
+          outside.remove()
+        }
+      })
+    })
+  })
+
   describe('Brightness', () => {
     it('applies saved brightness on mount and follows later updates and a settings reset', async () => {
       const { useVideoSettings } = await import('@/composables/useVideoSettings')

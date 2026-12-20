@@ -277,7 +277,7 @@
             type="button"
             class="vp__btn vp__btn--close"
             :aria-label="$t('common.close')"
-            @click="showSettings = false"
+            @click="dismissPanel"
           >
             <X :size="18" />
           </button>
@@ -292,7 +292,7 @@
               class="vp__chip"
               :class="{ 'is-active': playbackRate === speed }"
               :aria-pressed="playbackRate === speed"
-              @click="setPlaybackRate(speed)"
+              @click="setPlaybackRate(speed, $event)"
             >
               {{ speed }}x
             </button>
@@ -331,7 +331,7 @@
               class="vp__chip"
               :class="{ 'is-active': !selectedSubtitleLanguage }"
               :aria-pressed="!selectedSubtitleLanguage"
-              @click="setSubtitleLanguage(null)"
+              @click="setSubtitleLanguage(null, $event)"
             >
               {{ $t('video.subtitlesOff') }}
             </button>
@@ -342,7 +342,7 @@
               class="vp__chip"
               :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
               :aria-pressed="selectedSubtitleLanguage === track.language"
-              @click="setSubtitleLanguage(track.language)"
+              @click="setSubtitleLanguage(track.language, $event)"
             >
               {{ track.label }}
             </button>
@@ -525,7 +525,7 @@
               class="vp__chip"
               :class="{ 'is-active': currentQuality === q }"
               :aria-pressed="currentQuality === q"
-              @click="setQuality(q)"
+              @click="setQuality(q, $event)"
             >
               {{ q }}
             </button>
@@ -552,7 +552,7 @@
             type="button"
             class="vp__btn vp__btn--close"
             :aria-label="$t('common.close')"
-            @click="showSubtitlePicker = false"
+            @click="dismissPanel"
           >
             <X :size="18" />
           </button>
@@ -562,7 +562,7 @@
           class="vp__sub-item"
           :class="{ 'is-active': !selectedSubtitleLanguage }"
           :aria-pressed="!selectedSubtitleLanguage"
-          @click="setSubtitleLanguage(null)"
+          @click="setSubtitleLanguage(null, $event)"
         >
           <span class="vp__sub-check" :class="{ visible: !selectedSubtitleLanguage }">✓</span>
           {{ $t('video.subtitlesOff') }}
@@ -574,7 +574,7 @@
           class="vp__sub-item"
           :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
           :aria-pressed="selectedSubtitleLanguage === track.language"
-          @click="setSubtitleLanguage(track.language)"
+          @click="setSubtitleLanguage(track.language, $event)"
         >
           <span
             class="vp__sub-check"
@@ -1072,26 +1072,25 @@ function handleVolumeInput(event: Event) {
   }
 }
 
-function setPlaybackRate(rate: number) {
+function setPlaybackRate(rate: number, event: MouseEvent) {
   updatePlaybackRate(rate)
-  showSettings.value = false
+  dismissPanel(event)
 }
 
 function setLoopEnabled(enabled: boolean) {
   updateLoop(enabled)
 }
 
-function setQuality(quality: string) {
+function setQuality(quality: string, event: MouseEvent) {
   currentQuality.value = quality
-  showSettings.value = false
+  dismissPanel(event)
 }
 
-function setSubtitleLanguage(language: string | null) {
+function setSubtitleLanguage(language: string | null, event: MouseEvent) {
   subtitleExplicitlyDisabled = language === null
   selectedSubtitleLanguage.value = language
   updateSubtitleLanguage(language)
-  showSubtitlePicker.value = false
-  showSettings.value = false
+  dismissPanel(event)
 }
 
 function handleSubtitleOffsetInput(e: Event) {
@@ -1150,11 +1149,13 @@ function closeAllPanels() {
   showSubtitlePicker.value = false
 }
 
-function dismissPanel() {
+function dismissPanel(event?: MouseEvent) {
   if (!showSettings.value && !showSubtitlePicker.value) return false
   const trigger = showSettings.value ? settingsBtnRef.value : subtitleBtnRef.value
   closeAllPanels()
-  trigger?.focus({ preventScroll: true })
+  if (!event || event.currentTarget === document.activeElement) {
+    trigger?.focus({ preventScroll: true })
+  }
   return true
 }
 defineExpose({ dismissPanel })
