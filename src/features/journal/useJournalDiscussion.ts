@@ -48,7 +48,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let composition: ReturnType<typeof createTextComposition>
     let deferredDetails = false
     let renderedVersion = version
-    const isCurrent = () => renderedVersion === version && !config.signal.aborted
+    const isCurrent = () =>
+      renderedVersion === version &&
+      !config.signal.aborted &&
+      Boolean(document.querySelector('#app-dialog[open].discussion-dialog'))
     const syncPending = () => {
       if (!isCurrent()) return
       document

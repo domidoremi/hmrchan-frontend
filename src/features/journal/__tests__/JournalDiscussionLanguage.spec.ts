@@ -453,6 +453,37 @@ describe('discussion dialog loading', () => {
     expect(runtime.UI.toast).not.toHaveBeenCalled()
   })
 
+  it.each(['details', 'comments'] as const)(
+    'keeps the discussion closed when %s settle before the native close event',
+    async (completion) => {
+      const finishDetails = delayDetails()
+      const page = Promise.withResolvers<unknown>()
+      mocks.getComments.mockReturnValueOnce(page.promise)
+      discussion.open(item())
+      const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+      const content = host.content.innerHTML
+      const signals = [
+        mocks.get.mock.calls[0]![1].signal as AbortSignal,
+        mocks.getComments.mock.calls[0]![2].signal as AbortSignal,
+      ]
+      // Native close() queues its close event after clearing the open state.
+      host.dialog.close = () => {
+        host.dialog.open = false
+      }
+      host.dialog.close()
+      if (completion === 'details') finishDetails()
+      else page.resolve({ items: [reply], has_more: false, next_cursor: null })
+      await flushPromises()
+
+      expect.soft(host.dialog.open).toBe(false)
+      expect.soft(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+      expect.soft(host.content.innerHTML).toBe(content)
+      expect.soft(runtime.UI.toast).not.toHaveBeenCalled()
+      host.dialog.dispatchEvent(new Event('close'))
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    }
+  )
+
   it('keeps paging through refresh and back navigation until a native close', async () => {
     const finishDetails = delayDetails()
     discussion.open(item())
