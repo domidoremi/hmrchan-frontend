@@ -644,7 +644,6 @@ import {
   onBeforeUnmount,
   watch,
   watchPostEffect,
-  nextTick,
   getCurrentInstance,
   useTemplateRef,
 } from 'vue'
@@ -675,6 +674,7 @@ import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideo
 import { useVideoGestures } from '@/composables/useVideoGestures'
 import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
+import { useVideoPanels } from './video-player/useVideoPanels'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import {
   buildSubtitleOverlayStyle,
@@ -773,8 +773,6 @@ const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
-const showSettings = ref(false)
-const showSubtitlePicker = ref(false)
 const isSeeking = ref(false)
 let seekTouchId: number | null = null
 const isSeekPending = ref(false)
@@ -788,6 +786,18 @@ const activeCueHtml = ref('')
 const playerUid = getCurrentInstance()?.uid ?? 0
 const settingsPanelId = `vp-settings-panel-${playerUid}`
 const subtitlePanelId = `vp-subtitle-panel-${playerUid}`
+const {
+  showSettings,
+  showSubtitlePicker,
+  toggleSettingsPanel,
+  toggleSubtitlePicker,
+  closeAllPanels,
+} = useVideoPanels({
+  settings: { id: settingsPanelId, trigger: settingsBtnRef },
+  subtitles: { id: subtitlePanelId, trigger: subtitleBtnRef },
+  backdrop: panelBackdropRef,
+  suspended: () => isSuspended.value,
+})
 
 let controlsTimeout: ReturnType<typeof setTimeout> | null = null
 let seekPendingTimeout: ReturnType<typeof setTimeout> | null = null
@@ -1168,21 +1178,6 @@ function resetSubtitleStyles() {
   updateSubtitleOffset(0)
 }
 
-function toggleSettingsPanel() {
-  showSubtitlePicker.value = false
-  showSettings.value = !showSettings.value
-}
-
-function toggleSubtitlePicker() {
-  showSettings.value = false
-  showSubtitlePicker.value = !showSubtitlePicker.value
-}
-
-function closeAllPanels() {
-  showSettings.value = false
-  showSubtitlePicker.value = false
-}
-
 async function togglePiP() {
   if (!videoRef.value || !document.pictureInPictureEnabled) return
   try {
@@ -1313,30 +1308,6 @@ watchPostEffect((onCleanup) => {
   if (isSuspended.value) return
   document.addEventListener('keydown', handleKeydown)
   onCleanup(() => document.removeEventListener('keydown', handleKeydown))
-})
-
-watch([showSettings, showSubtitlePicker], ([settings, subtitles], [hadSettings, hadSubtitles]) => {
-  if (settings || subtitles || (!hadSettings && !hadSubtitles)) return
-  const active = document.activeElement
-  const panelId = hadSettings ? settingsPanelId : subtitlePanelId
-  if (
-    !document.getElementById(panelId)?.contains(active) &&
-    !panelBackdropRef.value?.contains(active)
-  )
-    return
-  const trigger = hadSettings ? settingsBtnRef.value : subtitleBtnRef.value
-  void nextTick(() => {
-    if (
-      isSuspended.value ||
-      showSettings.value ||
-      showSubtitlePicker.value ||
-      !trigger?.isConnected
-    )
-      return
-    if (document.activeElement === active || document.activeElement === document.body) {
-      trigger.focus({ preventScroll: true })
-    }
-  })
 })
 
 watch(
