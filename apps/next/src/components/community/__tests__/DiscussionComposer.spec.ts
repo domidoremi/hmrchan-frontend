@@ -38,8 +38,11 @@ const globalOptions = {
     ThumbnailImage: true,
   },
 }
-const makeWrapper = (journal = false) => {
-  const wrapper = mount(DiscussionComposer, { props: { journal }, global: globalOptions })
+const makeWrapper = (journal = false, onCreated?: () => void) => {
+  const wrapper = mount(DiscussionComposer, {
+    props: { journal, onCreated },
+    global: globalOptions,
+  })
   wrappers.push(wrapper)
   return wrapper
 }
@@ -100,6 +103,65 @@ describe('discussion publishing with a saved draft', () => {
         expect.any(Object)
       )
       expect(wrapper.emitted('created')).toHaveLength(1)
+    }
+  )
+
+  it.each([
+    { requestType: 'normal', field: 'title', selector: 'input' },
+    { requestType: 'normal', field: 'body', selector: 'textarea' },
+    { requestType: 'fallback', field: 'title', selector: 'input' },
+    { requestType: 'fallback', field: 'body', selector: 'textarea' },
+  ] as const)(
+    'preserves in-flight journal $field composition after a $requestType publish closes the composer',
+    async ({ requestType, field, selector }) => {
+      const request = Promise.withResolvers<{ id: string }>()
+      if (requestType === 'fallback') {
+        mocks.create.mockRejectedValueOnce(
+          Object.assign(new Error('unsupported tags'), { status: 422 })
+        )
+      }
+      mocks.create.mockReturnValueOnce(request.promise)
+      const created = vi.fn()
+      const publisher = makeWrapper(true, created)
+      created.mockImplementation(() => publisher.unmount())
+      const title = 'Original title'
+      const content = 'A complete discussion body. #topic'
+      await publisher.get('input').setValue(title)
+      await publisher.get('textarea').setValue(content)
+      vi.advanceTimersByTime(350)
+      await publisher.get('form').trigger('submit')
+      await flushPromises()
+      const callCount = requestType === 'fallback' ? 2 : 1
+      expect(mocks.create).toHaveBeenCalledTimes(callCount)
+      expect(created).not.toHaveBeenCalled()
+
+      const editor = publisher.get<HTMLInputElement | HTMLTextAreaElement>(selector).element
+      const visibleDraft = `${editor.value}haru`
+      editor.dispatchEvent(new Event('compositionstart'))
+      editor.value = visibleDraft
+      editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      await nextTick()
+      expect(editor.value).toBe(visibleDraft)
+
+      request.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(created).toHaveBeenCalledExactlyOnceWith({ id: 'discussion-1' })
+      const payload = { title, content, category: 'general' }
+      expect(mocks.create.mock.calls.map(([sent]) => sent)).toEqual(
+        requestType === 'fallback'
+          ? [{ ...payload, tags: ['topic'] }, payload]
+          : [{ ...payload, tags: ['topic'] }]
+      )
+
+      const restored = makeWrapper(true)
+      expect(mocks.create).toHaveBeenCalledTimes(callCount)
+      expect({
+        title: restored.get<HTMLInputElement>('input').element.value,
+        content: restored.get<HTMLTextAreaElement>('textarea').element.value,
+      }).toEqual({
+        title: field === 'title' ? visibleDraft : title,
+        content: field === 'body' ? visibleDraft : content,
+      })
     }
   )
 

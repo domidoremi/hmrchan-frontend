@@ -30,6 +30,7 @@
       <label class="field compose-body"
         ><span>正文</span
         ><textarea
+          ref="journalBody"
           v-model="content"
           v-on="bodyInput.events"
           class="composer-textarea"
@@ -263,6 +264,7 @@ import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 
 const props = defineProps<{ journal?: boolean }>()
 const journalTitle = useTemplateRef<HTMLInputElement>('journalTitle')
+const journalBody = useTemplateRef<HTMLTextAreaElement>('journalBody')
 onMounted(() => {
   if (props.journal) journalTitle.value?.focus({ preventScroll: true })
 })
@@ -524,6 +526,12 @@ function removeTag(tag: string) {
   tags.value = tags.value.filter((t) => t !== tag)
 }
 
+function preserveComposingDraft() {
+  // Publishing can replace the dialog before the current composition ends.
+  if (titleInput.composing.value && journalTitle.value) title.value = journalTitle.value.value
+  if (bodyInput.composing.value && journalBody.value) content.value = journalBody.value.value
+}
+
 async function handleSubmit() {
   if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
@@ -563,6 +571,7 @@ async function handleSubmit() {
     const discussion = await discussionService.create(payload, config)
 
     if (!isCurrentSubmission()) return
+    preserveComposingDraft()
     if (readForm() === submittedForm) draft.discardPublished()
 
     toastStore.success(t('community.publishSuccess'))
@@ -581,6 +590,7 @@ async function handleSubmit() {
         const discussion = await discussionService.create(fallbackPayload, config)
 
         if (!isCurrentSubmission()) return
+        preserveComposingDraft()
         if (readForm() === submittedForm) draft.discardPublished()
 
         toastStore.success(t('community.publishSuccess'))
