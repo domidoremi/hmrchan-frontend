@@ -1416,6 +1416,103 @@ describe('SchedulePage', () => {
     }
   })
 
+  describe('detail action feedback', () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+    const share = vi.fn<(data?: ShareData) => Promise<void>>()
+    let clipboardDescriptor: PropertyDescriptor | undefined
+    let shareDescriptor: PropertyDescriptor | undefined
+
+    beforeEach(() => {
+      clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      shareDescriptor = Object.getOwnPropertyDescriptor(navigator, 'share')
+      writeText.mockReset()
+      share.mockReset()
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      Object.defineProperty(navigator, 'share', { configurable: true, value: share })
+    })
+
+    afterEach(() => {
+      if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+      if (shareDescriptor) Object.defineProperty(navigator, 'share', shareDescriptor)
+      else Reflect.deleteProperty(navigator, 'share')
+    })
+
+    describe.each([
+      { name: 'copy success', action: 'copy', fails: false, message: 'copySuccess' },
+      { name: 'copy failure', action: 'copy', fails: true, message: 'copyFailed' },
+      { name: 'share failure', action: 'share', fails: true, message: 'shareFailed' },
+    ] as const)('$name', ({ action, fails, message }) => {
+      async function startPendingAction() {
+        const pending = Promise.withResolvers<void>()
+        const operation = action === 'copy' ? writeText : share
+        operation.mockReturnValueOnce(pending.promise)
+        const mounted = await mountSchedule()
+        const buttons = mounted.wrapper.findAll('button.schedule-detail-action')
+        await buttons[action === 'copy' ? 0 : 1]!.trigger('click')
+        expect(operation).toHaveBeenCalledOnce()
+        return { ...mounted, pending }
+      }
+
+      function settle(pending: ReturnType<typeof Promise.withResolvers<void>>) {
+        if (fails) pending.reject(new Error('Action failed'))
+        else pending.resolve()
+      }
+
+      it('keeps feedback for the current detail', async () => {
+        const { pending } = await startPendingAction()
+        settle(pending)
+        await flushPromises()
+
+        expect(fails ? toastStore.error : toastStore.success).toHaveBeenCalledExactlyOnceWith(
+          `schedule.detail.${message}`
+        )
+        expect(fails ? toastStore.success : toastStore.error).not.toHaveBeenCalled()
+      })
+
+      it.each(['another event', 'the reopened event', 'the calendar', 'unmount'])(
+        'ignores a completion after leaving for %s',
+        async (destination) => {
+          const { wrapper, router, pending } = await startPendingAction()
+          if (destination === 'unmount') wrapper.unmount()
+          else if (destination === 'the calendar') {
+            await router.push('/schedule')
+            await flushPromises()
+          } else {
+            scheduleApi.getById.mockResolvedValueOnce(raceDetail('event-2', 'Next event', 20))
+            await router.push('/schedule/event-2')
+            await flushPromises()
+            if (destination === 'the reopened event') {
+              await router.push('/schedule/event-1')
+              await flushPromises()
+            }
+          }
+          settle(pending)
+          await flushPromises()
+
+          expect(toastStore.success).not.toHaveBeenCalled()
+          expect(toastStore.error).not.toHaveBeenCalled()
+        }
+      )
+    })
+
+    it('keeps native share cancellation silent', async () => {
+      const pending = Promise.withResolvers<void>()
+      share.mockReturnValueOnce(pending.promise)
+      const { wrapper } = await mountSchedule()
+      await wrapper.findAll('button.schedule-detail-action')[1]!.trigger('click')
+      pending.reject(new DOMException('Cancelled', 'AbortError'))
+      await flushPromises()
+
+      expect(share).toHaveBeenCalledOnce()
+      expect(toastStore.success).not.toHaveBeenCalled()
+      expect(toastStore.error).not.toHaveBeenCalled()
+    })
+  })
+
   it('ignores foreign route params outside the schedule detail route', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
