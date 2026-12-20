@@ -417,7 +417,10 @@ describe('ProfileNotificationsTab action keyboard focus', () => {
     expect(document.activeElement).toBe(actionButton.element)
 
     await actionButton.trigger('click')
-    expect(actionButton.element.disabled).toBe(true)
+    expect(actionButton.element.disabled).toBe(false)
+    expect(actionButton.attributes('aria-disabled')).toBe('true')
+    expect(actionButton.attributes('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(actionButton.element)
     pendingRead.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
     await flushPromises()
 
@@ -625,7 +628,7 @@ describe('ProfileNotificationsTab action feedback', () => {
   })
 
   it.each(['read', 'archive'] as const)(
-    'reports a failed %s action and leaves it available to retry',
+    'keeps a failed %s action focused and available to retry',
     async (action) => {
       const item = {
         ...message('action'),
@@ -636,11 +639,12 @@ describe('ProfileNotificationsTab action feedback', () => {
         has_more: false,
       })
       const showFailure = vi.spyOn(toastStore, 'error')
-      if (action === 'read') {
-        vi.mocked(inboxService.markInboxRead).mockRejectedValue(apiUnavailable)
-      } else {
-        vi.mocked(inboxService.archiveInboxMessage).mockRejectedValue(apiUnavailable)
-      }
+      const first = Promise.withResolvers<InboxMessageActionResponse>()
+      const second = Promise.withResolvers<InboxMessageActionResponse>()
+      const performAction = vi.mocked(
+        action === 'read' ? inboxService.markInboxRead : inboxService.archiveInboxMessage
+      )
+      performAction.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
 
       const buttonText = action === 'read' ? en.profile.markAsRead : en.profile.archiveAction
       const actionButton = wrapper
@@ -650,20 +654,47 @@ describe('ProfileNotificationsTab action feedback', () => {
       actionButton.element.focus()
       expect(document.activeElement).toBe(actionButton.element)
 
-      await actionButton.trigger('click')
-      await flushPromises()
+      try {
+        await actionButton.trigger('click')
+        expect(actionButton.element.disabled).toBe(false)
+        expect(actionButton.attributes('aria-disabled')).toBe('true')
+        expect(actionButton.attributes('aria-busy')).toBe('true')
+        expect(document.activeElement).toBe(actionButton.element)
+        actionButton.element.click()
+        await actionButton.trigger('click')
+        expect(performAction).toHaveBeenCalledTimes(1)
 
-      expect(showFailure).toHaveBeenCalledExactlyOnceWith(en.notification.error.fetchFailed)
-      expect(store.items).toEqual([item])
-      expect(actionButton.element.isConnected).toBe(true)
-      expect(actionButton.element.disabled).toBe(false)
-      actionButton.element.focus()
-      expect(document.activeElement).toBe(actionButton.element)
+        first.reject(apiUnavailable)
+        await flushPromises()
 
-      await actionButton.trigger('click')
-      await flushPromises()
+        expect(showFailure).toHaveBeenCalledExactlyOnceWith(en.notification.error.fetchFailed)
+        expect(store.items).toEqual([item])
+        expect(actionButton.element.isConnected).toBe(true)
+        expect(actionButton.element.disabled).toBe(false)
+        expect(actionButton.attributes('aria-disabled')).toBeUndefined()
+        expect(actionButton.attributes('aria-busy')).toBeUndefined()
+        expect(document.activeElement).toBe(actionButton.element)
 
-      expect(showFailure).toHaveBeenCalledTimes(2)
+        await actionButton.trigger('click')
+        expect(performAction).toHaveBeenCalledTimes(2)
+        expect(actionButton.element.disabled).toBe(false)
+        expect(actionButton.attributes('aria-disabled')).toBe('true')
+        expect(actionButton.attributes('aria-busy')).toBe('true')
+        expect(document.activeElement).toBe(actionButton.element)
+
+        second.reject(apiUnavailable)
+        await flushPromises()
+
+        expect(showFailure).toHaveBeenCalledTimes(2)
+        expect(actionButton.element.disabled).toBe(false)
+        expect(actionButton.attributes('aria-disabled')).toBeUndefined()
+        expect(actionButton.attributes('aria-busy')).toBeUndefined()
+        expect(document.activeElement).toBe(actionButton.element)
+      } finally {
+        first.resolve({ message: item, summary: emptySummary })
+        second.resolve({ message: item, summary: emptySummary })
+        await flushPromises()
+      }
     }
   )
 
@@ -703,8 +734,12 @@ describe('ProfileNotificationsTab action feedback', () => {
       await secondButton.trigger('click')
 
       expect(performAction).toHaveBeenCalledTimes(2)
-      expect(firstButton.element.disabled).toBe(true)
-      expect(secondButton.element.disabled).toBe(true)
+      expect(firstButton.element.disabled).toBe(false)
+      expect(firstButton.attributes('aria-disabled')).toBe('true')
+      expect(firstButton.attributes('aria-busy')).toBe('true')
+      expect(secondButton.element.disabled).toBe(false)
+      expect(secondButton.attributes('aria-disabled')).toBe('true')
+      expect(secondButton.attributes('aria-busy')).toBe('true')
       await firstButton.trigger('click')
       await secondButton.trigger('click')
       expect(performAction).toHaveBeenCalledTimes(2)
@@ -713,7 +748,11 @@ describe('ProfileNotificationsTab action feedback', () => {
       await flushPromises()
 
       expect(firstButton.element.disabled).toBe(false)
-      expect(secondButton.element.disabled).toBe(true)
+      expect(firstButton.attributes('aria-disabled')).toBeUndefined()
+      expect(firstButton.attributes('aria-busy')).toBeUndefined()
+      expect(secondButton.element.disabled).toBe(false)
+      expect(secondButton.attributes('aria-disabled')).toBe('true')
+      expect(secondButton.attributes('aria-busy')).toBe('true')
       await secondButton.trigger('click')
       expect(performAction).toHaveBeenCalledTimes(2)
 
@@ -721,6 +760,8 @@ describe('ProfileNotificationsTab action feedback', () => {
       await flushPromises()
 
       expect(secondButton.element.disabled).toBe(false)
+      expect(secondButton.attributes('aria-disabled')).toBeUndefined()
+      expect(secondButton.attributes('aria-busy')).toBeUndefined()
       await secondButton.trigger('click')
       await flushPromises()
       expect(performAction).toHaveBeenCalledTimes(3)
@@ -763,7 +804,9 @@ describe('ProfileNotificationsTab action feedback', () => {
         await flushPromises()
         expect(markAsRead).toHaveBeenCalledTimes(1)
         expect(performAction).toHaveBeenCalledTimes(1)
-        expect(initialButton.element.disabled).toBe(true)
+        expect(initialButton.element.disabled).toBe(false)
+        expect(initialButton.attributes('aria-disabled')).toBe('true')
+        expect(initialButton.attributes('aria-busy')).toBe('true')
         if (pendingStage === 'summary') {
           first.resolve({ message: originalRead, summary: emptySummary })
           await flushPromises()
@@ -773,12 +816,16 @@ describe('ProfileNotificationsTab action feedback', () => {
         await emitStreamEvent({ event: 'message.updated', data: newer })
         const currentButton = readButton()
         expect(currentButton.element.disabled).toBe(false)
+        expect(currentButton.attributes('aria-disabled')).toBeUndefined()
+        expect(currentButton.attributes('aria-busy')).toBeUndefined()
         currentButton.element.click()
         currentButton.element.click()
         await flushPromises()
         expect(markAsRead).toHaveBeenCalledTimes(2)
         expect(performAction.mock.calls.map(([id]) => id)).toEqual(['aggregate', 'aggregate'])
-        expect(currentButton.element.disabled).toBe(true)
+        expect(currentButton.element.disabled).toBe(false)
+        expect(currentButton.attributes('aria-disabled')).toBe('true')
+        expect(currentButton.attributes('aria-busy')).toBe('true')
 
         first.resolve({ message: originalRead, summary: emptySummary })
         await flushPromises()
@@ -787,7 +834,9 @@ describe('ProfileNotificationsTab action feedback', () => {
         firstSummary.resolve(emptySummary)
         await flushPromises()
         expect(store.items).toEqual([newer])
-        expect(currentButton.element.disabled).toBe(true)
+        expect(currentButton.element.disabled).toBe(false)
+        expect(currentButton.attributes('aria-disabled')).toBe('true')
+        expect(currentButton.attributes('aria-busy')).toBe('true')
         currentButton.element.click()
         await flushPromises()
         expect(markAsRead).toHaveBeenCalledTimes(2)

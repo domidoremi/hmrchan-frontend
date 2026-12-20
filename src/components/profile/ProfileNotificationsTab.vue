@@ -122,18 +122,36 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReads.get(message.id)?.count === message.aggregate_count"
+              :aria-disabled="
+                pendingReads.get(message.id)?.count === message.aggregate_count || undefined
+              "
+              :aria-busy="
+                pendingReads.get(message.id)?.count === message.aggregate_count || undefined
+              "
               @click.stop="handleMarkAsRead(message, $event)"
             >
+              <Loader2
+                v-if="pendingReads.get(message.id)?.count === message.aggregate_count"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ t('profile.markAsRead') }}
             </Button>
             <Button
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveIds.has(message.id)"
+              :aria-disabled="pendingArchiveIds.has(message.id) || undefined"
+              :aria-busy="pendingArchiveIds.has(message.id) || undefined"
               @click.stop="handleArchive(message.id, $event)"
             >
+              <Loader2
+                v-if="pendingArchiveIds.has(message.id)"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ t('profile.archiveAction') }}
             </Button>
           </div>
@@ -187,7 +205,7 @@ import {
 } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
+import { Bell, ChevronRight, Heart, Loader2, MessageCircle, ShieldAlert } from '@lucide/vue'
 import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
 import {
