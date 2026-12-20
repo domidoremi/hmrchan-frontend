@@ -92,7 +92,7 @@
         :post="post"
         :saved="savedPosts.has(post.id)"
         data-reveal
-        @save="(item, event) => $emit('save', item, event)"
+        @save="savePost"
       />
     </div>
     <template v-if="$slots['empty'] && $slots['state']">
@@ -181,6 +181,14 @@ const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+const rememberSaveFocus = useBrowseFilterFocus(
+  () => props.posts.map((post) => post.id),
+  searchInput
+)
+function savePost(post: JournalPost, event: MouseEvent) {
+  rememberSaveFocus(event)
+  emit('save', post, event)
+}
 const readState = computed(() => props.state ?? (props.loading ? 'loading' : 'ready'))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(

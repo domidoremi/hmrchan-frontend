@@ -25,7 +25,7 @@
       show-type
       @change="changeFilter"
       @reset="resetFilters"
-      @save="(post, event) => $emit('save', post, event)"
+      @save="savePost"
       @open="$emit('open', $event)"
       @more="$emit('more')"
       @retry="$emit('retry')"
@@ -96,6 +96,14 @@ const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+const rememberSaveFocus = useBrowseFilterFocus(
+  () => props.posts.map((post) => post.id),
+  searchInput
+)
+function savePost(post: JournalPost, event: MouseEvent) {
+  rememberSaveFocus(event)
+  emit('save', post, event)
+}
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
   emit('reset')
