@@ -394,6 +394,7 @@ import { useAuthStore, useDiscussionsStore } from '@/stores'
 import { discussionService, communityService, type Discussion, ApiError } from '@/api'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
+import { prefersReducedMotion } from '@/utils/performance'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
@@ -553,7 +554,10 @@ function goToExplore() {
 }
 
 function scrollToElement(target: HTMLElement | null) {
-  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target?.scrollIntoView({
+    behavior: prefersReducedMotion() ? 'instant' : 'smooth',
+    block: 'start',
+  })
 }
 
 async function scrollToComposer() {

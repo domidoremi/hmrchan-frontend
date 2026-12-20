@@ -183,6 +183,64 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('CommunityPage shortcut scrolling', () => {
+  it.each([false, true])(
+    'uses the current motion preference for every shortcut (initial reduced motion: %s)',
+    async (initialReducedMotion) => {
+      let reducedMotion = initialReducedMotion
+      const originalScroll = Object.getOwnPropertyDescriptor(
+        HTMLElement.prototype,
+        'scrollIntoView'
+      )
+      const scroll = vi.fn()
+      try {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+          configurable: true,
+          value: scroll,
+        })
+        vi.stubGlobal(
+          'matchMedia',
+          vi.fn((query: string) => ({
+            matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion,
+          }))
+        )
+        authSession.authenticated = true
+        const { wrapper } = await mountCommunity()
+        const labels = [
+          'community.newDiscussion',
+          'community.recentDiscussions',
+          'community.hotTopics',
+        ]
+        for (const [index, label] of labels.entries()) {
+          if (label === 'community.newDiscussion') wrapper.findComponent(Button).vm.$emit('click')
+          else {
+            const button = wrapper
+              .findAll('.community-priority-card__actions button')
+              .find((item) => item.text() === label)
+            if (!button) throw new Error(`Missing shortcut: ${label}`)
+            await button.trigger('click')
+          }
+          await flushPromises()
+          expect(scroll).toHaveBeenNthCalledWith(index + 1, {
+            behavior: reducedMotion ? 'instant' : 'smooth',
+            block: 'start',
+          })
+          const selector =
+            label === 'community.newDiscussion' ? '.composer-section' : 'section.community-section'
+          expect(scroll.mock.contexts[index]).toBe(wrapper.get(selector).element)
+          reducedMotion = !reducedMotion
+        }
+        expect(scroll).toHaveBeenCalledTimes(3)
+      } finally {
+        if (originalScroll)
+          Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+})
+
 describe('CommunityPage snapshot request ownership', () => {
   it('keeps a newer composer jump when an older hot-topic request finishes', async () => {
     authSession.authenticated = true
