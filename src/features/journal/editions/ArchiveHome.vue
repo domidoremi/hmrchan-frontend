@@ -188,7 +188,7 @@ const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : 
 watch(
   () => props.allPosts,
   (values) => {
-    if (props.query.trim() || props.platform !== 'all' || !values.length) return
+    if (props.query.trim() || !values.length) return
     const photos = values.filter((post) => post.image)
     featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
   },
