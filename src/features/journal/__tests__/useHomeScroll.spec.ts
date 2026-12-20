@@ -3,6 +3,7 @@ import { defineComponent } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { scrollHomeTo, useHomeScroll } from '../editions/useHomeScroll'
+import { useJournalDirectory } from '../useJournalDirectory'
 
 const smooth = vi.hoisted(() => ({
   create: vi.fn(),
@@ -62,11 +63,13 @@ describe('homepage document smoothing', () => {
     expect(options.virtualScroll({ event: { ctrlKey: true }, deltaX: 0, deltaY: 120 })).toBe(false)
     expect(options.virtualScroll({ event: {}, deltaX: 120, deltaY: 0 })).toBe(false)
     document.body.innerHTML =
-      '<dialog><button>Nested</button></dialog><input><div></div><section role="dialog" aria-modal="true"><p>Modal content</p></section>'
+      '<dialog><button>Nested</button></dialog><input><div></div><section role="dialog" aria-modal="true"><p>Modal content</p></section><nav class="mobile-directory"><a>Editorial directory</a></nav><nav class="idol-menu"><a>Archive directory</a></nav>'
     expect(options.prevent(document.querySelector('button'))).toBe(true)
     expect(options.prevent(document.querySelector('input'))).toBe(true)
     expect(options.prevent(document.querySelector('div'))).toBe(false)
     expect(options.prevent(document.querySelector('p'))).toBe(true)
+    expect(options.prevent(document.querySelector('.mobile-directory a'))).toBe(true)
+    expect(options.prevent(document.querySelector('.idol-menu a'))).toBe(true)
     scrollHomeTo(900, true)
     expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
   })
@@ -115,6 +118,36 @@ describe('homepage document smoothing', () => {
     unlockBodyScroll()
     await flushPromises()
     expect(smooth.start).toHaveBeenCalledOnce()
+  })
+  it('stops for the mobile directory until the menu closes', async () => {
+    await render()
+    smooth.start.mockClear()
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    let menu!: ReturnType<typeof useJournalDirectory>
+    const directory = mount(
+      defineComponent({
+        setup() {
+          menu = useJournalDirectory()
+          return () => null
+        },
+      })
+    )
+    try {
+      menu.menuOpen.value = true
+      await flushPromises()
+      expect(smooth.stop).toHaveBeenCalledOnce()
+      expect(smooth.start).not.toHaveBeenCalled()
+
+      menu.menuOpen.value = false
+      await flushPromises()
+      expect(smooth.start).toHaveBeenCalledOnce()
+    } finally {
+      directory.unmount()
+    }
   })
   it('honors an existing body lock and keeps an open native dialog stopped after unlock', async () => {
     lockBodyScroll()
