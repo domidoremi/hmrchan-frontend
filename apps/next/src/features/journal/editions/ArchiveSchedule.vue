@@ -31,6 +31,7 @@
         </button>
       </div>
       <span>{{ t('journal.calendar.taipeiTime') }}</span><button
+        ref="savedEventsButton"
         class="text-button"
         :aria-pressed="savedOnly"
         @click="$emit('change', 'saved', savedOnly ? '' : '1')"
@@ -98,6 +99,7 @@
               class="icon-button remind"
               :data-remind="event.id"
               :aria-pressed="reminders.has(event.id)"
+              @click="rememberReminderFocus"
               :aria-label="
                 t(
                   reminders.has(event.id)
@@ -126,13 +128,17 @@
   </div>
 </template>
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
+import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import JournalIcon from '../JournalIcon.vue'
 import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
 const emit = defineEmits<{ change: [key: string, value: string] }>()
+const savedEventsButton = ref<HTMLButtonElement>()
+const rememberReminderFocus = useBrowseFilterFocus(() => [...props.reminders], savedEventsButton)
 const {
   year,
   number,

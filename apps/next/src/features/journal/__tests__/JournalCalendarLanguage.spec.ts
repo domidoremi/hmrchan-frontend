@@ -1,14 +1,30 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, reactive } from 'vue'
+import {
+  defineComponent,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+} from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import EditorialSchedule from '../editions/EditorialSchedule.vue'
 import ArchiveSchedule from '../editions/ArchiveSchedule.vue'
 import JournalEventCard from '../JournalEventCard.vue'
 import { journalDateLabel } from '../localizedDate'
 import type { JournalEvent } from '../models'
+import type { JournalRuntime } from '../runtime'
+import { useJournalEvents } from '../useJournalEvents'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
 
+vi.mock('@/stores', () => ({ useAuthStore: () => ({ user: { id: 'calendar-focus-owner' } }) }))
+vi.mock('@/api/scheduleService', () => ({ scheduleService: { getById: vi.fn() } }))
+
 const wrappers: VueWrapper[] = []
+const reminderKey = 'momichan-journal:reminders:calendar-focus-owner'
 const event: JournalEvent = {
   id: 'calendar-event',
   title: '作者原活動「夏」',
@@ -36,6 +52,8 @@ const props = {
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   document.body.innerHTML = ''
+  localStorage.removeItem(reminderKey)
+  vi.restoreAllMocks()
 })
 
 describe.each([
@@ -347,6 +365,128 @@ describe.each([
       vi.useRealTimers()
     }
   })
+})
+
+describe.each([
+  ['Journal', EditorialSchedule, '.schedule-page-tools > button:nth-child(2)'],
+  ['Archive', ArchiveSchedule, '.archive-calendar-toolbar > button[aria-pressed]'],
+] as const)('%s saved-reminder removal focus', (_, component, savedFilterSelector) => {
+  async function calendar(options: { last?: boolean; savedOnly?: boolean } = {}) {
+    const other = { ...event, id: 'other-calendar-event', title: 'Another saved event' }
+    const items = options.last ? [event] : [event, other]
+    localStorage.setItem(reminderKey, JSON.stringify(items.map((item) => item.id)))
+    const reminders = ref(new Set(items.map((item) => item.id)))
+    const changed = vi.fn(() => {
+      reminders.value = new Set<string>(JSON.parse(localStorage.getItem(reminderKey) || '[]'))
+    })
+    const toast = vi.fn()
+    const runtime = shallowRef({ UI: { toast } } as JournalRuntime)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/schedule', component: { render: () => null } }],
+    })
+    await router.push('/schedule')
+    const host = defineComponent({
+      setup() {
+        useJournalEvents(runtime).remember(items)
+        onMounted(() => document.addEventListener('journalreminderschange', changed))
+        onBeforeUnmount(() => document.removeEventListener('journalreminderschange', changed))
+        return () =>
+          h(component, {
+            ...props,
+            events: items,
+            selectedDay: 'all',
+            savedOnly: options.savedOnly ?? true,
+            reminders: reminders.value,
+          })
+      },
+    })
+    const wrapper = mount(host, {
+      attachTo: document.body,
+      global: {
+        plugins: [createJournalTestI18n('en'), router],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+    return { wrapper, changed, toast, other }
+  }
+
+  it.each([
+    { state: 'another row remains', last: false },
+    { state: 'the last row is removed', last: true },
+  ])('returns focus to the saved filter after $state', async ({ last }) => {
+    const { wrapper, changed, other } = await calendar({ last })
+    const button = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]').element
+    const savedFilter = wrapper.get<HTMLButtonElement>(savedFilterSelector).element
+    button.focus()
+    button.click()
+
+    expect(changed).toHaveBeenCalledOnce()
+    expect(JSON.parse(localStorage.getItem(reminderKey) || '[]')).toEqual(last ? [] : [other.id])
+    expect(document.activeElement).toBe(button)
+    await nextTick()
+
+    expect(button.isConnected).toBe(false)
+    expect(wrapper.findAll('[data-event]').map((row) => row.attributes('data-event'))).toEqual(
+      last ? [] : [other.id]
+    )
+    expect(wrapper.find('.empty-state').exists()).toBe(last)
+    expect(document.activeElement).toBe(savedFilter)
+  })
+
+  it('keeps the reminder control focused when the calendar is not saved-only', async () => {
+    const { wrapper, changed } = await calendar({ savedOnly: false })
+    const reminder = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]')
+    reminder.element.focus()
+    reminder.element.click()
+    await nextTick()
+
+    expect(changed).toHaveBeenCalledOnce()
+    expect(wrapper.get('[data-remind="calendar-event"]').element).toBe(reminder.element)
+    expect(reminder.attributes('aria-pressed')).toBe('false')
+    expect(reminder.element.isConnected).toBe(true)
+    expect(document.activeElement).toBe(reminder.element)
+  })
+
+  it('keeps the saved row and its focus when reminder persistence fails', async () => {
+    const { wrapper, changed, toast, other } = await calendar()
+    const button = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]').element
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('storage unavailable')
+    })
+    button.focus()
+    button.click()
+    await nextTick()
+
+    expect(changed).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(reminderKey) || '[]')).toEqual([event.id, other.id])
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      createJournalTestI18n('en').global.t('journal.toast.saveFailed')
+    )
+    expect(wrapper.get('[data-remind="calendar-event"]').element).toBe(button)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.isConnected).toBe(true)
+    expect(document.activeElement).toBe(button)
+  })
+
+  it.each(['another control', 'intentional blur', 'unfocused activation'])(
+    'preserves user focus after %s while a saved reminder is removed',
+    async (choice) => {
+      const { wrapper, changed } = await calendar()
+      const button = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]').element
+      const previous = wrapper.get<HTMLButtonElement>('.journal-month-prev').element
+      if (choice !== 'unfocused activation') button.focus()
+      button.click()
+      if (choice === 'another control') previous.focus()
+      else if (choice === 'intentional blur') button.blur()
+      await nextTick()
+
+      expect(changed).toHaveBeenCalledOnce()
+      expect(button.isConnected).toBe(false)
+      expect(document.activeElement).toBe(choice === 'another control' ? previous : document.body)
+    }
+  )
 })
 
 describe('editorial empty-date reset focus', () => {
