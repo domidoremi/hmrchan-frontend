@@ -276,6 +276,9 @@ onUnmounted(releaseScrollLock)
   z-index: var(--z-modal);
   width: 100%;
   max-width: 24rem;
+  max-height: calc(100dvh - var(--spacing-4) * 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--spacing-6);
   border-radius: var(--radius-xl);
   background: var(--glass-bg-strong);
