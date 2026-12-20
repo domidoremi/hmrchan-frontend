@@ -492,6 +492,8 @@ function canRenamePasskey(credential: WebAuthnCredentialSummary): boolean {
 }
 
 async function fetchStatus() {
+  if (disposed) return
+
   statusRequestController?.abort()
   const controller = new AbortController()
   statusRequestController = controller

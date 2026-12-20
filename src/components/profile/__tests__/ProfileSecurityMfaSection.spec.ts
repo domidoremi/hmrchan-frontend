@@ -326,6 +326,26 @@ describe('ProfileSecurityMfaSection', () => {
     await flushPromises()
   })
 
+  it('does not refresh status when setup finishes after unmount', async () => {
+    const pendingSetup = Promise.withResolvers<{ secret: string; otpauth_url: string }>()
+    testState.twoFactorService.setup.mockReturnValueOnce(pendingSetup.promise)
+    const wrapper = mountSection()
+    try {
+      await flushPromises()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('.two-factor-status-card button').trigger('click')
+      expect(testState.twoFactorService.setup).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+
+    pendingSetup.resolve({ secret: 'test-secret', otpauth_url: 'otpauth://test' })
+    await flushPromises()
+
+    expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the newer status when a refresh finishes before an older read', async () => {
     const olderStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
     const newerStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
