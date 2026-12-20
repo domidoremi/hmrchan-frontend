@@ -1214,7 +1214,7 @@ type ScrollTriggerInstance = InstanceType<ScrollTriggerModule['ScrollTrigger']>
 let gsapModule: GsapModule['default'] | null = null
 let scrollTriggerModule: ScrollTriggerModule['ScrollTrigger'] | null = null
 let scrollTriggerReadyPromise: Promise<boolean> | null = null
-let homeEnhancementsDisposed = false
+let homeEnhancementsActive = false
 const BUBBLE_EXIT_DURATION_MS = 420
 const BUBBLE_POINTER_ATTACK_MS = 220
 const BUBBLE_POINTER_RELEASE_MS = 360
@@ -2130,7 +2130,7 @@ function applyBubbleRevealAction(action: BubbleRevealLifecycleAction) {
 
 function activateHomeSceneEnhancements(delay = HOME_SCENE_ACTIVATION_DELAY_MS) {
   const decision = resolveHomeSceneActivationDecision({
-    disposed: homeEnhancementsDisposed,
+    disposed: !homeEnhancementsActive,
     scenePrimed: sceneEnhancementsPrimed,
     lightweightViewport: isLightweightHomeViewport(),
   })
@@ -2145,7 +2145,7 @@ function activateHomeSceneEnhancements(delay = HOME_SCENE_ACTIVATION_DELAY_MS) {
 function activateHomeBubbleEnhancements() {
   if (
     !shouldActivateHomeBubbleEnhancements({
-      disposed: homeEnhancementsDisposed,
+      disposed: !homeEnhancementsActive,
       bubblePrimed: bubbleEnhancementsPrimed,
     })
   )
@@ -2155,7 +2155,7 @@ function activateHomeBubbleEnhancements() {
   void nextTick(() => {
     if (
       !shouldContinueHomeBubbleEnhancementSetup({
-        disposed: homeEnhancementsDisposed,
+        disposed: !homeEnhancementsActive,
         bubblePrimed: bubbleEnhancementsPrimed,
       })
     )
@@ -2167,7 +2167,7 @@ function activateHomeBubbleEnhancements() {
 }
 
 function observeDeferredHomeEnhancements() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !homeEnhancementsActive) return
 
   disconnectDeferredHomeEnhancementObserver()
   const postsElement = resolveSectionElement(postsSectionRef.value)
@@ -2236,8 +2236,10 @@ watch(isPreviewOpen, (open) => {
 })
 
 onActivated(() => {
+  homeEnhancementsActive = true
   observeHomeSections()
   void nextTick(() => {
+    if (!homeEnhancementsActive) return
     observeDeferredHomeEnhancements()
     if (sceneEnhancementsPrimed) {
       setHomeSceneLifecycleEnabled(true, 0)
@@ -2256,6 +2258,7 @@ onActivated(() => {
 })
 
 function deactivateHomeRuntime() {
+  homeEnhancementsActive = false
   setHomeSceneLifecycleEnabled(false)
   abortHomeRequest()
   cancelPublicHomePrewarm()
@@ -3100,14 +3103,14 @@ watch(
 )
 
 onMounted(() => {
-  homeEnhancementsDisposed = false
+  homeEnhancementsActive = true
   void fetchHomeData()
   observeHomeSections()
   scheduleTask(
     () => {
-      if (homeEnhancementsDisposed) return
+      if (!homeEnhancementsActive) return
       void nextTick(() => {
-        if (homeEnhancementsDisposed) return
+        if (!homeEnhancementsActive) return
         observeDeferredHomeEnhancements()
       })
     },
@@ -3116,7 +3119,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  homeEnhancementsDisposed = true
   deactivateHomeRuntime()
   bubbleElementMap.clear()
   bubbleAnchorMetricsMap.clear()
