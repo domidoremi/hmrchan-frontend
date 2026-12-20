@@ -344,15 +344,16 @@ async function refreshHistorySummary() {
   try {
     const stats = await historyService.getStats(config)
     if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value = normalizeHistorySummaryCounts(stats).history
-    if (total.value === null) {
+    let count = normalizeHistorySummaryCounts(stats).history
+    if (count === null) {
       const summary = await historyService.getSummary(config)
       if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-      total.value = normalizeHistorySummaryCounts(summary).history
+      count = normalizeHistorySummaryCounts(summary).history
     }
+    total.value = count ?? total.value
   } catch {
     if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value = history.value.length > 0 ? history.value.length : null
+    total.value ??= history.value.length > 0 ? history.value.length : null
   } finally {
     if (isCurrent() && summaryController === controller) {
       summaryController = null

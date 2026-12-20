@@ -197,6 +197,7 @@ let likesRequestToken = 0
 let pendingLikeRemovals: Set<string> | null = null
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
+let likesSummaryQueued = false
 let unlikeController: AbortController | null = null
 let unlikeRequestToken = 0
 
@@ -312,6 +313,11 @@ async function loadMore() {
 async function refreshLikesSummary() {
   const isCurrent = activeLikesScope
   if (!isCurrent?.()) return
+  if (unlikingId.value !== null) {
+    likesSummaryQueued = true
+    return
+  }
+  likesSummaryQueued = false
   cancelLikesSummary()
   const controller = new AbortController()
   likesSummaryController = controller
@@ -323,17 +329,18 @@ async function refreshLikesSummary() {
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
       return
     const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.likes
-    if (total.value === null) {
+    let count = counts.likes
+    if (count === null) {
       const stats = await historyService.getStats(config)
       if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
         return
-      total.value = normalizeHistorySummaryCounts(stats).likes
+      count = normalizeHistorySummaryCounts(stats).likes
     }
+    total.value = count ?? total.value
   } catch {
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
       return
-    total.value = comments.value.length > 0 ? comments.value.length : null
+    total.value ??= comments.value.length > 0 ? comments.value.length : null
   } finally {
     if (isCurrent() && likesSummaryController === controller) {
       likesSummaryController = null
@@ -367,6 +374,7 @@ watch(
     scopeVersion += 1
     abortLikesRequest()
     cancelLikesSummary()
+    likesSummaryQueued = false
     cancelUnlikeRequest()
     comments.value = []
     nextCursor.value = null
@@ -411,6 +419,7 @@ async function confirmUnlike() {
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
   const restoreFocus = removalFocus.prepareRemoval()
+  if (likesSummaryController) likesSummaryQueued = true
   cancelLikesSummary()
   const controller = new AbortController()
   unlikeController = controller
@@ -443,6 +452,7 @@ async function confirmUnlike() {
       if (unlikeController === controller) {
         unlikeController = null
       }
+      if (likesSummaryQueued) void refreshLikesSummary()
     }
   }
 }
@@ -452,6 +462,7 @@ onUnmounted(() => {
   activeLikesScope = null
   unsubscribeSession()
   cancelLikesSummary()
+  likesSummaryQueued = false
   abortLikesRequest()
   cancelUnlikeRequest()
 })

@@ -649,6 +649,68 @@ describe('ProfileHistoryTab', () => {
     expect(state.getSummary).toHaveBeenCalledWith(state.getStats.mock.calls[0]?.[0])
   })
 
+  describe('known summary counts during resets', () => {
+    it.each([
+      { stage: 'stats', outcome: 'failure', expected: 40 },
+      { stage: 'summary', outcome: 'missing count', expected: 40 },
+      { stage: 'summary', outcome: 'failure', expected: 40 },
+      { stage: 'stats', outcome: 'zero count', expected: 0 },
+      { stage: 'stats', outcome: 'updated count', expected: 52 },
+      { stage: 'summary', outcome: 'zero count', expected: 0 },
+      { stage: 'summary', outcome: 'updated count', expected: 52 },
+    ] as const)(
+      'preserves the confirmed count until the current $stage finishes with $outcome',
+      async ({ stage, outcome, expected }) => {
+        state.getStats.mockResolvedValueOnce({ history: 40 })
+        const wrapper = mountHistoryTab()
+        await flushPromises()
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+        const pending = Promise.withResolvers<HistorySummary>()
+        if (stage === 'stats') {
+          state.getStats.mockReturnValueOnce(pending.promise)
+        } else {
+          state.getStats.mockResolvedValueOnce({})
+          state.getSummary.mockReturnValueOnce(pending.promise)
+        }
+        pageSize.value = 30
+        await flushPromises()
+
+        expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+        expect(state.getBrowsingHistory).toHaveBeenLastCalledWith(
+          { limit: 30, cursor: null, include_preview: true },
+          { signal: expect.any(AbortSignal), skipErrorToast: true }
+        )
+        expect(state.getStats).toHaveBeenCalledTimes(2)
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'summary' ? 1 : 0)
+        const config = state.getStats.mock.calls[1]?.[0]
+        expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(config?.signal?.aborted).toBe(false)
+        expect(state.getSummary.mock.calls).toEqual(stage === 'summary' ? [[config]] : [])
+        expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+        if (outcome === 'failure') {
+          pending.reject(new Error('Current count unavailable'))
+        } else {
+          pending.resolve(outcome === 'missing count' ? {} : { history: expected })
+        }
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(
+          String(expected)
+        )
+        expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+        expect(state.getStats).toHaveBeenCalledTimes(2)
+        expect(state.getSummary).toHaveBeenCalledTimes(stage === 'summary' ? 1 : 0)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+        expect(state.routerPush).not.toHaveBeenCalled()
+      }
+    )
+  })
+
   it.each(['stats', 'summary'] as const)(
     'keeps the loaded count when the current %s request fails',
     async (stage) => {

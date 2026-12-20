@@ -1,8 +1,10 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RequestConfig } from '@/api/client'
+import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
+import type { MyLikeHistoryItem } from '@/api/historyService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { assertUuidV7String } from '@/types/publicId'
 
 enableAutoUnmount(afterEach)
 
@@ -80,10 +82,10 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['loading', 'errorMessage'],
+    props: ['total', 'loading', 'errorMessage'],
     emits: ['load-more'],
     template:
-      '<button class="load-more-section-stub" :data-error="errorMessage" :disabled="loading" @click="$emit(\'load-more\')" />',
+      '<button class="load-more-section-stub" :data-total="total" :data-error="errorMessage" :disabled="loading" @click="$emit(\'load-more\')" />',
   },
 }))
 
@@ -802,6 +804,193 @@ describe('ProfileLikesTab', () => {
       expect(wrapper.get('.comment-text').text()).toBe('Updated liked comment')
     }
   )
+
+  describe('known counts around unlike and summary requests', () => {
+    const firstComment: MyLikeHistoryItem = {
+      comment_id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478b001'),
+      liked_at: '2026-04-14T05:00:00.000Z',
+      comment_content: 'First liked comment',
+    }
+    const remainingComment: MyLikeHistoryItem = {
+      comment_id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478b002'),
+      liked_at: '2026-04-14T06:00:00.000Z',
+      comment_content: 'Remaining liked comment',
+    }
+    const firstPage: CursorCollectionResponse<MyLikeHistoryItem> = {
+      items: [firstComment, remainingComment],
+      has_more: true,
+      next_cursor: 'next-liked-page',
+    }
+
+    beforeEach(() => {
+      state.getMyLikes.mockResolvedValue(firstPage)
+      state.getSummary.mockResolvedValue({ likes: 40 })
+    })
+
+    it('keeps the confirmed total when a reset finishes before the unlike response', async () => {
+      const pendingUnlike = Promise.withResolvers<void>()
+      const finalSummary = Promise.withResolvers<LikesSummary>()
+      let writeStarted = false
+      let writeSettled = false
+      state.apiDelete.mockImplementationOnce(async () => {
+        writeStarted = true
+        await pendingUnlike.promise
+        writeSettled = true
+      })
+      state.getSummary.mockImplementation(async () => {
+        if (writeSettled) return finalSummary.promise
+        return { likes: writeStarted ? 39 : 40 }
+      })
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+      await wrapper.get('.unlike-btn').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      state.getMyLikes.mockResolvedValueOnce({
+        items: [remainingComment],
+        has_more: true,
+        next_cursor: 'after-reset',
+      } satisfies CursorCollectionResponse<MyLikeHistoryItem>)
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual([
+        'Remaining liked comment',
+      ])
+      expect(state.getMyLikes).toHaveBeenLastCalledWith(
+        { limit: 30, cursor: null },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(1)
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+      expect(state.getStats).not.toHaveBeenCalled()
+      expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith(firstComment.comment_id, {
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
+      expect(state.apiDelete.mock.calls[0]?.[1].signal.aborted).toBe(false)
+
+      pendingUnlike.resolve()
+      await flushPromises()
+
+      expect.soft(state.getSummary).toHaveBeenCalledTimes(2)
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(wrapper.get('.comment-text').text()).toBe('Remaining liked comment')
+      expect(wrapper.find('.unlike-btn[aria-disabled="true"]').exists()).toBe(false)
+      finalSummary.reject(new Error('Final summary unavailable'))
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('39')
+      expect(state.apiDelete).toHaveBeenCalledTimes(1)
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unlikeSuccess')
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each(['summary', 'stats'] as const)(
+      'resumes a cancelled %s read after unliking fails',
+      async (stage) => {
+        const pendingCount = Promise.withResolvers<LikesSummary>()
+        const pendingUnlike = Promise.withResolvers<void>()
+        let refreshing = false
+        let writeSettled = false
+        state.getSummary.mockImplementation(async () => {
+          if (!refreshing || writeSettled) return { likes: 40 }
+          return stage === 'summary' ? pendingCount.promise : {}
+        })
+        state.getStats.mockImplementation(() => pendingCount.promise)
+        state.apiDelete.mockImplementationOnce(async () => {
+          try {
+            await pendingUnlike.promise
+          } finally {
+            writeSettled = true
+          }
+        })
+        const wrapper = mountWithUnlikeDialog()
+        await flushPromises()
+        refreshing = true
+        pageSize.value = 30
+        await flushPromises()
+        const previousConfig =
+          stage === 'summary'
+            ? state.getSummary.mock.lastCall?.[0]
+            : state.getStats.mock.lastCall?.[0]
+        expect(previousConfig).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+        expect(previousConfig?.signal?.aborted).toBe(false)
+
+        await wrapper.get('.unlike-btn').trigger('click')
+        await wrapper.get('.confirm-dialog-confirm').trigger('click')
+        expect(previousConfig?.signal?.aborted).toBe(true)
+        pendingCount.resolve({ likes: 999 })
+        await flushPromises()
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+
+        pendingUnlike.reject(new Error('Unlike failed'))
+        await flushPromises()
+
+        expect.soft(state.getSummary).toHaveBeenCalledTimes(3)
+        expect(state.getStats).toHaveBeenCalledTimes(stage === 'stats' ? 1 : 0)
+        expect.soft(state.getSummary.mock.lastCall?.[0]?.signal).not.toBe(previousConfig?.signal)
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual([
+          'First liked comment',
+          'Remaining liked comment',
+        ])
+        expect(state.apiDelete).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it.each(['missing count', 'failure', 'zero count'] as const)(
+      'keeps the known count through pending fallback stats and handles %s',
+      async (outcome) => {
+        const pendingStats = Promise.withResolvers<LikesSummary>()
+        const wrapper = mountWithUnlikeDialog()
+        await flushPromises()
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        state.getSummary.mockResolvedValue({})
+        state.getStats.mockReturnValueOnce(pendingStats.promise)
+        pageSize.value = 30
+        await flushPromises()
+
+        expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('40')
+        expect(state.getSummary).toHaveBeenCalledTimes(2)
+        expect(state.getStats).toHaveBeenCalledExactlyOnceWith(state.getSummary.mock.lastCall?.[0])
+        if (outcome === 'failure') pendingStats.reject(new Error('Fallback stats unavailable'))
+        else pendingStats.resolve(outcome === 'zero count' ? { likes: 0 } : {})
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe(
+          outcome === 'zero count' ? '0' : '40'
+        )
+        expect(state.getMyLikes).toHaveBeenLastCalledWith(
+          { limit: 30, cursor: null },
+          { signal: expect.any(AbortSignal), skipErrorToast: true }
+        )
+        expect(state.apiDelete).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each(['missing count', 'failure'] as const)(
+      'uses the loaded row count when no count has been known and fallback stats return %s',
+      async (outcome) => {
+        state.getSummary.mockResolvedValue({})
+        if (outcome === 'failure')
+          state.getStats.mockRejectedValueOnce(new Error('Stats unavailable'))
+        else state.getStats.mockResolvedValueOnce({})
+        const wrapper = mountWithUnlikeDialog()
+        await flushPromises()
+
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+        expect(wrapper.findAll('.comment-text')).toHaveLength(2)
+        expect(state.getSummary).toHaveBeenCalledTimes(1)
+        expect(state.getStats).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
 
   describe('summary requests', () => {
     beforeEach(() => {
