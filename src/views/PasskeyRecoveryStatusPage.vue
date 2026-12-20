@@ -116,12 +116,17 @@ const router = useRouter()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const { t, locale } = useI18n()
+type RecoveryStatusErrorKey = 'auth.error.unknown' | 'auth.error.webauthnRegistrationFailed'
 
 const recoveryId = computed(() => String(route.params['id'] ?? ''))
 const status = ref<Awaited<ReturnType<typeof authService.getPasskeyRecoveryStatus>> | null>(null)
 const isLoading = ref(true)
 const isRegistering = ref(false)
-const errorMessage = ref('')
+const recoveryError = ref<{ key: RecoveryStatusErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = recoveryError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 const deviceName = ref(getDeviceInfo().device_name)
 const isTerminal = computed(() =>
   ['expired', 'denied', 'completed'].includes(status.value?.status ?? '')
@@ -189,14 +194,15 @@ async function refresh() {
   const isCurrent = () =>
     statusController === controller && !controller.signal.aborted && recoveryId.value === id
   isLoading.value = true
-  errorMessage.value = ''
+  recoveryError.value = null
 
   try {
     const response = await authService.getPasskeyRecoveryStatus(id, { signal: controller.signal })
     if (isCurrent()) status.value = response
   } catch (error) {
     if (isCurrent()) {
-      errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
+      recoveryError.value =
+        error instanceof ApiError ? { message: error.message } : { key: 'auth.error.unknown' }
     }
   } finally {
     if (statusController === controller) {
@@ -216,7 +222,7 @@ async function handleRegister() {
   const isCurrent = () =>
     registrationController === controller && !controller.signal.aborted && recoveryId.value === id
   isRegistering.value = true
-  errorMessage.value = ''
+  recoveryError.value = null
 
   try {
     const options = await authService.beginRecoveryPasskeyRegistration(
@@ -252,8 +258,10 @@ async function handleRegister() {
     authStore.clearLocalSession({ navigateToLogin: true })
   } catch (error) {
     if (isCurrent()) {
-      errorMessage.value =
-        error instanceof ApiError ? error.message : t('auth.error.webauthnRegistrationFailed')
+      recoveryError.value =
+        error instanceof ApiError
+          ? { message: error.message }
+          : { key: 'auth.error.webauthnRegistrationFailed' }
     }
   } finally {
     if (registrationController === controller) {
@@ -268,7 +276,7 @@ watch(
   () => {
     cancelOperations()
     status.value = null
-    errorMessage.value = ''
+    recoveryError.value = null
     deviceName.value = getDeviceInfo().device_name
     void refresh()
   },

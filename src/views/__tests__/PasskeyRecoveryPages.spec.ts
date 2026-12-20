@@ -1,6 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 
+import { ApiError } from '@/api'
 import PasskeyRecoveryPage from '../PasskeyRecoveryPage.vue'
 import PasskeyRecoveryStatusPage from '../PasskeyRecoveryStatusPage.vue'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -39,6 +41,7 @@ function deferred<T>() {
 }
 
 const state = vi.hoisted(() => ({
+  locale: { value: 'en-US' },
   route: {
     params: { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
   },
@@ -78,12 +81,16 @@ vi.mock('vue-router', async () => {
   }
 })
 
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-    locale: { value: 'en-US' },
-  }),
-}))
+vi.mock('vue-i18n', async () => {
+  const { ref } = await import('vue')
+  state.locale = ref('en-US')
+  return {
+    useI18n: () => ({
+      t: (key: string) => (state.locale.value === 'en-US' ? key : `${state.locale.value}:${key}`),
+      locale: state.locale,
+    }),
+  }
+})
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => state.authStore,
@@ -124,6 +131,7 @@ describe('Passkey recovery pages', () => {
 
   beforeEach(() => {
     vi.resetAllMocks()
+    state.locale.value = 'en-US'
     state.route.params.id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a001'
     state.api.startPasskeyRecovery.mockResolvedValue({ success: true })
     state.api.verifyPasskeyRecovery.mockResolvedValue({
@@ -149,6 +157,99 @@ describe('Passkey recovery pages', () => {
     state.webauthn.createWebAuthnCredential.mockResolvedValue(new BrowserPublicKeyCredential())
     state.webauthn.serializePublicKeyCredential.mockReturnValue({ id: 'credential-1' })
   })
+
+  it.each(['email', 'code'] as const)(
+    'updates the %s validation feedback when the locale changes',
+    async (field) => {
+      const wrapper = mountRecovery()
+      if (field === 'code') {
+        await wrapper.get('#recovery-email').setValue('tester@example.com')
+        await wrapper.get('form').trigger('submit.prevent')
+        await flushPromises()
+      }
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      const key = field === 'email' ? 'auth.emailRequired' : 'auth.error.codeRequired'
+      expect(wrapper.get('.field-error').text()).toBe(key)
+
+      state.locale.value = 'zh-CN'
+      await nextTick()
+
+      expect(wrapper.get('.field-error').text()).toBe(`zh-CN:${key}`)
+    }
+  )
+
+  it.each(['generic', 'api'] as const)(
+    'updates recovery %s errors without translating backend messages',
+    async (kind) => {
+      const message = 'Recovery backend message'
+      state.api.startPasskeyRecovery.mockRejectedValueOnce(
+        kind === 'api' ? new ApiError(message, 500) : new Error('Request failed')
+      )
+      const wrapper = mountRecovery()
+      await wrapper.get('#recovery-email').setValue('tester@example.com')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(wrapper.get('.field-error').text()).toBe(
+        kind === 'api' ? message : 'auth.error.unknown'
+      )
+
+      state.locale.value = 'zh-CN'
+      await nextTick()
+
+      expect(wrapper.get('.field-error').text()).toBe(
+        kind === 'api' ? message : 'zh-CN:auth.error.unknown'
+      )
+      expect(state.api.startPasskeyRecovery).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('updates the sent-code confirmation when the locale changes', async () => {
+    const wrapper = mountRecovery()
+    await wrapper.get('#recovery-email').setValue('tester@example.com')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('.auth-helper--emphasis').text()).toBe('auth.passkeyRecovery.codeSent')
+
+    state.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.get('.auth-helper--emphasis').text()).toBe('zh-CN:auth.passkeyRecovery.codeSent')
+    expect(state.api.startPasskeyRecovery).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['load', 'generic'],
+    ['load', 'api'],
+    ['register', 'generic'],
+    ['register', 'api'],
+  ] as const)(
+    'updates status-page %s %s errors without translating backend messages',
+    async (phase, kind) => {
+      const message = 'Status backend message'
+      const request =
+        phase === 'load'
+          ? state.api.getPasskeyRecoveryStatus
+          : state.api.beginRecoveryPasskeyRegistration
+      request.mockRejectedValueOnce(
+        kind === 'api' ? new ApiError(message, 500) : new Error('Request failed')
+      )
+      const wrapper = mountStatus()
+      await flushPromises()
+      if (phase === 'register') {
+        await wrapper.get('.recovery-register-btn').trigger('click')
+        await flushPromises()
+      }
+      const key = phase === 'load' ? 'auth.error.unknown' : 'auth.error.webauthnRegistrationFailed'
+      expect(wrapper.get('.field-error').text()).toBe(kind === 'api' ? message : key)
+
+      state.locale.value = 'zh-CN'
+      await nextTick()
+
+      expect(wrapper.get('.field-error').text()).toBe(kind === 'api' ? message : `zh-CN:${key}`)
+      expect(request).toHaveBeenCalledOnce()
+    }
+  )
 
   it('starts recovery, verifies the code, and routes to the recovery status page', async () => {
     const wrapper = mount(PasskeyRecoveryPage, {
