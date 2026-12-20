@@ -380,7 +380,33 @@ describe.each([
       reminders.value = new Set<string>(JSON.parse(localStorage.getItem(reminderKey) || '[]'))
     })
     const toast = vi.fn()
-    const runtime = shallowRef({ UI: { toast } } as JournalRuntime)
+    const runtime = shallowRef<JournalRuntime>({
+      UI: {
+        openDialog: vi.fn(),
+        icon: () => '',
+        hydrate: vi.fn(),
+        escape: String,
+        focusSelector: () => '',
+        refreshBackLabel: vi.fn(),
+        closeDialog: vi.fn(),
+        toast,
+        dispose: vi.fn(),
+      },
+      Experience: { savedFeedback: vi.fn() },
+      SpatialMotion: {
+        layout: async (_root, update) => {
+          await update()
+        },
+        preview: vi.fn(),
+        stopPreview: vi.fn(),
+      },
+      getMotion: () => 'reduced',
+      setMotion: vi.fn(),
+      mount: vi.fn(),
+      refreshLocalizedControls: vi.fn(),
+      transition: vi.fn(),
+      dispose: vi.fn(),
+    })
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/schedule', component: { render: () => null } }],
