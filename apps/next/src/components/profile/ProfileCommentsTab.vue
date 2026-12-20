@@ -33,6 +33,8 @@
           :key="comment.id"
           v-memo="getUserCommentMemo(comment)"
           class="timeline-item"
+          :data-pagination-id="comment.id"
+          tabindex="-1"
           :class="{ 'timeline-item--deleting': deletingIds.has(comment.id) }"
           :style="{ '--i': idx }"
         >
@@ -124,6 +126,7 @@ import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -144,6 +147,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.delete-btn')
 
 const comments = ref<UserComment[]>([])
@@ -254,6 +258,8 @@ async function fetchComments(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
       return false
+    const nextHasMore = Boolean(res.has_more && res.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeUserComment)
       .filter((comment) => !removedIds.has(comment.id))
@@ -265,10 +271,13 @@ async function fetchComments(reset = true): Promise<boolean> {
       comments.value.push(...nextItems.filter((comment) => !existingIds.has(comment.id)))
     }
     nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshCommentsSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === commentsRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)

@@ -61,6 +61,7 @@
             <ProfilePostPreviewCard
               v-for="(item, idx) in group.items"
               :key="item.id"
+              :data-pagination-id="item.id"
               class="history-card glass-surface--elevated"
               :style="{ '--stagger': idx }"
               :preview="item.preview"
@@ -131,6 +132,7 @@ import {
   type PostPreviewModel,
 } from '@/components/profile/postPreview'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 
 withDefaults(
   defineProps<{
@@ -151,6 +153,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.history-card')
 const removalFocus = useProfileRemovalFocus(root, '.clear-history-btn')
 
 const history = ref<HistoryPreviewRecord[]>([])
@@ -285,6 +288,8 @@ async function fetchHistory(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== historyRequestToken)
       return false
+    const nextHasMore = Boolean(res.has_more && res.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
 
     const transformedItems = (Array.isArray(res.items) ? res.items : []).map((item) =>
       buildHistoryPostPreview(item, t('profile.unknownPost'))
@@ -296,10 +301,13 @@ async function fetchHistory(reset = true): Promise<boolean> {
       history.value.push(...transformedItems.filter((item) => !existingIds.has(String(item.id))))
     }
     nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshHistorySummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === historyRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== historyRequestToken)

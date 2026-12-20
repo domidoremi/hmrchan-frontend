@@ -35,6 +35,8 @@
           :key="comment.id"
           v-memo="getLikedCommentMemo(comment)"
           class="timeline-item"
+          :data-pagination-id="comment.id"
+          tabindex="-1"
           :style="{ '--stagger': idx }"
         >
           <div class="timeline-rail">
@@ -125,6 +127,7 @@ import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -165,6 +168,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.unlike-btn')
 
 const comments = ref<LikedComment[]>([])
@@ -268,6 +272,8 @@ async function fetchLikes(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
       return false
+    const nextHasMore = Boolean(res.has_more && res.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeLikedComment)
       .filter((comment) => !removedIds.has(String(comment.id)))
@@ -279,10 +285,13 @@ async function fetchLikes(reset = true): Promise<boolean> {
       comments.value.push(...nextItems.filter((comment) => !existingIds.has(String(comment.id))))
     }
     nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshLikesSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === likesRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
