@@ -78,7 +78,7 @@
         v-if="error && !isUsingFallback"
         variant="error"
         title-tag="h2"
-        :description="error"
+        :description="error.message ?? t('common.error')"
         @action="fetchPosts"
       />
 
@@ -320,7 +320,7 @@ const posts = ref<PostListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const failedLoadMode = ref<'refresh' | 'more' | null>(null)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 const nextCursor = ref<string | null>(null)
@@ -690,11 +690,7 @@ async function fetchPosts(reset = true) {
     if (!reset || posts.value.length > 0) {
       failedLoadMode.value = reset ? 'refresh' : 'more'
     } else {
-      if (err instanceof ApiError) {
-        error.value = err.message
-      } else {
-        error.value = t('common.error')
-      }
+      error.value = { message: err instanceof ApiError ? err.message : null }
     }
 
     return false
