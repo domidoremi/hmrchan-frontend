@@ -1,9 +1,16 @@
 import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Discussion } from '@/api'
+import { ApiError, type Discussion } from '@/api'
 import { getPublicSnapshot } from '@/utils/cache'
 import CommunityPage from '../CommunityPage.vue'
+
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
 
 const mocks = vi.hoisted(() => ({
   discussionSearch: vi.fn(),
@@ -25,14 +32,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: translate, locale: i18nLocale }),
 }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/api', () => ({
   discussionService: { search: mocks.discussionSearch },
   communityService: { getTrending: mocks.trending },
   ApiError: class extends Error {
-    status?: number
+    status: number
+
+    constructor(message: string, status: number) {
+      super(message)
+      this.status = status
+    }
   },
 }))
 vi.mock('@/stores', async () => {
@@ -70,7 +82,7 @@ function discussion(id: string): Discussion {
 }
 
 const globalOptions = {
-  mocks: { $t: (key: string) => key },
+  mocks: { $t: translate },
   stubs: {
     Button: true,
     LoadMoreSection: true,
@@ -120,6 +132,8 @@ async function enterSearch(wrapper: VueWrapper, query = 'reader') {
 }
 
 beforeEach(() => {
+  i18nLocale.value = 'en'
+  i18nMessages = {}
   vi.clearAllMocks()
   mocks.authState.isAuthenticated = false
   mocks.discussionState.items = []
@@ -304,6 +318,53 @@ describe('community request lifecycle', () => {
       wrapper.unmount()
     }
   })
+
+  it.each([
+    {
+      name: 'generic errors',
+      error: new Error('search failed'),
+      initialMessage: 'Unable to search discussions',
+      localizedMessage: 'ディスカッションを検索できませんでした',
+    },
+    {
+      name: 'API errors',
+      error: new ApiError('Search backend message', 400),
+      initialMessage: 'Search backend message',
+      localizedMessage: 'Search backend message',
+    },
+  ])(
+    'updates search error descriptions for $name without refetching',
+    async ({ error, initialMessage, localizedMessage }) => {
+      vi.useFakeTimers()
+      i18nMessages = {
+        en: { 'common.error': 'Unable to search discussions' },
+        ja: { 'common.error': 'ディスカッションを検索できませんでした' },
+      }
+      mocks.discussionSearch.mockRejectedValue(error)
+      const wrapper = setup()
+      try {
+        await enterSearch(wrapper)
+        expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
+          variant: 'error',
+          description: initialMessage,
+        })
+        expect(mocks.discussionSearch).toHaveBeenCalledTimes(1)
+
+        i18nLocale.value = 'ja'
+        await vi.advanceTimersByTimeAsync(350)
+        await flushPromises()
+
+        expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
+          variant: 'error',
+          description: localizedMessage,
+        })
+        expect(mocks.discussionSearch).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('ignores an older search snapshot after a newer query completes', async () => {
     vi.useFakeTimers()

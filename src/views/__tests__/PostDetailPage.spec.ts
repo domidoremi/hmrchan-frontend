@@ -12,6 +12,9 @@ import PostDetailPage from '../PostDetailPage.vue'
 
 enableAutoUnmount(afterEach)
 
+const i18nLocale = ref<'en' | 'ja'>('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
 type MockPost = Partial<Omit<PostDetailResponse, 'media_files'>> & {
   id: string
   media_files?: Partial<MediaFile>[]
@@ -101,7 +104,7 @@ vi.mock('vue-router', async () => {
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    locale: ref('en'),
+    locale: i18nLocale,
     t: (key: string, params?: Record<string, unknown>) => {
       if (key === 'post.publishedAt' && params?.['date']) {
         return `${key}:${params['date']}`
@@ -109,7 +112,7 @@ vi.mock('vue-i18n', () => ({
       if (key === 'media.imagePosition' || key === 'media.videoPosition') {
         return `${key}:${params?.['index']}/${params?.['total']}`
       }
-      return key
+      return i18nMessages[i18nLocale.value]?.[key] ?? key
     },
   }),
 }))
@@ -246,6 +249,7 @@ vi.mock('@/utils/bodyScrollLock', () => ({
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     name: 'StateIndicator',
+    props: ['variant', 'description'],
     emits: ['action'],
     template: `<button data-testid="state-indicator" @click="$emit('action')" />`,
   },
@@ -444,6 +448,8 @@ const PostCommentListHarness = defineComponent({
 
 describe('PostDetailPage', () => {
   beforeEach(() => {
+    i18nLocale.value = 'en'
+    i18nMessages = {}
     auth.isAuthenticated.value = true
     auth.isInitialized.value = true
     transitionAuthSessionScope('account-a')
@@ -800,6 +806,39 @@ describe('PostDetailPage', () => {
       expect(wrapper.get('.post-title').text()).toContain('Next post')
       expect(wrapper.find(overlay).exists()).toBe(false)
       expect(document.body.style.position).not.toBe('fixed')
+    }
+  )
+
+  it.each(['generic', 'API'] as const)(
+    'keeps the %s load error visible when the language changes without refetching',
+    async (kind) => {
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load post' },
+        ja: { 'common.error': '投稿を読み込めませんでした' },
+      }
+      const apiMessage = 'Post is temporarily unavailable'
+      mocks.loadCachedPostMock.mockRejectedValueOnce(
+        kind === 'API' ? new mocks.MockApiError(apiMessage, 400) : new Error('Post request failed')
+      )
+      const wrapper = mountDetailPage()
+      await flushPromises()
+
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
+        variant: 'error',
+        description: kind === 'API' ? apiMessage : 'Unable to load post',
+      })
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+
+      i18nLocale.value = 'ja'
+      await flushPromises()
+
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
+        variant: 'error',
+        description: kind === 'API' ? apiMessage : '投稿を読み込めませんでした',
+      })
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
     }
   )
 
