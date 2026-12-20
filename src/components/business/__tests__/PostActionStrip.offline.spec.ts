@@ -44,7 +44,7 @@ async function setup() {
   return { wrapper, auth, info, error, success }
 }
 
-describe('PostActionStrip durable queue confirmation', () => {
+describe('PostActionStrip favorite actions', () => {
   beforeEach(() => {
     enqueue.mockReset()
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
@@ -52,6 +52,103 @@ describe('PostActionStrip durable queue confirmation', () => {
     vi.spyOn(favoriteService, 'create').mockRejectedValue(new TypeError('Offline'))
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('waits for the initial favorite status before allowing an action', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(pending.promise)
+    const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+    const { wrapper } = await setup()
+
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    await wrapper.get('button').trigger('click')
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+
+    pending.resolve({ is_favorited: true })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(remove).toHaveBeenCalledWith(POST_ID)
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+  })
+
+  it.each(['post', 'account'] as const)(
+    'clears the old favorite state and waits for the new %s status',
+    async (target) => {
+      vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: true })
+      const { wrapper, auth } = await setup()
+      expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+      vi.mocked(favoriteService.check).mockReturnValueOnce(pending.promise)
+      const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+      vi.mocked(favoriteService.create).mockResolvedValueOnce(
+        {} as Awaited<ReturnType<typeof favoriteService.create>>
+      )
+
+      if (target === 'post') await wrapper.setProps({ postId: NEXT_POST_ID })
+      else {
+        auth.user = {
+          id: 'owner-b',
+          username: 'other',
+          email: 'other@example.test',
+          created_at: '',
+        }
+      }
+      await flushPromises()
+
+      expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+      expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+      await wrapper.get('button').trigger('click')
+      expect(favoriteService.create).not.toHaveBeenCalled()
+      expect(remove).not.toHaveBeenCalled()
+
+      pending.resolve({ is_favorited: false })
+      await flushPromises()
+      expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(favoriteService.create).toHaveBeenCalledWith(
+        target === 'post' ? NEXT_POST_ID : POST_ID
+      )
+      expect(remove).not.toHaveBeenCalled()
+      expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    }
+  )
+
+  it('keeps a newer status request pending after an older request finishes', async () => {
+    const older = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    const newer = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    vi.mocked(favoriteService.check)
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise)
+    const { wrapper } = await setup()
+    await wrapper.setProps({ postId: NEXT_POST_ID })
+
+    older.resolve({ is_favorited: true })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+
+    newer.resolve({ is_favorited: true })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('releases the status wait after a failed read', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(pending.promise)
+    const { wrapper } = await setup()
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+
+    pending.reject(new TypeError('Offline'))
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+  })
 
   it('shows queued success only after durable enqueue resolves', async () => {
     let commit: (id: string) => void = () => {}
