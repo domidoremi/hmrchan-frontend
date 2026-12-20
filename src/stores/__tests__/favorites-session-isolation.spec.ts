@@ -308,7 +308,7 @@ describe('favorites deferred settlement across native private session resets', (
     if (outcome === 'resolution') serviceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
     else serviceMocks.getSummary.mockRejectedValueOnce(new Error('Current summary failed'))
     expect(await store.fetchFavorites(true)).toBe(true)
-    expect(store.total).toBe(outcome === 'resolution' ? 8 : expectedItems.length)
+    expect(store.total).toBe(outcome === 'resolution' ? 8 : 7)
   })
 
   it.each([

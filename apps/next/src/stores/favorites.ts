@@ -210,7 +210,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return fetchFavorites(false)
   }
 
-  async function refreshSummary(fallbackToLocalItems = true): Promise<void> {
+  async function refreshSummary(): Promise<void> {
     const sessionVersion = restoreSessionVersion
     const countRevision = favoriteCountRevision
     const requestToken = ++summaryRequestToken
@@ -222,10 +222,9 @@ export const useFavoritesStore = defineStore('favorites', () => {
     try {
       const summary = await favoriteService.getSummary({ skipErrorToast: true })
       if (!isCurrentRequest()) return
-      total.value = normalizeFavoritesSummaryCount(summary)
+      total.value = normalizeFavoritesSummaryCount(summary) ?? total.value
     } catch {
-      if (!isCurrentRequest() || !fallbackToLocalItems) return
-      total.value = items.value.length > 0 ? items.value.length : null
+      // Keep unknown totals unset so the visible row count remains a live fallback.
     }
   }
 
@@ -361,7 +360,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       }
       confirmCheckedPost(original.post_id, true)
       if (!alreadyPresent && typeof total.value === 'number') total.value += 1
-      await refreshSummary(false)
+      await refreshSummary()
       return { success: sessionVersion === restoreSessionVersion }
     } catch {
       return { success: false }

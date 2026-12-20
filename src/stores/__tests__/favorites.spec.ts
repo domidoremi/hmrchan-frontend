@@ -316,6 +316,58 @@ describe('favorites store', () => {
     }
   )
 
+  it.each([
+    { summaryCount: 'missing', summary: {}, expectedTotal: 8 },
+    { summaryCount: 'valid zero', summary: { total: 0 }, expectedTotal: 0 },
+  ])('handles a $summaryCount count in the restore summary', async ({ summary, expectedTotal }) => {
+    const original = favoriteFixture(10, 1)
+    const retained = favoriteFixture(11, 2)
+    favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 7 })
+    const store = await seedFavorites([retained])
+    expect(store.total).toBe(7)
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    favoriteServiceMocks.getSummary.mockResolvedValueOnce(summary)
+
+    expect(await store.restoreFavorite(original)).toEqual({ success: true })
+    expect(store.items).toEqual([original, retained])
+    expect(store.total).toBe(expectedTotal)
+  })
+
+  it('keeps the confirmed total when the restore summary fails on a partial list', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([favoriteFixture(11, 2)])
+    store.total = 7
+    favoriteServiceMocks.create.mockResolvedValueOnce(original)
+    favoriteServiceMocks.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+
+    expect(await store.restoreFavorite(original)).toEqual({ success: true })
+    expect(store.total).toBe(8)
+  })
+
+  it.each(['missing', 'rejected'] as const)(
+    'keeps an unknown total after restoring an item with a %s summary',
+    async (outcome) => {
+      const original = favoriteFixture(10, 1)
+      const retained = favoriteFixture(11, 2)
+      const store = useFavoritesStore()
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [retained],
+        next_cursor: 'opaque:initial-page',
+        has_more: true,
+      })
+      favoriteServiceMocks.getSummary.mockResolvedValueOnce({})
+      expect(await store.fetchFavorites(true)).toBe(true)
+      expect(store.total).toBeNull()
+      favoriteServiceMocks.create.mockResolvedValueOnce(original)
+      if (outcome === 'missing') favoriteServiceMocks.getSummary.mockResolvedValueOnce({})
+      else favoriteServiceMocks.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+
+      expect(await store.restoreFavorite(original)).toEqual({ success: true })
+      expect(store.items).toEqual([original, retained])
+      expect(store.total).toBeNull()
+    }
+  )
+
   it('isolates pending checks across reset even when an old check settles first', async () => {
     const original = favoriteFixture(10, 1)
     const store = await seedFavorites([])
