@@ -23,7 +23,7 @@
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
-        :description="error"
+        :description="error.message ?? $t('common.error')"
         @action="fetchAuthors"
       />
 
@@ -104,7 +104,7 @@ const navigate = useNavigationFeedback(() => t('nav.authors'), [() => route.full
 const authors = ref<AuthorListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
@@ -255,11 +255,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     }
 
     if (needsFirstPageRefresh) {
-      if (err instanceof ApiError) {
-        error.value = err.message
-      } else {
-        error.value = t('common.error')
-      }
+      error.value = { message: err instanceof ApiError ? err.message : null }
     }
 
     return false

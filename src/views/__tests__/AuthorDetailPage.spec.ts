@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, KeepAlive, nextTick, reactive, type Component } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, reactive, ref, type Component } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -8,6 +8,7 @@ import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
 const mocks = vi.hoisted(() => ({
+  ApiError: class extends Error {},
   useRealRouter: false,
   author: vi.fn(),
   posts: vi.fn(),
@@ -18,6 +19,17 @@ const mocks = vi.hoisted(() => ({
   storeNavigation: vi.fn(),
   cachePreview: vi.fn(),
 }))
+const locale = ref<'keys' | 'en' | 'ja'>('keys')
+const genericErrorMessages = {
+  en: 'Unable to load author content',
+  ja: '著者の情報を読み込めませんでした',
+}
+const translate = (key: string) => {
+  const currentLocale = locale.value
+  return key === 'common.error' && currentLocale !== 'keys'
+    ? genericErrorMessages[currentLocale]
+    : key
+}
 const route = reactive({
   name: 'author-detail',
   params: { id: 'author-one' },
@@ -34,11 +46,11 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: translate, locale }),
 }))
 vi.mock('@/api', () => ({
   authorService: { getAuthor: mocks.author, listAuthorPosts: mocks.posts },
-  ApiError: class extends Error {},
+  ApiError: mocks.ApiError,
 }))
 vi.mock('@/utils/cache', () => ({
   authorCache: { getAuthor: vi.fn(), setAuthor: vi.fn() },
@@ -58,7 +70,7 @@ const setup = (component: Component = AuthorDetailPage, attachTo?: Element, rout
     ...(attachTo ? { attachTo } : {}),
     global: {
       ...(router ? { plugins: [router] } : {}),
-      mocks: { $t: (key: string) => key },
+      mocks: { $t: translate },
       stubs: {
         Avatar: true,
         Skeleton: true,
@@ -80,6 +92,7 @@ const setup = (component: Component = AuthorDetailPage, attachTo?: Element, rout
   })
 beforeEach(() => {
   vi.clearAllMocks()
+  locale.value = 'keys'
   mocks.useRealRouter = false
   mocks.push.mockReset().mockResolvedValue(undefined)
   route.name = 'author-detail'
@@ -99,6 +112,77 @@ beforeEach(() => {
   })
   mocks.fallbackAuthor.mockReset().mockReturnValue(null)
   mocks.fallbackPosts.mockReset().mockReturnValue({ items: [], next_cursor: null, has_more: false })
+})
+
+describe('author detail error locale changes', () => {
+  it.each(['generic', 'API'] as const)(
+    'keeps initial-load %s errors visible without refetching',
+    async (kind) => {
+      locale.value = 'en'
+      const apiMessage = 'Custom author access message'
+      mocks.author.mockRejectedValueOnce(
+        kind === 'API' ? new mocks.ApiError(apiMessage) : new Error('Author lookup failed')
+      )
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        const indicator = wrapper.getComponent(StateIndicator)
+        expect(indicator.props('variant')).toBe('error')
+        expect(indicator.props('description')).toBe(
+          kind === 'API' ? apiMessage : genericErrorMessages.en
+        )
+        expect(mocks.author).toHaveBeenCalledOnce()
+        expect(mocks.posts).toHaveBeenCalledOnce()
+
+        locale.value = 'ja'
+        await flushPromises()
+
+        const localizedIndicator = wrapper.getComponent(StateIndicator)
+        expect(localizedIndicator.props('variant')).toBe('error')
+        expect(mocks.author).toHaveBeenCalledOnce()
+        expect(mocks.posts).toHaveBeenCalledOnce()
+        expect(localizedIndicator.props('description')).toBe(
+          kind === 'API' ? apiMessage : genericErrorMessages.ja
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['generic', 'API'] as const)(
+    'keeps pagination %s errors visible without refetching',
+    async (kind) => {
+      locale.value = 'en'
+      const apiMessage = 'Custom author posts message'
+      mocks.posts.mockRejectedValueOnce(
+        kind === 'API' ? new mocks.ApiError(apiMessage) : new Error('Author posts lookup failed')
+      )
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        await wrapper.get('.author-load-more button').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toBe(
+          kind === 'API' ? apiMessage : genericErrorMessages.en
+        )
+        expect(mocks.author).toHaveBeenCalledOnce()
+        expect(mocks.posts).toHaveBeenCalledTimes(2)
+
+        locale.value = 'ja'
+        await flushPromises()
+
+        expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+        expect(mocks.author).toHaveBeenCalledOnce()
+        expect(mocks.posts).toHaveBeenCalledTimes(2)
+        expect(wrapper.get('[role="alert"]').text()).toBe(
+          kind === 'API' ? apiMessage : genericErrorMessages.ja
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 })
 
 it('clears a fallback author when a reused route switches to an unavailable author', async () => {

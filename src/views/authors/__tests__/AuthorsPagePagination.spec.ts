@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AuthorListItem, CursorCollectionResponse } from '@/api'
+import { ApiError, type AuthorListItem, type CursorCollectionResponse } from '@/api'
 import { getPublicSnapshot } from '@/utils/cache'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import AuthorsPage from '@/views/AuthorsPage.vue'
@@ -19,11 +19,21 @@ const { setAuthorsCache, setSnapshot } = vi.hoisted(() => ({
   setAuthorsCache: vi.fn(),
   setSnapshot: vi.fn(),
 }))
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
+
 vi.mock('@/views/AuthorDetailPage.vue', () => {
   detailLoaded()
   return { default: {} }
 })
-vi.mock('@/api', () => ({ authorService: { listAuthors }, ApiError: Error }))
+vi.mock('@/api', () => ({
+  authorService: { listAuthors },
+  ApiError: class extends Error {},
+}))
 vi.mock('@/utils/cache', () => ({
   authorCache: { getList: getAuthorsCache, setList: setAuthorsCache },
   getPublicSnapshot: getSnapshot,
@@ -35,7 +45,7 @@ vi.mock('@/fallbacks/publicPageFallback', async (importOriginal) => ({
 }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: translate, locale: i18nLocale }),
 }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -69,6 +79,8 @@ let intersectionObserver: IntersectionObserver | null
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  i18nLocale.value = 'en'
+  i18nMessages = {}
   listAuthors.mockReset().mockRejectedValue(new Error('Unexpected author page request'))
   getAuthorsCache.mockReset().mockResolvedValue(null)
   setAuthorsCache.mockReset().mockResolvedValue(undefined)
@@ -97,7 +109,7 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const render = () => mount(AuthorsPage, { global: { mocks: { $t: (key: string) => key } } })
+const render = () => mount(AuthorsPage, { global: { mocks: { $t: translate } } })
 
 const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
   wrapper.findAll('.authors-grid article').map((card) => card.text())
@@ -110,6 +122,52 @@ function intersect(target: Element) {
 }
 
 describe('Author directory pagination', () => {
+  it('updates a generic first-page error for the current locale without refetching', async () => {
+    i18nMessages = {
+      en: { 'common.error': 'Unable to load authors' },
+      ja: { 'common.error': '作者を読み込めませんでした' },
+    }
+    listAuthors.mockRejectedValueOnce(new Error('Unexpected failure'))
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.state-indicator--error .state-indicator__description').text()).toBe(
+      'Unable to load authors'
+    )
+
+    i18nLocale.value = 'ja'
+    await flushPromises()
+
+    expect(listAuthors).toHaveBeenCalledOnce()
+    expect(getAuthorsCache).toHaveBeenCalledOnce()
+    expect(wrapper.get('.state-indicator--error .state-indicator__description').text()).toBe(
+      '作者を読み込めませんでした'
+    )
+  })
+
+  it('preserves an API first-page error when the locale changes without refetching', async () => {
+    i18nMessages = {
+      en: { 'common.error': 'Unable to load authors' },
+      ja: { 'common.error': '作者を読み込めませんでした' },
+    }
+    listAuthors.mockRejectedValueOnce(new ApiError('Author directory is unavailable'))
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('.state-indicator--error .state-indicator__description').text()).toBe(
+      'Author directory is unavailable'
+    )
+
+    i18nLocale.value = 'ja'
+    await flushPromises()
+
+    expect(listAuthors).toHaveBeenCalledOnce()
+    expect(getAuthorsCache).toHaveBeenCalledOnce()
+    expect(wrapper.get('.state-indicator--error .state-indicator__description').text()).toBe(
+      'Author directory is unavailable'
+    )
+  })
+
   it.each(['live', 'cache', 'snapshot'])(
     'keeps unique cards and skips a blank cursor on the %s first page',
     async (source) => {
