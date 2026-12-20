@@ -13,6 +13,7 @@ const sessionMocks = vi.hoisted(() => ({
   trustDevice: vi.fn<typeof deviceService.trustDevice>(),
   untrustDevice: vi.fn<typeof deviceService.untrustDevice>(),
   updateDeviceName: vi.fn<typeof deviceService.updateDeviceName>(),
+  isVerificationCancelledError: vi.fn<(error: unknown) => boolean>(),
   error: vi.fn(),
   success: vi.fn(),
 }))
@@ -38,7 +39,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('@/api/verificationBridge', () => ({
-  isVerificationCancelledError: () => false,
+  isVerificationCancelledError: sessionMocks.isVerificationCancelledError,
 }))
 
 const otherDevice: Device = {
@@ -98,6 +99,12 @@ describe('useSessionManagement', () => {
       error: 'devices.error.updateNameFailed',
     },
   ]
+  const perDeviceMutationCases = mutationCases.filter(
+    ({ request }) => request !== sessionMocks.revokeAllDevices
+  )
+  const deviceActionCases = perDeviceMutationCases.filter(
+    ({ request }) => request !== sessionMocks.updateDeviceName
+  )
 
   function deferMutations(pending: Promise<void>) {
     const completeWrite = async () => {
@@ -116,6 +123,7 @@ describe('useSessionManagement', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     sessionMocks.getDevices.mockResolvedValue({ items: [currentDevice] })
+    sessionMocks.isVerificationCancelledError.mockReturnValue(false)
     deferMutations(Promise.resolve())
     scope = effectScope()
     const instance = scope.run(useSessionManagement)
@@ -329,6 +337,190 @@ describe('useSessionManagement', () => {
       expect(session.isLoading.value).toBe(false)
       expect(session.isRevoking.value).toBe(false)
       expect(result).toBe(operation.request === sessionMocks.updateDeviceName ? false : undefined)
+    }
+  )
+
+  it.each(perDeviceMutationCases)(
+    'ignores a duplicate $name until its refresh finishes and allows a later attempt',
+    async (operation) => {
+      const write = Promise.withResolvers<void>()
+      const refresh = Promise.withResolvers<{ items: Device[] }>()
+      deferMutations(write.promise)
+      sessionMocks.getDevices.mockReturnValueOnce(refresh.promise)
+      const pending = [operation.run()]
+      const confirmationsPerAttempt = operation.request === sessionMocks.revokeDevice ? 1 : 0
+
+      try {
+        pending.push(operation.run())
+        expect(operation.request).toHaveBeenCalledOnce()
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsPerAttempt)
+        await pending[1]
+
+        write.resolve()
+        await flushPromises()
+        expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+
+        pending.push(operation.run())
+        expect(operation.request).toHaveBeenCalledOnce()
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsPerAttempt)
+        await pending[2]
+
+        refresh.resolve({ items: [currentDevice] })
+        await pending[0]
+        await operation.run()
+
+        expect(operation.request).toHaveBeenCalledTimes(2)
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsPerAttempt * 2)
+        expect(sessionMocks.getDevices).toHaveBeenCalledTimes(2)
+        expect(sessionMocks.success).toHaveBeenCalledTimes(2)
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+      } finally {
+        write.resolve()
+        refresh.resolve({ items: [currentDevice] })
+        await Promise.all(pending)
+      }
+    }
+  )
+
+  it('shares a device action lock between trust, untrust, and revoke requests', async () => {
+    const write = Promise.withResolvers<void>()
+    const refresh = Promise.withResolvers<{ items: Device[] }>()
+    deferMutations(write.promise)
+    sessionMocks.getDevices.mockReturnValueOnce(refresh.promise)
+    const pending = [session.toggleTrust({ ...currentDevice, is_trusted: false })]
+
+    try {
+      pending.push(session.toggleTrust(currentDevice), session.revokeSession(currentDevice.id))
+      expect(sessionMocks.trustDevice).toHaveBeenCalledOnce()
+      expect(sessionMocks.untrustDevice).not.toHaveBeenCalled()
+      expect(sessionMocks.revokeDevice).not.toHaveBeenCalled()
+      expect(window.confirm).not.toHaveBeenCalled()
+
+      write.resolve()
+      await flushPromises()
+      expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+      pending.push(session.toggleTrust(currentDevice), session.revokeSession(currentDevice.id))
+      expect(sessionMocks.untrustDevice).not.toHaveBeenCalled()
+      expect(sessionMocks.revokeDevice).not.toHaveBeenCalled()
+      expect(window.confirm).not.toHaveBeenCalled()
+
+      refresh.resolve({ items: [currentDevice] })
+      await Promise.all(pending)
+      await session.toggleTrust(currentDevice)
+      expect(sessionMocks.untrustDevice).toHaveBeenCalledOnce()
+      expect(sessionMocks.getDevices).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+    } finally {
+      write.resolve()
+      refresh.resolve({ items: [currentDevice] })
+      await Promise.all(pending)
+    }
+  })
+
+  it('keeps other devices, name writes, device actions, and revoke-all independent', async () => {
+    const write = Promise.withResolvers<void>()
+    deferMutations(write.promise)
+    const pending = [
+      session.updateDeviceName(currentDevice.id, 'Current name'),
+      session.updateDeviceName(otherDevice.id, 'Other name'),
+      session.toggleTrust({ ...currentDevice, is_trusted: false }),
+      session.revokeSession(otherDevice.id),
+      session.revokeAllOthers(),
+    ]
+
+    try {
+      expect(sessionMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.trustDevice).toHaveBeenCalledOnce()
+      expect(sessionMocks.revokeDevice).toHaveBeenCalledOnce()
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+      expect(window.confirm).toHaveBeenCalledTimes(2)
+    } finally {
+      write.resolve()
+      await Promise.all(pending)
+    }
+  })
+
+  it.each(perDeviceMutationCases)(
+    'allows another $name after the write fails',
+    async (operation) => {
+      operation.request.mockRejectedValueOnce(new Error('Device update failed'))
+
+      await operation.run()
+      await operation.run()
+
+      expect(operation.request).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+      expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith(operation.success)
+      expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith(operation.error)
+    }
+  )
+
+  it.each(deviceActionCases)(
+    'allows another $name after verification is cancelled',
+    async (operation) => {
+      sessionMocks.isVerificationCancelledError.mockReturnValue(true)
+      operation.request.mockRejectedValueOnce(new Error('Verification cancelled'))
+
+      await operation.run()
+      await operation.run()
+
+      expect(operation.request).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+      expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith(operation.success)
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not reserve a device action when revocation is not confirmed', async () => {
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    await session.revokeSession(otherDevice.id)
+    expect(sessionMocks.revokeDevice).not.toHaveBeenCalled()
+    expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+
+    await session.revokeSession(otherDevice.id)
+
+    expect(window.confirm).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.revokeDevice).toHaveBeenCalledOnce()
+    expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+  })
+
+  it.each(perDeviceMutationCases)(
+    'keeps a new $name locked when the previous session write completes',
+    async (operation) => {
+      const previousWrite = Promise.withResolvers<void>()
+      const currentWrite = Promise.withResolvers<void>()
+      deferMutations(previousWrite.promise)
+      const pending = [operation.run()]
+
+      try {
+        expect(operation.request).toHaveBeenCalledOnce()
+        session.resetSessionState()
+        deferMutations(currentWrite.promise)
+        pending.push(operation.run())
+        expect(operation.request).toHaveBeenCalledTimes(2)
+
+        previousWrite.resolve()
+        await pending[0]
+        expect(sessionMocks.success).not.toHaveBeenCalled()
+        expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+
+        pending.push(operation.run())
+        expect(operation.request).toHaveBeenCalledTimes(2)
+        await pending[2]
+
+        currentWrite.resolve()
+        await pending[1]
+        await operation.run()
+
+        expect(operation.request).toHaveBeenCalledTimes(3)
+        expect(sessionMocks.getDevices).toHaveBeenCalledTimes(2)
+        expect(sessionMocks.success).toHaveBeenCalledTimes(2)
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+      } finally {
+        previousWrite.resolve()
+        currentWrite.resolve()
+        await Promise.all(pending)
+      }
     }
   )
 
