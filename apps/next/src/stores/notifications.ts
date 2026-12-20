@@ -615,8 +615,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const lifecycleToken = streamLifecycleToken
     streamReconnectTimer = setTimeout(async () => {
       if (!isCurrentStreamLifecycle(lifecycleToken)) return
-      await refreshStreamData()
+      const [notificationsOk, summaryOk] = await refreshStreamData()
       if (!isCurrentStreamLifecycle(lifecycleToken)) return
+      if (!notificationsOk || !summaryOk) {
+        scheduleReconnect()
+        return
+      }
       void openStreamConnection()
     }, delay)
   }

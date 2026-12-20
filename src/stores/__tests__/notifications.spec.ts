@@ -1742,6 +1742,126 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it.each(['notifications', 'summary'] as const)(
+    'retries a failed automatic %s refresh before reopening the stream',
+    async (failedRequest) => {
+      vi.useFakeTimers()
+      const previous = createMessage('previous')
+      const missed = createMessage('missed', { last_event_at: '2026-03-30T01:00:00Z' })
+      const initialPage = { items: [previous], has_more: false }
+      const initialSummary = createSummary({ total: 1 })
+      const recoveredSummary = createSummary({ total: 2 })
+      const getInbox = vi.mocked(inboxService.getInbox)
+      getInbox
+        .mockResolvedValue({ items: [previous, missed], has_more: false })
+        .mockResolvedValueOnce(initialPage)
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getSummary.mockResolvedValue(recoveredSummary).mockResolvedValueOnce(initialSummary)
+      if (failedRequest === 'notifications') {
+        getInbox.mockRejectedValueOnce(new Error('Reconnect list unavailable'))
+        getSummary.mockResolvedValueOnce(initialSummary)
+      } else {
+        getInbox.mockResolvedValueOnce(initialPage)
+        getSummary.mockRejectedValueOnce(new Error('Reconnect summary unavailable'))
+      }
+      apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Initial stream failed'))
+      const ready = mockLiveInbox()
+      const store = useNotificationsStore()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        await flushPromises()
+        expect(store.streamState).toBe('reconnecting')
+        await vi.advanceTimersByTimeAsync(999)
+        expect(getInbox).toHaveBeenCalledTimes(1)
+        expect(getSummary).toHaveBeenCalledTimes(1)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(1)
+        expect(getInbox).toHaveBeenCalledTimes(2)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+        expect.soft(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        expect.soft(store.streamState).toBe('reconnecting')
+        expect(store.items).toEqual([previous])
+        expect(failedRequest === 'notifications' ? store.error : store.summaryError).not.toBeNull()
+
+        await vi.advanceTimersByTimeAsync(1_999)
+        expect(getInbox).toHaveBeenCalledTimes(2)
+        expect(getSummary).toHaveBeenCalledTimes(2)
+        expect.soft(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(1)
+        const emit = await ready
+        await emit({ event: 'heartbeat', data: null })
+
+        expect.soft(getInbox).toHaveBeenCalledTimes(3)
+        expect.soft(getSummary).toHaveBeenCalledTimes(3)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+        expect(store.streamState).toBe('live')
+        expect.soft(store.items).toEqual([missed, previous])
+        expect.soft(store.summary).toEqual(recoveredSummary)
+        expect.soft(store.error).toBeNull()
+        expect.soft(store.summaryError).toBeNull()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each(['notifications', 'summary'] as const)(
+    'stops automatic retries after repeated %s refresh failures without reopening the stream',
+    async (failedRequest) => {
+      vi.useFakeTimers()
+      const previous = createMessage('previous')
+      const initialPage = { items: [previous], has_more: false }
+      const initialSummary = createSummary({ total: 1 })
+      const getInbox = vi.mocked(inboxService.getInbox)
+      const getSummary = vi.mocked(inboxService.getInboxSummary)
+      getInbox.mockResolvedValue(initialPage)
+      getSummary.mockResolvedValue(initialSummary)
+      if (failedRequest === 'notifications') {
+        getInbox
+          .mockRejectedValue(new Error('Reconnect list unavailable'))
+          .mockResolvedValueOnce(initialPage)
+      } else {
+        getSummary
+          .mockRejectedValue(new Error('Reconnect summary unavailable'))
+          .mockResolvedValueOnce(initialSummary)
+      }
+      apiMocks.consumeInboxStream
+        .mockImplementation(
+          (_response, { signal }) =>
+            new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true })
+            )
+        )
+        .mockRejectedValueOnce(new Error('Initial stream failed'))
+      const store = useNotificationsStore()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(31_000)
+
+        expect.soft(store.streamState).toBe('degraded')
+        expect.soft(store.streamError).toBe('notification.error.streamDegraded')
+        expect.soft(getInbox).toHaveBeenCalledTimes(6)
+        expect.soft(getSummary).toHaveBeenCalledTimes(6)
+        expect.soft(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+        expect(store.items).toEqual([previous])
+        expect(failedRequest === 'notifications' ? store.error : store.summaryError).not.toBeNull()
+        expect.soft(vi.getTimerCount()).toBe(0)
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect.soft(store.streamState).toBe('degraded')
+        expect.soft(getInbox).toHaveBeenCalledTimes(6)
+        expect.soft(getSummary).toHaveBeenCalledTimes(6)
+        expect.soft(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it('stops automatic retries when each stream sends only its snapshot before closing', async () => {
     vi.useFakeTimers()
     const { consumeInboxStream } =
