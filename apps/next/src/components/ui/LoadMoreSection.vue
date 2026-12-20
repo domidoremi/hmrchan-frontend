@@ -44,13 +44,15 @@
         </div>
 
         <div class="load-more-actions">
+          <!-- 用 ARIA 禁用保留分页焦点，由点击处理器阻止重复请求。 -->
           <Button
             v-if="allowManual"
             variant="secondary"
             size="md"
-            :loading="loading"
+            :aria-disabled="loading ? 'true' : undefined"
+            :aria-busy="loading ? 'true' : undefined"
             class="load-more-btn"
-            @click="emit('load-more')"
+            @click="loadMore"
           >
             <AnimatedIcon
               name="explore"
@@ -58,7 +60,9 @@
               size="md"
               class="load-more-icon"
             />
-            {{ t(errorMessage ? 'common.retry' : 'common.loadMore') }}
+            {{
+              t(loading ? 'common.loadingMore' : errorMessage ? 'common.retry' : 'common.loadMore')
+            }}
           </Button>
         </div>
       </div>
@@ -101,6 +105,11 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const loadMore = () => {
+  if (props.loading) return
+  emit('load-more')
+}
 
 const hasKnownTotal = computed(
   () =>
@@ -273,6 +282,10 @@ const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
 
 .load-more-btn {
   min-width: 10rem;
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .load-more-icon {

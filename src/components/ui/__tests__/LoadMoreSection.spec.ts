@@ -17,7 +17,7 @@ vi.mock('vue-i18n', () => ({
     },
   }),
 }))
-import { createApp, defineComponent, h, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import LoadMoreSection from '../LoadMoreSection.vue'
 
 type LoadMoreSectionProps = InstanceType<typeof LoadMoreSection>['$props']
@@ -101,6 +101,78 @@ describe('LoadMoreSection', () => {
     expect(failed.querySelector('[role="status"]')?.textContent).toBe('Try again')
     expect(failed.querySelector('.load-more-btn')?.textContent).toContain('common.retry')
   })
+
+  it('keeps the focused action available through loading and a retry without duplicate requests', async () => {
+    const props = reactive<LoadMoreSectionProps>({
+      count: 12,
+      hasMore: true,
+      loading: false,
+      errorMessage: null,
+    })
+    const onLoadMore = vi.fn(() => {
+      props.loading = true
+    })
+    props['onLoad-more'] = onLoadMore
+    const host = mountLoadMoreSection(props)
+    const button = host.querySelector<HTMLButtonElement>('.load-more-btn')
+    if (!button) throw new Error('Missing load-more action')
+
+    button.focus()
+    button.click()
+    await nextTick()
+
+    expect(host.querySelector('.load-more-btn')).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(button.disabled).toBe(false)
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(button.textContent).toContain('Loading more...')
+    button.click()
+    expect(onLoadMore).toHaveBeenCalledOnce()
+
+    props.loading = false
+    props.errorMessage = 'Try again'
+    await nextTick()
+
+    expect(host.querySelector('.load-more-btn')).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-disabled')).toBeNull()
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    expect(button.textContent).toContain('common.retry')
+    button.click()
+    await nextTick()
+
+    expect(onLoadMore).toHaveBeenCalledTimes(2)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(button.textContent).toContain('Loading more...')
+  })
+
+  it.each([null, 'Try again'])(
+    'does not move focus back when loading finishes with error %s',
+    async (errorMessage) => {
+      const props = reactive<LoadMoreSectionProps>({
+        count: 12,
+        hasMore: true,
+        loading: false,
+        errorMessage: null,
+      })
+      const host = mountLoadMoreSection(props)
+      const button = host.querySelector<HTMLButtonElement>('.load-more-btn')
+      if (!button) throw new Error('Missing load-more action')
+      const outside = document.createElement('button')
+      host.appendChild(outside)
+
+      button.focus()
+      props.loading = true
+      await nextTick()
+      outside.focus()
+      props.loading = false
+      props.errorMessage = errorMessage
+      await nextTick()
+
+      expect(document.activeElement).toBe(outside)
+    }
+  )
 
   it('renders a single manual load-more action and a scroll hint for observed lists', () => {
     const sentinelRef = vi.fn()
