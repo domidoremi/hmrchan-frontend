@@ -44,7 +44,7 @@
         </div>
 
         <div class="load-more-actions">
-          <!-- 用 ARIA 禁用保留分页焦点，由点击处理器阻止重复请求。 -->
+          <!-- Keep the button focusable; the click handler blocks repeated loads while busy. -->
           <Button
             v-if="allowManual"
             variant="secondary"
