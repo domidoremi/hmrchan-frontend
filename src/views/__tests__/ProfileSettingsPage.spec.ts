@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
@@ -8,6 +8,12 @@ import {
 } from '@/utils/app-update/updateBlockers'
 
 enableAutoUnmount(afterEach)
+
+const i18nLocale = ref<'keys' | 'en' | 'ja'>('keys')
+const i18nMessages: Record<string, Record<string, string>> = {
+  en: { 'common.error': 'Unable to load profile' },
+  ja: { 'common.error': 'プロフィールを読み込めませんでした' },
+}
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -86,7 +92,7 @@ vi.mock('vue-router', () => ({
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string) => i18nMessages[i18nLocale.value]?.[key] ?? key,
   }),
 }))
 
@@ -269,6 +275,7 @@ vi.mock('@/components/layout/SettingsPanel.vue', async () => {
 })
 
 import ProfileSettingsPage from '../ProfileSettingsPage.vue'
+import { ApiError } from '@/api'
 
 function createWrapper() {
   return mount(ProfileSettingsPage, {
@@ -317,6 +324,7 @@ const baseProfile = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    i18nLocale.value = 'keys'
     resetUpdateBlockersForTest()
     vi.stubGlobal(
       'URL',
@@ -431,6 +439,40 @@ describe('ProfileSettingsPage', () => {
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
+
+  it.each(['generic', 'API'] as const)(
+    'keeps the %s load error visible when the language changes without refetching',
+    async (kind) => {
+      i18nLocale.value = 'en'
+      const apiMessage = 'Profile is temporarily unavailable'
+      profileMocks.getProfile.mockRejectedValueOnce(
+        kind === 'API' ? new ApiError(500, apiMessage) : new Error('Request failed')
+      )
+      const wrapper = createWrapper()
+      await flushPromises()
+
+      expect(profileMocks.getProfile).toHaveBeenCalledOnce()
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes()).toMatchObject({
+        'data-variant': 'error',
+        'data-description': kind === 'API' ? apiMessage : 'Unable to load profile',
+      })
+      const requests = [
+        profileMocks.getProfile,
+        profileMocks.getDeletionStatus,
+        profileMocks.getDataSummary,
+      ]
+      const requestCounts = requests.map((request) => request.mock.calls.length)
+
+      i18nLocale.value = 'ja'
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes()).toMatchObject({
+        'data-variant': 'error',
+        'data-description': kind === 'API' ? apiMessage : 'プロフィールを読み込めませんでした',
+      })
+      expect(requests.map((request) => request.mock.calls.length)).toEqual(requestCounts)
+    }
+  )
 
   it('loads profile dashboard, refreshes data, and switches embedded settings groups', async () => {
     const wrapper = createWrapper()

@@ -9,7 +9,7 @@
       <StateIndicator
         v-if="error"
         :variant="discStore.discussionError === 'common.notFound' ? 'not-found' : 'error'"
-        :description="error"
+        :description="'key' in error ? t(error.key) : error.message"
         @action="fetchDiscussion"
       />
 
@@ -141,7 +141,7 @@ const { user } = storeToRefs(authStore)
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ key: string } | { message: string } | null>(null)
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 let fetchDiscussionToken = 0
@@ -205,14 +205,14 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value) {
     await discStore.fetchDiscussion(targetDiscussionId, { signal })
     if (signal.aborted || requestToken !== fetchDiscussionToken) return
     if (discStore.discussionError) {
-      error.value = t(discStore.discussionError)
+      error.value = { key: discStore.discussionError }
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
     if (err instanceof ApiError) {
-      error.value = err.message
+      error.value = { message: err.message }
     } else {
-      error.value = t('common.error')
+      error.value = { key: 'common.error' }
     }
   } finally {
     if (fetchDiscussionController === controller) {
