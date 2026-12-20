@@ -339,13 +339,7 @@ async function refreshCommentFavoritesSummary() {
     }
     total.value = count ?? total.value
   } catch {
-    if (
-      !isCurrent() ||
-      controller.signal.aborted ||
-      requestToken !== commentFavoritesSummaryRequestToken
-    )
-      return
-    total.value ??= items.value.length > 0 ? items.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
   } finally {
     if (isCurrent() && commentFavoritesSummaryController === controller) {
       commentFavoritesSummaryController = null

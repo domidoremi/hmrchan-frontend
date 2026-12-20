@@ -338,9 +338,7 @@ async function refreshLikesSummary() {
     }
     total.value = count ?? total.value
   } catch {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
-      return
-    total.value ??= comments.value.length > 0 ? comments.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
   } finally {
     if (isCurrent() && likesSummaryController === controller) {
       likesSummaryController = null

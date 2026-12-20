@@ -915,7 +915,8 @@ describe('ProfileCommentFavoritesTab', () => {
         const wrapper = mountFavoritesTab()
         await flushPromises()
 
-        expect(Reflect.get(wrapper.vm, 'total')).toBe(1)
+        expect(Reflect.get(wrapper.vm, 'total')).toBeNull()
+        expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('1')
         expect(wrapper.get('.card-text').text()).toBe('Favorite initial')
         expect(state.toastStore.error).not.toHaveBeenCalled()
       }
@@ -1274,6 +1275,95 @@ describe('ProfileCommentFavoritesTab', () => {
         expect(wrapper.get('.card-text').text()).toBe('Favorite remaining')
       }
     )
+  })
+
+  describe('loaded row estimates after count failures', () => {
+    const loadedRows: MyCommentFavoriteItem[] = Array.from({ length: 4 }, (_, index) => ({
+      comment_id: assertUuidV7String(
+        `019cdb39-1000-7000-8000-${String(index + 1).padStart(12, '0')}`
+      ),
+      favorited_at: '2026-04-14T05:00:00.000Z',
+      comment_content: `Loaded favorite ${index + 1}`,
+    }))
+
+    beforeEach(() => {
+      state.getMyCommentFavorites
+        .mockResolvedValueOnce({
+          items: loadedRows.slice(0, 2),
+          has_more: true,
+          next_cursor: 'before-count-reset',
+        })
+        .mockResolvedValue({
+          items: loadedRows,
+          has_more: true,
+          next_cursor: 'after-count-reset',
+        })
+    })
+
+    describe.each(['summary', 'stats'] as const)('after the first %s fails', (initialStage) => {
+      it.each(['summary failure', 'stats failure', 'missing count'] as const)(
+        'uses all refreshed rows while the next count is pending and after %s',
+        async (outcome) => {
+          const pendingCount = Promise.withResolvers<FavoritesSummary>()
+          if (initialStage === 'summary') {
+            state.getSummary.mockRejectedValueOnce(new Error('Initial summary unavailable'))
+          } else {
+            state.getSummary.mockResolvedValueOnce({})
+            state.getStats.mockRejectedValueOnce(new Error('Initial stats unavailable'))
+          }
+          if (outcome === 'summary failure') {
+            state.getSummary.mockReturnValueOnce(pendingCount.promise)
+          } else {
+            state.getSummary.mockResolvedValueOnce({})
+            state.getStats.mockReturnValueOnce(pendingCount.promise)
+          }
+          const wrapper = mountFavoritesTab()
+          await flushPromises()
+
+          expect(wrapper.findAll('.card-text')).toHaveLength(2)
+          expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          expect(state.getSummary).toHaveBeenCalledTimes(1)
+          expect(state.getStats).toHaveBeenCalledTimes(initialStage === 'stats' ? 1 : 0)
+          const initialStatsConfig = state.getStats.mock.lastCall?.[0]
+
+          pageSize.value = 30
+          await flushPromises()
+
+          expect(wrapper.findAll('.card-text').map((row) => row.text())).toEqual([
+            'Loaded favorite 1',
+            'Loaded favorite 2',
+            'Loaded favorite 3',
+            'Loaded favorite 4',
+          ])
+          expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
+          expect(state.getMyCommentFavorites).toHaveBeenLastCalledWith(
+            { limit: 30, cursor: null },
+            { signal: expect.any(AbortSignal), skipErrorToast: true }
+          )
+          expect(state.getSummary).toHaveBeenCalledTimes(2)
+          expect(state.getStats).toHaveBeenCalledTimes(
+            (initialStage === 'stats' ? 1 : 0) + (outcome === 'summary failure' ? 0 : 1)
+          )
+          expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          expect(state.getStats.mock.lastCall?.[0]).toBe(
+            outcome === 'summary failure' ? initialStatsConfig : state.getSummary.mock.lastCall?.[0]
+          )
+
+          if (outcome === 'missing count') pendingCount.resolve({})
+          else pendingCount.reject(new Error('Refreshed count unavailable'))
+          await flushPromises()
+
+          expect.soft(Reflect.get(wrapper.vm, 'total')).toBeNull()
+          expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+          expect(wrapper.findAll('.card-text')).toHaveLength(4)
+          expect(state.apiDelete).not.toHaveBeenCalled()
+          expect(state.toastStore.error).not.toHaveBeenCalled()
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+        }
+      )
+    })
   })
 
   describe('summary requests', () => {

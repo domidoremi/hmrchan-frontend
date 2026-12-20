@@ -322,8 +322,7 @@ async function refreshCommentsSummary() {
     }
     total.value = commentCount ?? total.value
   } catch {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value ??= comments.value.length > 0 ? comments.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
   } finally {
     if (isCurrent() && requestToken === summaryRequestToken && summaryController === controller) {
       summaryController = null

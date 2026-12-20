@@ -996,6 +996,64 @@ describe('ProfileLikesTab', () => {
     )
   })
 
+  it.each(['failure', 'missing count'] as const)(
+    'updates the unknown total after a page size reset when the next count ends with %s',
+    async (outcome) => {
+      const comments: MyLikeHistoryItem[] = [1, 2, 3, 4].map((index) => ({
+        comment_id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478b00' + index),
+        liked_at: '2026-04-14T05:00:00.000Z',
+        comment_content: 'Liked comment ' + index,
+      }))
+      state.getMyLikes.mockResolvedValueOnce({
+        items: comments.slice(0, 2),
+        has_more: true,
+        next_cursor: 'initial-next-page',
+      } satisfies CursorCollectionResponse<MyLikeHistoryItem>)
+      state.getSummary.mockRejectedValueOnce(new Error('Initial summary unavailable'))
+      state.getStats.mockResolvedValue({})
+      const wrapper = mountWithUnlikeDialog()
+      await flushPromises()
+      expect(wrapper.findAll('.comment-text')).toHaveLength(2)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+
+      const pendingSummary = Promise.withResolvers<LikesSummary>()
+      state.getSummary.mockReturnValueOnce(pendingSummary.promise)
+      state.getMyLikes.mockResolvedValueOnce({
+        items: comments,
+        has_more: true,
+        next_cursor: 'after-reset',
+      } satisfies CursorCollectionResponse<MyLikeHistoryItem>)
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(state.getMyLikes).toHaveBeenCalledTimes(2)
+      expect(state.getMyLikes).toHaveBeenLastCalledWith(
+        { limit: 30, cursor: null },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect(wrapper.findAll('.comment-text').map((item) => item.text())).toEqual([
+        'Liked comment 1',
+        'Liked comment 2',
+        'Liked comment 3',
+        'Liked comment 4',
+      ])
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(state.getStats).not.toHaveBeenCalled()
+
+      if (outcome === 'failure') pendingSummary.reject(new Error('Current summary unavailable'))
+      else pendingSummary.resolve({})
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+      expect(wrapper.findAll('.comment-text')).toHaveLength(4)
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(state.getStats).toHaveBeenCalledTimes(outcome === 'missing count' ? 1 : 0)
+      expect(state.apiDelete).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   describe('summary requests', () => {
     beforeEach(() => {
       state.getMyLikes.mockResolvedValue({

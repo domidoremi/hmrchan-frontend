@@ -352,8 +352,7 @@ async function refreshHistorySummary() {
     }
     total.value = count ?? total.value
   } catch {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value ??= history.value.length > 0 ? history.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
   } finally {
     if (isCurrent() && summaryController === controller) {
       summaryController = null

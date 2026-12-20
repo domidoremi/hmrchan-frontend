@@ -729,6 +729,54 @@ describe('ProfileHistoryTab', () => {
     }
   )
 
+  it.each(['failure', 'missing count'] as const)(
+    'updates the unknown total after a page size reset when the next count ends with %s',
+    async (outcome) => {
+      state.getStats.mockRejectedValueOnce(new Error('Initial stats unavailable'))
+      state.getSummary.mockResolvedValue({})
+      const wrapper = mountHistoryTab()
+      await flushPromises()
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
+
+      const pendingStats = Promise.withResolvers<HistorySummary>()
+      state.getStats.mockReturnValueOnce(pendingStats.promise)
+      state.getBrowsingHistory.mockResolvedValueOnce({
+        items: [3, 4, 5, 6].map((id) => ({
+          id,
+          content_uuid: 'post-' + id,
+          post_id: 'post-' + id,
+          post_title: 'Reset history ' + id,
+          viewed_at: '2026-04-14T12:00:00Z',
+        })),
+        has_more: true,
+        next_cursor: 'after-reset',
+      })
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      expect(state.getBrowsingHistory).toHaveBeenLastCalledWith(
+        { limit: 30, cursor: null, include_preview: true },
+        { signal: expect.any(AbortSignal), skipErrorToast: true }
+      )
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(4)
+      expect.soft(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+      expect(state.getStats).toHaveBeenCalledTimes(2)
+      expect(state.getSummary).not.toHaveBeenCalled()
+
+      if (outcome === 'failure') pendingStats.reject(new Error('Current stats unavailable'))
+      else pendingStats.resolve({})
+      await flushPromises()
+
+      expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('4')
+      expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(4)
+      expect(state.getStats).toHaveBeenCalledTimes(2)
+      expect(state.getSummary).toHaveBeenCalledTimes(outcome === 'missing count' ? 1 : 0)
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
   describe.each(['page size reset', 'unmount', 'history clear'] as const)(
     'after %s',
     (transition) => {
