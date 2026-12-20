@@ -40,7 +40,7 @@ const globalOptions = {
 }
 const makeWrapper = (journal = false, onCreated?: () => void) => {
   const wrapper = mount(DiscussionComposer, {
-    props: { journal, onCreated },
+    props: { journal, ...(onCreated ? { onCreated } : {}) },
     global: globalOptions,
   })
   wrappers.push(wrapper)
