@@ -554,6 +554,57 @@ describe('explore KeepAlive requests', () => {
     }
   )
 
+  it.each([
+    { count: 1, cursor: 'old-cursor' },
+    { count: 1, cursor: null },
+    { count: 24, cursor: 'old-cursor' },
+  ])(
+    'retries a failed page-size refresh without losing $count loaded cards (cursor: $cursor)',
+    async ({ count, cursor }) => {
+      holdFallbackModule('classifier').resolve()
+      mocks.isUnavailable.mockReturnValue(false)
+      const ids = Array.from({ length: count }, (_, index) => `existing-${index}`)
+      const retried = Promise.withResolvers<ReturnType<typeof result>>()
+      mocks.getPublicPostList
+        .mockResolvedValueOnce(result(ids, cursor))
+        .mockRejectedValueOnce(new Error('Refresh failed'))
+        .mockReturnValueOnce(retried.promise)
+      const { wrapper } = await renderKeptAlive()
+      await flushPromises()
+      const previousIds = visibleIds(wrapper)
+
+      pageSize.value = 12
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      expect(visibleIds(wrapper)).toEqual(previousIds)
+      const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(more.props('hasMore')).toBe(true)
+      expect(more.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+      MockIntersectionObserver.instances.at(-1)?.notify(wrapper.get('.scroll-sentinel').element)
+      await flushPromises()
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      expect(visibleIds(wrapper)).toEqual(previousIds)
+      expect(more.props('loading')).toBe(true)
+      expect(more.props('hasMore')).toBe(true)
+      expect(wrapper.get('.load-more-btn').attributes('disabled')).toBeDefined()
+      more.vm.$emit('load-more')
+      await flushPromises()
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+      expect(mocks.getPublicPostList.mock.calls[2]![0]).toEqual({ cursor: null, limit: 12 })
+      retried.resolve(result(['replacement'], 'new-cursor'))
+      await flushPromises()
+      expect(visibleIds(wrapper)).toEqual(['replacement'])
+      expect(more.props('loading')).toBe(false)
+      expect(more.props('errorMessage')).toBeFalsy()
+      expect(more.props('hasMore')).toBe(true)
+    }
+  )
+
   it('restarts an interrupted page-size reset while retaining the existing cards', async () => {
     const old = Promise.withResolvers<ReturnType<typeof result>>()
     const fresh = Promise.withResolvers<ReturnType<typeof result>>()
