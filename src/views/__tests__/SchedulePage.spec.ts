@@ -781,6 +781,53 @@ describe('SchedulePage', () => {
       }
     )
 
+    it.each(['week', 'day'] as const)(
+      'does not reopen a closed %s selection after an older month cache write completes',
+      async (view) => {
+        const pendingCache = Promise.withResolvers<void>()
+        const septemberEvent: ScheduleCalendarItem = {
+          ...octoberEvent,
+          id: 'september-event',
+          title: 'September live',
+          start: new Date(2026, 8, 1, 12).toISOString(),
+        }
+        scheduleApi.calendar
+          .mockResolvedValueOnce([septemberEvent])
+          .mockResolvedValueOnce([octoberEvent])
+        vi.mocked(setPublicSnapshot).mockReturnValueOnce(pendingCache.promise)
+        const mounted = await mountSchedule(
+          `/schedule?view=${view}&month=2026-09&date=2026-09-01`,
+          plannerStubs
+        )
+        try {
+          expect(setPublicSnapshot).toHaveBeenCalledWith(
+            'schedule/calendar',
+            expect.objectContaining({ start: expect.any(String), end: expect.any(String) }),
+            [septemberEvent]
+          )
+          await mounted.router.push(`/schedule?view=${view}&month=2026-10&date=2026-10-01`)
+          await flushPromises()
+          expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+          expect(mounted.wrapper.get('.day-events .event-title').text()).toBe(octoberEvent.title)
+
+          await mounted.wrapper.get('.day-events-header .close-btn').trigger('click')
+          await flushPromises()
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+
+          pendingCache.resolve()
+          await flushPromises()
+
+          expect(mounted.wrapper.find('.day-events').exists()).toBe(false)
+          expect(mounted.router.currentRoute.value.query).toEqual({ view, month: '2026-10' })
+          expect(mounted.wrapper.text()).toContain(octoberEvent.title)
+          expect(mounted.wrapper.text()).not.toContain(septemberEvent.title)
+        } finally {
+          pendingCache.resolve()
+          mounted.wrapper.unmount()
+        }
+      }
+    )
+
     it.each(['live', 'cached', 'fallback'] as const)(
       'restores a cleared planner date in the browsed month after %s data loads',
       async (source) => {
