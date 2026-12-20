@@ -26,27 +26,31 @@ export function publicAuthorAvatar(value: string | null | undefined): string | u
 const requests = new Map<string, { expires: number; result: Promise<string | undefined> }>()
 
 /** Post list fields are optional; only an exact author ID may supply a missing portrait. */
-export function loadPublicAuthorAvatar(id: string | null | undefined) {
-  if (!isUuidV7String(id)) return Promise.resolve(undefined)
-  const cached = requests.get(id)
-  if (cached && Date.now() < cached.expires) return cached.result
-  requests.delete(id)
-  if (requests.size >= 128) requests.delete(requests.keys().next().value!)
-
-  const entry = {
-    expires: Number.POSITIVE_INFINITY,
-    result: authorService.getAuthor(id, { skipErrorToast: true }).then(
-      (author) => {
+export async function loadPublicAuthorAvatar(
+  id: string | null | undefined,
+  onFailure?: () => void
+) {
+  if (!isUuidV7String(id)) return undefined
+  let entry = requests.get(id)
+  if (!entry || Date.now() >= entry.expires) {
+    requests.delete(id)
+    if (requests.size >= 128) requests.delete(requests.keys().next().value!)
+    const next = {
+      expires: Number.POSITIVE_INFINITY,
+      result: authorService.getAuthor(id, { skipErrorToast: true }).then((author) => {
         const portrait = author.id === id ? publicAuthorAvatar(author.avatar_url) : undefined
-        entry.expires = Date.now() + (portrait ? 10 * 60_000 : 30_000)
+        next.expires = Date.now() + (portrait ? 10 * 60_000 : 30_000)
         return portrait
-      },
-      () => {
-        entry.expires = Date.now() + 30_000
-        return undefined
-      }
-    ),
+      }),
+    }
+    requests.set(id, next)
+    entry = next
   }
-  requests.set(id, entry)
-  return entry.result
+  try {
+    return await entry.result
+  } catch {
+    if (requests.get(id) === entry) requests.delete(id)
+    onFailure?.()
+    return undefined
+  }
 }

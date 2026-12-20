@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import {
   createApp,
   defineComponent,
@@ -206,6 +207,141 @@ describe('PublicAuthorAvatar', () => {
     await nextTick()
     expect(addListener.mock.calls.filter(([type]) => type === 'online')).toHaveLength(2)
   })
+
+  it('retries a failed lookup on reconnect and shares recovery across matching authors', async () => {
+    const id = '01a1b5a5-0c10-7d5d-9ba8-39318248b270'
+    const portrait = 'https://pbs.twimg.com/profile_images/270/profile.jpg'
+    const recovery = Promise.withResolvers<AuthorResponse>()
+    vi.mocked(authorService.getAuthor)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(recovery.promise)
+    const hosts = [renderPortrait({ authorId: id }), renderPortrait({ authorId: id })]
+    await vi.waitFor(() => {
+      for (const host of hosts)
+        expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    })
+    expect(authorService.getAuthor).toHaveBeenCalledOnce()
+
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(authorService.getAuthor).toHaveBeenCalledTimes(2)
+    for (const host of hosts) expect(host.querySelector('img')?.getAttribute('src')).toBeNull()
+    recovery.resolve({ id, avatar_url: portrait } as AuthorResponse)
+    await vi.waitFor(() => {
+      for (const host of hosts)
+        expect(host.querySelector('img')?.getAttribute('src')).toBe(portrait)
+    })
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(authorService.getAuthor).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry a confirmed missing portrait on reconnect or reactivation', async () => {
+    const id = '01a1b5a5-0c10-7d5d-9ba8-39318248b271'
+    vi.mocked(authorService.getAuthor)
+      .mockReset()
+      .mockResolvedValue({ id } as AuthorResponse)
+    const active = ref(true)
+    const host = renderPortrait({ authorId: id }, active)
+    await vi.waitFor(() =>
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    )
+
+    window.dispatchEvent(new Event('online'))
+    active.value = false
+    await nextTick()
+    active.value = true
+    await nextTick()
+    renderPortrait({ authorId: id })
+    await flushPromises()
+
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+    expect(authorService.getAuthor).toHaveBeenCalledOnce()
+  })
+
+  it.each(['deactivated', 'unmounted'] as const)(
+    'releases a failed lookup recovery listener when %s',
+    async (state) => {
+      const id =
+        state === 'deactivated'
+          ? '01a1b5a5-0c10-7d5d-9ba8-39318248b272'
+          : '01a1b5a5-0c10-7d5d-9ba8-39318248b273'
+      const portrait = 'https://pbs.twimg.com/profile_images/272/profile.jpg'
+      const removeListener = vi.spyOn(window, 'removeEventListener')
+      const addListener = vi.spyOn(window, 'addEventListener')
+      vi.mocked(authorService.getAuthor)
+        .mockReset()
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce({ id, avatar_url: portrait } as AuthorResponse)
+      const active = ref(true)
+      const host = renderPortrait({ authorId: id }, active)
+      await vi.waitFor(() =>
+        expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+      )
+      const retry = addListener.mock.calls.find(([type]) => type === 'online')?.[1]
+      expect(retry).toEqual(expect.any(Function))
+
+      if (state === 'unmounted') {
+        const entry = mounted.pop()!
+        entry.app.unmount()
+        entry.host.remove()
+      } else {
+        active.value = false
+        await nextTick()
+      }
+      expect(removeListener).toHaveBeenCalledWith('online', retry)
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(authorService.getAuthor).toHaveBeenCalledOnce()
+
+      active.value = true
+      await vi.waitFor(() =>
+        expect(host.querySelector('img')?.getAttribute('src')).toBe(
+          state === 'deactivated' ? portrait : undefined
+        )
+      )
+      expect(authorService.getAuthor).toHaveBeenCalledTimes(state === 'deactivated' ? 2 : 1)
+    }
+  )
+
+  it.each(['identity', 'source'] as const)(
+    'ignores a delayed recovery result after changing the %s',
+    async (change) => {
+      const id =
+        change === 'identity'
+          ? '01a1b5a5-0c10-7d5d-9ba8-39318248b274'
+          : '01a1b5a5-0c10-7d5d-9ba8-39318248b276'
+      const replacementId = '01a1b5a5-0c10-7d5d-9ba8-39318248b275'
+      const portrait = 'https://pbs.twimg.com/profile_images/274/profile.jpg'
+      const replacement = 'https://pbs.twimg.com/profile_images/275/profile.jpg'
+      const recovery = Promise.withResolvers<AuthorResponse>()
+      vi.mocked(authorService.getAuthor)
+        .mockReset()
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockReturnValueOnce(recovery.promise)
+        .mockResolvedValue({ id: replacementId, avatar_url: replacement } as AuthorResponse)
+      const props = reactive<{ authorId: string; src?: string }>({ authorId: id })
+      const host = renderPortrait(props)
+      await vi.waitFor(() =>
+        expect(host.querySelector('img')?.getAttribute('src')).toBe('/journal/mascot.webp')
+      )
+      window.dispatchEvent(new Event('online'))
+      await nextTick()
+      expect(authorService.getAuthor).toHaveBeenCalledTimes(2)
+
+      if (change === 'identity') props.authorId = replacementId
+      else props.src = replacement
+      await vi.waitFor(() =>
+        expect(host.querySelector('img')?.getAttribute('src')).toBe(replacement)
+      )
+      recovery.resolve({ id, avatar_url: portrait } as AuthorResponse)
+      await flushPromises()
+
+      expect(host.querySelector('img')?.getAttribute('src')).toBe(replacement)
+      expect(host.querySelector('img')?.dataset['avatarState']).toBe('resolved')
+    }
+  )
 
   it('loads the exact public author portrait without showing the mascot while pending', async () => {
     const id = '01a1b5a5-0c10-7d5d-9ba8-39318248b252'

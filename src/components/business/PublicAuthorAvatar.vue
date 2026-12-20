@@ -39,6 +39,8 @@ const props = withDefaults(
 const source = computed(() => publicAuthorAvatar(props.src))
 const verified = ref<string>()
 const failed = ref<string>()
+const lookupFailed = ref(false)
+const lookupRevision = ref(0)
 const isActive = ref(true)
 const pendingLookup = ref(false)
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
@@ -52,15 +54,18 @@ const activeSource = computed(() =>
 )
 
 watch(
-  [source, () => props.authorId],
+  [source, () => props.authorId, lookupRevision],
   ([portrait, id], _, onCleanup) => {
     verified.value = undefined
     failed.value = undefined
+    lookupFailed.value = false
     pendingLookup.value = !portrait && Boolean(id)
     if (portrait || !id) return
     let current = true
     onCleanup(() => (current = false))
-    void loadPublicAuthorAvatar(id).then((value) => {
+    void loadPublicAuthorAvatar(id, () => {
+      if (current) lookupFailed.value = true
+    }).then((value) => {
       if (current) {
         verified.value = value
         pendingLookup.value = false
@@ -70,22 +75,23 @@ watch(
   { immediate: true }
 )
 
-function retryImage() {
+function retryAvatar() {
   failed.value = undefined
+  if (lookupFailed.value) lookupRevision.value += 1
 }
 
 watch(
-  [failed, isActive],
-  ([failedSource, active], _, onCleanup) => {
-    if (!failedSource || !active) return
-    window.addEventListener('online', retryImage, { once: true })
-    onCleanup(() => window.removeEventListener('online', retryImage))
+  [failed, lookupFailed, isActive],
+  ([failedSource, failedLookup, active], _, onCleanup) => {
+    if ((!failedSource && !failedLookup) || !active) return
+    window.addEventListener('online', retryAvatar, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryAvatar))
   },
   { flush: 'sync' }
 )
 
 onActivated(() => {
-  retryImage()
+  retryAvatar()
   isActive.value = true
 })
 
