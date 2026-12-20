@@ -164,11 +164,8 @@ import {
   resolvePlatformAnimation,
   resolvePlatformLabel,
 } from './post-card/postCardModel'
-import {
-  isVideoPost,
-  resolveOriginalImageStream,
-  shouldUpgradeThumbnailToOriginal,
-} from './post-card/postCardMediaQuality'
+import { isVideoPost, shouldUpgradeThumbnailToOriginal } from './post-card/postCardMediaQuality'
+import { usePostCardImageProbe } from './post-card/usePostCardImageProbe'
 
 const postAspectRatioCache = new Map<string, string>()
 const MAX_ASPECT_RATIO_CACHE_SIZE = 500
@@ -229,7 +226,7 @@ const thumbnailFailed = ref(false)
 const preferredOriginalSrc = ref<string | null>(null)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
-let imageProbe: AbortController | null = null
+const imageProbe = usePostCardImageProbe(() => props.preferOriginalImage || shouldPrefetch())
 
 const emit = defineEmits<{
   click: [postId: string, thumbnailSrc: string | null]
@@ -477,10 +474,7 @@ watch(
     () => props.preferOriginalImage,
   ],
   (_value, _previous, onCleanup) => {
-    onCleanup(() => {
-      imageProbe?.abort()
-      imageProbe = null
-    })
+    onCleanup(imageProbe.cancel)
     thumbnailFailed.value = false
     preferredOriginalSrc.value = null
     highQualitySrc.value = null
@@ -504,15 +498,6 @@ watch(thumbnailSrc, () => {
   isImageLoaded.value = false
 })
 
-async function probeOriginalImage(thumbnailUrl: string, apply: (src: string | null) => void) {
-  const controller = new AbortController()
-  imageProbe = controller
-  const stream = await resolveOriginalImageStream(thumbnailUrl, controller.signal)
-  if (controller.signal.aborted) return
-  imageProbe = null
-  apply(stream)
-}
-
 function resolvePreferredOriginalSource() {
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
@@ -528,7 +513,7 @@ function resolvePreferredOriginalSource() {
   } else if (hasVideoMedia.value || videoPost.value) {
     preferredOriginalSrc.value = getMediaThumbnailUrl(mediaId, 'large')
   } else {
-    void probeOriginalImage(thumbnailUrl, (stream) => {
+    void imageProbe.probe(thumbnailUrl, (stream) => {
       preferredOriginalSrc.value = stream ?? getMediaThumbnailUrl(mediaId, 'large')
     })
   }
@@ -561,7 +546,7 @@ function onImageLoad(event: Event) {
     shouldPrefetch() &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
-      pending: imageProbe !== null,
+      pending: imageProbe.isPending(),
       highQualitySrc: highQualitySrc.value,
       thumbnailSize: effectiveThumbnailSize.value,
       duration: props.post.duration,
@@ -575,7 +560,7 @@ function onImageLoad(event: Event) {
     })
   ) {
     qualityUpgradeAttempted.value = true
-    void probeOriginalImage(props.post.thumbnail_url, (stream) => {
+    void imageProbe.probe(props.post.thumbnail_url, (stream) => {
       if (stream && shouldPrefetch()) highQualitySrc.value = stream
     })
   }
