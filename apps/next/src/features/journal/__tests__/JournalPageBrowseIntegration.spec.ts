@@ -1042,6 +1042,91 @@ describe.each(['editorial', 'archive'] as const)(
   }
 )
 
+describe('JournalPage → editorial Home filter reset', () => {
+  it('clears every reading filter while preserving unrelated route state', async () => {
+    const preserved = { view: 'list', month: '2026-11' }
+    mocks.route.query = {
+      ...preserved,
+      type: '写真',
+      q: 'missing',
+      collection: 'saved',
+      platform: 'official',
+      sort: 'popular',
+    }
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+      mocks.route.query = location.query
+      return Promise.resolve()
+    })
+    const data = controlledData()
+    data.posts.value = [post('existing')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/', data)
+    expect(wrapper.findAll('.home-reading-grid > [data-post]')).toHaveLength(0)
+    const allSources = wrapper.get<HTMLButtonElement>(
+      '.editorial-source-bar .chips > button'
+    ).element
+    const button = wrapper.get('.reading-filter-empty button')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect
+      .soft(mocks.router.replace)
+      .toHaveBeenCalledExactlyOnceWith({ path: '/', query: preserved })
+    expect.soft(mocks.route.query).toEqual(preserved)
+    expect.soft(wrapper.find('.reading-filter-empty').exists()).toBe(false)
+    expect.soft(button.element.isConnected).toBe(false)
+    expect(wrapper.get('.editorial-source-bar .chips > button').element).toBe(allSources)
+    expect(
+      wrapper
+        .findAll('.home-reading-grid > [data-post]')
+        .map((item) => item.attributes('data-post'))
+    ).toEqual(['existing'])
+  })
+
+  it.each([
+    { name: 'the reset still owns focus', moveFocus: false },
+    { name: 'the user moved focus while waiting', moveFocus: true },
+  ])('recovers a platform-only empty list when $name', async ({ moveFocus }) => {
+    mocks.route.query = { platform: 'x' }
+    const navigation = deferred()
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) =>
+      navigation.promise.then(() => {
+        mocks.route.query = location.query
+      })
+    )
+    const data = controlledData()
+    data.posts.value = [post('existing')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/', data)
+    const allSources = wrapper.get<HTMLButtonElement>('.editorial-source-bar .chips > button')
+    const button = wrapper.get<HTMLButtonElement>('.reading-filter-empty button').element
+    button.focus()
+    button.click()
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+    expect(button.isConnected).toBe(true)
+    expect(document.activeElement === button).toBe(true)
+    const expectedFocus = moveFocus
+      ? wrapper.get<HTMLSelectElement>('.editorial-source-bar select').element
+      : allSources.element
+    if (moveFocus) expectedFocus.focus()
+    await nextTick()
+
+    navigation.complete()
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(button.isConnected).toBe(false)
+    expect(wrapper.get('.editorial-source-bar .chips > button').element).toBe(allSources.element)
+    expect(document.activeElement === expectedFocus).toBe(true)
+    expect(
+      wrapper
+        .findAll('.home-reading-grid > [data-post]')
+        .map((item) => item.attributes('data-post'))
+    ).toEqual(['existing'])
+  })
+})
+
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it.each([
     ['/explore', ' \t\u3000 ', '', ['match', 'other']],

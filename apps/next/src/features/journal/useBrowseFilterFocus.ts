@@ -2,7 +2,7 @@ import { watch, type Ref, type WatchSource } from 'vue'
 
 export function useBrowseFilterFocus(
   filters: WatchSource<unknown>,
-  searchInput: Readonly<Ref<HTMLInputElement | undefined>>
+  focusTarget: Readonly<Ref<HTMLElement | undefined>>
 ) {
   let trigger: HTMLElement | undefined
 
@@ -17,8 +17,8 @@ export function useBrowseFilterFocus(
       if (!trigger || trigger.isConnected) return
       const ownerDocument = trigger.ownerDocument
       trigger = undefined
-      if (ownerDocument.activeElement === ownerDocument.body && searchInput.value?.isConnected) {
-        searchInput.value.focus()
+      if (ownerDocument.activeElement === ownerDocument.body && focusTarget.value?.isConnected) {
+        focusTarget.value.focus()
       }
     },
     { flush: 'post' }

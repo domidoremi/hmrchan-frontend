@@ -64,6 +64,7 @@
               data-indicator
             >
               <button
+                ref="allSourcesButton"
                 class="chip"
                 type="button"
                 :class="{ active: platform === 'all' }"
@@ -107,7 +108,7 @@
           </div>
           <div v-if="!posts.length && allPosts.length" class="reading-filter-empty">
             <p>{{ t('common.noResults') }}</p>
-            <button class="button" @click="$emit('platform', 'all')">
+            <button class="button" @click="resetFilters">
               {{ t('common.clear') }}
             </button>
           </div>
@@ -224,6 +225,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel, journalSourceLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
+import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import { RouterLink } from 'vue-router'
 import SpatialCover from './SpatialCover.vue'
 import HomeAtmosphere from './HomeAtmosphere.vue'
@@ -266,7 +268,14 @@ const emit = defineEmits<{
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
   sort: [value: string]
+  reset: []
 }>()
+const allSourcesButton = ref<HTMLButtonElement>()
+const rememberFilterFocus = useBrowseFilterFocus(() => props.posts, allSourcesButton)
+function resetFilters(event: MouseEvent) {
+  rememberFilterFocus(event)
+  emit('reset')
+}
 function changeSort(event: Event) {
   const control = event.currentTarget
   if (control instanceof HTMLSelectElement) emit('sort', control.value)

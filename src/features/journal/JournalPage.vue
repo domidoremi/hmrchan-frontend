@@ -24,7 +24,8 @@
           ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
           : {}
       "
-      v-on="designEdition === 'archive' ? { change, reset: resetFilters } : {}"
+      v-on="designEdition === 'archive' ? { change } : {}"
+      @reset="resetFilters"
       @save="save"
       @open="dialogs.openPost($event)"
       @platform="change('platform', $event)"
