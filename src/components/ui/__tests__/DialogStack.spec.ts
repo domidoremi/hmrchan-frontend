@@ -37,6 +37,28 @@ function createDialog(props: Record<string, unknown> = {}, fieldName = 'dialog-f
   return wrapper
 }
 
+async function createFailedLightbox() {
+  const lightbox = mount(MediaLightbox, {
+    attachTo: document.body,
+    props: {
+      isOpen: true,
+      mediaList: [{ id: 'failed-image', file_type: 'image', stream_url: '/failed-image.jpg' }],
+    },
+    global: globalOptions,
+  })
+  mounted.add(lightbox)
+  await flushFrame()
+  const shell = document.querySelector<HTMLElement>('.lightbox-shell')
+  const image = shell?.querySelector<HTMLImageElement>('img.lightbox-media')
+  if (!shell || !image) throw new Error('The lightbox image did not render')
+  image.dispatchEvent(new Event('error'))
+  await nextTick()
+  const retry = shell.querySelector<HTMLButtonElement>('.media-error-actions button')
+  const close = shell.querySelector<HTMLButtonElement>('.lightbox-header-actions button')
+  if (!retry || !close) throw new Error('The lightbox recovery controls did not render')
+  return { shell, retry, close }
+}
+
 async function flushFrame() {
   await nextTick()
   await vi.advanceTimersByTimeAsync(16)
@@ -171,6 +193,45 @@ describe('dialog focus and keyboard ownership', () => {
     expect(document.activeElement).toBe(trigger)
     expect(document.body.style.position).toBe('')
     expect(document.documentElement.style.overflow).toBe('')
+  })
+
+  it('restores owned lightbox retry focus to the stable shell', async () => {
+    const { shell, retry } = await createFailedLightbox()
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+
+    // JSDOM does not turn Enter into a click; activate the genuinely focused control directly.
+    retry.click()
+    await flushFrame()
+
+    expect(retry.isConnected).toBe(false)
+    expect(shell.querySelector('.media-error')).toBeNull()
+    expect(document.activeElement).toBe(shell)
+  })
+
+  it('does not steal lightbox retry focus from the header close control', async () => {
+    const { retry, close } = await createFailedLightbox()
+    close.focus()
+    expect(document.activeElement).toBe(close)
+
+    retry.click()
+    await flushFrame()
+
+    expect(retry.isConnected).toBe(false)
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('keeps focus moved to a stable control immediately after a lightbox retry', async () => {
+    const { retry, close } = await createFailedLightbox()
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+
+    retry.click()
+    close.focus()
+    await flushFrame()
+
+    expect(retry.isConnected).toBe(false)
+    expect(document.activeElement).toBe(close)
   })
 
   it('dismisses the active video panel and restores its trigger before closing the lightbox', async () => {

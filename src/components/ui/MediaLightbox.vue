@@ -408,7 +408,10 @@ function onMediaError(event: Event) {
   hasError.value = true
 }
 
-function retryLoad() {
+function retryLoad(event: MouseEvent) {
+  if (props.isOpen && event.currentTarget === document.activeElement && isTopMost()) {
+    containerRef.value?.focus({ preventScroll: true })
+  }
   hasError.value = false
   isLoaded.value = false
   imageReloadToken.value += 1
