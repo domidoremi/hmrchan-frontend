@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import Dialog from '../Dialog.vue'
@@ -47,6 +48,36 @@ function createConfirmWrapper(props: Record<string, unknown> = {}, { teleport = 
       stubs: { teleport: !teleport, transition: false, AnimatedIcon: true },
     },
   })
+}
+
+function createKeptAliveWrapper(component: Component, props: Record<string, unknown>) {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+  const active = ref(true)
+  const isOpen = ref(true)
+  const updateOpen = vi.fn()
+  const dismiss = vi.fn()
+  const Page = defineComponent({
+    setup: () => () =>
+      h(component, {
+        ...props,
+        isOpen: isOpen.value,
+        'onUpdate:isOpen': updateOpen,
+        ...(component === Dialog ? { onClose: dismiss } : { onCancel: dismiss }),
+      }),
+  })
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(Page) : null) }),
+    }),
+    {
+      attachTo: document.body,
+      global: {
+        plugins: [i18n],
+        stubs: { teleport: false, transition: false, AnimatedIcon: true },
+      },
+    }
+  )
+  return { wrapper, active, isOpen, updateOpen, dismiss }
 }
 
 function dispatchTouchEvent(
@@ -587,4 +618,101 @@ describe('Dialog', () => {
       expect(wrapper.emitted('close')).toHaveLength(1)
     }
   )
+
+  describe.each([
+    { name: 'Dialog', component: Dialog, props: { title: 'Details' }, selector: '.ui-dialog' },
+    {
+      name: 'ConfirmDialog',
+      component: ConfirmDialog,
+      props: { message: 'Delete item?' },
+      selector: '.confirm-dialog',
+    },
+  ])('$name in a cached page', ({ component, props, selector }) => {
+    it.each([false, true])(
+      'suspends the modal and restores it on activation (focus already set: %s)',
+      async (focusAlreadySet) => {
+        const pageButton = document.createElement('button')
+        document.body.append(pageButton)
+        pageButton.focus()
+        const { active, isOpen, updateOpen, dismiss } = createKeptAliveWrapper(component, props)
+        const originalDialog = document.querySelector(selector)
+        expect(originalDialog).not.toBeNull()
+        expect(document.body.style.position).toBe('fixed')
+        if (focusAlreadySet) await flushAnimationFrame()
+
+        active.value = false
+        await nextTick()
+        await flushAnimationFrame()
+
+        expect.soft(document.querySelector(selector)).toBeNull()
+        expect.soft(document.body.style.position).toBe('')
+        pageButton.focus()
+        const escape = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+        pageButton.dispatchEvent(escape)
+        await flushAnimationFrame()
+        expect.soft(escape.defaultPrevented).toBe(false)
+        expect.soft(document.activeElement).toBe(pageButton)
+        expect.soft(updateOpen).not.toHaveBeenCalled()
+        expect.soft(dismiss).not.toHaveBeenCalled()
+        expect.soft(isOpen.value).toBe(true)
+
+        active.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.querySelector(selector)).toBe(originalDialog)
+        expect(originalDialog?.hasAttribute('inert')).toBe(false)
+        expect(document.body.style.position).toBe('fixed')
+
+        active.value = false
+        await nextTick()
+        isOpen.value = false
+        await nextTick()
+        isOpen.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        expect.soft(document.querySelector(selector)).toBeNull()
+        expect.soft(document.body.style.position).toBe('')
+        expect.soft(document.activeElement).toBe(pageButton)
+
+        active.value = true
+        await nextTick()
+        await flushAnimationFrame()
+        const dialog = document.querySelector<HTMLElement>(selector)
+        expect(dialog).not.toBeNull()
+        expect(dialog?.contains(document.activeElement)).toBe(true)
+        expect(document.body.style.position).toBe('fixed')
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(updateOpen).toHaveBeenCalledExactlyOnceWith(false)
+        expect(dismiss).toHaveBeenCalledOnce()
+
+        isOpen.value = false
+        await nextTick()
+        await flushAnimationFrame()
+        expect(document.body.style.position).toBe('')
+      }
+    )
+
+    it('does not release another modal lock when a cached page closes or unmounts', async () => {
+      const { wrapper, active, isOpen } = createKeptAliveWrapper(component, props)
+      await flushAnimationFrame()
+      active.value = false
+      await nextTick()
+      await flushAnimationFrame()
+      const nextDialog = createWrapper({ isOpen: true }, '', { teleport: true })
+      await flushAnimationFrame()
+
+      isOpen.value = false
+      await nextTick()
+      wrapper.unmount()
+      expect(document.body.style.position).toBe('fixed')
+
+      await nextDialog.setProps({ isOpen: false })
+      await flushAnimationFrame()
+      expect(document.body.style.position).toBe('')
+    })
+  })
 })
