@@ -217,6 +217,7 @@ function change(key: string, value: string, event?: MouseEvent) {
   else emit('change', key, value)
 }
 function resetFilters(event?: MouseEvent) {
+  clearTimeout(timer)
   if (event) rememberFilterFocus(event)
   emit('reset')
 }
