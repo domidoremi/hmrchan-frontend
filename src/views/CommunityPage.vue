@@ -123,7 +123,7 @@
           v-else-if="searchError"
           variant="error"
           title-tag="h2"
-          :description="searchError"
+          :description="searchError.message ?? t('common.error')"
           @action="() => searchDiscussions(normalizedSearchQuery)"
         />
         <StateIndicator
@@ -335,7 +335,7 @@
             v-else-if="hotTopicsError && !isUsingHotFallback && hotTopics.length === 0"
             variant="error"
             title-tag="h2"
-            :description="hotTopicsError"
+            :description="hotTopicsError.message ?? t('common.error')"
             @action="fetchHotTopics"
           />
           <StateIndicator
@@ -442,7 +442,7 @@ const normalizedSearchQuery = computed(() => searchQuery.value.trim())
 const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
-const searchError = ref<string | null>(null)
+const searchError = ref<{ message: string | null } | null>(null)
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
 const seenSearchCursors = new Set<string>()
@@ -461,7 +461,7 @@ type HotTopicCard = {
 
 // Hot topics (local state)
 const isLoadingHot = ref(false)
-const hotTopicsError = ref<string | null>(null)
+const hotTopicsError = ref<{ message: string | null } | null>(null)
 const hotTopics = ref<HotTopicCard[]>([])
 const hotTopicsSource = ref<PublicPageDataSource>('live')
 let hotTopicsController: AbortController | null = null
@@ -651,11 +651,7 @@ async function fetchHotTopics() {
     if (hotTopics.value.length > 0 || isServiceUnavailableError(err)) {
       return
     }
-    if (err instanceof ApiError) {
-      hotTopicsError.value = err.message
-    } else {
-      hotTopicsError.value = t('common.error')
-    }
+    hotTopicsError.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (requestToken === hotTopicsRequestToken) {
       isLoadingHot.value = false
@@ -760,7 +756,7 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
     ) {
       return false
     }
-    searchError.value = err instanceof ApiError ? err.message : t('common.error')
+    searchError.value = { message: err instanceof ApiError ? err.message : null }
     return false
   } finally {
     if (token === searchRequestToken) {

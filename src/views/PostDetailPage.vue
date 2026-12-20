@@ -32,7 +32,7 @@
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
-        :description="error"
+        :description="error.message ?? t('common.error')"
         @action="fetchPost"
       />
 
@@ -513,7 +513,7 @@ const { settings } = storeToRefs(settingsStore)
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
 const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const detailFetched = ref(false)
 let postLifetime: AbortController | null = null
 const dataSource = ref<PublicPageDataSource>('live')
@@ -1271,10 +1271,10 @@ async function fetchPost() {
         await redirectToPostNotFound(currentPostId)
         return
       case 'api-error':
-        error.value = fetchErrorOutcome.message
+        error.value = { message: fetchErrorOutcome.message }
         return
       case 'generic-error':
-        error.value = t('common.error')
+        error.value = { message: null }
     }
   } finally {
     if (!signal.aborted) isLoading.value = false
