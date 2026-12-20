@@ -335,7 +335,7 @@
             v-else-if="hotTopicsError && !isUsingHotFallback && hotTopics.length === 0"
             variant="error"
             title-tag="h2"
-            :description="hotTopicsError"
+            :description="hotTopicsError.message ?? t('common.error')"
             @action="fetchHotTopics"
           />
           <StateIndicator
@@ -461,7 +461,7 @@ type HotTopicCard = {
 
 // Hot topics (local state)
 const isLoadingHot = ref(false)
-const hotTopicsError = ref<string | null>(null)
+const hotTopicsError = ref<{ message: string | null } | null>(null)
 const hotTopics = ref<HotTopicCard[]>([])
 const hotTopicsSource = ref<PublicPageDataSource>('live')
 let hotTopicsController: AbortController | null = null
@@ -651,11 +651,7 @@ async function fetchHotTopics() {
     if (hotTopics.value.length > 0 || isServiceUnavailableError(err)) {
       return
     }
-    if (err instanceof ApiError) {
-      hotTopicsError.value = err.message
-    } else {
-      hotTopicsError.value = t('common.error')
-    }
+    hotTopicsError.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (requestToken === hotTopicsRequestToken) {
       isLoadingHot.value = false

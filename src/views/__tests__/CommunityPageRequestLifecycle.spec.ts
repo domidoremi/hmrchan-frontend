@@ -432,6 +432,90 @@ describe('community request lifecycle', () => {
     }
   })
 
+  it.each([
+    {
+      name: 'generic errors',
+      error: new Error('Trending request failed'),
+      initialMessage: 'Unable to load hot topics',
+      localizedMessage: '人気のトピックを読み込めませんでした',
+    },
+    {
+      name: 'API errors',
+      error: new ApiError('Trending backend message', 400),
+      initialMessage: 'Trending backend message',
+      localizedMessage: 'Trending backend message',
+    },
+  ])(
+    'updates cached empty hot-topic errors for $name without refetching',
+    async ({ error, initialMessage, localizedMessage }) => {
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load hot topics' },
+        ja: { 'common.error': '人気のトピックを読み込めませんでした' },
+      }
+      let cachedTopics: unknown
+      mocks.setSnapshot.mockImplementation(
+        async (_scope: string, _params: unknown, value: unknown) => {
+          cachedTopics = value
+        }
+      )
+      mocks.getSnapshot.mockImplementation(async () => cachedTopics)
+      mocks.trending.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(error)
+
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        expect(mocks.trending).toHaveBeenCalledTimes(1)
+        expect(mocks.setSnapshot).toHaveBeenCalledExactlyOnceWith(
+          'community/hot-topics',
+          { limit: 6 },
+          []
+        )
+        expect(mocks.getSnapshot).not.toHaveBeenCalled()
+
+        await wrapper.findAll('.tab-btn')[1]!.trigger('click')
+        await flushPromises()
+        expect(mocks.getSnapshot).toHaveBeenCalledExactlyOnceWith('community/hot-topics', {
+          limit: 6,
+        })
+        expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
+          variant: 'error',
+          description: initialMessage,
+        })
+        expect(mocks.trending).toHaveBeenCalledTimes(2)
+
+        i18nLocale.value = 'ja'
+        await flushPromises()
+
+        const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(errorState.props()).toMatchObject({
+          variant: 'error',
+          description: localizedMessage,
+        })
+        expect(mocks.trending).toHaveBeenCalledTimes(2)
+        expect(mocks.getSnapshot).toHaveBeenCalledTimes(1)
+
+        mocks.trending.mockResolvedValueOnce({
+          items: [
+            {
+              post_id: 'retried-topic',
+              title: 'Retried topic',
+              comment_count: 3,
+              platform: 'general',
+            },
+          ],
+        })
+        errorState.vm.$emit('action')
+        await flushPromises()
+
+        expect(mocks.trending).toHaveBeenCalledTimes(3)
+        expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
+        expect(wrapper.get('.topic-title').text()).toBe('Retried topic')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('ignores an older hot-topic snapshot after a refreshed request completes', async () => {
     const staleSnapshot = Promise.withResolvers<
       Array<{
