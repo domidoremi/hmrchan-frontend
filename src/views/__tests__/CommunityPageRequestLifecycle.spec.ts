@@ -218,6 +218,64 @@ describe('community anchor scrolling', () => {
   })
 })
 
+describe('community whitespace searches', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it.each([
+    { tab: 'recent', tabIndex: 0, afterSearch: false },
+    { tab: 'hot', tabIndex: 1, afterSearch: false },
+    { tab: 'recent', tabIndex: 0, afterSearch: true },
+    { tab: 'hot', tabIndex: 1, afterSearch: true },
+  ])(
+    'restores $tab when the query is whitespace (after search: $afterSearch)',
+    async (testCase) => {
+      mocks.discussionState.items = [discussion('Recent feed')]
+      mocks.trending.mockResolvedValue({
+        items: [{ post_id: 'hot-feed', title: 'Hot feed', comment_count: 3, platform: 'general' }],
+      })
+      mocks.discussionSearch.mockResolvedValue({
+        items: [discussion('Search result')],
+        has_more: false,
+      })
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        await wrapper.findAll('.community-tabs .tab-btn')[testCase.tabIndex]!.trigger('click')
+        await flushPromises()
+        const titleSelector = testCase.tab === 'recent' ? '.discussion-title' : '.topic-title'
+        const expectedTitle = testCase.tab === 'recent' ? 'Recent feed' : 'Hot feed'
+        expect(wrapper.get(titleSelector).text()).toBe(expectedTitle)
+
+        if (testCase.afterSearch) {
+          await enterSearch(wrapper, 'reader ')
+        }
+        expect(wrapper.find('.community-tabs').exists()).toBe(!testCase.afterSearch)
+        expect(wrapper.get(testCase.afterSearch ? '.discussion-title' : titleSelector).text()).toBe(
+          testCase.afterSearch ? 'Search result' : expectedTitle
+        )
+
+        const input = wrapper.get<HTMLInputElement>('.discussion-search-input')
+        await input.setValue('   ')
+        await vi.advanceTimersByTimeAsync(350)
+        await flushPromises()
+
+        expect(input.element.value).toBe('   ')
+        expect(wrapper.find('.community-tabs').exists()).toBe(true)
+        expect(wrapper.get(titleSelector).text()).toBe(expectedTitle)
+        expect(wrapper.find('.community-priority-grid').exists()).toBe(true)
+        expect(wrapper.find('.search-clear-btn').exists()).toBe(true)
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).not.toContain(
+          'Search result'
+        )
+        expect(mocks.discussionSearch).toHaveBeenCalledTimes(testCase.afterSearch ? 1 : 0)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+})
+
 describe('community request lifecycle', () => {
   it('shows a fallback pagination error and retries the recent feed from its first page', async () => {
     const discussionState = reactive(mocks.discussionState)
