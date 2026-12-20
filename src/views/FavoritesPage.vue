@@ -466,6 +466,7 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
     folderName: favorite.folder_name ?? '',
     notes: favorite.notes ?? '',
   }
+  const initialForm = { ...favoriteForm.value }
   isLoadingFavoriteDetail.value = true
 
   try {
@@ -482,8 +483,14 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       ...detail,
     }
     favoriteForm.value = {
-      folderName: detail.folder_name ?? favorite.folder_name ?? '',
-      notes: detail.notes ?? favorite.notes ?? '',
+      folderName:
+        favoriteForm.value.folderName === initialForm.folderName
+          ? (detail.folder_name ?? favorite.folder_name ?? '')
+          : favoriteForm.value.folderName,
+      notes:
+        favoriteForm.value.notes === initialForm.notes
+          ? (detail.notes ?? favorite.notes ?? '')
+          : favoriteForm.value.notes,
     }
   } catch {
     if (

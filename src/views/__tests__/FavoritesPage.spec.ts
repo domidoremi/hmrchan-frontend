@@ -158,7 +158,13 @@ const stubFactories = vi.hoisted(() => ({
     template:
       '<div v-if="isOpen" data-testid="favorite-dialog"><p>{{ description }}</p><slot /><slot name="footer" /><button data-testid="close-editor" @click="$emit(\'update:isOpen\', false)">close</button></div>',
   },
-  input: { name: 'Input', template: '<input />' },
+  input: {
+    name: 'Input',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+    template:
+      '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  },
   loadMoreSection: {
     name: 'LoadMoreSection',
     props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
@@ -172,7 +178,13 @@ const stubFactories = vi.hoisted(() => ({
     template: '<div><slot /></div>',
   },
   skeleton: { name: 'Skeleton', template: '<div />' },
-  textarea: { name: 'Textarea', template: '<textarea />' },
+  textarea: {
+    name: 'Textarea',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+    template:
+      '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  },
   thumbnailImage: {
     name: 'ThumbnailImage',
     template: '<div><slot /><slot name="fallback" /></div>',
@@ -1025,6 +1037,67 @@ describe('FavoritesPage', () => {
       }
     }
   )
+
+  it.each([
+    {
+      label: 'both edited fields',
+      folderName: 'Local folder',
+      notes: 'Local notes',
+      expected: { folder_name: 'Local folder', notes: 'Local notes' },
+    },
+    {
+      label: 'an edited folder and the fetched notes',
+      folderName: 'Local folder',
+      notes: null,
+      expected: { folder_name: 'Local folder', notes: 'Remote notes' },
+    },
+    {
+      label: 'a cleared note and the fetched folder',
+      folderName: null,
+      notes: '',
+      expected: { folder_name: 'Remote folder', notes: null },
+    },
+    {
+      label: 'the fetched values for untouched fields',
+      folderName: null,
+      notes: null,
+      expected: { folder_name: 'Remote folder', notes: 'Remote notes' },
+    },
+  ])('keeps $label when favorite details arrive', async ({ folderName, notes, expected }) => {
+    const { wrapper, first, saveButton, open } = await mountFavoriteEditors()
+    testState.favoritesStore.items = [
+      { ...first, folder_name: 'Original folder', notes: 'Original notes' },
+    ]
+    await flushPromises()
+    const detail = Promise.withResolvers<typeof first & { folder_name: string; notes: string }>()
+    testState.favoriteServiceGet.mockReturnValueOnce(detail.promise)
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+
+    await open(0)
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    const folderInput = wrapper.get<HTMLInputElement>('#favorite-folder')
+    const notesInput = wrapper.get<HTMLTextAreaElement>('#favorite-notes')
+    expect(folderInput.element.disabled).toBe(false)
+    expect(notesInput.element.disabled).toBe(false)
+    if (folderName !== null) {
+      await folderInput.setValue(folderName)
+    }
+    if (notes !== null) {
+      await notesInput.setValue(notes)
+    }
+
+    detail.resolve({ ...first, folder_name: 'Remote folder', notes: 'Remote notes' })
+    await flushPromises()
+    expect(saveButton().attributes('disabled')).toBeUndefined()
+    expect(folderInput.element.value).toBe(expected.folder_name ?? '')
+    expect(notesInput.element.value).toBe(expected.notes ?? '')
+    await saveButton().trigger('click')
+
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      first.id,
+      expected
+    )
+  })
 
   it('keeps the newest favorite editor when detail requests resolve out of order', async () => {
     const firstId = '01900000-0000-7000-8000-000000000010'
