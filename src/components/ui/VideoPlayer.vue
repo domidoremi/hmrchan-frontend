@@ -266,6 +266,7 @@
     <Transition name="vp-fade">
       <div
         v-if="showSettings || showSubtitlePicker"
+        ref="panelBackdropRef"
         class="vp__panel-backdrop"
         role="button"
         tabindex="0"
@@ -643,6 +644,7 @@ import {
   onBeforeUnmount,
   watch,
   watchPostEffect,
+  nextTick,
   getCurrentInstance,
   useTemplateRef,
 } from 'vue'
@@ -727,6 +729,7 @@ const playerElement = useTemplateRef<HTMLElement>('playerElement')
 const progressRef = useTemplateRef<HTMLElement>('progressRef')
 const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
+const panelBackdropRef = useTemplateRef<HTMLElement>('panelBackdropRef')
 const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
 const deactivated = ref(false)
 const isPiP = ref(false)
@@ -1310,6 +1313,30 @@ watchPostEffect((onCleanup) => {
   if (isSuspended.value) return
   document.addEventListener('keydown', handleKeydown)
   onCleanup(() => document.removeEventListener('keydown', handleKeydown))
+})
+
+watch([showSettings, showSubtitlePicker], ([settings, subtitles], [hadSettings, hadSubtitles]) => {
+  if (settings || subtitles || (!hadSettings && !hadSubtitles)) return
+  const active = document.activeElement
+  const panelId = hadSettings ? settingsPanelId : subtitlePanelId
+  if (
+    !document.getElementById(panelId)?.contains(active) &&
+    !panelBackdropRef.value?.contains(active)
+  )
+    return
+  const trigger = hadSettings ? settingsBtnRef.value : subtitleBtnRef.value
+  void nextTick(() => {
+    if (
+      isSuspended.value ||
+      showSettings.value ||
+      showSubtitlePicker.value ||
+      !trigger?.isConnected
+    )
+      return
+    if (document.activeElement === active || document.activeElement === document.body) {
+      trigger.focus({ preventScroll: true })
+    }
+  })
 })
 
 watch(

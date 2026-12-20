@@ -613,6 +613,99 @@ describe('VideoPlayer', () => {
     })
   })
 
+  describe('Panel focus', () => {
+    it.each([
+      { panel: 'settings', action: 'choice' },
+      { panel: 'settings', action: 'close' },
+      { panel: 'settings', action: 'escape' },
+      { panel: 'settings', action: 'backdrop-enter' },
+      { panel: 'settings', action: 'backdrop-space' },
+      { panel: 'subtitles', action: 'choice' },
+      { panel: 'subtitles', action: 'close' },
+      { panel: 'subtitles', action: 'escape' },
+      { panel: 'subtitles', action: 'backdrop-enter' },
+      { panel: 'subtitles', action: 'backdrop-space' },
+    ])('returns focus to $panel after $action closes its panel', async ({ panel, action }) => {
+      const wrapper = createWrapper(
+        {
+          src: '/fixture.mp4',
+          subtitles: panel === 'subtitles' ? [{ language: 'en', url: '/en.vtt' }] : [],
+        },
+        document.body
+      )
+      try {
+        const isSettings = panel === 'settings'
+        const trigger = wrapper.get<HTMLButtonElement>(
+          `button[aria-label="${isSettings ? 'Settings' : 'Subtitles'}"]`
+        )
+        trigger.element.focus()
+        await trigger.trigger('click')
+        const popup = wrapper.get(isSettings ? '.vp__panel--settings' : '.vp__panel--subs')
+        const target = action.startsWith('backdrop-')
+          ? wrapper.get<HTMLElement>('.vp__panel-backdrop')
+          : popup.get<HTMLButtonElement>(
+              action === 'close' ? '.vp__btn--close' : isSettings ? '.vp__chip' : '.vp__sub-item'
+            )
+        target.element.focus()
+        if (action.startsWith('backdrop-')) {
+          await target.trigger('keydown', { key: action === 'backdrop-enter' ? 'Enter' : ' ' })
+        } else if (action === 'escape') {
+          await target.trigger('keydown', { key: 'Escape' })
+        } else {
+          await target.trigger('click')
+        }
+        expect(wrapper.find('.vp__panel').exists()).toBe(false)
+        expect(trigger.attributes('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(trigger.element)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['Settings', 'Subtitles'])(
+      'does not reclaim focus after an outside click closes %s',
+      async (label) => {
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        const wrapper = createWrapper(
+          {
+            src: '/fixture.mp4',
+            subtitles: label === 'Subtitles' ? [{ language: 'en', url: '/en.vtt' }] : [],
+          },
+          document.body
+        )
+        try {
+          const trigger = wrapper.get<HTMLButtonElement>(`button[aria-label="${label}"]`)
+          await trigger.trigger('click')
+          wrapper.get<HTMLButtonElement>('.vp__panel .vp__btn--close').element.focus()
+          outside.focus()
+          outside.click()
+          await nextTick()
+          expect(wrapper.find('.vp__panel').exists()).toBe(false)
+          expect(document.activeElement).toBe(outside)
+        } finally {
+          wrapper.unmount()
+          outside.remove()
+        }
+      }
+    )
+
+    it('does not restore focus into a player that becomes suspended', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const trigger = wrapper.get<HTMLButtonElement>('button[aria-label="Settings"]')
+        await trigger.trigger('click')
+        wrapper.get<HTMLButtonElement>('.vp__panel .vp__btn--close').element.focus()
+        const focus = vi.spyOn(trigger.element, 'focus')
+        await wrapper.setProps({ suspended: true })
+        expect(wrapper.find('.vp__panel').exists()).toBe(false)
+        expect(focus).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+  })
+
   describe('Subtitle tracks', () => {
     const subtitles = [
       { language: 'fr', url: '/fr.vtt' },
