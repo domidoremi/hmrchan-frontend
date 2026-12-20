@@ -16,7 +16,7 @@
               v-model="email"
               type="email"
               autocomplete="email"
-              :disabled="step === 'verify'"
+              :disabled="step === 'verify' || isSubmitting"
               :placeholder="$t('auth.emailPlaceholder')"
               required
             />
@@ -94,11 +94,13 @@ import { ApiError, authService } from '@/api'
 import { AuthEntryShell } from '@/components/auth/entry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 type Step = 'start' | 'verify'
 
 const router = useRouter()
 const { t } = useI18n()
+const recoveryRequests = useAuthEntryAttempt()
 
 const step = ref<Step>('start')
 const email = ref('')
@@ -106,7 +108,7 @@ const verificationCode = ref('')
 const password = ref('')
 const errorMessage = ref('')
 const successMessage = ref('')
-const isSubmitting = ref(false)
+const isSubmitting = recoveryRequests.busy
 
 const pageTitle = computed(() =>
   step.value === 'start' ? t('auth.passkeyRecovery.title') : t('auth.passkeyRecovery.verifyTitle')
@@ -121,6 +123,7 @@ function handleBack() {
     return
   }
 
+  recoveryRequests.cancel()
   if (window.history.length > 1) {
     router.back()
     return
@@ -130,10 +133,12 @@ function handleBack() {
 }
 
 function resetToStart() {
+  recoveryRequests.cancel()
   step.value = 'start'
   verificationCode.value = ''
   password.value = ''
   errorMessage.value = ''
+  successMessage.value = ''
 }
 
 async function handleSubmit() {
@@ -142,18 +147,22 @@ async function handleSubmit() {
   errorMessage.value = ''
   successMessage.value = ''
 
-  if (!email.value.trim()) {
+  const identifier = email.value.trim()
+  if (!identifier) {
     errorMessage.value = t('auth.emailRequired')
     return
   }
 
-  isSubmitting.value = true
+  const submittedStep = step.value
+  const attempt = recoveryRequests.begin()
+  if (!attempt) return
 
   try {
-    if (step.value === 'start') {
+    if (submittedStep === 'start') {
       await authService.startPasskeyRecovery({
-        identifier: email.value.trim(),
+        identifier,
       })
+      if (!attempt.isCurrent()) return
       step.value = 'verify'
       successMessage.value = t('auth.passkeyRecovery.codeSent')
       return
@@ -165,19 +174,21 @@ async function handleSubmit() {
     }
 
     const result = await authService.verifyPasskeyRecovery({
-      identifier: email.value.trim(),
+      identifier,
       verification_code: verificationCode.value.trim(),
       ...(password.value ? { password: password.value } : {}),
     })
 
+    if (!attempt.isCurrent()) return
     await router.push({
       name: 'passkey-recovery-detail',
       params: { id: result.recovery_id },
     })
   } catch (error) {
+    if (!attempt.isCurrent()) return
     errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 </script>

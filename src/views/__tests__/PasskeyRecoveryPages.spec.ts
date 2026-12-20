@@ -7,6 +7,20 @@ import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
+function mountRecovery() {
+  return mount(PasskeyRecoveryPage, {
+    global: { mocks: { $t: (key: string) => key } },
+  })
+}
+
+async function submitRecoveryVerification(wrapper: ReturnType<typeof mountRecovery>) {
+  await wrapper.get('#recovery-email').setValue('tester@example.com')
+  await wrapper.get('form').trigger('submit.prevent')
+  await flushPromises()
+  await wrapper.get('#recovery-code').setValue('123456')
+  await wrapper.get('form').trigger('submit.prevent')
+}
+
 function mountStatus() {
   const wrapper = mount(PasskeyRecoveryStatusPage, {
     global: { mocks: { $t: (key: string) => key } },
@@ -169,6 +183,104 @@ describe('Passkey recovery pages', () => {
       params: { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
     })
   })
+
+  it('locks the email while sending a recovery code and unlocks it after failure', async () => {
+    const request = deferred<{ success: boolean }>()
+    state.api.startPasskeyRecovery.mockReturnValueOnce(request.promise)
+    const wrapper = mountRecovery()
+
+    await wrapper.get('#recovery-email').setValue('tester@example.com')
+    await wrapper.get('form').trigger('submit.prevent')
+
+    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith({
+      identifier: 'tester@example.com',
+    })
+    expect(wrapper.get<HTMLInputElement>('#recovery-email').element.disabled).toBe(true)
+
+    request.reject(new Error('Code could not be sent'))
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#recovery-email').element.disabled).toBe(false)
+    expect(wrapper.find('#recovery-code').exists()).toBe(false)
+    expect(wrapper.text()).toContain('auth.error.unknown')
+    await wrapper.get('#recovery-email').setValue('another@example.com')
+    expect(wrapper.get<HTMLInputElement>('#recovery-email').element.value).toBe(
+      'another@example.com'
+    )
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a verification %s after going back to the recovery form',
+    async (settlement) => {
+      const request = deferred<{ recovery_id: string }>()
+      state.api.verifyPasskeyRecovery.mockReturnValueOnce(request.promise)
+      const wrapper = mountRecovery()
+      await submitRecoveryVerification(wrapper)
+      expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledOnce()
+
+      await wrapper.get('.auth-shell__back').trigger('click')
+      expect(wrapper.find('#recovery-code').exists()).toBe(false)
+
+      if (settlement === 'success') request.resolve({ recovery_id: 'stale-recovery' })
+      else request.reject(new Error('Stale verification failed'))
+      await flushPromises()
+
+      expect(state.router.push).not.toHaveBeenCalled()
+      expect(wrapper.find('#recovery-code').exists()).toBe(false)
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      expect(wrapper.get<HTMLInputElement>('#recovery-email').element.disabled).toBe(false)
+    }
+  )
+
+  it('does not navigate when verification succeeds after the recovery page unmounts', async () => {
+    const request = deferred<{ recovery_id: string }>()
+    state.api.verifyPasskeyRecovery.mockReturnValueOnce(request.promise)
+    const wrapper = mountRecovery()
+    await submitRecoveryVerification(wrapper)
+    expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+    request.resolve({ recovery_id: 'stale-recovery' })
+    await flushPromises()
+
+    expect(state.router.push).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'keeps a new recovery request busy after an old verification %s',
+    async (settlement) => {
+      const verification = deferred<{ recovery_id: string }>()
+      state.api.verifyPasskeyRecovery.mockReturnValueOnce(verification.promise)
+      const wrapper = mountRecovery()
+      await submitRecoveryVerification(wrapper)
+      expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledOnce()
+      await wrapper.get('.auth-shell__back').trigger('click')
+
+      const nextRequest = deferred<{ success: boolean }>()
+      state.api.startPasskeyRecovery.mockReturnValueOnce(nextRequest.promise)
+      await wrapper.get('#recovery-email').setValue('another@example.com')
+      await wrapper.get('form').trigger('submit.prevent')
+      expect(state.api.startPasskeyRecovery).toHaveBeenCalledTimes(2)
+      expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+
+      if (settlement === 'success') verification.resolve({ recovery_id: 'stale-recovery' })
+      else verification.reject(new Error('Stale verification failed'))
+      await flushPromises()
+
+      expect(state.router.push).not.toHaveBeenCalled()
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('#recovery-email').element.disabled).toBe(true)
+
+      nextRequest.resolve({ success: true })
+      await flushPromises()
+      expect(wrapper.find('#recovery-code').exists()).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('#recovery-email').element.value).toBe(
+        'another@example.com'
+      )
+      expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+    }
+  )
 
   it.each([null, { id: 'not-a-public-key-credential', type: 'password' }])(
     'does not submit an invalid browser credential: %j',
