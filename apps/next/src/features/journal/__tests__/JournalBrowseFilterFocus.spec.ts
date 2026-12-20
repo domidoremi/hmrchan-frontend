@@ -179,6 +179,46 @@ describe.each([
   })
 })
 
+describe.each([
+  ['editorial', EditorialBrowse],
+  ['archive', ArchiveBrowse],
+] as const)('%s empty-result filter reset focus', (_edition, component) => {
+  it.each([
+    { name: 'reset still owns focus', moveFocus: false },
+    { name: 'the user chose another control', moveFocus: true },
+  ])('preserves the search draft when $name', async ({ moveFocus }) => {
+    const { wrapper, data, reset, change } = mountBrowse(component)
+    data.posts = []
+    data.platform = 'x'
+    await nextTick()
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    await input.setValue('Unsubmitted search draft')
+    const button = wrapper.get<HTMLButtonElement>('.journal-browse-state .button-outline').element
+    button.focus()
+    button.click()
+
+    expect(reset).toHaveBeenCalledOnce()
+    expect(button.isConnected).toBe(true)
+    expect(document.activeElement).toBe(button)
+    const expectedFocus = moveFocus
+      ? wrapper.get<HTMLSelectElement>('select').element
+      : input.element
+    if (moveFocus) expectedFocus.focus()
+
+    data.platform = 'all'
+    data.sort = 'latest'
+    data.posts = [record]
+    await nextTick()
+
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(expectedFocus)
+    expect(wrapper.get('#explore-input').element).toBe(input.element)
+    expect(input.element.value).toBe('Unsubmitted search draft')
+    expect(data.query).toBe('')
+    expect(change).not.toHaveBeenCalled()
+  })
+})
+
 describe('archive removable filter focus', () => {
   it('returns focus from a removed sort chip without submitting the search draft', async () => {
     const { wrapper, data, change, reset } = mountBrowse(ArchiveBrowse)

@@ -273,7 +273,7 @@
       @retry="$emit('retry')"
       @adjust="$emit('adjust')"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="$emit('reset', $event)"
       @settled="focusResults"
     />
     <JournalBrowsePagination

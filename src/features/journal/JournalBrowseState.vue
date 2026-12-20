@@ -51,7 +51,7 @@
             v-if="phase === 'empty' && hasFilters"
             type="button"
             class="button button-outline browse-state-action"
-            @click="$emit('reset')"
+            @click="$emit('reset', $event)"
           >
             {{ t('journal.states.resetFilters') }}
           </button>
@@ -80,7 +80,7 @@ const emit = defineEmits<{
   retry: []
   adjust: []
   explore: []
-  reset: []
+  reset: [event: MouseEvent]
   settled: [trigger: HTMLButtonElement]
 }>()
 const { t } = useI18n({ useScope: 'global' })

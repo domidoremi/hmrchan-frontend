@@ -113,7 +113,7 @@
       @retry="$emit('retry')"
       @adjust="searchInput?.focus()"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="resetFilters"
       @settled="focusResults"
     />
     <JournalBrowsePagination
