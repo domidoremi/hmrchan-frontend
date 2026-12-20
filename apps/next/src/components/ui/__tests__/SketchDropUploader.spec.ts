@@ -314,6 +314,50 @@ it('retries a failed file and ignores a late completion for a canceled file', as
   ])
 })
 
+it.each(['resolve', 'reject'] as const)(
+  'retries a canceled file without reselecting it and ignores its old request after %s',
+  async (outcome) => {
+    const original = Promise.withResolvers<{ id: string }>()
+    const retried = Promise.withResolvers<{ id: string }>()
+    const upload = vi
+      .fn<Upload>()
+      .mockReturnValueOnce(original.promise)
+      .mockReturnValueOnce(retried.promise)
+    const app = mountUploader(upload)
+    const file = png('canceled')
+    await app.select(file)
+    const itemId = app.queue()[0]?.id
+
+    await app.wrapper.get('li.is-uploading button').trigger('click')
+
+    expect(upload.mock.calls[0]?.[1].aborted).toBe(true)
+    expect(app.queue()[0]).toMatchObject({ status: 'canceled', progress: 0 })
+    const retry = app.wrapper.get<HTMLButtonElement>('[aria-label="common.retry: canceled.png"]')
+    retry.element.focus()
+    await retry.trigger('click')
+
+    expect(upload.mock.calls.map(([selected]) => selected)).toEqual([file, file])
+    expect(upload.mock.calls[1]?.[1].aborted).toBe(false)
+    expect(document.activeElement).toBe(app.wrapper.get('.sketch-uploader__remove').element)
+
+    if (outcome === 'resolve') original.resolve({ id: 'obsolete' })
+    else original.reject(new Error('old request failed'))
+    await flushPromises()
+
+    expect(app.queue()[0]).toMatchObject({ id: itemId, status: 'uploading', remoteId: null })
+    expect(app.wrapper.emitted('uploaded')).toBeUndefined()
+    expect(app.wrapper.emitted('error')).toBeUndefined()
+
+    retried.resolve({ id: 'retried' })
+    await flushPromises()
+
+    expect(app.queue()[0]).toMatchObject({ id: itemId, status: 'success', remoteId: 'retried' })
+    expect(app.wrapper.emitted('uploaded')).toHaveLength(1)
+    expect(app.wrapper.emitted('selected')).toHaveLength(1)
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  }
+)
+
 async function mountPendingUploadAction(action: 'cancel' | 'retry') {
   const pending = Promise.withResolvers<{ id: string }>()
   const upload = vi.fn<Upload>().mockResolvedValueOnce({ id: 'other' })
