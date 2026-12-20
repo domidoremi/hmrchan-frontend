@@ -7,6 +7,7 @@ import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 import ProfileLikesTab from '../ProfileLikesTab.vue'
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
+import ProfileReportsTab from '../ProfileReportsTab.vue'
 import { useProfilePaginationFocus } from '../useProfilePaginationFocus'
 
 const state = vi.hoisted(() => ({
@@ -19,7 +20,9 @@ const state = vi.hoisted(() => ({
 const locale = ref('en')
 const pageSize = ref(20)
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale }) }))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, te: () => false, locale }),
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => state.auth,
@@ -40,6 +43,7 @@ vi.mock('@/api', () => ({
     getSummary: state.summary,
     getStats: state.summary,
   },
+  reportService: { getMyReports: state.list, getSummary: state.summary },
 }))
 vi.mock('@/composables/usePreferredPageSize', () => ({ usePreferredPageSize: () => pageSize }))
 vi.mock('@/utils/date', () => ({ formatRelativeTime: (value: string) => value }))
@@ -56,6 +60,9 @@ function record(id: number) {
     post_uuid: 'post-' + id,
     post_id: 'post-' + id,
     post_title: 'Source ' + id,
+    target_type: 'comment',
+    reason: 'spam',
+    description: 'Source ' + id,
     created_at: '2026-12-18T00:00:00Z',
     viewed_at: '2026-12-18T00:00:00Z',
   }
@@ -81,7 +88,7 @@ beforeEach(() => {
   state.remove.mockReset().mockResolvedValue(undefined)
   state.summary
     .mockReset()
-    .mockResolvedValue({ history: 4, likes: 4, comments: 4, commentFavorites: 4 })
+    .mockResolvedValue({ history: 4, likes: 4, comments: 4, commentFavorites: 4, reports: 4 })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     frames.set(++frameId, callback)
     return frameId
@@ -106,6 +113,7 @@ describe.each([
   ['likes', ProfileLikesTab, '.timeline-item'],
   ['comments', ProfileCommentsTab, '.timeline-item'],
   ['comment favorites', ProfileCommentFavoritesTab, '.timeline-item'],
+  ['reports', ProfileReportsTab, '.report-card'],
 ] as const)('Profile %s final-page focus', (_name, component, selector) => {
   async function render(initialPage = page([1, 2], true)) {
     state.list.mockResolvedValueOnce(initialPage)

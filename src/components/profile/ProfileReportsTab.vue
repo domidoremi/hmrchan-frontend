@@ -1,5 +1,5 @@
 <template>
-  <div class="reports-tab" data-testid="profile-reports-tab">
+  <div ref="root" class="reports-tab" data-testid="profile-reports-tab" tabindex="-1">
     <div v-if="showHeader" class="tab-header">
       <h2 class="tab-title">{{ $t('profile.tabs.reports') }}</h2>
       <span v-if="displayTotal" class="item-count profile-item-count">{{ displayTotal }}</span>
@@ -20,6 +20,7 @@
         v-if="reports.length === 0 && !hasMore"
         variant="empty"
         :description="$t('profile.noReports')"
+        tabindex="-1"
       />
 
       <div v-else-if="reports.length > 0" class="reports-list">
@@ -27,6 +28,8 @@
           v-for="(report, index) in reports"
           :key="report.id"
           class="report-card glass-surface--elevated"
+          :data-pagination-id="report.id"
+          tabindex="-1"
           :style="{ '--stagger': index }"
         >
           <div class="report-card__header">
@@ -77,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, reportService, type ReportItem, type ReportTargetType } from '@/api'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
@@ -91,6 +94,7 @@ import {
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 
 withDefaults(
   defineProps<{
@@ -104,6 +108,8 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 
 const { t, te } = useI18n()
 const authStore = useAuthStore()
+const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.report-card')
 const currentUserId = computed(() => authStore.user?.id ?? '')
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
@@ -191,6 +197,8 @@ async function fetchReports(reset = true): Promise<boolean> {
     const nextItems = Array.isArray(response.items) ? response.items : []
     if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
       return false
+    const nextHasMore = Boolean(response.has_more && response.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
 
     if (reset) {
       reports.value = nextItems
@@ -199,10 +207,13 @@ async function fetchReports(reset = true): Promise<boolean> {
       reports.value.push(...nextItems.filter((report) => !existingIds.has(report.id)))
     }
     nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = Boolean(response.has_more && response.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshReportsSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === reportsRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
