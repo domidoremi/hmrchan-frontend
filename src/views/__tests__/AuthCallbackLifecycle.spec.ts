@@ -11,6 +11,7 @@ const transport = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }))
 const state = vi.hoisted(() => ({
   route: { query: {} as Record<string, string> },
+  i18n: { locale: 'default' },
   executeChallenge: vi.fn(),
 }))
 
@@ -28,10 +29,16 @@ vi.mock('vue-router', async () => {
     RouterLink: { template: '<a><slot /></a>' },
   }
 })
-vi.mock('vue-i18n', async () => ({
-  ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')),
-  useI18n: () => ({ t: (key: string) => key }),
-}))
+vi.mock('vue-i18n', async () => {
+  const { reactive } = await import('vue')
+  state.i18n = reactive(state.i18n)
+  return {
+    ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')),
+    useI18n: () => ({
+      t: (key: string) => (state.i18n.locale === 'default' ? key : `${state.i18n.locale}:${key}`),
+    }),
+  }
+})
 vi.mock('@/utils/device', () => ({
   getDeviceInfo: () => ({ device_name: 'Fixture', device_type: 'desktop' }),
   getScreenResolution: () => '1440x900',
@@ -77,7 +84,10 @@ let pinia: Pinia
 function mountCallback() {
   return mount(AuthCallbackPage, {
     global: {
-      mocks: { $t: (key: string) => key },
+      mocks: {
+        $t: (key: string) =>
+          state.i18n.locale === 'default' ? key : `${state.i18n.locale}:${key}`,
+      },
       stubs: {
         TurnstileWidget: defineComponent({
           name: 'TurnstileWidget',
@@ -94,6 +104,7 @@ function mountCallback() {
 
 describe('Google callback lifecycle with real store and services', () => {
   beforeEach(() => {
+    state.i18n.locale = 'default'
     pinia = createPinia()
     setActivePinia(pinia)
     clearAuthRuntimeSession()
@@ -370,6 +381,89 @@ describe('Google callback lifecycle with real store and services', () => {
       expect(useAuthStore().isAuthenticated).toBe(outcome === 'success')
     }
   )
+
+  it('updates a local risk error across locales without replacing the form or requesting again', async () => {
+    const message = 'Server risk instructions stay unchanged'
+    transport.post.mockImplementation(async (path: string) => {
+      if (path === '/client/init') return initialized
+      if (path === '/auth/google/exchange')
+        return {
+          requires_risk_verification: true,
+          pending_token: 'risk-token',
+          methods: ['email'],
+          message,
+        }
+      return summary
+    })
+    const wrapper = mountCallback()
+    await flushPromises()
+    const form = wrapper.get('form')
+    const input = wrapper.get<HTMLInputElement>('#callback-risk-code')
+    const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.error.codeRequired')
+    await input.setValue('123456')
+    const postCount = transport.post.mock.calls.length
+    const getCount = transport.get.mock.calls.length
+    expect(state.executeChallenge).not.toHaveBeenCalled()
+
+    state.i18n.locale = 'translated'
+    await flushPromises()
+
+    expect(wrapper.get('form').element).toBe(form.element)
+    expect(wrapper.get<HTMLInputElement>('#callback-risk-code').element).toBe(input.element)
+    expect(input.element.value).toBe('123456')
+    expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(widget.element)
+    expect(wrapper.text()).toContain(message)
+    expect(wrapper.text()).not.toContain(`translated:${message}`)
+    expect(transport.post).toHaveBeenCalledTimes(postCount)
+    expect(transport.get).toHaveBeenCalledTimes(getCount)
+    expect(state.executeChallenge).not.toHaveBeenCalled()
+    expect(navigation.replace).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('translated:auth.error.codeRequired')
+  })
+
+  it('updates parent MFA feedback across locales without replacing the step or requesting again', async () => {
+    const message = 'Server MFA instructions stay unchanged'
+    transport.post.mockImplementation(async (path: string) => {
+      if (path === '/client/init') return initialized
+      if (path === '/auth/google/exchange')
+        return {
+          requires_mfa: true,
+          pending_mfa_login_token: 'mfa-token',
+          methods: ['totp'],
+          message,
+        }
+      return summary
+    })
+    const wrapper = mountCallback()
+    await flushPromises()
+    const step = wrapper.getComponent({ name: 'AuthMfaStep' })
+    const input = step.get<HTMLInputElement>('input')
+    await input.setValue('123456')
+    step.vm.$emit('resolved', { status: 'error', error: 'auth.error.codeRequired' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.error.codeRequired')
+    const postCount = transport.post.mock.calls.length
+    const getCount = transport.get.mock.calls.length
+    expect(state.executeChallenge).not.toHaveBeenCalled()
+
+    state.i18n.locale = 'translated'
+    await flushPromises()
+
+    const currentStep = wrapper.getComponent({ name: 'AuthMfaStep' })
+    expect(currentStep.element).toBe(step.element)
+    expect(currentStep.get('input').element).toBe(input.element)
+    expect(input.element.value).toBe('123456')
+    expect(wrapper.text()).toContain(message)
+    expect(wrapper.text()).not.toContain(`translated:${message}`)
+    expect(transport.post).toHaveBeenCalledTimes(postCount)
+    expect(transport.get).toHaveBeenCalledTimes(getCount)
+    expect(state.executeChallenge).not.toHaveBeenCalled()
+    expect(navigation.replace).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('translated:auth.error.codeRequired')
+  })
 
   it('completes a real MFA step after the Google exchange requires it', async () => {
     transport.post.mockImplementation(async (path: string) => {
