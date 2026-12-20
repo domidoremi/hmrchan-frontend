@@ -25,7 +25,12 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
 
   function estimateCardHeight(post: PostListItem, colWidth: number): number {
     let imgHeight = 0
-    if (post.thumbnail_width && post.thumbnail_height && post.thumbnail_width > 0) {
+    if (
+      post.thumbnail_width &&
+      post.thumbnail_height &&
+      post.thumbnail_width > 0 &&
+      post.thumbnail_height > 0
+    ) {
       imgHeight = Math.round((post.thumbnail_height / post.thumbnail_width) * colWidth)
     } else {
       const platform = post.platform?.toLowerCase()
