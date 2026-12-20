@@ -14,13 +14,13 @@ function currentBcp47(): string {
 
 function parseServerDate(dateStr: string): Date {
   if (!dateStr) return new Date(NaN)
-  const trimmed = dateStr.trim()
+  const normalized = dateStr.trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
 
-  if (/[Zz]$/.test(trimmed) || /[+-]\d{2}:\d{2}$/.test(trimmed)) {
-    return new Date(trimmed)
+  if (/[Zz]$/.test(normalized) || /[+-]\d{2}:\d{2}$/.test(normalized)) {
+    return new Date(normalized)
   }
 
-  return new Date(trimmed + 'Z')
+  return new Date(normalized + 'Z')
 }
 
 export function formatRelativeTime(dateStr: string, t: TranslateFunction): string {
