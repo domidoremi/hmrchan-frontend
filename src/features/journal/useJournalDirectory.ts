@@ -1,10 +1,18 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
   const menuOpen = ref(false)
   const menuButton = ref<HTMLButtonElement | null>(null)
   const directory = ref<HTMLElement | null>(null)
   let desktop: MediaQueryList | undefined
+  let ownsScrollLock = false
+
+  function releaseScrollLock() {
+    if (!ownsScrollLock) return
+    ownsScrollLock = false
+    unlockBodyScroll()
+  }
 
   function closeMenu(restoreFocus = false) {
     if (!menuOpen.value) return
@@ -30,6 +38,10 @@ export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
     (open) => {
       document.body.classList.toggle('journal-directory-open', open)
       directory.value?.toggleAttribute('inert', !open)
+      if (open) {
+        lockBodyScroll()
+        ownsScrollLock = true
+      } else releaseScrollLock()
     },
     { flush: 'sync' }
   )
@@ -46,6 +58,7 @@ export function useJournalDirectory(desktopQuery = '(min-width: 801px)') {
     document.removeEventListener('focusin', leaveMenu)
     document.removeEventListener('pointerdown', leaveMenu)
     document.body.classList.remove('journal-directory-open')
+    releaseScrollLock()
   })
   return { menuOpen, menuButton, directory }
 }

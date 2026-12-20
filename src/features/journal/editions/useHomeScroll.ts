@@ -44,7 +44,7 @@ export function useHomeScroll() {
         prevent: (node) =>
           Boolean(
             node.closest(
-              'dialog, [aria-modal="true"], input, textarea, select, [data-lenis-prevent]'
+              'dialog, [aria-modal="true"], input, textarea, select, .mobile-directory, .idol-menu, [data-lenis-prevent]'
             )
           ),
         virtualScroll: ({ event, deltaX, deltaY }) =>
