@@ -97,6 +97,7 @@ import Input from '@/components/ui/Input.vue'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 type Step = 'start' | 'verify'
+type RecoveryErrorKey = 'auth.emailRequired' | 'auth.error.codeRequired' | 'auth.error.unknown'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -106,8 +107,15 @@ const step = ref<Step>('start')
 const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
-const errorMessage = ref('')
-const successMessage = ref('')
+const recoveryError = ref<{ key: RecoveryErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = recoveryError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
+const showCodeSent = ref(false)
+const successMessage = computed(() =>
+  showCodeSent.value ? t('auth.passkeyRecovery.codeSent') : ''
+)
 const isSubmitting = recoveryRequests.busy
 
 const pageTitle = computed(() =>
@@ -137,19 +145,19 @@ function resetToStart() {
   step.value = 'start'
   verificationCode.value = ''
   password.value = ''
-  errorMessage.value = ''
-  successMessage.value = ''
+  recoveryError.value = null
+  showCodeSent.value = false
 }
 
 async function handleSubmit() {
   if (isSubmitting.value) return
 
-  errorMessage.value = ''
-  successMessage.value = ''
+  recoveryError.value = null
+  showCodeSent.value = false
 
   const identifier = email.value.trim()
   if (!identifier) {
-    errorMessage.value = t('auth.emailRequired')
+    recoveryError.value = { key: 'auth.emailRequired' }
     return
   }
 
@@ -164,12 +172,12 @@ async function handleSubmit() {
       })
       if (!attempt.isCurrent()) return
       step.value = 'verify'
-      successMessage.value = t('auth.passkeyRecovery.codeSent')
+      showCodeSent.value = true
       return
     }
 
     if (!verificationCode.value.trim()) {
-      errorMessage.value = t('auth.error.codeRequired')
+      recoveryError.value = { key: 'auth.error.codeRequired' }
       return
     }
 
@@ -186,7 +194,8 @@ async function handleSubmit() {
     })
   } catch (error) {
     if (!attempt.isCurrent()) return
-    errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
+    recoveryError.value =
+      error instanceof ApiError ? { message: error.message } : { key: 'auth.error.unknown' }
   } finally {
     attempt.dispose()
   }
