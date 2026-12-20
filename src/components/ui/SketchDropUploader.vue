@@ -266,7 +266,25 @@ function updateQueue(next: UploadQueueItem[]) {
 }
 
 function patchItem(itemId: string, patch: Partial<UploadQueueItem>) {
+  if (
+    patch.status &&
+    items.value.some((item) => item.id === itemId && item.status !== patch.status)
+  ) {
+    focusItemRemoveAction(itemId)
+  }
   updateQueue(items.value.map((item) => (item.id === itemId ? { ...item, ...patch } : item)))
+}
+
+function focusItemRemoveAction(itemId: string) {
+  const source = document.activeElement
+  if (!(source instanceof HTMLButtonElement) || !rootRef.value?.contains(source)) return
+  const remove = source
+    .closest('.sketch-uploader__actions')
+    ?.querySelector<HTMLButtonElement>('.sketch-uploader__remove')
+  if (!remove || remove === source || remove.dataset['uploadId'] !== itemId) return
+  const dialog = getTopFocusTrap()?.container
+  if (dialog && !dialog.contains(source)) return
+  remove.focus({ preventScroll: true })
 }
 
 function formatFileSize(size: number): string {

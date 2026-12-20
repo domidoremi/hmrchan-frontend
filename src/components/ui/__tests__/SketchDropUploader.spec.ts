@@ -314,6 +314,85 @@ it('retries a failed file and ignores a late completion for a canceled file', as
   ])
 })
 
+async function mountPendingUploadAction(action: 'cancel' | 'retry') {
+  const pending = Promise.withResolvers<{ id: string }>()
+  const upload = vi.fn<Upload>().mockResolvedValueOnce({ id: 'other' })
+  if (action === 'retry') upload.mockRejectedValueOnce(new Error('offline'))
+  upload.mockReturnValue(pending.promise)
+  const app = mountUploader(upload)
+  await app.select(png('other'), png('target'))
+  const row = app.wrapper.findAll('li')[1]!
+  expect(row.classes()).toContain(action === 'cancel' ? 'is-uploading' : 'is-error')
+  const source = row.get<HTMLButtonElement>('button').element
+  const remove = row.get<HTMLButtonElement>('.sketch-uploader__remove').element
+  return { app, pending, upload, row, source, remove }
+}
+
+it.each([
+  ['cancel', 'action'],
+  ['retry', 'action'],
+  ['cancel', 'outside before'],
+  ['retry', 'outside before'],
+  ['cancel', 'outside after'],
+  ['retry', 'outside after'],
+] as const)('handles upload action focus for %s (%s)', async (action, focus) => {
+  const { app, upload, row, source, remove } = await mountPendingUploadAction(action)
+  const outside = document.createElement('button')
+  document.body.append(outside)
+  live.push(() => outside.remove())
+  source.focus()
+  expect(document.activeElement).toBe(source)
+  if (focus === 'outside before') outside.focus()
+
+  source.click()
+  if (focus === 'outside after') outside.focus()
+  await flushPromises()
+
+  expect(source.isConnected).toBe(false)
+  expect(row.get('.sketch-uploader__remove').element).toBe(remove)
+  expect(app.queue()[1]?.status).toBe(action === 'cancel' ? 'canceled' : 'uploading')
+  expect(upload.mock.calls.map(([file]) => file.name)).toEqual(
+    action === 'retry' ? ['other.png', 'target.png', 'target.png'] : ['other.png', 'target.png']
+  )
+  expect(row.find('[aria-label="common.cancel: target.png"]').exists()).toBe(action === 'retry')
+  expect(upload.mock.calls.at(-1)?.[1].aborted).toBe(action === 'cancel')
+  expect(document.activeElement === (focus === 'action' ? remove : outside)).toBe(true)
+})
+
+it.each(['success', 'failure'] as const)(
+  'preserves upload action focus when a pending upload ends with %s',
+  async (outcome) => {
+    const { app, pending, row, source, remove } = await mountPendingUploadAction('cancel')
+    source.focus()
+    expect(document.activeElement).toBe(source)
+
+    if (outcome === 'success') pending.resolve({ id: 'target' })
+    else pending.reject(new Error('offline'))
+    await flushPromises()
+
+    expect(source.isConnected).toBe(false)
+    expect(app.queue()[1]?.status).toBe(outcome === 'success' ? 'success' : 'error')
+    expect(row.get('.sketch-uploader__remove').element).toBe(remove)
+    expect(document.activeElement === remove).toBe(true)
+  }
+)
+
+it('does not steal external upload action focus when a pending upload completes', async () => {
+  const { app, pending, source } = await mountPendingUploadAction('cancel')
+  const outside = document.createElement('button')
+  document.body.append(outside)
+  live.push(() => outside.remove())
+  source.focus()
+  outside.focus()
+
+  pending.resolve({ id: 'target' })
+  await flushPromises()
+
+  expect(source.isConnected).toBe(false)
+  expect(app.queue()[1]?.status).toBe('success')
+  expect(document.activeElement).toBe(outside)
+})
+
 it('returns the selected avatar file and clears its local preview without uploading', async () => {
   const app = mountUploader()
   const file = png('crop')
