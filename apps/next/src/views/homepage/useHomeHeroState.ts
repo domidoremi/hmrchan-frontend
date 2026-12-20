@@ -33,6 +33,7 @@ export function useHomeHeroState(options: {
   trendingTags: ComputedRef<string[]>
   shouldAnimate: ComputedRef<boolean>
   translate: HomeTranslate
+  locale: Ref<string>
 }) {
   const {
     homeAggregate,
@@ -43,6 +44,7 @@ export function useHomeHeroState(options: {
     trendingTags,
     shouldAnimate,
     translate,
+    locale,
   } = options
 
   const heroEditorialVisible = ref(false)
@@ -119,7 +121,9 @@ export function useHomeHeroState(options: {
       const author = formatHomeAuthorName(editorial.author) || translate('home.hero.fallbackAuthor')
       const time =
         normalizeText(editorial.time_hint) ||
-        (editorial.published_at ? formatRelativeTime(editorial.published_at, translate) : '')
+        (editorial.published_at
+          ? formatRelativeTime(editorial.published_at, translate, locale.value)
+          : '')
 
       if (title || text || author) {
         return {
@@ -137,7 +141,9 @@ export function useHomeHeroState(options: {
     const rawText = normalizeText(post.content ?? post.description ?? post.title)
     const rawTitle = normalizeText(post.title)
     const author = formatAuthorName(post) || translate('home.hero.fallbackAuthor')
-    const time = post.published_at ? formatRelativeTime(post.published_at, translate) : ''
+    const time = post.published_at
+      ? formatRelativeTime(post.published_at, translate, locale.value)
+      : ''
 
     return {
       title:
@@ -205,7 +211,9 @@ export function useHomeHeroState(options: {
           author: formatHomeAuthorName(item.author) || translate('home.hero.fallbackAuthor'),
           time:
             normalizeText(item.time_hint) ||
-            (item.published_at ? formatRelativeTime(item.published_at, translate) : ''),
+            (item.published_at
+              ? formatRelativeTime(item.published_at, translate, locale.value)
+              : ''),
         }
       })
     }
@@ -219,7 +227,9 @@ export function useHomeHeroState(options: {
         text,
         supportText: normalizeText(text) !== normalizeText(title) ? text : '',
         author: formatAuthorName(post) || translate('home.hero.fallbackAuthor'),
-        time: post.published_at ? formatRelativeTime(post.published_at, translate) : '',
+        time: post.published_at
+          ? formatRelativeTime(post.published_at, translate, locale.value)
+          : '',
       }
     })
   })

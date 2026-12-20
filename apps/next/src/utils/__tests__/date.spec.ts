@@ -50,4 +50,15 @@ describe('server date formatting', () => {
     expect(formatRelativeTime(input, translate)).toBe(expected.toLocaleDateString('en-US'))
     expect(translate).not.toHaveBeenCalled()
   })
+
+  it('uses an explicit date locale instead of the document language', () => {
+    const translate = vi.fn((key: string) => key)
+    const input = '2026-11-20T12:30:00Z'
+
+    expect(formatRelativeTime(input, translate, 'zh-CN')).toBe(
+      new Date(input).toLocaleDateString('zh-CN')
+    )
+    expect(document.documentElement.lang).toBe('en')
+    expect(translate).not.toHaveBeenCalled()
+  })
 })

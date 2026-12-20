@@ -1,5 +1,5 @@
 import { computed, nextTick, ref } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   HomeAggregateResponse,
   HomeAuthorBrief,
@@ -248,6 +248,51 @@ function buildHomepageViewModelFixture(): HomeAggregateResponse {
 }
 
 describe('useHomeViewModel', () => {
+  it('updates live editorial and story dates when the locale changes without reloading data', async () => {
+    const previousLanguage = document.documentElement.lang
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-20T12:00:00Z'))
+    try {
+      document.documentElement.lang = 'en'
+      const aggregate = buildHomepageViewModelFixture()
+      const publishedAt = '2026-03-20T07:00:00Z'
+      const editorial = aggregate.hero.editorial_card
+      if (!editorial) throw new Error('Missing fixture editorial card')
+      editorial.time_hint = null
+      editorial.published_at = publishedAt
+      for (const item of aggregate.story_deck.items) item.published_at = publishedAt
+      const allPosts = ref(buildHomePostsFromAggregate(aggregate, t))
+      const locale = ref('en')
+      const viewModel = useHomeViewModel({
+        homeAggregate: ref(aggregate),
+        allPosts,
+        homeDataSource: ref<'aggregate'>('aggregate'),
+        total: ref(allPosts.value.length),
+        homeScheduleHighlights: ref([]),
+        homeCommunityHighlights: ref([]),
+        shouldAnimate: computed(() => false),
+        bubbleLayoutTier: ref('desktop'),
+        translate: t,
+        locale,
+      })
+      const readDates = () => ({
+        editorial: viewModel.heroEditorialCard.value?.time,
+        story: viewModel.storyCards.value[0]?.time,
+      })
+
+      for (const language of ['en', 'zh-CN', 'en']) {
+        locale.value = language
+        document.documentElement.lang = language
+        await nextTick()
+        const expected = new Date(publishedAt).toLocaleDateString(language)
+        expect(readDates()).toEqual({ editorial: expected, story: expected })
+      }
+    } finally {
+      document.documentElement.lang = previousLanguage
+      vi.useRealTimers()
+    }
+  })
+
   it('derives homepage content from the bootstrap aggregate', async () => {
     const aggregate = buildHomepageViewModelFixture()
     const allPosts = ref(buildHomePostsFromAggregate(aggregate, t))

@@ -7,8 +7,7 @@ const localeBcp47Map: Record<string, string> = {
   ja: 'ja-JP',
 }
 
-function currentBcp47(): string {
-  const lang = document.documentElement.lang || 'en'
+function currentBcp47(lang = document.documentElement.lang || 'en'): string {
   return localeBcp47Map[lang] ?? lang
 }
 
@@ -23,7 +22,7 @@ function parseServerDate(dateStr: string): Date {
   return new Date(normalized + 'Z')
 }
 
-export function formatRelativeTime(dateStr: string, t: TranslateFunction): string {
+export function formatRelativeTime(dateStr: string, t: TranslateFunction, locale?: string): string {
   const date = parseServerDate(dateStr)
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
@@ -36,7 +35,7 @@ export function formatRelativeTime(dateStr: string, t: TranslateFunction): strin
   if (diffHours < 24) return t('common.hoursAgo', { n: diffHours })
   if (diffDays < 7) return t('common.daysAgo', { n: diffDays })
 
-  return date.toLocaleDateString(currentBcp47())
+  return date.toLocaleDateString(currentBcp47(locale))
 }
 
 export function formatDate(dateStr: string): string {

@@ -233,7 +233,7 @@ export function useHomeViewModel(options: {
         normalizeText(post.description)
       const summary = rawSummary && rawSummary !== title ? rawSummary : ''
       const time = relatedPost?.published_at
-        ? formatRelativeTime(relatedPost.published_at, translate)
+        ? formatRelativeTime(relatedPost.published_at, translate, locale.value)
         : ''
       const primaryTag = normalizeHomeTag(relatedPost?.tags?.[0])
       const kicker =
@@ -287,6 +287,7 @@ export function useHomeViewModel(options: {
     mediaPosts,
     featuredRailPostIds,
     translate,
+    locale,
   })
 
   const heroState = useHomeHeroState({
@@ -298,6 +299,7 @@ export function useHomeViewModel(options: {
     trendingTags,
     shouldAnimate,
     translate,
+    locale,
   })
 
   const featuredRailPosts = computed(() => fallbackFeaturedRailPosts.value)
@@ -412,7 +414,7 @@ export function useHomeViewModel(options: {
   const formatScheduleHighlightMeta = (item: HomeScheduleHighlight | null | undefined): string =>
     formatScheduleHighlightMetaValue(item, locale.value)
   const formatCommunityHighlightMeta = (item: HomeCommunityHighlight | null | undefined): string =>
-    formatCommunityHighlightMetaValue(item, translate)
+    formatCommunityHighlightMetaValue(item, translate, locale.value)
 
   const scheduleFallbackCard = computed(() => {
     const scheduleItem = portalItemMap.value.get('schedule')
@@ -575,7 +577,9 @@ export function useHomeViewModel(options: {
           author: formatHomeAuthorName(item.author) || translate('home.hero.fallbackAuthor'),
           time:
             normalizeText(item.time_hint) ||
-            (item.published_at ? formatRelativeTime(item.published_at, translate) : ''),
+            (item.published_at
+              ? formatRelativeTime(item.published_at, translate, locale.value)
+              : ''),
           style: {
             '--bubble-col-start': String(slot?.colStart ?? 1),
             '--bubble-col-span': String(slot?.colSpan ?? 1),
@@ -624,7 +628,9 @@ export function useHomeViewModel(options: {
         thumbnail: post.thumbnail_url ?? null,
         text: formatBubbleText(post, translate),
         author: formatAuthorName(post) || translate('home.hero.fallbackAuthor'),
-        time: post.published_at ? formatRelativeTime(post.published_at, translate) : '',
+        time: post.published_at
+          ? formatRelativeTime(post.published_at, translate, locale.value)
+          : '',
         style: {
           '--bubble-col-start': String(slot?.colStart ?? 1),
           '--bubble-col-span': String(slot?.colSpan ?? 1),

@@ -764,8 +764,12 @@ export function buildHomePostsFromAggregate(
   return Array.from(deduped.values())
 }
 
-export function resolveStoryDeckTime(item: HomeStoryDeckItem, translate: HomeTranslate): string {
-  if (item.published_at) return formatRelativeTime(item.published_at, translate)
+export function resolveStoryDeckTime(
+  item: HomeStoryDeckItem,
+  translate: HomeTranslate,
+  locale?: string
+): string {
+  if (item.published_at) return formatRelativeTime(item.published_at, translate, locale)
   const meta = normalizeText(item.meta)
   if (!meta) return ''
   const parts = meta
@@ -816,10 +820,11 @@ export function formatScheduleHighlightMeta(
 
 export function formatCommunityHighlightMeta(
   item: HomeCommunityHighlight | null | undefined,
-  translate: HomeTranslate
+  translate: HomeTranslate,
+  locale?: string
 ): string {
   if (!item) return ''
-  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate)}`
+  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate, locale)}`
 }
 
 export function getPortalPreviewAuthorLabel(preview: HomePortalPreview | null | undefined): string {
