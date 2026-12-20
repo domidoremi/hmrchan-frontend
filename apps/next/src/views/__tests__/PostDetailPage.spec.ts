@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
     resolveThumbnailSrcsetMock: vi.fn((url: string | null) => (url ? `${url}?resolved=1 1x` : '')),
     settingsRef: null as unknown as { value: { enableSwipeNavigation: boolean } },
     authUserRef: null as unknown as Ref<{ id: string } | null>,
+    localeRef: null as unknown as Ref<'en' | 'zh-CN'>,
     mockedRoute: {
       name: 'post-detail',
       params: { id: DEFAULT_POST_ID },
@@ -69,6 +70,7 @@ mocks.settingsRef = ref({
   enableSwipeNavigation: false,
 })
 mocks.authUserRef = ref({ id: 'viewer-a' })
+mocks.localeRef = ref<'en' | 'zh-CN'>('en')
 
 vi.mock('pinia', () => ({
   storeToRefs: (store: Record<string, unknown>) => store,
@@ -90,6 +92,9 @@ vi.mock('vue-router', async () => {
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => {
+      if (key === 'common.error') {
+        return mocks.localeRef.value === 'en' ? 'Something went wrong' : '发生错误'
+      }
       if (key === 'post.publishedAt' && params?.['date']) {
         return `${key}:${params['date']}`
       }
@@ -460,6 +465,7 @@ const PostCommentListHarness = defineComponent({
 
 describe('PostDetailPage', () => {
   beforeEach(() => {
+    mocks.localeRef.value = 'en'
     mocks.authUserRef.value = { id: 'viewer-a' }
     vi.mocked(runWhenIdle).mockImplementation(() => () => {})
     vi.mocked(trackPostView).mockReset()
@@ -930,6 +936,129 @@ describe('PostDetailPage', () => {
       await flushPromises()
     }
   })
+
+  it('retranslates a generic error on locale changes without reloading or navigating', async () => {
+    mocks.loadCachedPostMock.mockRejectedValue(new Error('Load failed'))
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes('description')).toBe(
+        'Something went wrong'
+      )
+
+      mocks.localeRef.value = 'zh-CN'
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes('description')).toBe(
+        '发生错误'
+      )
+      expect(mocks.getPostEntityMock).toHaveBeenCalledOnce()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      expect(mocks.pushSpy).not.toHaveBeenCalled()
+      expect(mocks.backSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { label: 'ordinary', message: 'The post is temporarily unavailable' },
+    { label: 'key-like', message: 'common.error' },
+    { label: 'padded', message: '  common.error  ' },
+    { label: 'explicit-message-key', message: 'Request timed out', messageKey: 'error.timeout' },
+  ])('preserves $label API error messages on locale changes', async ({ message, messageKey }) => {
+    const apiError = Object.assign(new mocks.MockApiError(message, 500), { messageKey })
+    mocks.loadCachedPostMock.mockRejectedValue(apiError)
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes('description')).toBe(message)
+
+      mocks.localeRef.value = 'zh-CN'
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="state-indicator"]').attributes('description')).toBe(message)
+      expect(mocks.getPostEntityMock).toHaveBeenCalledOnce()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      expect(mocks.pushSpy).not.toHaveBeenCalled()
+      expect(mocks.backSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps an empty API error message hidden on locale changes', async () => {
+    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('', 500))
+    const wrapper = mountDetailPage()
+
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+      expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+      mocks.localeRef.value = 'zh-CN'
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+      expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+      expect(mocks.getPostEntityMock).toHaveBeenCalledOnce()
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      expect(mocks.pushSpy).not.toHaveBeenCalled()
+      expect(mocks.backSpy).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['generic', 'api'] as const)(
+    'clears a %s error when retry starts and keeps it cleared after recovery',
+    async (source) => {
+      const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
+      const failure =
+        source === 'api'
+          ? new mocks.MockApiError('The post is unavailable', 500)
+          : new Error('Load failed')
+      mocks.loadCachedPostMock.mockRejectedValueOnce(failure).mockReturnValueOnce(pending.promise)
+      const wrapper = mountDetailPage()
+
+      try {
+        await flushPromises()
+        const indicator = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(indicator.attributes('description')).toBe(
+          source === 'api' ? 'The post is unavailable' : 'Something went wrong'
+        )
+
+        indicator.vm.$emit('action')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(true)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+
+        mocks.localeRef.value = 'zh-CN'
+        await flushPromises()
+        expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+
+        pending.resolve({ data: basePost, fromCache: false })
+        await flushPromises()
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+        expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+        expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+        expect(mocks.getPostEntityMock).toHaveBeenCalledTimes(2)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+        expect(mocks.replaceSpy).not.toHaveBeenCalled()
+        expect(mocks.pushSpy).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve({ data: basePost, fromCache: false })
+        wrapper.unmount()
+        await flushPromises()
+      }
+    }
+  )
 
   it('cancels a pending retry on unmount', async () => {
     const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()

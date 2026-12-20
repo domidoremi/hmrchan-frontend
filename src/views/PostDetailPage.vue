@@ -423,6 +423,7 @@ import {
   shouldIgnorePostDetailInteractionTarget,
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
+  type PostDetailFetchErrorOutcome,
   type PostDetailMediaTransition,
   type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
@@ -461,7 +462,15 @@ const { settings } = storeToRefs(settingsStore)
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
 const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const errorState = ref<Exclude<
+  PostDetailFetchErrorOutcome,
+  { action: 'not-found-redirect' }
+> | null>(null)
+const error = computed(() => {
+  const state = errorState.value
+  if (!state) return null
+  return state.action === 'generic-error' ? t('common.error') : state.message
+})
 const detailFetched = ref(false)
 let fetchPostToken = 0
 let postController: AbortController | null = null
@@ -1045,7 +1054,7 @@ function applyPostDetailContent(postDetail: PostDetailResponse, state: PostDetai
   activeMediaIndex.value = 0
   isMediaLoaded.value = state === 'fallback'
   if (state !== 'cached-summary') dataSource.value = state
-  if (state === 'fallback') error.value = null
+  if (state === 'fallback') errorState.value = null
   syncNavigationContext()
   syncPostMeta(postDetail)
 }
@@ -1095,7 +1104,7 @@ async function fetchPost() {
   }
   if (!postId.value) return
   if (!getContractResourceId(postId.value)) {
-    error.value = null
+    errorState.value = null
     isLoading.value = false
     await redirectToPostNotFound(postId.value)
     return
@@ -1107,7 +1116,7 @@ async function fetchPost() {
   const currentPostId = postId.value
 
   isLoading.value = true
-  error.value = null
+  errorState.value = null
   detailFetched.value = false
   shouldLoadComments.value = false
   allowAdjacentMediaPreload.value = false
@@ -1168,16 +1177,16 @@ async function fetchPost() {
     switch (fetchErrorOutcome.action) {
       case 'not-found-redirect':
         post.value = null
-        error.value = null
+        errorState.value = null
         detailFetched.value = false
         dataSource.value = 'live'
         await redirectToPostNotFound(currentPostId)
         return
       case 'api-error':
-        error.value = fetchErrorOutcome.message
+        errorState.value = fetchErrorOutcome
         return
       case 'generic-error':
-        error.value = t('common.error')
+        errorState.value = fetchErrorOutcome
     }
   } finally {
     if (!signal.aborted) {

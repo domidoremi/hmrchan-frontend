@@ -313,7 +313,12 @@ if (renderDebugEnabled) {
 const posts = ref<PostListItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const errorState = ref<{ kind: 'generic' } | { kind: 'api'; message: string } | null>(null)
+const error = computed(() => {
+  const currentError = errorState.value
+  if (!currentError) return null
+  return currentError.kind === 'generic' ? t('common.error') : currentError.message
+})
 const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
@@ -588,7 +593,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     isLoadingMore.value = true
   }
 
-  error.value = null
+  errorState.value = null
 
   try {
     const requestParams = buildExploreListParams({
@@ -665,7 +670,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
       }
 
       dataSource.value = 'fallback'
-      error.value = null
+      errorState.value = null
 
       if (reset) {
         posts.value = fallbackResult.items
@@ -685,11 +690,8 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     }
 
     if (posts.value.length === 0) {
-      if (err instanceof ApiError) {
-        error.value = err.message
-      } else {
-        error.value = t('common.error')
-      }
+      errorState.value =
+        err instanceof ApiError ? { kind: 'api', message: err.message } : { kind: 'generic' }
     }
 
     if (!reset) {
@@ -830,7 +832,7 @@ watch([activeEditorialFilter, feedSearch, feedSort, feedLayout], async () => {
 })
 
 watchSyncEffect(() => {
-  error.value = null
+  errorState.value = null
 })
 
 onMounted(() => {

@@ -2,6 +2,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h, KeepAlive, ref, toValue, watch, type Ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
+import en from '@/i18n/locales/en.json'
+import ja from '@/i18n/locales/ja.json'
+import zhCN from '@/i18n/locales/zh-CN.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import * as mediaOptimizer from '@/utils/mediaOptimizer'
 
@@ -13,6 +18,7 @@ const exploreMocks = vi.hoisted(() => ({
   getFallbackExplorePosts: vi.fn(),
   isServiceUnavailableError: vi.fn(),
   preferredPageSize: null as Ref<number> | null,
+  errorI18n: null as { locale: Ref<string>; t: (key: string) => string } | null,
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -21,7 +27,9 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: (key: string) =>
+        key === 'common.error' && exploreMocks.errorI18n ? exploreMocks.errorI18n.t(key) : key,
+      locale: exploreMocks.errorI18n?.locale,
     }),
   }
 })
@@ -329,6 +337,7 @@ describe('ExplorePage', () => {
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
     exploreMocks.preferredPageSize = null
+    exploreMocks.errorI18n = null
     mockFallbackModules()
     vi.mocked(useInfiniteScroll).mockReset()
   })
@@ -858,6 +867,109 @@ describe('ExplorePage', () => {
 
     expect(router.currentRoute.value.name).toBe('search')
     wrapper.unmount()
+  })
+
+  it.each([
+    { label: 'generic error', message: null, marked: false },
+    { label: 'API text', message: 'Server request failed', marked: false },
+    { label: 'key-like API text', message: 'common.error', marked: false },
+    { label: 'API whitespace', message: '  Server request failed  ', marked: false },
+    { label: 'marked API text', message: 'Transport request failed', marked: true },
+  ])('updates only generic error text on language changes: $label', async ({ message, marked }) => {
+    const messages = { en, ja, 'zh-CN': zhCN, 'zh-TW': zhTW }
+    const i18n = createI18n({ legacy: false, locale: 'en', messages })
+    exploreMocks.errorI18n = {
+      locale: i18n.global.locale,
+      t: (key) => i18n.global.t(key),
+    }
+    const { ApiError } = await import('@/api/client')
+    const failure = message === null ? new Error('Request failed') : new ApiError(message, 400)
+    if (marked) Object.assign(failure, { messageKey: 'common.error' })
+    const retry = Promise.withResolvers<ReturnType<typeof createPage>>()
+    exploreMocks.getPublicPostList.mockRejectedValueOnce(failure).mockReturnValueOnce(retry.promise)
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const routeBefore = router.currentRoute.value
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      const errorSelector = '[data-testid="state-indicator"][data-variant="error"]'
+      const originalIndicator = wrapper.get(errorSelector).element
+      expect(wrapper.get(errorSelector).attributes('data-description')).toBe(
+        message ?? en.common.error
+      )
+      for (const locale of ['zh-CN', 'zh-TW', 'ja', 'en', 'ja'] as const) {
+        i18n.global.locale.value = locale
+        await flushPromises()
+        expect(wrapper.get(errorSelector).attributes('data-description')).toBe(
+          message ?? messages[locale].common.error
+        )
+        expect(wrapper.get(errorSelector).element).toBe(originalIndicator)
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+        expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+        expect(exploreMocks.storePostNavigationContext).not.toHaveBeenCalled()
+        expect(router.currentRoute.value).toBe(routeBefore)
+      }
+
+      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      await flushPromises()
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      expect(wrapper.find(errorSelector).exists()).toBe(false)
+      expect(wrapper.find('[data-testid="post-card-skeleton"]').exists()).toBe(true)
+      retry.resolve(createPage(1, 2))
+      await flushPromises()
+      expect(wrapper.findAll('.post-card-stub')).toHaveLength(2)
+      expect(wrapper.find(errorSelector).exists()).toBe(false)
+    } finally {
+      retry.resolve(createPage(1, 2))
+      await flushPromises()
+      wrapper.unmount()
+      exploreMocks.errorI18n = null
+      i18n.dispose()
+    }
+  })
+
+  it('keeps an empty API message in the existing empty state after language changes', async () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      messages: { en, ja, 'zh-CN': zhCN, 'zh-TW': zhTW },
+    })
+    exploreMocks.errorI18n = {
+      locale: i18n.global.locale,
+      t: (key) => i18n.global.t(key),
+    }
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.getPublicPostList.mockRejectedValueOnce(new ApiError('', 400))
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+    const routeBefore = router.currentRoute.value
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await flushPromises()
+      for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'en'] as const) {
+        i18n.global.locale.value = locale
+        await flushPromises()
+        expect(wrapper.find('[data-variant="error"]').exists()).toBe(false)
+        expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-variant')).toBe(
+          'empty'
+        )
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+        expect(router.currentRoute.value).toBe(routeBefore)
+      }
+    } finally {
+      wrapper.unmount()
+      exploreMocks.errorI18n = null
+      i18n.dispose()
+    }
   })
 
   it('renders an error state when loading fails outside fallback mode', async () => {
