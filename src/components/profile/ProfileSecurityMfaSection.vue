@@ -360,7 +360,12 @@ const { t, locale } = useI18n()
 const toastStore = useToastStore()
 
 const status = ref<Awaited<ReturnType<typeof twoFactorService.getStatus>> | null>(null)
-const statusError = ref('')
+const statusErrorState = ref<{ kind: 'generic' } | { kind: 'raw'; message: string } | null>(null)
+const statusError = computed(() => {
+  const error = statusErrorState.value
+  if (!error) return ''
+  return error.kind === 'raw' ? error.message : t('common.error')
+})
 const isRefreshingStatus = ref(false)
 let statusRequestController: AbortController | null = null
 let statusRequestToken = 0
@@ -498,7 +503,7 @@ async function fetchStatus() {
     !disposed
 
   isRefreshingStatus.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     const nextStatus = await twoFactorService.getStatus({ signal: controller.signal })
@@ -517,7 +522,8 @@ async function fetchStatus() {
     }
   } catch (error) {
     if (!isCurrent()) return
-    statusError.value = error instanceof ApiError ? error.message : t('common.error')
+    statusErrorState.value =
+      error instanceof ApiError ? { kind: 'raw', message: error.message } : { kind: 'generic' }
   } finally {
     if (isCurrent()) {
       isRefreshingStatus.value = false
@@ -531,7 +537,7 @@ async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
   if (!nextName) return
 
   passkeyBusyId.value = credential.id
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     await twoFactorService.updateWebAuthnCredential(credential.id, nextName)
@@ -550,7 +556,7 @@ async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
   }
 
   passkeyBusyId.value = credential.id
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     await twoFactorService.deleteWebAuthnCredential(credential.id)
@@ -606,7 +612,7 @@ function cancelTotpSetup() {
 
 async function handleSetupTotp() {
   isSettingUpTotp.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     totpSetup.value = await twoFactorService.setup()
@@ -628,7 +634,7 @@ async function handleVerifyTotpSetup() {
   }
 
   isVerifyingTotp.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     const response = await twoFactorService.verify(code)
@@ -653,7 +659,7 @@ async function handleRegisterPasskey() {
   }
 
   isRegisteringPasskey.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     const deviceName = buildPasskeyRegistrationDeviceName(passkeyDeviceName.value)
@@ -688,7 +694,7 @@ async function handleRegenerateBackupCodes() {
   }
 
   isRegeneratingBackupCodes.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     const payload = buildMfaRecoveryVerificationPayload({
@@ -716,7 +722,7 @@ async function handleDisableMfa() {
   }
 
   isDisablingMfa.value = true
-  statusError.value = ''
+  statusErrorState.value = null
 
   try {
     const payload = buildMfaRecoveryVerificationPayload({

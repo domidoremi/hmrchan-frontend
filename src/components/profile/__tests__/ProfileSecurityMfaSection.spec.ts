@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testState = vi.hoisted(() => ({
+  ApiError: class ApiError extends Error {},
+  messages: {} as Record<string, Record<string, string>>,
   twoFactorService: {
     getStatus: vi.fn(),
     updateWebAuthnCredential: vi.fn(),
@@ -21,16 +23,21 @@ const testState = vi.hoisted(() => ({
   },
 }))
 
+const testLocale = ref('en')
+function translate(key: string) {
+  return testState.messages[testLocale.value]?.[key] ?? key
+}
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
-    locale: { value: 'en' },
+    t: translate,
+    locale: testLocale,
   }),
 }))
 
 vi.mock('@/api', () => ({
   twoFactorService: testState.twoFactorService,
-  ApiError: class ApiError extends Error {},
+  ApiError: testState.ApiError,
 }))
 
 vi.mock('@/stores', () => ({
@@ -81,7 +88,7 @@ function mountSection() {
     },
     global: {
       mocks: {
-        $t: (key: string) => key,
+        $t: translate,
       },
       stubs: {
         Button: defineComponent({
@@ -127,6 +134,8 @@ describe('ProfileSecurityMfaSection', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     vi.clearAllMocks()
+    testLocale.value = 'en'
+    testState.messages = {}
     testState.twoFactorService.getStatus.mockResolvedValue(statusResponse())
     testState.twoFactorService.updateWebAuthnCredential.mockResolvedValue(passkeyCredential)
     testState.twoFactorService.deleteWebAuthnCredential.mockResolvedValue({ success: true })
@@ -213,6 +222,92 @@ describe('ProfileSecurityMfaSection', () => {
     expect(wrapper.text()).toContain('common.yes')
     expect(wrapper.text()).toContain('profile.passkeyAttachmentPlatform')
     expect(wrapper.text()).toContain('internal, usb')
+  })
+
+  describe('status error language changes', () => {
+    beforeEach(() => {
+      testState.messages = {
+        en: { 'common.error': 'Unable to load security status.' },
+        zh: { 'common.error': '无法加载安全状态。' },
+      }
+    })
+
+    afterEach(() => {
+      testLocale.value = 'en'
+    })
+
+    it('updates a generic inline error without requesting status again', async () => {
+      testState.twoFactorService.getStatus.mockRejectedValueOnce(new Error('Status unavailable'))
+      const wrapper = mountSection()
+      try {
+        await flushPromises()
+        expect(wrapper.get('.field-error').text()).toBe('Unable to load security status.')
+
+        testLocale.value = 'zh'
+        await nextTick()
+
+        expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+        expect(wrapper.get('.field-error').text()).toBe('无法加载安全状态。')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps an API error message verbatim without requesting status again', async () => {
+      testState.twoFactorService.getStatus.mockRejectedValueOnce(
+        new testState.ApiError('common.error')
+      )
+      const wrapper = mountSection()
+      try {
+        await flushPromises()
+        expect(wrapper.get('.field-error').text()).toBe('common.error')
+
+        testLocale.value = 'zh'
+        await nextTick()
+
+        expect(wrapper.get('.field-error').text()).toBe('common.error')
+        expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('preserves a passkey draft through a translated refresh error and clears the error on retry', async () => {
+      const wrapper = mountSection()
+      try {
+        await flushPromises()
+        const draftInput = wrapper.get<HTMLInputElement>('.passkey-rename-input')
+        await draftInput.setValue('Work laptop draft')
+        const refreshButton = wrapper.get('.two-factor-status-card button:last-child')
+        testState.twoFactorService.getStatus.mockRejectedValueOnce(new Error('Status unavailable'))
+        await refreshButton.trigger('click')
+        await flushPromises()
+        expect(wrapper.get('.field-error').text()).toBe('Unable to load security status.')
+
+        testLocale.value = 'zh'
+        await nextTick()
+
+        expect(wrapper.get('.passkey-rename-input').element).toBe(draftInput.element)
+        expect(draftInput.element.value).toBe('Work laptop draft')
+        expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(2)
+        expect.soft(wrapper.get('.field-error').text()).toBe('无法加载安全状态。')
+
+        const retry = Promise.withResolvers<ReturnType<typeof statusResponse>>()
+        testState.twoFactorService.getStatus.mockReturnValueOnce(retry.promise)
+        await refreshButton.trigger('click')
+        expect(wrapper.find('.field-error').exists()).toBe(false)
+        retry.resolve(statusResponse())
+        await flushPromises()
+        testLocale.value = 'en'
+        await nextTick()
+
+        expect(wrapper.find('.field-error').exists()).toBe(false)
+        expect(draftInput.element.value).toBe('Work laptop draft')
+        expect(testState.twoFactorService.getStatus).toHaveBeenCalledTimes(3)
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   it('aborts a pending status request when the section unmounts', async () => {
