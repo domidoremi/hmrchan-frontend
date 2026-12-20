@@ -269,6 +269,36 @@ describe('discussion dialog loading', () => {
     }
   )
 
+  it('retains focus on an existing comment when a reply completes', async () => {
+    const existing = {
+      ...reply,
+      id: '019ab001-0000-7000-8000-000000000003',
+      content: 'Existing reply being read',
+    }
+    mocks.getComments.mockResolvedValueOnce({ items: [existing], has_more: false })
+    const request = Promise.withResolvers<typeof reply>()
+    mocks.addComment.mockReturnValueOnce(request.promise)
+    discussion.open(item())
+    await flushPromises()
+    const { input, button } = submitReply()
+    input.focus()
+    await flushPromises()
+    const focused = document.getElementById(`journal-comment-${existing.id}`)!
+    focused.focus()
+    expect(document.activeElement).toBe(focused)
+
+    request.resolve(reply)
+    await flushPromises()
+
+    const restored = document.getElementById(focused.id)
+    expect(restored).not.toBeNull()
+    expect(document.activeElement).toBe(restored)
+    expect(restored?.querySelector('p')?.textContent).toBe(existing.content)
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(2)
+    expect(input.value).toBe('')
+    expect(button.disabled).toBe(false)
+  })
+
   function coverDiscussion() {
     runtime.UI.openDialog('<h2 id="dialog-title">Search overlay</h2>', 'search-dialog', {
       key: 'search:overlay',

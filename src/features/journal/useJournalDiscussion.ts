@@ -183,13 +183,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               return
             }
             const target = document.querySelector('#journal-comments')
+            const focused = document.activeElement
+            const focusedComment = target?.contains(focused) && focused?.id
             if (target) target.innerHTML = rows()
+            if (focusedComment)
+              document.getElementById(focusedComment)?.focus({ preventScroll: true })
             const field = document.querySelector<HTMLInputElement>('#comment-form input')
             if (composition.isComposing()) completedContent = content
             else if (field) {
               if (field.value.trim() === content) field.value = ''
               completedContent = null
-              const focused = field.ownerDocument.activeElement
               if (focused === field.ownerDocument.body || field.form?.contains(focused))
                 field.focus({ preventScroll: true })
             }
