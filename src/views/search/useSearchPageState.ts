@@ -84,7 +84,9 @@ export function useSearchPageState() {
   let postsRequestToken = 0
   let authorRequestToken = 0
   let historyRequestToken = 0
-  let settledAuthorQuery: string | null = null
+  let settledPostsContext: ReturnType<typeof readSearchContext> | null = null
+  let settledAuthorContext: ReturnType<typeof readSearchContext> | null = null
+  let lastSearchQuery = query.value
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
@@ -136,9 +138,42 @@ export function useSearchPageState() {
   function abortAuthorsSearchRequest() {
     authorsSearchController?.abort()
     authorsSearchController = null
+  }
+
+  function resetAuthorPagination() {
     nextAuthorCursor.value = null
     seenAuthorCursors.clear()
     authorLoadMoreError.value = null
+  }
+
+  function readSearchContext(limit: number) {
+    return { query: query.value, limit, accountId: authStore.user?.id }
+  }
+
+  function matchesSearchContext(
+    context: ReturnType<typeof readSearchContext> | null,
+    limit: number
+  ) {
+    return (
+      context !== null &&
+      context.query === query.value &&
+      context.limit === limit &&
+      context.accountId === authStore.user?.id
+    )
+  }
+
+  function resumeQuerySearch() {
+    if (!matchesSearchContext(settledPostsContext, pageSize.value)) {
+      results.value = []
+      total.value = 0
+      searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
+      void search()
+    }
+    if (!matchesSearchContext(settledAuthorContext, authorPageSize.value)) {
+      authors.value = []
+      authorTotal.value = 0
+      void searchAuthors()
+    }
   }
 
   function abortHistoryRequest() {
@@ -191,8 +226,10 @@ export function useSearchPageState() {
   }
 
   async function search(signal?: AbortSignal) {
-    if (!query.value) return
+    const context = readSearchContext(pageSize.value)
+    if (!context.query) return
 
+    settledPostsContext = null
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     const controller = signal ? null : new AbortController()
@@ -212,8 +249,8 @@ export function useSearchPageState() {
     try {
       const res = await searchService.searchPosts(
         {
-          q: query.value,
-          limit: pageSize.value,
+          q: context.query,
+          limit: context.limit,
           cursor: null,
         },
         {
@@ -230,12 +267,14 @@ export function useSearchPageState() {
       total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
+      settledPostsContext = context
       recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       error.value = t('common.error')
       results.value = []
       total.value = 0
+      settledPostsContext = context
     } finally {
       if (requestToken === postsRequestToken) {
         isLoading.value = false
@@ -304,12 +343,13 @@ export function useSearchPageState() {
   }
 
   async function fetchAuthorsPage(cursor: string | null, signal?: AbortSignal) {
-    if (!query.value) return
+    const context = readSearchContext(authorPageSize.value)
+    if (!context.query) return
 
-    const searchQuery = query.value
     if (!cursor) {
-      settledAuthorQuery = null
+      settledAuthorContext = null
       abortAuthorsSearchRequest()
+      resetAuthorPagination()
     }
     const controller = signal ? null : new AbortController()
     if (controller) {
@@ -324,8 +364,8 @@ export function useSearchPageState() {
     try {
       const res = await searchService.searchAuthors(
         {
-          q: searchQuery,
-          limit: authorPageSize.value,
+          q: context.query,
+          limit: context.limit,
           cursor,
         },
         requestSignal ? { signal: requestSignal } : undefined
@@ -337,7 +377,7 @@ export function useSearchPageState() {
       nextAuthorCursor.value = next
       if (next) seenAuthorCursors.add(next)
       else seenAuthorCursors.clear()
-      settledAuthorQuery = searchQuery
+      settledAuthorContext = context
       if (!cursor) recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
@@ -348,7 +388,7 @@ export function useSearchPageState() {
       authorError.value = t('common.error')
       authors.value = []
       authorTotal.value = 0
-      settledAuthorQuery = searchQuery
+      settledAuthorContext = context
     } finally {
       if (requestToken === authorRequestToken) {
         isLoadingAuthors.value = false
@@ -484,27 +524,28 @@ export function useSearchPageState() {
       cancelPageRequests()
       return
     }
-    queryHistory = { tab: activeTab.value, recordedKey: '' }
-    searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
-    abortPostsLoadMoreRequest()
+    if (nextQuery !== lastSearchQuery) {
+      queryHistory = { tab: activeTab.value, recordedKey: '' }
+    }
+    lastSearchQuery = nextQuery
 
     if (nextQuery) {
-      results.value = []
-      authors.value = []
-      total.value = 0
-      authorTotal.value = 0
       discoverRequestToken += 1
       abortDiscoverRequest()
       invalidateHistoryContext()
       isDiscoverLoading.value = false
       discoverError.value = null
-      void search()
-      void searchAuthors()
+      resumeQuerySearch()
     } else {
+      searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
       postsRequestToken += 1
       authorRequestToken += 1
+      settledPostsContext = null
+      settledAuthorContext = null
       abortPostsSearchRequest()
+      abortPostsLoadMoreRequest()
       abortAuthorsSearchRequest()
+      resetAuthorPagination()
       isLoading.value = false
       isLoadingMore.value = false
       isLoadingAuthors.value = false
@@ -526,7 +567,7 @@ export function useSearchPageState() {
       authors.value.length === 0 &&
       activeQuery.value &&
       !isLoadingAuthors.value &&
-      settledAuthorQuery !== query.value
+      !matchesSearchContext(settledAuthorContext, authorPageSize.value)
     ) {
       void searchAuthors()
     }
@@ -553,13 +594,19 @@ export function useSearchPageState() {
     () => authStore.user?.id,
     (accountId) => {
       queryHistory = null
+      settledPostsContext = null
+      settledAuthorContext = null
       invalidateHistoryContext()
       abortHistoryMutation()
       searchHistory.value = []
       searchStats.value = null
       historyError.value = null
 
-      if (accountId && activeQuery.value === '') void fetchSearchInsights()
+      if (activeQuery.value) {
+        resumeQuerySearch()
+      } else if (accountId && activeQuery.value === '') {
+        void fetchSearchInsights()
+      }
     },
     { flush: 'sync' }
   )
@@ -577,7 +624,6 @@ export function useSearchPageState() {
   })
 
   function cancelPageRequests() {
-    queryHistory = null
     postsRequestToken += 1
     authorRequestToken += 1
     discoverRequestToken += 1
@@ -595,7 +641,9 @@ export function useSearchPageState() {
 
   onBeforeUnmount(() => {
     isDisposed = true
+    queryHistory = null
     cancelPageRequests()
+    resetAuthorPagination()
   })
 
   return {

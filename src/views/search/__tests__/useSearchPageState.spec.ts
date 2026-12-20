@@ -207,6 +207,296 @@ describe('useSearchPageState', () => {
     void state
   })
 
+  describe('returning to a cached query', () => {
+    it('keeps both paginated lists, continuation validation and the recorded search', async () => {
+      authState.value = true
+      mocks.searchPosts
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-1' }],
+          next_cursor: 'posts-two',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-2' }],
+          next_cursor: 'posts-three',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'invalid-post' }],
+          next_cursor: 'posts-two',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({ items: [{ id: 'post-3' }], has_more: false })
+      mocks.searchAuthors
+        .mockResolvedValueOnce({
+          items: [{ id: 'author-1' }],
+          next_cursor: 'authors-two',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'author-2' }],
+          next_cursor: 'authors-three',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          items: [{ id: 'invalid-author' }],
+          next_cursor: 'authors-two',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({ items: [{ id: 'author-3' }], has_more: false })
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        await state.loadMore()
+        await state.loadMoreAuthors()
+        state.activeTab.value = 'authors'
+        routeState.name = 'post-detail'
+        routeState.query = {}
+        await flushAsync()
+
+        routeState.name = 'search'
+        routeState.query = { q: 'editorial' }
+        await flushAsync()
+
+        expect(state.results.value.map(({ id }) => id)).toEqual(['post-1', 'post-2'])
+        expect(state.authors.value.map(({ id }) => id)).toEqual(['author-1', 'author-2'])
+        expect(state.total.value).toBe(2)
+        expect(state.authorTotal.value).toBe(2)
+        expect(state.activeTab.value).toBe('authors')
+        expect(state.hasMore.value).toBe(true)
+        expect(state.hasMoreAuthors.value).toBe(true)
+        expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+        expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+        expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith('editorial', 'posts', 1, {
+          tab: 'posts',
+        })
+
+        await state.loadMore()
+        await state.loadMoreAuthors()
+        expect(state.loadMoreError.value).toBe('common.error')
+        expect(state.authorLoadMoreError.value).toBe('common.error')
+        expect(state.results.value.map(({ id }) => id)).toEqual(['post-1', 'post-2'])
+        expect(state.authors.value.map(({ id }) => id)).toEqual(['author-1', 'author-2'])
+
+        await state.loadMore()
+        await state.loadMoreAuthors()
+        expect(mocks.searchPosts.mock.calls.map(([params]) => params.cursor)).toEqual([
+          null,
+          'posts-two',
+          'posts-three',
+          'posts-three',
+        ])
+        expect(mocks.searchAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+          null,
+          'authors-two',
+          'authors-three',
+          'authors-three',
+        ])
+        expect(state.results.value.map(({ id }) => id)).toEqual(['post-1', 'post-2', 'post-3'])
+        expect(state.authors.value.map(({ id }) => id)).toEqual([
+          'author-1',
+          'author-2',
+          'author-3',
+        ])
+        expect(mocks.recordSearch).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['posts', 'authors'] as const)(
+      'cancels pending %s pagination on leave and retries its saved cursor on return',
+      async (tab) => {
+        const pending = Promise.withResolvers<unknown>()
+        mocks.searchPosts.mockResolvedValueOnce({
+          items: [{ id: 'first-post' }],
+          next_cursor: 'posts-two',
+          has_more: true,
+        })
+        mocks.searchAuthors.mockResolvedValueOnce({
+          items: [{ id: 'first-author' }],
+          next_cursor: 'authors-two',
+          has_more: true,
+        })
+        const service = tab === 'posts' ? mocks.searchPosts : mocks.searchAuthors
+        service
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValueOnce({ items: [{ id: 'second' }], has_more: false })
+        const { state, wrapper } = mountSearchState()
+        const items = tab === 'posts' ? state.results : state.authors
+        const hasMore = tab === 'posts' ? state.hasMore : state.hasMoreAuthors
+        const loadNext = () => (tab === 'posts' ? state.loadMore() : state.loadMoreAuthors())
+        const firstId = tab === 'posts' ? 'first-post' : 'first-author'
+
+        try {
+          await flushAsync()
+          const loading = loadNext()
+          const signal = service.mock.lastCall?.[1].signal
+          expect(signal?.aborted).toBe(false)
+          routeState.name = 'post-detail'
+          await flushAsync()
+
+          expect(signal?.aborted).toBe(true)
+          pending.resolve({ items: [{ id: 'late' }], next_cursor: 'late', has_more: true })
+          await loading
+          expect(items.value.map(({ id }) => id)).toEqual([firstId])
+          expect(hasMore.value).toBe(true)
+
+          routeState.name = 'search'
+          await flushAsync()
+          expect(service).toHaveBeenCalledTimes(2)
+          expect(items.value.map(({ id }) => id)).toEqual([firstId])
+          await loadNext()
+          expect(service).toHaveBeenLastCalledWith(
+            { q: 'editorial', limit: 20, cursor: `${tab}-two` },
+            expect.objectContaining({ signal: expect.any(AbortSignal) })
+          )
+          expect(items.value.map(({ id }) => id)).toEqual([firstId, 'second'])
+          expect(hasMore.value).toBe(false)
+        } finally {
+          pending.resolve(undefined)
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['posts', 'authors'] as const)(
+      'retries an interrupted %s first page without repeating the completed search',
+      async (tab) => {
+        authState.value = true
+        const pending = Promise.withResolvers<unknown>()
+        const service = tab === 'posts' ? mocks.searchPosts : mocks.searchAuthors
+        const completedService = tab === 'posts' ? mocks.searchAuthors : mocks.searchPosts
+        service
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValueOnce({ items: [{ id: 'current' }], has_more: false })
+        const { state, wrapper } = mountSearchState()
+        const items = tab === 'posts' ? state.results : state.authors
+
+        try {
+          await flushAsync()
+          const signal = service.mock.lastCall?.[1].signal
+          routeState.name = 'post-detail'
+          await flushAsync()
+          expect(signal?.aborted).toBe(true)
+
+          routeState.name = 'search'
+          await flushAsync()
+          expect(service).toHaveBeenCalledTimes(2)
+          expect(completedService).toHaveBeenCalledOnce()
+          expect(items.value.map(({ id }) => id)).toEqual(['current'])
+          expect(mocks.recordSearch).toHaveBeenCalledOnce()
+
+          pending.resolve({ items: [{ id: 'late' }], next_cursor: 'late', has_more: true })
+          await flushAsync()
+          expect(items.value.map(({ id }) => id)).toEqual(['current'])
+          expect(state.isLoading.value).toBe(false)
+          expect(state.isLoadingAuthors.value).toBe(false)
+        } finally {
+          pending.resolve(undefined)
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it.each(['query', 'post limit', 'author limit', 'account'] as const)(
+      'refreshes only stale results after the %s changes while away',
+      async (change) => {
+        authState.value = true
+        mocks.searchPosts
+          .mockResolvedValueOnce({
+            items: [{ id: 'old-post' }],
+            next_cursor: 'posts-two',
+            has_more: true,
+          })
+          .mockResolvedValueOnce({ items: [{ id: 'new-post' }], has_more: false })
+        mocks.searchAuthors
+          .mockResolvedValueOnce({
+            items: [{ id: 'old-author' }],
+            next_cursor: 'authors-two',
+            has_more: true,
+          })
+          .mockResolvedValueOnce({ items: [{ id: 'new-author' }], has_more: false })
+        const { state, wrapper } = mountSearchState()
+
+        try {
+          await flushAsync()
+          routeState.name = 'post-detail'
+          await flushAsync()
+          if (change === 'query') routeState.query = { q: 'updated' }
+          if (change === 'post limit') pageSizeState.value = 30
+          if (change === 'author limit') pageSizeState.value = 10
+          if (change === 'account') accountId.value = 'account-b'
+          await flushAsync()
+          expect(mocks.searchPosts).toHaveBeenCalledOnce()
+          expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+          routeState.name = 'search'
+          await flushAsync()
+          const q = change === 'query' ? 'updated' : 'editorial'
+          expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+          expect(mocks.searchPosts).toHaveBeenLastCalledWith(
+            { q, limit: pageSizeState.value, cursor: null },
+            expect.anything()
+          )
+          expect(state.results.value.map(({ id }) => id)).toEqual(['new-post'])
+          expect(state.hasMore.value).toBe(false)
+          const keepsAuthors = change === 'post limit'
+          expect(mocks.searchAuthors).toHaveBeenCalledTimes(keepsAuthors ? 1 : 2)
+          expect(mocks.searchAuthors).toHaveBeenLastCalledWith(
+            { q, limit: Math.min(pageSizeState.value, 20), cursor: null },
+            expect.anything()
+          )
+          expect(state.authors.value.map(({ id }) => id)).toEqual([
+            keepsAuthors ? 'old-author' : 'new-author',
+          ])
+          expect(state.hasMoreAuthors.value).toBe(keepsAuthors)
+          expect(mocks.recordSearch).toHaveBeenCalledTimes(change === 'query' ? 2 : 1)
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it('replaces account-bound results and rejects pending pages after an active account switch', async () => {
+      authState.value = true
+      const pending = Promise.withResolvers<unknown>()
+      for (const service of [mocks.searchPosts, mocks.searchAuthors]) {
+        service
+          .mockResolvedValueOnce({ items: [{ id: 'old' }], next_cursor: 'two', has_more: true })
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValueOnce({ items: [{ id: 'current' }], has_more: false })
+      }
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        const postsLoading = state.loadMore()
+        const authorsLoading = state.loadMoreAuthors()
+        const postsSignal = mocks.searchPosts.mock.lastCall?.[1].signal
+        const authorsSignal = mocks.searchAuthors.mock.lastCall?.[1].signal
+        accountId.value = 'account-b'
+        await flushAsync()
+
+        expect(postsSignal?.aborted).toBe(true)
+        expect(authorsSignal?.aborted).toBe(true)
+        expect(state.results.value.map(({ id }) => id)).toEqual(['current'])
+        expect(state.authors.value.map(({ id }) => id)).toEqual(['current'])
+        pending.resolve({ items: [{ id: 'late' }], next_cursor: 'late', has_more: true })
+        await Promise.all([postsLoading, authorsLoading])
+        expect(state.results.value.map(({ id }) => id)).toEqual(['current'])
+        expect(state.authors.value.map(({ id }) => id)).toEqual(['current'])
+        expect(state.hasMore.value).toBe(false)
+        expect(state.hasMoreAuthors.value).toBe(false)
+        expect(mocks.recordSearch).toHaveBeenCalledOnce()
+      } finally {
+        pending.resolve(undefined)
+        wrapper.unmount()
+      }
+    })
+  })
+
   it.each([
     ['a repeated query', ['first', 'second']],
     ['a bare query', null],
