@@ -242,7 +242,6 @@
 import {
   computed,
   defineAsyncComponent,
-  nextTick,
   onBeforeUnmount,
   onWatcherCleanup,
   ref,
@@ -253,6 +252,7 @@ import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
+import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
@@ -290,9 +290,13 @@ const emit = defineEmits<{
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
 const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
 
+useFocusTrap(panelRef, () => props.isOpen, {
+  initialFocus: '.post-preview-panel',
+  escapeDeactivates: false,
+})
+
 const sheetDragY = ref(0)
 const isSheetDragging = ref(false)
-const returnFocusTarget = ref<HTMLElement | null>(null)
 
 const sheetDragStyle = computed<Record<string, string>>(() => {
   return { '--sheet-drag-y': `${sheetDragY.value}px` }
@@ -397,6 +401,7 @@ function onSheetPointerDown(e: PointerEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (isFocusTrapCovered(panelRef.value)) return
   if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
 
@@ -550,13 +555,6 @@ watch(
 
     activeMediaIndex.value = 0
 
-    if (typeof document !== 'undefined') {
-      returnFocusTarget.value =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-    }
-
-    void nextTick(() => panelRef.value?.focus({ preventScroll: true }))
-
     if (!id) {
       abortReloadRequest()
       post.value = null
@@ -602,10 +600,6 @@ watch(
       releaseScrollLock()
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('popstate', onPopState)
-      void nextTick(() => {
-        returnFocusTarget.value?.focus({ preventScroll: true })
-        returnFocusTarget.value = null
-      })
 
       isClosePending = false
     }
@@ -617,7 +611,6 @@ onBeforeUnmount(() => {
   abortReloadRequest()
   releaseScrollLock()
   clearLoadingTimer()
-  returnFocusTarget.value = null
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopState)
