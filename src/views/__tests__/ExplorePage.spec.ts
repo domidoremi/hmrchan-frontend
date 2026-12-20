@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { toValue } from 'vue'
+import { ref, toValue } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
@@ -13,13 +13,21 @@ const exploreMocks = vi.hoisted(() => ({
   isServiceUnavailableError: vi.fn(),
 }))
 
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
+
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
 
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: translate,
+      locale: i18nLocale,
     }),
   }
 })
@@ -247,6 +255,8 @@ function createWrapper() {
 
 describe('ExplorePage', () => {
   beforeEach(() => {
+    i18nLocale.value = 'en'
+    i18nMessages = {}
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -357,6 +367,55 @@ describe('ExplorePage', () => {
       'boom'
     )
   })
+
+  it.each(['generic', 'API'] as const)(
+    'handles first-load error locale changes for %s errors without refetching',
+    async (kind) => {
+      const { ApiError } = await import('@/api/client')
+      const apiMessage = 'Explore backend message'
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load explore posts' },
+        ja: { 'common.error': '投稿を読み込めませんでした' },
+      }
+      exploreMocks.getPublicPostList.mockRejectedValue(
+        kind === 'API' ? new ApiError(500, apiMessage) : new Error('Explore request failed')
+      )
+
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+
+      const wrapper = mount(ExplorePage, {
+        global: {
+          plugins: [router],
+          mocks: { $t: translate },
+          stubs: { transition: false },
+        },
+      })
+
+      try {
+        await flushPromises()
+        const errorState = wrapper.get('[data-testid="state-indicator"]')
+        expect(errorState.attributes('data-variant')).toBe('error')
+        expect(errorState.attributes('data-description')).toBe(
+          kind === 'API' ? apiMessage : 'Unable to load explore posts'
+        )
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+
+        i18nLocale.value = 'ja'
+        await flushPromises()
+
+        const localizedErrorState = wrapper.get('[data-testid="state-indicator"]')
+        expect(localizedErrorState.attributes('data-variant')).toBe('error')
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+        expect(localizedErrorState.attributes('data-description')).toBe(
+          kind === 'API' ? apiMessage : '投稿を読み込めませんでした'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('pauses automatic pagination after a failure and retries the same cursor without losing posts', async () => {
     exploreMocks.getPublicPostList
