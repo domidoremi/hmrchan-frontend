@@ -234,6 +234,48 @@ it('keeps recommendations in document flow before browsing and preserves search 
   wrapper.unmount()
 })
 
+it('populates the spotlight from the full feed when home opens with a source filter', async () => {
+  const photo: JournalPost = {
+    id: 'recommended-photo',
+    title: 'Recommended photograph',
+    text: 'Recommended photograph',
+    image: '/journal/recommended.webp',
+    author: 'Author',
+    authorId: null,
+    avatar: '',
+    time: '',
+    likes: null,
+    platform: 'official',
+    type: '图片',
+    tags: [],
+  }
+  const matching = { ...photo, id: 'filtered-record', image: null, platform: 'x' }
+  const allPosts = [photo, matching]
+  const wrapper = mount(ArchiveHome, {
+    props: {
+      ...props({ posts: 'loading', events: 'ready', discussions: 'ready' }),
+      platform: 'x',
+    },
+    global,
+  })
+  try {
+    expect(wrapper.find('.idol-feature-title').exists()).toBe(false)
+    await wrapper.setProps({
+      states: { posts: 'ready', events: 'ready', discussions: 'ready' },
+      posts: [matching],
+      allPosts,
+    })
+    expect(wrapper.get('.idol-feature-title').text()).toBe(photo.title)
+    expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe(photo.id)
+
+    await wrapper.setProps({ platform: 'all', posts: allPosts })
+    expect(wrapper.get('.idol-feature-title').text()).toBe(photo.title)
+    expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe(photo.id)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('switches reduced-motion previews without waiting for an animation frame', async () => {
   document.body.dataset['motion'] = 'reduced'
   const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
