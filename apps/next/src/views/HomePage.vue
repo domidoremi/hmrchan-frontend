@@ -2245,6 +2245,7 @@ onActivated(() => {
       setHomeSceneLifecycleEnabled(true, 0)
     }
     if (bubbleEnhancementsPrimed) {
+      syncBubbleRevealLifecycle()
       observeBubbleStageLayout()
       scheduleBubbleMotionMeasurement()
     }

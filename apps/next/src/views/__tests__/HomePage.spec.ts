@@ -1130,6 +1130,43 @@ describe('HomePage', () => {
     expect(addListener).not.toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true })
   })
 
+  it('restores primed tablet bubbles when the cached page is reactivated', async () => {
+    setViewport(820, 1180)
+    vi.stubGlobal('IntersectionObserver', vi.fn())
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+    await flushPromises()
+    const pageInstance = wrapper.getComponent({ name: 'HomePage' }).vm.$
+    const scheduledEnhancement = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(scheduledEnhancement).toBeTruthy()
+    ;(scheduledEnhancement![0] as () => void)()
+    await flushPromises()
+
+    const deferredObserver = mocks.createVisibilityObserver.mock.calls.find(
+      ([, options]) =>
+        (options as { rootMargin?: string } | undefined)?.rootMargin === '35% 0% 35% 0%'
+    )
+    expect(deferredObserver).toBeTruthy()
+    const postsElement = wrapper.get('#home-posts').element
+    ;(
+      deferredObserver![0] as (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    )([{ isIntersecting: true, target: postsElement }])
+    await flushPromises()
+    expect(wrapper.get('#home-posts').classes()).toContain('posts--revealed')
+
+    visible.value = false
+    await flushPromises()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+    visible.value = true
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(pageInstance)
+    expect(wrapper.get('#home-posts').classes()).toContain('posts--revealed')
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+  })
+
   it.each(['deactivate', 'unmount'] as const)(
     'ignores queued visibility notifications after %s',
     async (lifecycle) => {
