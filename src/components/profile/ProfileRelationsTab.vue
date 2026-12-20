@@ -36,7 +36,13 @@
       />
 
       <div v-else-if="users.length > 0" class="relations-list">
-        <article v-for="item in users" :key="item.id" class="relation-card glass-surface--elevated">
+        <article
+          v-for="item in users"
+          :key="item.id"
+          class="relation-card glass-surface--elevated"
+          :data-pagination-id="item.id"
+          tabindex="-1"
+        >
           <div class="relation-main">
             <Avatar
               :src="resolveAvatarSrc(item.avatar_url)"
@@ -127,6 +133,7 @@ import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -146,6 +153,7 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const { user } = storeToRefs(authStore)
 const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.relation-card')
 const removalFocus = useProfileRemovalFocus(root, '.relation-action')
 
 const users = ref<UserListItem[]>([])
@@ -221,12 +229,14 @@ const actionLabel = computed(() => {
 
 function captureRelationsScope() {
   const ownerId = currentUserId.value
+  const mode = props.mode
   const version = scopeVersion
   const session = captureAuthSessionSnapshot()
   return () =>
     !disposed &&
     scopeVersion === version &&
     currentUserId.value === ownerId &&
+    props.mode === mode &&
     isAuthSessionSnapshotCurrent(session)
 }
 
@@ -277,6 +287,8 @@ async function fetchRelations(reset = true): Promise<boolean> {
           : await userRelationsService.getBlockedUsers(options, config)
     if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
       return false
+    const nextHasMore = Boolean(response.has_more && response.next_cursor)
+    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = Array.isArray(response.items)
       ? response.items.filter((item) => !removedIds.has(item.id))
       : []
@@ -288,10 +300,13 @@ async function fetchRelations(reset = true): Promise<boolean> {
       users.value.push(...nextItems.filter((item) => !existingIds.has(item.id)))
     }
     nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = Boolean(response.has_more && response.next_cursor)
+    hasMoreState.value = nextHasMore
     if (reset) {
       void refreshRelationsSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === relationsRequestToken
+    )
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
@@ -400,7 +415,7 @@ async function handleRelationAction(target: UserListItem, event?: MouseEvent) {
 }
 
 watch(
-  [currentUserId, sessionEpoch],
+  [currentUserId, sessionEpoch, () => props.mode],
   () => {
     scopeVersion += 1
     activeRelationsScope = null

@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick, reactive, ref, toRefs } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFocusTrap, getTopFocusTrap } from '@/composables/useFocusTrap'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import ProfileRelationsTab from '../ProfileRelationsTab.vue'
 
@@ -47,6 +48,7 @@ beforeEach(() => {
   state.remove.mockReset()
   state.toast.success.mockReset()
   state.toast.error.mockReset()
+  pageSize.value = 20
 })
 
 afterEach(() => {
@@ -199,4 +201,226 @@ describe.each(['following', 'blocked'] as const)('Profile %s removal focus', (mo
       expect(state.toast.error).not.toHaveBeenCalled()
     }
   )
+})
+
+type RelationMode = 'followers' | 'following' | 'blocked'
+
+function relationPage(ids: number[], hasMore = false) {
+  return {
+    items: ids.map((id) => ({
+      id: 'user-' + id,
+      username: 'User ' + id,
+      created_at: '2026-12-18T00:00:00Z',
+    })),
+    has_more: hasMore,
+    next_cursor: hasMore ? 'next-page' : null,
+  }
+}
+
+async function renderRelations(mode: RelationMode, initialPage = relationPage([1, 2], true)) {
+  state.list.mockResolvedValueOnce(initialPage)
+  state.summary.mockResolvedValue({ followers: 4, following: 4, blocked: 4 })
+  const wrapper = mount(ProfileRelationsTab, {
+    attachTo: document.body,
+    props: { mode, showHeader: false },
+    global: {
+      mocks: { $t: (key: string) => key },
+      stubs: { AnimatedIcon: true, Avatar: true, Skeleton: true },
+    },
+  })
+  wrappers.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
+async function loadRelations(wrapper: VueWrapper, focus = true) {
+  const pending = Promise.withResolvers<ReturnType<typeof relationPage>>()
+  state.list.mockReturnValueOnce(pending.promise)
+  const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+  if (focus) button.element.focus()
+  await button.trigger('click')
+  expect(state.list).toHaveBeenCalledTimes(2)
+  return { pending, button }
+}
+
+describe.each(['followers', 'following', 'blocked'] as const)(
+  'Profile %s pagination focus',
+  (mode) => {
+    it.each([false, true])(
+      'focuses the first added result (missing cursor %s)',
+      async (missing) => {
+        const wrapper = await renderRelations(mode)
+        const { pending, button } = await loadRelations(wrapper)
+        expect(document.activeElement).toBe(button.element)
+        pending.resolve({ ...relationPage([2, 3, 4]), has_more: missing })
+        await flushPromises()
+
+        const rows = wrapper.findAll('.relation-card')
+        expect(rows).toHaveLength(4)
+        expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+        expect(document.activeElement === rows[2]!.element).toBe(true)
+      }
+    )
+
+    it.each([{ ids: [] }, { ids: [1, 2] }])(
+      'focuses the last retained result for an empty or duplicate page $ids',
+      async ({ ids }) => {
+        const wrapper = await renderRelations(mode)
+        const { pending } = await loadRelations(wrapper)
+        pending.resolve(relationPage(ids))
+        await flushPromises()
+
+        const rows = wrapper.findAll('.relation-card')
+        expect(rows).toHaveLength(2)
+        expect(document.activeElement === rows[1]!.element).toBe(true)
+      }
+    )
+
+    it('focuses the empty state when no results remain', async () => {
+      const wrapper = await renderRelations(mode, relationPage([], true))
+      const { pending } = await loadRelations(wrapper)
+      pending.resolve(relationPage([]))
+      await flushPromises()
+
+      expect(document.activeElement === wrapper.get('.state-indicator--empty').element).toBe(true)
+    })
+
+    it('does not move focus for an unfocused activation', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending } = await loadRelations(wrapper, false)
+      pending.resolve(relationPage([3]))
+      await flushPromises()
+
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it.each([false, true])(
+      'preserves focus moved away while waiting (blurred %s)',
+      async (blurred) => {
+        const wrapper = await renderRelations(mode)
+        const { pending } = await loadRelations(wrapper)
+        const target = document.createElement('button')
+        document.body.append(target)
+        target.focus()
+        if (blurred) target.blur()
+        pending.resolve(relationPage([3]))
+        await flushPromises()
+
+        expect(document.activeElement).toBe(blurred ? document.body : target)
+      }
+    )
+
+    it('keeps focus on pagination when more pages remain', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending, button } = await loadRelations(wrapper)
+      pending.resolve(relationPage([3], true))
+      await flushPromises()
+
+      expect(wrapper.findAll('.relation-card')).toHaveLength(3)
+      expect(document.activeElement).toBe(button.element)
+    })
+
+    it('keeps focus on pagination after a failed request', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending, button } = await loadRelations(wrapper)
+      pending.reject(new Error('Pagination unavailable'))
+      await flushPromises()
+
+      expect(wrapper.findAll('.relation-card')).toHaveLength(2)
+      expect(document.activeElement).toBe(button.element)
+      expect(button.attributes('aria-disabled')).toBeUndefined()
+      expect(state.toast.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    })
+
+    it.each(['page-size refresh', 'session change', 'mode change'] as const)(
+      'ignores a page superseded by %s',
+      async (boundary) => {
+        const wrapper = await renderRelations(mode)
+        const { pending } = await loadRelations(wrapper)
+        const config = state.list.mock.calls[1]![1] as { signal: AbortSignal }
+        state.list.mockResolvedValueOnce(relationPage([8]))
+        if (boundary === 'page-size refresh') {
+          pageSize.value = 30
+        } else if (boundary === 'session change') {
+          state.auth.user = { id: 'another-reader' }
+          transitionAuthSessionScope('another-reader')
+        } else {
+          const nextMode = {
+            followers: 'following',
+            following: 'blocked',
+            blocked: 'followers',
+          } as const
+          await wrapper.setProps({ mode: nextMode[mode] })
+        }
+        await flushPromises()
+        pending.resolve(relationPage([3]))
+        await flushPromises()
+
+        expect.soft(config.signal.aborted).toBe(true)
+        expect.soft(state.list).toHaveBeenCalledTimes(3)
+        expect.soft(wrapper.findAll('.relation-card')).toHaveLength(1)
+        expect.soft(wrapper.text()).toContain('User 8')
+        expect.soft(wrapper.text()).not.toContain('User 3')
+        expect(document.activeElement).toBe(document.body)
+      }
+    )
+
+    it('ignores a page after unmount', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending } = await loadRelations(wrapper)
+      const config = state.list.mock.calls[1]![1] as { signal: AbortSignal }
+      wrapper.unmount()
+      wrappers.splice(wrappers.indexOf(wrapper), 1)
+      pending.resolve(relationPage([3]))
+      await flushPromises()
+
+      expect(config.signal.aborted).toBe(true)
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('does not compete with an active focus trap', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending } = await loadRelations(wrapper)
+      const trap = mount(
+        defineComponent({
+          setup() {
+            const root = ref<HTMLElement | null>(null)
+            useFocusTrap(root, true, { autoFocus: false, restoreFocus: false })
+            return () => h('div', { ref: root, tabindex: -1 }, 'Another dialog')
+          },
+        }),
+        { attachTo: document.body }
+      )
+      wrappers.push(trap)
+      expect(getTopFocusTrap()).not.toBeNull()
+      pending.resolve(relationPage([3]))
+      await flushPromises()
+
+      expect(document.activeElement).toBe(document.body)
+    })
+  }
+)
+
+describe.each(['following', 'blocked'] as const)('Profile %s pagination during removal', (mode) => {
+  it('keeps removed users out of a pending page and focuses the first new user', async () => {
+    const wrapper = await renderRelations(mode)
+    const { pending, button } = await loadRelations(wrapper)
+    state.remove.mockResolvedValueOnce(undefined)
+    const action = wrapper.get<HTMLButtonElement>('.relation-action')
+    action.element.focus()
+    await action.trigger('click')
+    await flushPromises()
+
+    expect(state.remove).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+    button.element.focus()
+    pending.resolve(relationPage([1, 2, 3]))
+    await flushPromises()
+
+    const rows = wrapper.findAll('.relation-card')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('User 2')
+    expect(rows[1]!.text()).toContain('User 3')
+    expect(document.activeElement === rows[1]!.element).toBe(true)
+  })
 })
