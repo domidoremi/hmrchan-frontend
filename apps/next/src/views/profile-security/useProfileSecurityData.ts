@@ -1,23 +1,31 @@
-import { onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, auditService, userService, type SecuritySummary, type UserProfile } from '@/api'
 import { useSessionManagement } from '@/composables/useSessionManagement'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useAuthStore } from '@/stores'
-import {
-  buildSecurityRefreshTasks,
-  resolveSecurityLoadErrorMessage,
-} from './profileSecurityPageModel'
+import { buildSecurityRefreshTasks } from './profileSecurityPageModel'
+
+type SecurityLoadFailure = ApiError | 'common.error' | null
 
 export function useProfileSecurityData() {
   const authStore = useAuthStore()
   const { t } = useI18n()
 
+  function translateLoadFailure(failure: SecurityLoadFailure): string | null {
+    if (failure instanceof ApiError) {
+      return failure.messageKey ? t(failure.messageKey) : failure.message
+    }
+    return failure ? t(failure) : null
+  }
+
   const profile = ref<UserProfile | null>(null)
-  const profileError = ref<string | null>(null)
+  const profileFailure = shallowRef<SecurityLoadFailure>(null)
+  const profileError = computed(() => translateLoadFailure(profileFailure.value))
   const isProfileLoading = ref(false)
   const securitySummary = ref<SecuritySummary | null>(null)
-  const securitySummaryError = ref<string | null>(null)
+  const securitySummaryFailure = shallowRef<SecurityLoadFailure>(null)
+  const securitySummaryError = computed(() => translateLoadFailure(securitySummaryFailure.value))
 
   let profileFetchController: AbortController | null = null
   let profileFetchToken = 0
@@ -51,7 +59,7 @@ export function useProfileSecurityData() {
     profileFetchController = controller
     const requestToken = ++profileFetchToken
     isProfileLoading.value = true
-    profileError.value = null
+    profileFailure.value = null
 
     try {
       const nextProfile = await userService.getProfile({
@@ -73,11 +81,7 @@ export function useProfileSecurityData() {
       )
         return
       profile.value = null
-      profileError.value = resolveSecurityLoadErrorMessage({
-        error: err,
-        isApiError: (error): error is ApiError => error instanceof ApiError,
-        fallbackMessage: t('common.error'),
-      })
+      profileFailure.value = err instanceof ApiError ? err : 'common.error'
     } finally {
       if (requestToken === profileFetchToken && isCurrentSecuritySession(userId, generation)) {
         isProfileLoading.value = false
@@ -95,7 +99,7 @@ export function useProfileSecurityData() {
     const controller = new AbortController()
     securitySummaryController = controller
     const requestToken = ++securitySummaryToken
-    securitySummaryError.value = null
+    securitySummaryFailure.value = null
 
     try {
       const nextSummary = await auditService.getMySecuritySummary(30, {
@@ -117,11 +121,7 @@ export function useProfileSecurityData() {
       )
         return
       securitySummary.value = null
-      securitySummaryError.value = resolveSecurityLoadErrorMessage({
-        error: err,
-        isApiError: (error): error is ApiError => error instanceof ApiError,
-        fallbackMessage: t('common.error'),
-      })
+      securitySummaryFailure.value = err instanceof ApiError ? err : 'common.error'
     } finally {
       if (requestToken === securitySummaryToken && isCurrentSecuritySession(userId, generation)) {
         if (securitySummaryController === controller) securitySummaryController = null
@@ -150,10 +150,10 @@ export function useProfileSecurityData() {
     profileFetchController = null
     securitySummaryController = null
     profile.value = null
-    profileError.value = null
+    profileFailure.value = null
     isProfileLoading.value = false
     securitySummary.value = null
-    securitySummaryError.value = null
+    securitySummaryFailure.value = null
     sessionManagement.resetSessionState()
   }
 
