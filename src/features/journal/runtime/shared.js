@@ -4,10 +4,10 @@ export function installUI(runtime, environment) {
   const { document, feedback, translate } = environment
   const listeners = []
   let disposed = false
-  function listen(target, name, callback) {
+  function listen(target, name, callback, options) {
     if (!target) return
-    target.addEventListener(name, callback)
-    listeners.push(() => target.removeEventListener(name, callback))
+    target.addEventListener(name, callback, options)
+    listeners.push(() => target.removeEventListener(name, callback, options))
   }
   const paths = {
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
@@ -162,6 +162,7 @@ export function installUI(runtime, environment) {
     dialogTrail = [],
     returning = false,
     outsideFocus
+  let backdropPointerGesture = null
   function discardRemovedViews(previous) {
     const retained = new Set([dialogView, ...dialogTrail].map((view) => view?.onDiscard))
     const callbacks = new Set(previous.map((view) => view?.onDiscard))
@@ -187,6 +188,7 @@ export function installUI(runtime, environment) {
   }
   function openDialog(content, className = '', view) {
     if (disposed) return
+    backdropPointerGesture = null
     const previousViews = [dialogView, ...dialogTrail]
     const el = document.querySelector('#app-dialog')
     const wasOpen = el.open
@@ -282,6 +284,7 @@ export function installUI(runtime, environment) {
   function closeDialog(immediate = false) {
     const el = document.querySelector('#app-dialog')
     if (!el.open) return
+    backdropPointerGesture = null
     document.dispatchEvent(new Event('dialogwillchange'))
     runtime.Experience?.clearBook?.()
     if (toastElement) document.body.append(toastElement)
@@ -292,6 +295,7 @@ export function installUI(runtime, environment) {
   function finishDialogClose() {
     const el = document.querySelector('#app-dialog')
     if (disposed || el.open) return
+    backdropPointerGesture = null
     document.body.classList.remove('app-dialog-open')
     if (toastElement) document.body.append(toastElement)
     clearDialogViews()
@@ -323,18 +327,66 @@ export function installUI(runtime, environment) {
   })
   const dialog = document.querySelector('#app-dialog')
   listen(dialog, 'keydown', (event) => trapDialogTab(dialog, event))
-  listen(document.querySelector('#app-dialog'), 'close', finishDialogClose)
-  listen(document.querySelector('#app-dialog'), 'click', (event) => {
+  listen(dialog, 'close', finishDialogClose)
+  function isBackdropEvent(event) {
     const box = event.currentTarget.getBoundingClientRect()
-    if (
+    return (
       event.target === event.currentTarget &&
       (event.clientX < box.left ||
         event.clientX > box.right ||
         event.clientY < box.top ||
         event.clientY > box.bottom)
     )
+  }
+  listen(
+    dialog,
+    'pointerdown',
+    (event) => {
+      backdropPointerGesture = {
+        pointerId: event.pointerId,
+        startedOnBackdrop: isBackdropEvent(event),
+        endedOnBackdrop: false,
+      }
+    },
+    true
+  )
+  listen(
+    dialog,
+    'pointerup',
+    (event) => {
+      if (backdropPointerGesture?.pointerId === event.pointerId)
+        backdropPointerGesture.endedOnBackdrop = isBackdropEvent(event)
+    },
+    true
+  )
+  listen(
+    dialog,
+    'pointercancel',
+    () => {
+      backdropPointerGesture = null
+    },
+    true
+  )
+  listen(
+    dialog,
+    'click',
+    (event) => {
+      const gesture = backdropPointerGesture
+      backdropPointerGesture = null
+      if (!isBackdropEvent(event)) return
+      // A drag across the dialog boundary can also click the native backdrop.
+      if (
+        event.detail > 0 &&
+        (!gesture ||
+          !gesture.startedOnBackdrop ||
+          !gesture.endedOnBackdrop ||
+          ('pointerId' in event && gesture.pointerId !== event.pointerId))
+      )
+        return
       closeDialog()
-  })
+    },
+    true
+  )
   runtime.UI = {
     icon,
     hydrate,
@@ -349,6 +401,7 @@ export function installUI(runtime, environment) {
     dispose() {
       if (disposed) return
       disposed = true
+      backdropPointerGesture = null
       clearDialogViews()
       clearTimeout(toastTimer)
       toastAction = null
