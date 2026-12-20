@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="!isActive">
     <Transition name="dialog">
       <div
         v-if="isOpen"
@@ -67,7 +67,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted, ref, useId, useSlots, useTemplateRef } from 'vue'
+import {
+  computed,
+  watch,
+  onActivated,
+  onDeactivated,
+  onUnmounted,
+  ref,
+  useId,
+  useSlots,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
@@ -119,7 +129,8 @@ const hasTitle = computed(() => Boolean(props.title || slots['title']))
 const hasDescription = computed(() => Boolean(props.description || slots['description']))
 const labelledBy = computed(() => (hasTitle.value ? titleId : undefined))
 const describedBy = computed(() => (hasDescription.value ? descriptionId : undefined))
-const isDialogOpen = computed(() => props.isOpen)
+const isActive = ref(true)
+const isDialogOpen = computed(() => isActive.value && props.isOpen)
 
 const showHeader = computed(() => {
   return hasTitle.value || hasDescription.value || props.showClose
@@ -206,7 +217,7 @@ const overlayStyle = computed(() => {
 })
 
 function close() {
-  if (!props.isOpen) return
+  if (!isDialogOpen.value) return
   emit('close')
   emit('update:isOpen', false)
 }
@@ -246,24 +257,41 @@ function handleOverlayClick(event: MouseEvent) {
   }
 }
 
+let ownsScrollLock = false
+
+function releaseScrollLock() {
+  if (!ownsScrollLock) return
+  ownsScrollLock = false
+  unlockBodyScroll()
+}
+
 watch(
-  () => props.isOpen,
-  (isOpen, wasOpen) => {
+  isDialogOpen,
+  (isOpen) => {
     resetOverlayPointerGesture()
-    if (isOpen && !wasOpen) lockBodyScroll()
-    if (!isOpen && wasOpen) {
+    if (isOpen) {
+      dialogRef.value?.removeAttribute('inert')
+      lockBodyScroll()
+      ownsScrollLock = true
+    } else {
       // Keep the backdrop over the page while the slot content fades out.
       dialogRef.value?.setAttribute('inert', '')
       resetTouchDrag()
-      unlockBodyScroll()
+      releaseScrollLock()
     }
   },
   { immediate: true }
 )
 
-onUnmounted(() => {
-  if (props.isOpen) unlockBodyScroll()
+onActivated(() => {
+  isActive.value = true
 })
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
+onUnmounted(releaseScrollLock)
 </script>
 
 <style scoped>
