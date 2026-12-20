@@ -1258,7 +1258,7 @@ async function loadDetail(eventId: string) {
       detailStatus.value = 'not-found'
     } else {
       detailStatus.value = 'error'
-      detailError.value = err instanceof ApiError ? err.message : t('common.error')
+      detailError.value = err instanceof ApiError ? err.message : null
     }
   } finally {
     if (isCurrent()) detailLoading.value = false
