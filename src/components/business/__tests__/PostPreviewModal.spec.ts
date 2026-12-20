@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
+import Dialog from '@/components/ui/Dialog.vue'
 import { ApiError, postService, type PostDetailResponse, type PostListItem } from '@/api'
 import vClickOutside from '@/directives/clickOutside'
 import en from '@/i18n/locales/en.json'
@@ -429,26 +430,131 @@ describe('PostPreviewModal', () => {
     }
   )
 
-  it('restores focus without requesting scroll when the preview closes', async () => {
-    const trigger = document.createElement('button')
-    trigger.type = 'button'
-    document.body.appendChild(trigger)
-    const triggerFocus = vi.spyOn(trigger, 'focus')
-    trigger.focus()
-    triggerFocus.mockClear()
+  describe('keyboard focus', () => {
+    let wrapper: ReturnType<typeof createWrapper> | undefined
+    let trigger: HTMLButtonElement
 
-    const wrapper = createWrapper(createInitialPost(), 'post-1')
-    await Promise.resolve()
-    await Promise.resolve()
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+        window.setTimeout(() => callback(performance.now()), 16)
+      )
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+      vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+      trigger = document.createElement('button')
+      document.body.appendChild(trigger)
+      trigger.focus()
+    })
 
-    await wrapper.setProps({ isOpen: false })
-    await Promise.resolve()
-    await Promise.resolve()
+    afterEach(() => {
+      wrapper?.unmount()
+      wrapper = undefined
+      trigger.remove()
+      vi.clearAllTimers()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
 
-    expect(triggerFocus).toHaveBeenLastCalledWith({ preventScroll: true })
+    async function openPreview() {
+      wrapper = createWrapper(createInitialPost(), 'post-1')
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(32)
+      return wrapper
+    }
 
-    wrapper.unmount()
-    trigger.remove()
+    it('wraps Tab and Shift+Tab within the preview', async () => {
+      const preview = await openPreview()
+      expect(document.activeElement).toBe(preview.get('.post-preview-panel').element)
+      const first = preview.get<HTMLButtonElement>('.post-preview-handle').element
+      const last = preview.get<HTMLButtonElement>('.post-preview-cta').element
+      last.focus()
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      last.dispatchEvent(tab)
+      expect(tab.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(first)
+
+      const shiftTab = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      first.dispatchEvent(shiftTab)
+      expect(shiftTab.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(last)
+    })
+
+    it.each(['close', 'unmount'] as const)(
+      'restores focus without requesting scroll on %s',
+      async (action) => {
+        const triggerFocus = vi.spyOn(trigger, 'focus')
+        const preview = await openPreview()
+        triggerFocus.mockClear()
+        if (action === 'close') await preview.setProps({ isOpen: false })
+        else preview.unmount()
+        await vi.advanceTimersByTimeAsync(32)
+
+        expect(document.activeElement).toBe(trigger)
+        expect(triggerFocus).toHaveBeenLastCalledWith({ preventScroll: true })
+      }
+    )
+
+    it('keeps the original opener when the displayed post changes', async () => {
+      const preview = await openPreview()
+      preview.get<HTMLButtonElement>('.post-preview-close-icon').element.focus()
+      await preview.setProps({ postId: 'post-2' })
+      await vi.advanceTimersByTimeAsync(32)
+      await preview.setProps({ isOpen: false })
+      await vi.advanceTimersByTimeAsync(32)
+      expect(document.activeElement).toBe(trigger)
+    })
+
+    it('preserves focus already moved to the destination on unmount', async () => {
+      const preview = await openPreview()
+      const destination = document.createElement('button')
+      document.body.appendChild(destination)
+      try {
+        destination.focus()
+        preview.unmount()
+        await vi.advanceTimersByTimeAsync(32)
+        expect(document.activeElement).toBe(destination)
+      } finally {
+        destination.remove()
+      }
+    })
+
+    it('leaves Escape to a covering dialog until it closes', async () => {
+      const preview = await openPreview()
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+      const coveringDialog = mount(Dialog, {
+        attachTo: document.body,
+        props: { isOpen: true, closeOnEscape: false },
+        global: {
+          plugins: [i18n],
+          stubs: { teleport: true, transition: false, AnimatedIcon: true },
+        },
+      })
+      try {
+        await vi.advanceTimersByTimeAsync(32)
+        const close = coveringDialog.get<HTMLButtonElement>('.ui-dialog__close').element
+        close.focus()
+        close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        expect(back).not.toHaveBeenCalled()
+        expect(preview.emitted('update:isOpen')).toBeUndefined()
+
+        coveringDialog.unmount()
+        await vi.advanceTimersByTimeAsync(32)
+        preview
+          .get('.post-preview-panel')
+          .element.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+          )
+        expect(back).toHaveBeenCalledOnce()
+      } finally {
+        coveringDialog.unmount()
+      }
+    })
   })
 
   it('closes and releases body scroll before linked-post navigation continues', async () => {
