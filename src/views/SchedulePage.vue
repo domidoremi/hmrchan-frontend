@@ -712,7 +712,16 @@
 <script setup lang="ts">
 defineOptions({ name: 'SchedulePage' })
 
-import { ref, computed, nextTick, onMounted, watch, onWatcherCleanup, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  watch,
+  onWatcherCleanup,
+  useTemplateRef,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -831,6 +840,12 @@ const routeScheduleId = computed(() => {
   const value = route.params['id']
   return typeof value === 'string' && value.trim().length > 0 ? value : null
 })
+let detailFeedbackVersion = 0
+function invalidateDetailFeedback() {
+  detailFeedbackVersion += 1
+}
+watch(routeScheduleId, invalidateDetailFeedback, { flush: 'sync' })
+onScopeDispose(invalidateDetailFeedback)
 
 const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
 const SCHEDULE_DETAIL_SNAPSHOT_SCOPE = 'schedule/detail'
@@ -1291,11 +1306,12 @@ async function copyDetailLink() {
     return
   }
 
+  const version = detailFeedbackVersion
   try {
     await navigator.clipboard.writeText(detailPermalink.value)
-    toastStore.success(t('schedule.detail.copySuccess'))
+    if (version === detailFeedbackVersion) toastStore.success(t('schedule.detail.copySuccess'))
   } catch {
-    toastStore.error(t('schedule.detail.copyFailed'))
+    if (version === detailFeedbackVersion) toastStore.error(t('schedule.detail.copyFailed'))
   }
 }
 
@@ -1307,6 +1323,7 @@ async function shareDetail() {
     return
   }
 
+  const version = detailFeedbackVersion
   try {
     await navigator.share(
       buildScheduleDetailSharePayload({
@@ -1317,6 +1334,7 @@ async function shareDetail() {
       })
     )
   } catch (error) {
+    if (version !== detailFeedbackVersion) return
     if (error instanceof DOMException && error.name === 'AbortError') {
       return
     }
