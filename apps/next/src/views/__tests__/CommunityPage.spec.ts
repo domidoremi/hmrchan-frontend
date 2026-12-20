@@ -5,6 +5,7 @@ import type { communityService } from '@/api/communityService'
 import type { discussionService, Discussion } from '@/api/discussionService'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import Button from '@/components/ui/Button.vue'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import {
   getFallbackHotTopics,
@@ -18,6 +19,7 @@ const services = vi.hoisted(() => ({
   trending: vi.fn<typeof communityService.getTrending>(),
   search: vi.fn<typeof discussionService.search>(),
 }))
+const authSession = vi.hoisted(() => ({ authenticated: false }))
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -27,7 +29,7 @@ vi.mock('@/api', () => ({
   ApiError: class MockApiError extends Error {},
 }))
 vi.mock('@/stores', () => ({
-  useAuthStore: () => ({ isAuthenticated: ref(false) }),
+  useAuthStore: () => ({ isAuthenticated: ref(authSession.authenticated) }),
   useDiscussionsStore: () => ({
     items: [],
     isLoading: false,
@@ -160,6 +162,7 @@ async function requestHotTopics(wrapper: (typeof wrappers)[number]) {
 }
 
 beforeEach(() => {
+  authSession.authenticated = false
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   services.trending.mockReset().mockResolvedValue({ items: [], next_cursor: null, has_more: false })
   services.search.mockReset().mockResolvedValue(currentSearchPage)
@@ -181,6 +184,50 @@ afterEach(() => {
 })
 
 describe('CommunityPage snapshot request ownership', () => {
+  it('keeps a newer composer jump when an older hot-topic request finishes', async () => {
+    authSession.authenticated = true
+    const { wrapper } = await mountCommunity()
+    const trending =
+      Promise.withResolvers<Awaited<ReturnType<typeof communityService.getTrending>>>()
+    services.trending.mockReturnValueOnce(trending.promise)
+    const hotButton = wrapper
+      .findAll('.community-priority-card__actions button')
+      .find((button) => button.text() === 'community.hotTopics')
+    expect(hotButton).toBeDefined()
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    const scroll = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scroll,
+    })
+    try {
+      await hotButton!.trigger('click')
+      await flushPromises()
+      const hotSection = wrapper.get('section.community-section').element
+      expect(scroll).toHaveBeenCalledOnce()
+      expect(scroll.mock.contexts.at(-1)).toBe(hotSection)
+      expect(wrapper.findAll('.hot-topics-grid .topic-card')).toHaveLength(6)
+
+      wrapper.findComponent(Button).vm.$emit('click')
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(2)
+      expect(scroll.mock.contexts.at(-1)).toBe(wrapper.get('.composer-section').element)
+
+      trending.resolve({ items: [], next_cursor: null, has_more: false })
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(2)
+
+      await hotButton!.trigger('click')
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(3)
+      expect(scroll.mock.contexts.at(-1)).toBe(hotSection)
+    } finally {
+      if (originalScroll)
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
+  })
+
   it('keeps loaded search pages and retries the same cursor after a pagination error', async () => {
     const retry = Promise.withResolvers<typeof currentSearchPage>()
     services.search

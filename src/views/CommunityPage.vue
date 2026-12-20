@@ -570,7 +570,7 @@ async function focusRecentDiscussions() {
 async function focusHotTopics() {
   activeTab.value = 'hot'
   if (hotTopics.value.length === 0) {
-    await fetchHotTopics()
+    void fetchHotTopics()
   }
   await nextTick()
   scrollToElement(hotSectionRef.value)
