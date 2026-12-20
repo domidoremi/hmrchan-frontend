@@ -188,6 +188,9 @@
                 >
                   {{ $t('auth.googlePopupFallbackAction') }}
                 </Button>
+                <Button type="button" variant="ghost" full-width @click="resetGooglePopupState">
+                  {{ $t('common.cancel') }}
+                </Button>
               </div>
             </div>
           </div>
