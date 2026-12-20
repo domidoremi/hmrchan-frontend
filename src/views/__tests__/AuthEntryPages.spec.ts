@@ -221,6 +221,33 @@ function dispatchGooglePopupSuccess(popup: Window, handoffCode = 'popup-handoff'
   )
 }
 
+async function openGooglePopup(page: 'login' | 'register') {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+  )
+  const popup = { closed: false, focus: vi.fn(), close: vi.fn() } as unknown as Window
+  vi.spyOn(window, 'open').mockReturnValue(popup)
+  const wrapper = mount(page === 'login' ? LoginPage : RegisterPage, { global: globalConfig })
+  const label = page === 'login' ? 'auth.googleLoginButton' : 'auth.googleRegisterButton'
+  const googleButton = wrapper.findAll('button').find((button) => button.text().includes(label))
+  if (!googleButton) throw new Error(`Missing Google ${page} button`)
+  await googleButton.trigger('click')
+  dispatchGooglePopupSuccess(popup)
+  await flushPromises()
+  await nextTick()
+  return wrapper
+}
+
 describe('Auth entry pages', () => {
   enableAutoUnmount(afterEach)
 
@@ -477,6 +504,70 @@ describe('Auth entry pages', () => {
     expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
     expect(wrapper.get('label[for="reg-email"]').text()).toBe('zh-CN:auth.email')
     expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.mainstreamEmailOnly')
+  })
+
+  it('retranslates the registration risk-code error without losing its input or server message', async () => {
+    const message = 'Check the mailbox you registered with.'
+    testState.authStore.completeGoogleAuth.mockResolvedValueOnce({
+      status: 'risk-verification',
+      pendingToken: 'register-risk-token',
+      methods: ['email'],
+      message,
+    })
+    const wrapper = await openGooglePopup('register')
+    const instance = wrapper.vm
+    const form = wrapper.get('form.auth-form').element
+    await wrapper.get('#register-risk-code').setValue('   ')
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.codeRequired')
+    expect(wrapper.get('.auth-helper--emphasis').text()).toBe(message)
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.vm).toBe(instance)
+    expect(wrapper.get('form.auth-form').element).toBe(form)
+    expect(wrapper.get<HTMLInputElement>('#register-risk-code').element.value).toBe('   ')
+    expect(wrapper.get('.auth-helper--emphasis').text()).toBe(message)
+    expect(testState.googleAuth.prepareGoogleAuthHandoff).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledOnce()
+    expect(testState.authStore.verifyRiskLogin).not.toHaveBeenCalled()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(testState.api.authService.sendRegistrationCode).not.toHaveBeenCalled()
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.codeRequired')
+  })
+
+  it('retranslates the registration MFA error while keeping its child and server message', async () => {
+    const message = 'Use the authenticator configured for this account.'
+    testState.authStore.completeGoogleAuth.mockResolvedValueOnce({
+      status: 'mfa',
+      pendingMfaLoginToken: 'register-mfa-token',
+      methods: ['totp'],
+      message,
+    })
+    const wrapper = await openGooglePopup('register')
+    const instance = wrapper.vm
+    const mfa = wrapper.getComponent({ name: 'AuthMfaStep' })
+    const child = mfa.vm
+    expect(mfa.props('message')).toBe(message)
+    mfa.vm.$emit('resolved', { status: 'error', error: 'auth.error.codeRequired' })
+    await flushPromises()
+    expect(mfa.props('errorMessage')).toBe('auth.error.codeRequired')
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.vm).toBe(instance)
+    expect(wrapper.getComponent({ name: 'AuthMfaStep' }).vm).toBe(child)
+    expect(mfa.props('pendingMfaLoginToken')).toBe('register-mfa-token')
+    expect(mfa.props('methods')).toEqual(['totp'])
+    expect(mfa.props('message')).toBe(message)
+    expect(testState.googleAuth.prepareGoogleAuthHandoff).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeMfaLogin).not.toHaveBeenCalled()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(testState.api.authService.sendRegistrationCode).not.toHaveBeenCalled()
+    expect(mfa.props('errorMessage')).toBe('zh-CN:auth.error.codeRequired')
   })
 
   it('retranslates a registration email conflict without requesting another code', async () => {
@@ -798,68 +889,123 @@ describe('Auth entry pages', () => {
     expect(testState.authStore.startGoogleAuth).toHaveBeenCalledWith('login', '/feed')
   })
 
-  it('keeps Google challenge errors visible on the login page after verify succeeds but exchange fails', async () => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn().mockImplementation((query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      }))
-    )
-    const popup = {
-      closed: false,
-      focus: vi.fn(),
-      close: vi.fn(),
-    } as unknown as Window
-    vi.spyOn(window, 'open').mockReturnValue(popup)
+  it.each(['login', 'register'] as const)(
+    'retranslates the %s Google exchange error while preserving its original detail',
+    async (page) => {
+      const detail = 'Failed to complete Google login'
+      testState.googleAuth.prepareGoogleAuthHandoff.mockResolvedValueOnce({
+        status: 'challenge-required',
+        handoffCode: 'popup-handoff',
+        siteKey: 'site-key',
+      })
+      testState.authStore.completeGoogleAuth.mockResolvedValueOnce({
+        status: 'error',
+        error: 'auth.error.googleLoginFailed',
+        code: 'google_login_completion_failed',
+        detail,
+      })
+      const wrapper = await openGooglePopup(page)
+      const instance = wrapper.vm
+      wrapper.getComponent({ name: 'TurnstileWidget' }).vm.$emit('verify', 'verified-token')
+      await flushPromises()
+      const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+      const element = status.element
+      expect(testState.clientSecurity.verify).toHaveBeenCalledExactlyOnceWith('verified-token', {
+        diagnosticsContext: 'google-auth',
+        signal: expect.any(AbortSignal),
+      })
+      expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledExactlyOnceWith(
+        'popup-handoff',
+        {
+          signal: expect.any(AbortSignal),
+        }
+      )
+      expect(status.get('.field-error').text()).toBe('auth.error.googleLoginFailed')
+      expect(status.get('.turnstile-hint').text()).toBe(detail)
 
-    testState.googleAuth.prepareGoogleAuthHandoff.mockResolvedValueOnce({
-      status: 'challenge-required',
-      handoffCode: 'popup-handoff',
-      siteKey: 'site-key',
-    })
-    testState.authStore.completeGoogleAuth = vi.fn().mockResolvedValue({
-      status: 'error',
-      error: 'auth.error.googleLoginFailed',
-      code: 'google_login_completion_failed',
-      detail: 'Failed to complete Google login',
-    })
+      testState.locale.value = 'zh-CN'
+      await nextTick()
 
-    const wrapper = mount(LoginPage, {
-      global: globalConfig,
-    })
+      expect(wrapper.vm).toBe(instance)
+      expect(wrapper.getComponent({ name: 'AuthTurnstileStatus' }).element).toBe(element)
+      expect(testState.googleAuth.prepareGoogleAuthHandoff).toHaveBeenCalledOnce()
+      expect(testState.clientSecurity.verify).toHaveBeenCalledOnce()
+      expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledOnce()
+      expect(status.props('detail')).toBe(detail)
+      expect(status.get('.turnstile-hint').text()).toBe(detail)
+      expect(status.get('.field-error').text()).toBe('zh-CN:auth.error.googleLoginFailed')
+    }
+  )
 
-    const googleButton = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('auth.googleLoginButton'))
+  it.each(['login', 'register'] as const)(
+    'retranslates the %s Google challenge expiry error without another request',
+    async (page) => {
+      testState.googleAuth.prepareGoogleAuthHandoff.mockResolvedValueOnce({
+        status: 'challenge-required',
+        handoffCode: 'popup-handoff',
+        siteKey: 'site-key',
+      })
+      const wrapper = await openGooglePopup(page)
+      const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+      const element = widget.element
+      widget.vm.$emit('expire')
+      await nextTick()
+      const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+      expect(status.get('.field-error').text()).toBe('auth.error.turnstileRequired')
+      expect(status.props('detail')).toBe('')
 
-    await googleButton!.trigger('click')
+      testState.locale.value = 'zh-CN'
+      await nextTick()
 
-    dispatchGooglePopupSuccess(popup)
-    await flushPromises()
-    await nextTick()
+      expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(element)
+      expect(testState.googleAuth.prepareGoogleAuthHandoff).toHaveBeenCalledOnce()
+      expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+      expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
+      expect(status.props('detail')).toBe('')
+      expect(status.get('.field-error').text()).toBe('zh-CN:auth.error.turnstileRequired')
+    }
+  )
 
-    const turnstileWidgets = wrapper.findAllComponents({ name: 'TurnstileWidget' })
-    expect(turnstileWidgets.length).toBeGreaterThan(0)
-    turnstileWidgets.at(-1)!.vm.$emit('verify', 'verified-token')
-    await flushPromises()
+  it.each(['login', 'register'] as const)(
+    'retranslates the %s Google verification exception while keeping mapped detail unchanged',
+    async (page) => {
+      const failure = new Error('Controlled verification failure')
+      const detail = 'Verification service could not finish.'
+      testState.googleAuth.prepareGoogleAuthHandoff.mockResolvedValueOnce({
+        status: 'challenge-required',
+        handoffCode: 'popup-handoff',
+        siteKey: 'site-key',
+      })
+      testState.clientSecurity.verify.mockRejectedValueOnce(failure)
+      testState.googleAuth.resolveGoogleAuthSecurityError.mockReturnValueOnce({
+        messageKey: 'auth.error.unknown',
+        detail,
+      })
+      const wrapper = await openGooglePopup(page)
+      const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+      const element = widget.element
+      widget.vm.$emit('verify', 'verified-token')
+      await flushPromises()
+      const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+      expect(testState.googleAuth.resolveGoogleAuthSecurityError).toHaveBeenCalledExactlyOnceWith(
+        failure
+      )
+      expect(status.get('.field-error').text()).toBe('auth.error.unknown')
+      expect(status.get('.turnstile-hint').text()).toBe(detail)
 
-    expect(testState.clientSecurity.verify).toHaveBeenCalledWith('verified-token', {
-      diagnosticsContext: 'google-auth',
-      signal: expect.any(AbortSignal),
-    })
-    expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledWith('popup-handoff', {
-      signal: expect.any(AbortSignal),
-    })
-    expect(wrapper.text()).toContain('auth.error.googleLoginFailed')
-    expect(wrapper.text()).toContain('Failed to complete Google login')
-  })
+      testState.locale.value = 'zh-CN'
+      await nextTick()
+
+      expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(element)
+      expect(testState.googleAuth.prepareGoogleAuthHandoff).toHaveBeenCalledOnce()
+      expect(testState.clientSecurity.verify).toHaveBeenCalledOnce()
+      expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
+      expect(testState.googleAuth.resolveGoogleAuthSecurityError).toHaveBeenCalledOnce()
+      expect(status.props('detail')).toBe(detail)
+      expect(status.get('.turnstile-hint').text()).toBe(detail)
+      expect(status.get('.field-error').text()).toBe('zh-CN:auth.error.unknown')
+    }
+  )
 
   it('exits the login Google challenge state when the handoff has expired', async () => {
     vi.stubGlobal(
