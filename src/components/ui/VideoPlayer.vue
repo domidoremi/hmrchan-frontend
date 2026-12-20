@@ -266,6 +266,7 @@
     <Transition name="vp-fade">
       <div
         v-if="showSettings || showSubtitlePicker"
+        ref="panelBackdropRef"
         class="vp__panel-backdrop"
         role="button"
         tabindex="0"
@@ -673,6 +674,7 @@ import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideo
 import { useVideoGestures } from '@/composables/useVideoGestures'
 import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
+import { useVideoPanels } from './video-player/useVideoPanels'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import {
   buildSubtitleOverlayStyle,
@@ -727,6 +729,7 @@ const playerElement = useTemplateRef<HTMLElement>('playerElement')
 const progressRef = useTemplateRef<HTMLElement>('progressRef')
 const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
+const panelBackdropRef = useTemplateRef<HTMLElement>('panelBackdropRef')
 const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
 const deactivated = ref(false)
 const isPiP = ref(false)
@@ -770,8 +773,6 @@ const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
-const showSettings = ref(false)
-const showSubtitlePicker = ref(false)
 const isSeeking = ref(false)
 let seekTouchId: number | null = null
 const isSeekPending = ref(false)
@@ -785,6 +786,18 @@ const activeCueHtml = ref('')
 const playerUid = getCurrentInstance()?.uid ?? 0
 const settingsPanelId = `vp-settings-panel-${playerUid}`
 const subtitlePanelId = `vp-subtitle-panel-${playerUid}`
+const {
+  showSettings,
+  showSubtitlePicker,
+  toggleSettingsPanel,
+  toggleSubtitlePicker,
+  closeAllPanels,
+} = useVideoPanels({
+  settings: { id: settingsPanelId, trigger: settingsBtnRef },
+  subtitles: { id: subtitlePanelId, trigger: subtitleBtnRef },
+  backdrop: panelBackdropRef,
+  suspended: () => isSuspended.value,
+})
 
 let controlsTimeout: ReturnType<typeof setTimeout> | null = null
 let seekPendingTimeout: ReturnType<typeof setTimeout> | null = null
@@ -1163,21 +1176,6 @@ function resetSubtitleStyles() {
   updateSubtitleShadow('none')
   updateSubtitleAlign('center')
   updateSubtitleOffset(0)
-}
-
-function toggleSettingsPanel() {
-  showSubtitlePicker.value = false
-  showSettings.value = !showSettings.value
-}
-
-function toggleSubtitlePicker() {
-  showSettings.value = false
-  showSubtitlePicker.value = !showSubtitlePicker.value
-}
-
-function closeAllPanels() {
-  showSettings.value = false
-  showSubtitlePicker.value = false
 }
 
 async function togglePiP() {
