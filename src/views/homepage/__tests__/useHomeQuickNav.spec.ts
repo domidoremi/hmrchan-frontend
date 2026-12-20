@@ -7,14 +7,14 @@ import { createVisibilityObserver } from '@/utils/modernAPIs'
 import { useHomeQuickNav } from '../useHomeQuickNav'
 
 const modernApiMocks = vi.hoisted(() => {
-  let callback: ((entries: IntersectionObserverEntry[]) => void) | null = null
+  const callbacks: ((entries: IntersectionObserverEntry[]) => void)[] = []
   const disconnect = vi.fn()
   const observe = vi.fn()
 
   return {
     createVisibilityObserver: vi.fn(
       (nextCallback: (entries: IntersectionObserverEntry[]) => void) => {
-        callback = nextCallback
+        callbacks.push(nextCallback)
         return {
           root: null,
           rootMargin: '0px',
@@ -28,12 +28,12 @@ const modernApiMocks = vi.hoisted(() => {
       }
     ),
     disconnect,
-    emit(entries: IntersectionObserverEntry[]) {
-      callback?.(entries)
+    emit(entries: IntersectionObserverEntry[], observerIndex = callbacks.length - 1) {
+      callbacks[observerIndex]?.(entries)
     },
     observe,
     reset() {
-      callback = null
+      callbacks.length = 0
       disconnect.mockClear()
       observe.mockClear()
       this.createVisibilityObserver.mockClear()
@@ -145,4 +145,36 @@ describe('useHomeQuickNav', () => {
 
     expect(modernApiMocks.disconnect).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['disconnected', 'replaced'])(
+    'ignores queued visibility changes from a %s observer',
+    (state) => {
+      const quickNav = useHomeQuickNav({
+        setHomeQuickNavSide: vi.fn(),
+        shouldAnimate: ref(true),
+      })
+      const fold = createSection('home-fold', 0)
+      const rail = createSection('home-rail', 200)
+
+      quickNav.observeHomeSections()
+      modernApiMocks.emit([createVisibilityEntry(fold, 0.8)])
+      expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
+
+      if (state === 'disconnected') {
+        quickNav.disconnectHomeSectionObserver()
+      } else {
+        quickNav.observeHomeSections()
+        modernApiMocks.emit([createVisibilityEntry(fold, 0.8)])
+      }
+
+      modernApiMocks.emit([createVisibilityEntry(rail, 1)], 0)
+      expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
+
+      if (state === 'disconnected') {
+        quickNav.observeHomeSections()
+      }
+      modernApiMocks.emit([createVisibilityEntry(rail, 1)])
+      expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+    }
+  )
 })
