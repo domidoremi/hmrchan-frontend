@@ -168,9 +168,11 @@ describe('ThemeModeSwitch', () => {
       toJSON: () => ({}),
     })
 
-    track.element.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 34 })
-    )
+    wrapper
+      .get('[data-theme-value="light"]')
+      .element.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 34 })
+      )
     track.element.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 150 }))
     track.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 150 }))
     await wrapper.vm.$nextTick()
@@ -179,4 +181,41 @@ describe('ThemeModeSwitch', () => {
 
     wrapper.unmount()
   })
+
+  it.each([
+    { theme: 'light', clientX: 95 },
+    { theme: 'dark', clientX: 205 },
+  ] as const)(
+    'selects the clicked $theme button near its inner edge',
+    async ({ theme, clientX }) => {
+      const wrapper = createWrapper()
+      try {
+        const track = wrapper.get('.theme-mode-switch__track')
+        const label = wrapper.get(`[data-theme-value="${theme}"] span`)
+
+        vi.spyOn(track.element, 'getBoundingClientRect').mockReturnValue({
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          right: 300,
+          bottom: 76,
+          width: 300,
+          height: 76,
+          toJSON: () => ({}),
+        })
+
+        label.element.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX })
+        )
+        track.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX }))
+        track.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        await wrapper.vm.$nextTick()
+
+        expect(wrapper.emitted('update:modelValue')).toEqual([[theme]])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 })

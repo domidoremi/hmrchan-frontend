@@ -124,6 +124,7 @@ const isDragging = ref(false)
 const dragLeft = ref<number | null>(null)
 const dragTheme = ref<Theme | null>(null)
 const pointerStartX = ref(0)
+const pointerStartTheme = ref<Theme | null>(null)
 const hasDragged = ref(false)
 const suppressNextClick = ref(false)
 const ORB_CENTER_INSET_REM = 1.85
@@ -270,6 +271,11 @@ function resolveThemeFromPointer(event: PointerEvent): Theme {
 
 function handlePointerDown(event: PointerEvent) {
   if (event.button !== 0) return
+  const choice =
+    event.target instanceof Element ? event.target.closest('.theme-mode-switch__choice') : null
+  const choiceValue = choice?.getAttribute('data-theme-value')
+  pointerStartTheme.value =
+    themeOptions.value.find((option) => option.value === choiceValue)?.value ?? null
   isDragging.value = true
   pointerStartX.value = event.clientX
   hasDragged.value = false
@@ -286,11 +292,15 @@ function handlePointerMove(event: PointerEvent) {
 function finishPointerInteraction(event: PointerEvent, commit: boolean) {
   if (!isDragging.value) return
 
-  const nextTheme = resolveThemeFromPointer(event)
+  const nextTheme =
+    !hasDragged.value && pointerStartTheme.value
+      ? pointerStartTheme.value
+      : resolveThemeFromPointer(event)
   trackElement.value?.releasePointerCapture?.(event.pointerId)
   isDragging.value = false
   dragLeft.value = null
   dragTheme.value = null
+  pointerStartTheme.value = null
   hasDragged.value = false
 
   if (commit) {
