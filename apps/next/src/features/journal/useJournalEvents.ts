@@ -154,7 +154,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       const loaded = await Promise.allSettled(
         batch.map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
       )
-      if (signal.aborted || owner !== key.value) return
+      if (
+        signal.aborted ||
+        owner !== key.value ||
+        !document.querySelector('#app-dialog[open].notifications-dialog')
+      )
+        return
       for (const [position, value] of loaded.entries()) {
         if (value.status !== 'fulfilled') continue
         const event = value.value

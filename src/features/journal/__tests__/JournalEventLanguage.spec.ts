@@ -579,6 +579,35 @@ describe('event dialog language', () => {
     }
   )
 
+  it('does not reopen notifications when a read settles before the native close event is delivered', async () => {
+    values = JSON.stringify([id, id + '-2', id + '-3', id + '-4'])
+    let finish!: (value: ScheduleResponse) => void
+    mocks.getById.mockReturnValueOnce(
+      new Promise<ScheduleResponse>((resolve) => {
+        finish = resolve
+      })
+    )
+    document.dispatchEvent(new Event('journalnotifications'))
+    const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+    const signal = mocks.getById.mock.calls[0]![1].signal as AbortSignal
+    const renders = vi.mocked(runtime.UI.openDialog).mock.calls.length
+    // Native close() clears open before its queued close event reaches the controller.
+    dialog.close = () => {
+      dialog.open = false
+    }
+    dialog.close()
+    finish(detailItem())
+    await flushPromises()
+
+    expect.soft(dialog.open).toBe(false)
+    expect.soft(mocks.getById).toHaveBeenCalledTimes(3)
+    expect.soft(vi.mocked(runtime.UI.openDialog).mock.calls).toHaveLength(renders)
+    expect.soft(document.querySelector('.search-result')).toBeNull()
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    dialog.dispatchEvent(new Event('close'))
+    expect(signal.aborted).toBe(true)
+  })
+
   it('retains the owner guard when language changes during a saved-events load', async () => {
     values = JSON.stringify([id])
     let finish!: (value: unknown) => void
