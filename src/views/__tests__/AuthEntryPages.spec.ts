@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import RegisterPage from '../RegisterPage.vue'
 import ResetPasswordPage from '../ResetPasswordPage.vue'
 
 const testState = vi.hoisted(() => ({
+  locale: { value: 'en' },
   route: { query: {} as Record<string, unknown> },
   routerReplace: vi.fn(),
   routerBack: vi.fn(),
@@ -74,10 +75,14 @@ vi.mock('vue-router', () => ({
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  const { ref } = await vi.importActual<typeof import('vue')>('vue')
+  const locale = ref('en')
+  testState.locale = locale
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      locale,
+      t: (key: string) => (locale.value === 'en' ? key : `${locale.value}:${key}`),
     }),
   }
 })
@@ -160,7 +165,8 @@ vi.mock('@/services/googleAuthService', async () => {
 
 const globalConfig = {
   mocks: {
-    $t: (key: string) => key,
+    $t: (key: string) =>
+      testState.locale.value === 'en' ? key : `${testState.locale.value}:${key}`,
   },
   stubs: {
     TurnstileWidget: defineComponent({
@@ -184,6 +190,13 @@ const globalConfig = {
       template: '<div class="email-code-input-stub" />',
     },
   },
+}
+
+async function submitLoginCredentials(wrapper: VueWrapper, identifier = 'tester') {
+  await wrapper.get('#login-identifier').setValue(identifier)
+  await wrapper.get('#login-password').setValue('locale-fixture')
+  await wrapper.get('form.auth-form').trigger('submit.prevent')
+  await flushPromises()
 }
 
 function dispatchGooglePopupSuccess(popup: Window, handoffCode = 'popup-handoff') {
@@ -212,6 +225,7 @@ describe('Auth entry pages', () => {
   enableAutoUnmount(afterEach)
 
   beforeEach(() => {
+    testState.locale.value = 'en'
     window.localStorage.clear()
     window.sessionStorage.clear()
     testState.route.query = {}
@@ -305,6 +319,96 @@ describe('Auth entry pages', () => {
     expect(wrapper.find('.turnstile-widget-stub').exists()).toBe(false)
   })
 
+  it('retranslates the local login error without replacing the form or submitting again', async () => {
+    const wrapper = mount(LoginPage, { global: globalConfig })
+    const instance = wrapper.vm
+    const form = wrapper.get<HTMLFormElement>('form.auth-form').element
+    await wrapper.get('#login-identifier').setValue('   ')
+    await wrapper.get('#login-password').setValue('locale-fixture')
+    expect(form.checkValidity()).toBe(true)
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.fieldsRequired')
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.vm).toBe(instance)
+    expect(wrapper.get('form.auth-form').element).toBe(form)
+    expect(wrapper.get<HTMLInputElement>('#login-identifier').element.value).toBe('   ')
+    expect(wrapper.get<HTMLInputElement>('#login-password').element.value).toBe('locale-fixture')
+    expect(testState.authStore.login).not.toHaveBeenCalled()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(wrapper.get('label[for="login-identifier"]').text()).toBe('zh-CN:auth.usernameOrEmail')
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.fieldsRequired')
+  })
+
+  it('retranslates a failed login result without sending another login request', async () => {
+    testState.authStore.login.mockResolvedValue({ status: 'error', error: 'auth.error.unknown' })
+    const wrapper = mount(LoginPage, { global: globalConfig })
+    await submitLoginCredentials(wrapper)
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.unknown')
+    expect(testState.authStore.login).toHaveBeenCalledOnce()
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(testState.authStore.login).toHaveBeenCalledOnce()
+    expect(testState.authStore.verifyRiskLogin).not.toHaveBeenCalled()
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.unknown')
+  })
+
+  it('retranslates the local risk-code error while preserving the current verification form', async () => {
+    testState.authStore.login.mockResolvedValue({
+      status: 'risk-verification',
+      pendingToken: 'risk-token',
+      methods: ['email'],
+    })
+    const wrapper = mount(LoginPage, { global: globalConfig })
+    await submitLoginCredentials(wrapper)
+    const instance = wrapper.vm
+    const form = wrapper.get('form.auth-form').element
+    await wrapper.get('#risk-code').setValue('   ')
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.codeRequired')
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.vm).toBe(instance)
+    expect(wrapper.get('form.auth-form').element).toBe(form)
+    expect(wrapper.get<HTMLInputElement>('#risk-code').element.value).toBe('   ')
+    expect(testState.authStore.login).toHaveBeenCalledOnce()
+    expect(testState.authStore.verifyRiskLogin).not.toHaveBeenCalled()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(wrapper.get('label[for="risk-code"]').text()).toBe('zh-CN:auth.riskVerificationCode')
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.codeRequired')
+  })
+
+  it('retranslates a resolved MFA error at the child-props boundary without retrying', async () => {
+    testState.authStore.login.mockResolvedValue({
+      status: 'mfa',
+      pendingMfaLoginToken: 'mfa-token',
+      methods: ['totp'],
+    })
+    const wrapper = mount(LoginPage, { global: globalConfig })
+    await submitLoginCredentials(wrapper)
+    const mfa = wrapper.getComponent({ name: 'AuthMfaStep' })
+    const instance = mfa.vm
+    expect(mfa.props('pendingMfaLoginToken')).toBe('mfa-token')
+    mfa.vm.$emit('resolved', { status: 'error', error: 'auth.error.unknown' })
+    await flushPromises()
+    expect(mfa.props('errorMessage')).toBe('auth.error.unknown')
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.getComponent({ name: 'AuthMfaStep' }).vm).toBe(instance)
+    expect(testState.authStore.login).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeMfaLogin).not.toHaveBeenCalled()
+    expect(mfa.props('pendingMfaLoginToken')).toBe('mfa-token')
+    expect(mfa.props('errorMessage')).toBe('zh-CN:auth.error.unknown')
+  })
+
   it('reveals the login Turnstile widget only after a challenge-required response', async () => {
     testState.turnstile.siteKey = 'site-key'
     testState.turnstile.enabled = true
@@ -351,6 +455,82 @@ describe('Auth entry pages', () => {
     expect(wrapper.text()).toContain('auth.googleRegisterButton')
     expect(wrapper.text()).toContain('nav.login')
     expect(wrapper.find('.turnstile-widget-stub').attributes('data-size')).toBe('compact')
+  })
+
+  it('retranslates the local registration domain error while keeping the email and form', async () => {
+    const wrapper = mount(RegisterPage, { global: globalConfig })
+    const instance = wrapper.vm
+    const form = wrapper.get<HTMLFormElement>('form.auth-form').element
+    await wrapper.get('#reg-email').setValue('tester@example.com')
+    expect(form.checkValidity()).toBe(true)
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.mainstreamEmailOnly')
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(wrapper.vm).toBe(instance)
+    expect(wrapper.get('form.auth-form').element).toBe(form)
+    expect(wrapper.get<HTMLInputElement>('#reg-email').element.value).toBe('tester@example.com')
+    expect(testState.api.authService.sendRegistrationCode).not.toHaveBeenCalled()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(wrapper.get('label[for="reg-email"]').text()).toBe('zh-CN:auth.email')
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.mainstreamEmailOnly')
+  })
+
+  it('retranslates a registration email conflict without requesting another code', async () => {
+    testState.api.authService.sendRegistrationCode.mockRejectedValueOnce(
+      new ApiError('Address already exists', 409)
+    )
+    const wrapper = mount(RegisterPage, { global: globalConfig })
+    await wrapper.get('#reg-email').setValue('locale-tester@gmail.com')
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('.field-error').text()).toBe('auth.error.emailExists')
+    expect(testState.api.authService.sendRegistrationCode).toHaveBeenCalledOnce()
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(testState.api.authService.sendRegistrationCode).toHaveBeenCalledOnce()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('#reg-email').element.value).toBe(
+      'locale-tester@gmail.com'
+    )
+    expect(wrapper.get('.field-error').text()).toBe('zh-CN:auth.error.emailExists')
+  })
+
+  it.each([
+    {
+      kind: 'server message',
+      message: 'Please use another mailbox.',
+      initial: 'Please use another mailbox.',
+      localized: 'Please use another mailbox.',
+    },
+    {
+      kind: 'empty-message fallback',
+      message: '',
+      initial: 'error.badRequest',
+      localized: 'zh-CN:error.badRequest',
+    },
+  ])('keeps registration API 400 $kind correct after changing language', async (feedback) => {
+    testState.api.authService.sendRegistrationCode.mockRejectedValueOnce(
+      new ApiError(feedback.message, 400)
+    )
+    const wrapper = mount(RegisterPage, { global: globalConfig })
+    await wrapper.get('#reg-email').setValue('locale-tester@gmail.com')
+    await wrapper.get('form.auth-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('.field-error').text()).toBe(feedback.initial)
+    expect(testState.api.authService.sendRegistrationCode).toHaveBeenCalledOnce()
+
+    testState.locale.value = 'zh-CN'
+    await nextTick()
+
+    expect(testState.api.authService.sendRegistrationCode).toHaveBeenCalledOnce()
+    expect(testState.clientSecurity.verify).not.toHaveBeenCalled()
+    expect(wrapper.get('.field-error').text()).toBe(feedback.localized)
   })
 
   it('pre-verifies client trust before sending a registration code on the first attempt', async () => {
