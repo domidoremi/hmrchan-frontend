@@ -35,7 +35,10 @@
           </div>
         </template>
 
-        <PageToolbar v-if="!searchQuery" class="community-tabs page-toolbar-shell--comfortable">
+        <PageToolbar
+          v-if="!normalizedSearchQuery"
+          class="community-tabs page-toolbar-shell--comfortable"
+        >
           <ControlButton
             v-for="tab in tabs"
             :key="tab.id"
@@ -51,7 +54,7 @@
         </PageToolbar>
       </PageHeroShell>
 
-      <section v-if="!searchQuery" class="community-priority-grid content-auto-lg">
+      <section v-if="!normalizedSearchQuery" class="community-priority-grid content-auto-lg">
         <article class="community-priority-card surface-editorial">
           <div class="community-priority-card__copy">
             <span class="community-priority-card__eyebrow">
@@ -110,7 +113,7 @@
       </section>
 
       <!-- Search Results -->
-      <section v-if="searchQuery" class="community-section">
+      <section v-if="normalizedSearchQuery" class="community-section">
         <h2 class="sr-only">{{ $t('community.searchPlaceholder') }}</h2>
 
         <div v-if="isSearching" class="loading-state">
@@ -121,10 +124,10 @@
           variant="error"
           title-tag="h2"
           :description="searchError"
-          @action="() => searchDiscussions(searchQuery.trim())"
+          @action="() => searchDiscussions(normalizedSearchQuery)"
         />
         <StateIndicator
-          v-else-if="searchResults.length === 0 && searchQuery.trim()"
+          v-else-if="searchResults.length === 0"
           variant="empty"
           title-tag="h2"
           :description="$t('common.noResults')"
@@ -167,7 +170,7 @@
         </div>
       </section>
 
-      <template v-if="!searchQuery">
+      <template v-if="!normalizedSearchQuery">
         <!-- Discussion Composer -->
         <div v-if="isAuthenticated" ref="composerSectionRef" class="composer-section">
           <DiscussionComposer @created="handleDiscussionCreated" />
@@ -435,6 +438,7 @@ const isLoadingMore = computed(() => discStore.isLoading && discStore.items.leng
 
 // Discussion search (local state - not in store)
 const searchQuery = ref('')
+const normalizedSearchQuery = computed(() => searchQuery.value.trim())
 const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
@@ -581,9 +585,9 @@ async function fetchDiscussions(): Promise<boolean> {
 }
 
 async function loadMore(): Promise<boolean> {
-  if (searchQuery.value.trim()) {
+  if (normalizedSearchQuery.value) {
     if (!searchHasMore.value || isSearching.value || isSearchingMore.value) return false
-    return searchDiscussions(searchQuery.value.trim(), false)
+    return searchDiscussions(normalizedSearchQuery.value, false)
   }
   if (!hasMore.value || isLoading.value) return false
   return discStore.loadMore()
@@ -770,7 +774,7 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
 }
 
 watch(
-  () => searchQuery.value.trim(),
+  () => normalizedSearchQuery.value,
   (query) => {
     if (searchDebounceTimer) {
       clearTimeout(searchDebounceTimer)
@@ -814,11 +818,11 @@ useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
     isPageActive.value &&
-    ((searchQuery.value.trim() &&
+    ((normalizedSearchQuery.value &&
       searchHasMore.value &&
       !isSearching.value &&
       !isSearchingMore.value) ||
-      (!searchQuery.value.trim() &&
+      (!normalizedSearchQuery.value &&
         activeTab.value === 'recent' &&
         hasMore.value &&
         !isLoading.value &&
@@ -836,8 +840,8 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
-  if (resumeSearchOnActivation && searchQuery.value.trim()) {
-    void searchDiscussions(searchQuery.value.trim())
+  if (resumeSearchOnActivation && normalizedSearchQuery.value) {
+    void searchDiscussions(normalizedSearchQuery.value)
   }
   if (activeTab.value === 'recent' && discStore.items.length === 0) {
     void discStore.fetchDiscussions(true)
