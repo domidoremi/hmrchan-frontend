@@ -5,7 +5,7 @@
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
-        :description="error"
+        :description="error.message ?? $t('common.error')"
         @action="fetchAuthor"
       />
 
@@ -80,7 +80,7 @@
           {{ postsFinished ? $t('common.noMoreItems') : '' }}
         </p>
         <div v-if="postsCursor || isLoadingMore" class="author-load-more">
-          <p v-if="postsError" role="alert">{{ postsError }}</p>
+          <p v-if="postsError" role="alert">{{ postsError.message ?? $t('common.error') }}</p>
           <Button
             :aria-disabled="isLoadingMore || undefined"
             :aria-busy="isLoadingMore || undefined"
@@ -145,10 +145,10 @@ const postsFinished = ref(false)
 const postsCursor = ref<string | null>(null)
 const seenPostCursors = new Set<string>()
 const isLoadingMore = ref(false)
-const postsError = ref('')
+const postsError = ref<{ message: string | null } | null>(null)
 let paginationController: AbortController | null = null
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 let authorController: AbortController | null = null
@@ -211,7 +211,7 @@ async function loadMorePosts(event: MouseEvent) {
   const current = () =>
     paginationController === controller && !controller.signal.aborted && targetId === authorId.value
   isLoadingMore.value = true
-  postsError.value = ''
+  postsError.value = null
   try {
     const response = await authorService.listAuthorPosts(
       targetId,
@@ -242,7 +242,7 @@ async function loadMorePosts(event: MouseEvent) {
     }
     if (!next && trigger.ownerDocument.activeElement === trigger) postsStatus.value?.focus()
   } catch (err) {
-    if (current()) postsError.value = err instanceof ApiError ? err.message : t('common.error')
+    if (current()) postsError.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (paginationController === controller) {
       isLoadingMore.value = false
@@ -265,7 +265,7 @@ async function fetchAuthor() {
 
   isLoading.value = true
   error.value = null
-  postsError.value = ''
+  postsError.value = null
   postsFinished.value = false
   dataSource.value = 'live'
   if (author.value?.id !== targetAuthorId) {
@@ -348,11 +348,7 @@ async function fetchAuthor() {
       }
     }
 
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    error.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (authorController === controller) {
       isLoading.value = false
