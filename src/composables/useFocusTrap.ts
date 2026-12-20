@@ -204,7 +204,12 @@ export function useFocusTrap(
     clearRaf(restoreFocusRaf)
     restoreFocusRaf = null
     const active = document.activeElement
-    if (trapOptions.restoreFocus && active instanceof HTMLElement && active !== document.body) {
+    if (
+      trapOptions.restoreFocus &&
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !container.contains(active)
+    ) {
       trap.returnFocus = active
     }
 

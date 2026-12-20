@@ -1,16 +1,16 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFocusTrap } from '../useFocusTrap'
 
 const wrappers: VueWrapper[] = []
 
-async function setup(content: string) {
+async function setup(content: string, active = ref(true)) {
   const wrapper = mount(
     defineComponent({
       setup() {
         const container = ref<HTMLElement | null>(null)
-        useFocusTrap(container, () => true)
+        useFocusTrap(container, active)
         return { container }
       },
       template: `<div ref="container" tabindex="-1">${content}</div>`,
@@ -53,6 +53,58 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   document.body.innerHTML = ''
+})
+
+describe('useFocusTrap focus restoration', () => {
+  it.each(['inside', 'body', 'outside'] as const)(
+    'restores the appropriate opener after reactivating with focus %s before the restore frame',
+    async (location) => {
+      const opener = document.createElement('button')
+      const nextOpener = document.createElement('button')
+      document.body.append(opener, nextOpener)
+      opener.focus()
+      const active = ref(true)
+      const wrapper = await setup('<button id="first">First</button>', active)
+      const first = wrapper.get<HTMLButtonElement>('#first').element
+
+      active.value = false
+      await nextTick()
+      if (location === 'body') first.blur()
+      if (location === 'outside') nextOpener.focus()
+      active.value = true
+      await nextTick()
+      await vi.runAllTimersAsync()
+      expect(document.activeElement).toBe(first)
+
+      active.value = false
+      await nextTick()
+      await vi.runAllTimersAsync()
+      expect(document.activeElement).toBe(location === 'outside' ? nextOpener : opener)
+    }
+  )
+
+  it('captures a new opener after the previous restoration has completed', async () => {
+    const opener = document.createElement('button')
+    const nextOpener = document.createElement('button')
+    document.body.append(opener, nextOpener)
+    opener.focus()
+    const active = ref(true)
+    await setup('<button>First</button>', active)
+
+    active.value = false
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(document.activeElement).toBe(opener)
+
+    nextOpener.focus()
+    active.value = true
+    await nextTick()
+    await vi.runAllTimersAsync()
+    active.value = false
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(document.activeElement).toBe(nextOpener)
+  })
 })
 
 describe('useFocusTrap keyboard navigation', () => {
