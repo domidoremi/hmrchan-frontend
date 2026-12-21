@@ -365,6 +365,76 @@ describe('EmailCodeInput', () => {
     expect(input.findAll('input').every((digit) => digit.element.value === '')).toBe(true)
   })
 
+  it('restores keyboard entry after verification disables the focused digit and fails', async () => {
+    vi.useFakeTimers()
+    const input = render('123456')
+    const lastDigit = input.findAll('input')[5]!.element
+    lastDigit.focus()
+    await input.setProps({ disabled: true })
+    // Browsers blur disabled inputs; the DOM test environment keeps them focused.
+    lastDigit.blur()
+    expect(document.activeElement).toBe(document.body)
+
+    await input.setProps({ disabled: false, error: true })
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(document.activeElement).toBe(input.get('input').element)
+    expect(input.findAll('input').every((digit) => digit.element.value === '')).toBe(true)
+    await input.get('input').setValue('9')
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['9'])
+  })
+
+  it.each(['before enabling', 'before the focus tick'])(
+    'does not reclaim verification focus moved outside %s',
+    async (timing) => {
+      const input = render('123456')
+      const outside = document.createElement('button')
+      document.body.append(outside)
+      try {
+        const lastDigit = input.findAll('input')[5]!.element
+        lastDigit.focus()
+        await input.setProps({ disabled: true })
+        lastDigit.blur()
+        if (timing === 'before enabling') outside.focus()
+        input.vm.$watch(
+          () => input.props('disabled'),
+          (disabled) => {
+            if (!disabled && timing === 'before the focus tick') outside.focus()
+          },
+          { flush: 'post' }
+        )
+        await input.setProps({ disabled: false })
+        await input.vm.$nextTick()
+
+        expect(document.activeElement).toBe(outside)
+      } finally {
+        outside.remove()
+      }
+    }
+  )
+
+  it('does not claim focus when the code was not focused before verification', async () => {
+    const input = render('123456')
+    await input.setProps({ disabled: true })
+    await input.setProps({ disabled: false })
+    await input.vm.$nextTick()
+
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('restores the previous digit when verification ends without an error', async () => {
+    const input = render('123456')
+    const current = input.findAll('input')[2]!.element
+    current.focus()
+    await input.setProps({ disabled: true })
+    current.blur()
+    await input.setProps({ disabled: false })
+    await input.vm.$nextTick()
+
+    expect(document.activeElement).toBe(current)
+    expect(current.value).toBe('3')
+  })
+
   it('removes a pending error reset on unmount', async () => {
     vi.useFakeTimers()
     const input = render('123456')
