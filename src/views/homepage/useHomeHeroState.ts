@@ -1,4 +1,13 @@
-import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
+import {
+  computed,
+  getCurrentInstance,
+  getCurrentScope,
+  onActivated,
+  onDeactivated,
+  onScopeDispose,
+  ref,
+  watch,
+} from 'vue'
 import { formatRelativeTime } from '@/utils/date'
 import type { ComputedRef, Ref } from 'vue'
 import type { HomeAggregateResponse, HomeLatestTextPostItem, PostListItem } from '@/api'
@@ -48,6 +57,7 @@ export function useHomeHeroState(options: {
   } = options
 
   const heroEditorialVisible = ref(false)
+  let heroEditorialActive = true
   let heroEditorialRevealTimer: number | null = null
 
   const heroHighlightPosts = computed(() => {
@@ -317,29 +327,40 @@ export function useHomeHeroState(options: {
     heroEditorialRevealTimer = null
   }
 
+  function scheduleHeroEditorialReveal(): void {
+    clearHeroEditorialRevealTimer()
+    if (!heroEditorialActive || heroEditorialVisible.value || !heroEditorialRevealKey.value) return
+
+    if (!shouldAnimate.value || typeof window === 'undefined') {
+      heroEditorialVisible.value = true
+      return
+    }
+
+    heroEditorialRevealTimer = window.setTimeout(() => {
+      heroEditorialVisible.value = true
+      heroEditorialRevealTimer = null
+    }, 220)
+  }
+
   watch(
     [heroEditorialRevealKey, shouldAnimate],
-    ([key, animate]) => {
-      clearHeroEditorialRevealTimer()
-
-      if (!key) {
-        heroEditorialVisible.value = false
-        return
-      }
-
-      if (!animate || typeof window === 'undefined') {
-        heroEditorialVisible.value = true
-        return
-      }
-
+    () => {
       heroEditorialVisible.value = false
-      heroEditorialRevealTimer = window.setTimeout(() => {
-        heroEditorialVisible.value = true
-        heroEditorialRevealTimer = null
-      }, 220)
+      scheduleHeroEditorialReveal()
     },
     { immediate: true }
   )
+
+  if (getCurrentInstance()) {
+    onActivated(() => {
+      heroEditorialActive = true
+      scheduleHeroEditorialReveal()
+    })
+    onDeactivated(() => {
+      heroEditorialActive = false
+      clearHeroEditorialRevealTimer()
+    })
+  }
 
   if (getCurrentScope()) {
     onScopeDispose(() => {

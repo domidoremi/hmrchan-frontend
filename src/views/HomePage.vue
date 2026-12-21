@@ -1361,7 +1361,6 @@ const viewportSceneBlend = ref({
 })
 const {
   bubbleItems,
-  clearHeroEditorialRevealTimer,
   communityHighlightPreview,
   featuredRailCards,
   featuredRailPosts,
@@ -2566,7 +2565,6 @@ function setHomeSceneLifecycleEnabled(
     unbindViewportSceneBlendTracking()
     disconnectSceneLayoutObserver()
     cleanupSceneTriggers()
-    clearHeroEditorialRevealTimer()
     return
   }
 

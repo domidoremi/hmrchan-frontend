@@ -797,6 +797,60 @@ describe('HomePage', () => {
     expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(1)
   })
 
+  it('reveals hero editorial content after the active loading transition', async () => {
+    const wrapper = await mountHomePage(ref(true))
+    await flushPromises()
+    expect(wrapper.get('.hero-editorial__title').text()).not.toBe('')
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    await settleHomeMotion(219)
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+    await settleHomeMotion(1)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+  })
+
+  it('resumes an interrupted hero editorial reveal when the cached page is reactivated', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    const pageInstance = wrapper.getComponent({ name: 'HomePage' }).vm.$
+    const editorialTitle = wrapper.get('.hero-editorial__title').text()
+    expect(editorialTitle).not.toBe('')
+    await settleHomeMotion(100)
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    visible.value = false
+    await flushPromises()
+    await settleHomeMotion(1000)
+    visible.value = true
+    await flushPromises()
+    await settleHomeMotion(220)
+
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(pageInstance)
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.hero-editorial__title').text()).toBe(editorialTitle)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+  })
+
+  it('keeps revealed hero editorial content visible when the cached page is reactivated', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    await settleHomeMotion(220)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+
+    visible.value = false
+    await flushPromises()
+    await settleHomeMotion(1000)
+    visible.value = true
+    await flushPromises()
+
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    await settleHomeMotion(220)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the newer request loading while a canceled request settles', async () => {
     let resolveFirst!: (value: unknown) => void
     let resolveSecond!: (value: unknown) => void
