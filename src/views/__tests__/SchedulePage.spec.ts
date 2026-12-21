@@ -221,6 +221,71 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each([
+    new DOMException('Snapshot cannot be cloned', 'DataCloneError'),
+    new ApiError('snapshot unavailable', 503),
+  ])('keeps a successful detail when snapshot persistence rejects with %s', async (writeError) => {
+    const current = raceDetail('event-1', 'Current live detail', 20)
+    scheduleApi.getById.mockResolvedValueOnce(current)
+    vi.mocked(setPublicSnapshot).mockRejectedValueOnce(writeError)
+    vi.mocked(isServiceUnavailableError).mockImplementation(
+      (error) => error instanceof ApiError && error.status === 503
+    )
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(
+      raceDetail('event-1', 'Old cached detail', 19)
+    )
+    const { wrapper, router } = await mountSchedule('/schedule/event-1?month=2026-07')
+
+    try {
+      expect(wrapper.get('.schedule-detail-article__title').text()).toBe(current.title)
+      expect(wrapper.find('.schedule-detail-state').exists()).toBe(false)
+      expect(wrapper.find('.detail-loading').exists()).toBe(false)
+      expect(router.currentRoute.value.query['date']).toBe('2026-07-20')
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(getFallbackScheduleById).not.toHaveBeenCalled()
+      expect(scheduleApi.getById).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([false, true])(
+    'keeps a successful calendar and default selection when snapshot persistence rejects (empty: %s)',
+    async (empty) => {
+      const liveEvents: ScheduleCalendarItem[] = empty
+        ? []
+        : [
+            {
+              id: 'live-event',
+              title: 'Live calendar event',
+              start: new Date(2026, 6, 1, 12).toISOString(),
+              allDay: false,
+              category: 'live',
+            },
+          ]
+      scheduleApi.calendar.mockResolvedValueOnce(liveEvents)
+      vi.mocked(setPublicSnapshot).mockRejectedValueOnce(
+        new DOMException('Snapshot cannot be cloned', 'DataCloneError')
+      )
+      const { wrapper, router } = await mountSchedule('/schedule?view=week&month=2026-07')
+
+      try {
+        expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+        expect(wrapper.find('.calendar-cell--skeleton').exists()).toBe(false)
+        expect(router.currentRoute.value.query['date']).toBe('2026-07-01')
+        expect(wrapper.find('.day-events').exists()).toBe(true)
+        expect(wrapper.findAll('.day-events .event-title').map((event) => event.text())).toEqual(
+          empty ? [] : ['Live calendar event']
+        )
+        expect(getPublicSnapshot).not.toHaveBeenCalled()
+        expect(getFallbackScheduleCalendar).not.toHaveBeenCalled()
+        expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('does not render unsafe backend-provided schedule links', async () => {
     scheduleApi.getById.mockResolvedValueOnce({
       ...(await scheduleApi.getById()),
@@ -981,7 +1046,7 @@ describe('SchedulePage', () => {
     }
   })
 
-  it.each(['cache read', 'cache write'] as const)(
+  it.each(['cache read', 'cache write', 'rejected cache write'] as const)(
     'does not apply a detail after navigation while its %s was pending',
     async (operation) => {
       const pendingCache = Promise.withResolvers<ScheduleResponse>()
@@ -1014,7 +1079,9 @@ describe('SchedulePage', () => {
         await flushPromises()
         expect(wrapper.get('.schedule-detail-article__title').text()).toBe(newer.title)
 
-        pendingCache.resolve(older)
+        if (operation === 'rejected cache write') {
+          pendingCache.reject(new DOMException('Snapshot cannot be cloned', 'DataCloneError'))
+        } else pendingCache.resolve(older)
         await flushPromises()
         expect(wrapper.get('.schedule-detail-article__title').text()).toBe(newer.title)
         expect(router.currentRoute.value.query['date']).toBe('2026-07-20')
@@ -2025,36 +2092,43 @@ describe('SchedulePage', () => {
     }
   })
 
-  it('does not select today for a new month when an older snapshot write finishes', async () => {
-    vi.setSystemTime(new Date(2026, 11, 17, 12))
-    const pendingWrite = Promise.withResolvers<void>()
-    const current = Promise.withResolvers<ScheduleCalendarItem[]>()
-    scheduleApi.calendar.mockResolvedValueOnce([]).mockReturnValueOnce(current.promise)
-    vi.mocked(setPublicSnapshot).mockReturnValueOnce(pendingWrite.promise)
-    const { wrapper, router } = await mountSchedule(
-      '/schedule?view=week&month=2026-07&date=2026-07-02'
-    )
+  it.each(['resolve', 'reject'] as const)(
+    'does not select today for a new month when an older snapshot write finishes with %s',
+    async (outcome) => {
+      vi.setSystemTime(new Date(2026, 11, 17, 12))
+      const pendingWrite = Promise.withResolvers<void>()
+      const current = Promise.withResolvers<ScheduleCalendarItem[]>()
+      scheduleApi.calendar.mockResolvedValueOnce([]).mockReturnValueOnce(current.promise)
+      vi.mocked(setPublicSnapshot).mockReturnValueOnce(pendingWrite.promise)
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?view=week&month=2026-07&date=2026-07-02'
+      )
 
-    try {
-      expect(setPublicSnapshot).toHaveBeenCalledOnce()
-      await router.replace('/schedule?view=week&month=2026-08')
-      await flushPromises()
-      expect(router.currentRoute.value.query['date']).toBeUndefined()
+      try {
+        expect(setPublicSnapshot).toHaveBeenCalledOnce()
+        await router.replace('/schedule?view=week&month=2026-08')
+        await flushPromises()
+        expect(router.currentRoute.value.query['date']).toBeUndefined()
 
-      pendingWrite.resolve()
-      await flushPromises()
-      expect(router.currentRoute.value.query['date']).toBeUndefined()
+        if (outcome === 'reject') {
+          pendingWrite.reject(new DOMException('Snapshot cannot be cloned', 'DataCloneError'))
+        } else pendingWrite.resolve()
+        await flushPromises()
+        expect(router.currentRoute.value.query['date']).toBeUndefined()
+        expect(wrapper.find('[variant="error"]').exists()).toBe(false)
+        expect(wrapper.find('.agenda-shell [variant="empty"]').exists()).toBe(false)
 
-      current.resolve([])
-      await flushPromises()
-      expect(router.currentRoute.value.query['date']).toBe('2026-08-01')
-    } finally {
-      pendingWrite.resolve()
-      current.resolve([])
-      wrapper.unmount()
-      vi.useRealTimers()
+        current.resolve([])
+        await flushPromises()
+        expect(router.currentRoute.value.query['date']).toBe('2026-08-01')
+      } finally {
+        pendingWrite.resolve()
+        current.resolve([])
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
     }
-  })
+  )
 
   it('restores a month address and updates the selected date without losing filters', async () => {
     const { wrapper, router } = await mountSchedule(

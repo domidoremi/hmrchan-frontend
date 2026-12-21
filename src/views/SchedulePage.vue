@@ -1338,7 +1338,11 @@ async function loadCalendar() {
     if (signal.aborted) return
     events.value = result
     eventsSource.value = 'live'
-    await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
+    try {
+      await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
+    } catch {
+      // Snapshot persistence is best effort; keep the successful live response.
+    }
     if (signal.aborted) return
     selectDefaultDay()
   } catch (err) {

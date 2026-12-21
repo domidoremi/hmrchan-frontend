@@ -73,7 +73,11 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         signal: controller.signal,
       })
       if (!isCurrent()) return
-      await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
+      try {
+        await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
+      } catch {
+        // Snapshot persistence is best effort; keep the successful live response.
+      }
       if (isCurrent()) applyReadyScheduleDetail(liveDetail, 'live')
     } catch (err) {
       if (!isCurrent()) return
