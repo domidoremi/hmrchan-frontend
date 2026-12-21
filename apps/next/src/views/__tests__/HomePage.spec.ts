@@ -1013,6 +1013,32 @@ describe('HomePage', () => {
     expect(wrapper.find('[data-testid="home-preview-controller"]').exists()).toBe(false)
   })
 
+  it('disposes the open preview when the homepage is cached and keeps it closed on return', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    const page = wrapper.getComponent({ name: 'HomePage' }).vm.$
+
+    await wrapper.get('.latest-bubble').trigger('click')
+    await flushPromises()
+    const preview = wrapper.findComponent({ name: 'HomepagePreviewController' })
+    expect(preview.exists()).toBe(true)
+
+    visible.value = false
+    await flushPromises()
+    expect(preview.exists()).toBe(false)
+
+    visible.value = true
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(page)
+    expect(wrapper.findComponent({ name: 'HomepagePreviewController' }).exists()).toBe(false)
+    expect(wrapper.find('.is-persistent-selected').exists()).toBe(false)
+
+    await wrapper.get('.latest-bubble').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'HomepagePreviewController' }).exists()).toBe(true)
+  })
+
   it('binds trending author slots to the homepage view model', async () => {
     mocks.loadHomepageBootstrap.mockResolvedValueOnce({
       payload: buildAggregateWithTrendingAuthors(),

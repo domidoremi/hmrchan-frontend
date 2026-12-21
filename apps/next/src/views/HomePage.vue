@@ -2259,6 +2259,7 @@ onActivated(() => {
 
 function deactivateHomeRuntime() {
   homeEnhancementsActive = false
+  isPreviewOpen.value = false
   setHomeSceneLifecycleEnabled(false)
   abortHomeRequest()
   cancelPublicHomePrewarm()
