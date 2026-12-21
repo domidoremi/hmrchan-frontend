@@ -8,6 +8,12 @@ let trigger: HTMLButtonElement
 const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
 
+function pointer(target: Element, type: string, clientX: number, clientY: number) {
+  const event = new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY })
+  Object.defineProperty(event, 'pointerId', { value: 1 })
+  target.dispatchEvent(event)
+}
+
 beforeEach(() => {
   trigger = document.createElement('button')
   document.body.append(trigger)
@@ -88,9 +94,53 @@ describe('JournalAppearanceDialog', () => {
       top: 20,
       bottom: 600,
     } as DOMRect)
+    pointer(dialog.element, 'pointerdown', 30, 30)
+    pointer(dialog.element, 'pointerup', 30, 30)
     await dialog.trigger('click', { clientX: 30, clientY: 30 })
     expect(wrapper!.emitted('close')).toBeUndefined()
+    pointer(dialog.element, 'pointerdown', 5, 5)
+    pointer(dialog.element, 'pointerup', 5, 5)
     await dialog.trigger('click', { clientX: 5, clientY: 5 })
     expect(wrapper!.emitted('close')).toHaveLength(1)
   })
+
+  it.each(['journal-display-settings-stub', 'dialog'])(
+    'keeps the dialog open when a gesture starts on %s and ends on the backdrop',
+    async (selector) => {
+      const dialog = wrapper!.get('dialog')
+      vi.spyOn(dialog.element, 'getBoundingClientRect').mockReturnValue({
+        left: 20,
+        right: 800,
+        top: 20,
+        bottom: 600,
+      } as DOMRect)
+
+      pointer(wrapper!.get(selector).element, 'pointerdown', 30, 30)
+      pointer(dialog.element, 'pointerup', 5, 5)
+      await dialog.trigger('click', { clientX: 5, clientY: 5 })
+
+      expect(wrapper!.emitted('close')).toBeUndefined()
+      expect(dialog.element.open).toBe(true)
+    }
+  )
+
+  it.each(['journal-display-settings-stub', 'dialog'])(
+    'keeps the dialog open when a backdrop gesture ends on %s inside the panel',
+    async (selector) => {
+      const dialog = wrapper!.get('dialog')
+      vi.spyOn(dialog.element, 'getBoundingClientRect').mockReturnValue({
+        left: 20,
+        right: 800,
+        top: 20,
+        bottom: 600,
+      } as DOMRect)
+
+      pointer(dialog.element, 'pointerdown', 5, 5)
+      pointer(wrapper!.get(selector).element, 'pointerup', 30, 30)
+      await dialog.trigger('click', { clientX: 30, clientY: 30 })
+
+      expect(wrapper!.emitted('close')).toBeUndefined()
+      expect(dialog.element.open).toBe(true)
+    }
+  )
 })
