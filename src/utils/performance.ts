@@ -90,10 +90,12 @@ export function throttleRAF<T extends unknown[]>(fn: (...args: T) => void): Thro
 
     if (rafId === null) {
       rafId = requestAnimationFrame(() => {
-        if (lastArgs) {
-          fn(...lastArgs)
-        }
+        const args = lastArgs
         rafId = null
+        lastArgs = null
+        if (args) {
+          fn(...args)
+        }
       })
     }
   }
