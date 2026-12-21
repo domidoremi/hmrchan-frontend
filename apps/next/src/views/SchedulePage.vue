@@ -712,16 +712,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SchedulePage' })
 
-import {
-  ref,
-  shallowRef,
-  computed,
-  nextTick,
-  onMounted,
-  watch,
-  onWatcherCleanup,
-  useTemplateRef,
-} from 'vue'
+import { ref, shallowRef, computed, nextTick, onMounted, watch, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -737,20 +728,15 @@ import {
   Clock,
   Ticket,
 } from '@lucide/vue'
-import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleService'
+import type { ScheduleCalendarItem } from '@/api/scheduleService'
 import type { ScheduleCategory } from '@/api/scheduleService'
 import type { PlannerView } from '@/types'
 import { useScheduleStore } from '@/stores/schedule'
 import { useToastStore } from '@/stores'
 import { ApiError } from '@/api'
-import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { prefersReducedMotion } from '@/utils/performance'
-import {
-  isServiceUnavailableError,
-  type PublicPageDataSource,
-} from '@/fallbacks/publicPageFallback'
+import type { PublicPageDataSource } from '@/fallbacks/publicPageFallback'
 import {
   ControlButton,
   ControlGroup,
@@ -803,6 +789,7 @@ import {
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
 import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
+import { useScheduleCalendarLoader } from './schedule/useScheduleCalendarLoader'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
 import { isScheduleDateInRange, MIN_SCHEDULE_YEAR, MAX_SCHEDULE_YEAR } from '@/utils/browseState'
 import { categories, plannerNavLabels, plannerViews } from './schedule/schedulePageOptions'
@@ -862,8 +849,6 @@ const {
   getErrorMessage: () => t('common.error'),
 })
 const calendarRetry = ref(0)
-
-const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
 
 let touchStartX = 0
 let touchStartY = 0
@@ -1323,67 +1308,17 @@ function scrollDetailPanelIntoView() {
   })
 }
 
-async function loadCalendar() {
-  if (initialDetailLoadPending.value) return
-  const selectDefaultDay = createDefaultDaySelector(buildCalendarDay)
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
-  const { signal } = controller
-  isLoading.value = true
-  calendarErrorSource.value = null
-  if (!routeScheduleId.value) eventsSource.value = null
-  const start = new Date(currentYear.value, currentMonth.value - 1, 1).toISOString()
-  const end = new Date(currentYear.value, currentMonth.value + 2, 0).toISOString()
-
-  if (import.meta.env.VITE_ENABLE_SCHEDULE_API === 'false') {
-    events.value = getFallbackScheduleCalendar({ start, end })
-    eventsSource.value = 'fallback'
-    selectDefaultDay()
-    isLoading.value = false
-    return
-  }
-
-  try {
-    const result = await scheduleService.calendar({ start, end }, { signal })
-    if (signal.aborted) return
-    events.value = result
-    eventsSource.value = 'live'
-    try {
-      await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-    } catch {
-      // Snapshot persistence is best effort; keep the successful live response.
-    }
-    if (signal.aborted) return
-    selectDefaultDay()
-  } catch (err) {
-    if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
-
-    if (err instanceof ApiError && err.status === 404) {
-      events.value = []
-      eventsSource.value = 'live'
-      selectDefaultDay()
-    } else if (isServiceUnavailableError(err)) {
-      const cachedEvents = await getPublicSnapshot<ScheduleCalendarItem[]>(
-        SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
-        { start, end }
-      )
-      if (signal.aborted) return
-      if (cachedEvents) {
-        events.value = cachedEvents
-        eventsSource.value = 'cached'
-      } else {
-        events.value = getFallbackScheduleCalendar({ start, end })
-        eventsSource.value = 'fallback'
-      }
-      selectDefaultDay()
-    } else {
-      events.value = []
-      calendarErrorSource.value = err instanceof ApiError ? err : 'fallback'
-    }
-  } finally {
-    if (!signal.aborted) isLoading.value = false
-  }
-}
+const loadCalendar = useScheduleCalendarLoader({
+  events,
+  isLoading,
+  errorSource: calendarErrorSource,
+  eventsSource,
+  currentYear,
+  currentMonth,
+  routeScheduleId,
+  initialDetailLoadPending,
+  createDefaultDaySelector: () => createDefaultDaySelector(buildCalendarDay),
+})
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
