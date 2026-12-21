@@ -101,6 +101,17 @@ afterEach(() => {
 })
 
 describe('journal default Taipei month', () => {
+  it.each(['0000-01', '0099-12', '0100-01', '9999-12'])(
+    'preserves an explicit four-digit calendar month: %s',
+    async (month) => {
+      const data = start('schedule', { month })
+      await flushPromises()
+
+      expect(data.month.value).toBe(month)
+      expect(mocks.schedules.mock.calls[0]?.[0].month).toBe(month)
+    }
+  )
+
   it.each(['home', 'schedule'])(
     'refreshes the %s calendar at Taipei New Year without requesting early',
     async (page) => {

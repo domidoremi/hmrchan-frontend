@@ -276,6 +276,78 @@ describe.each([
     }
   })
 
+  it.each([
+    { month: '0099-12', direction: 'next', expected: '0100-01' },
+    { month: '0100-01', direction: 'prev', expected: '0099-12' },
+    { month: '0000-12', direction: 'next', expected: '0001-01' },
+    { month: '0001-01', direction: 'prev', expected: '0000-12' },
+    { month: '2026-12', direction: 'next', expected: '2027-01' },
+    { month: '2027-01', direction: 'prev', expected: '2026-12' },
+  ])(
+    'preserves the four-digit year when stepping $direction from $month',
+    async ({ month, direction, expected }) => {
+      const wrapper = mount(component, {
+        props: { ...props, month, events: [], selectedDay: 'all' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      wrappers.push(wrapper)
+
+      await wrapper.get('.journal-month-' + direction).trigger('click')
+
+      expect(wrapper.emitted('change')).toEqual([['month', expected]])
+    }
+  )
+
+  it.each([
+    { month: '0000-01', blocked: 'prev', allowed: 'next', adjacent: '0000-02' },
+    { month: '9999-12', blocked: 'next', allowed: 'prev', adjacent: '9999-11' },
+  ])(
+    'keeps month navigation within the four-digit year range at $month',
+    async ({ month, blocked, allowed, adjacent }) => {
+      const wrapper = mount(component, {
+        props: { ...props, month, events: [], selectedDay: 'all' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      wrappers.push(wrapper)
+      const boundary = wrapper.get<HTMLButtonElement>('.journal-month-' + blocked)
+
+      expect(boundary.element.disabled).toBe(true)
+      await boundary.trigger('click')
+      expect(wrapper.emitted('change')).toBeUndefined()
+      await wrapper.get('.journal-month-' + allowed).trigger('click')
+      expect(wrapper.emitted('change')).toEqual([['month', adjacent]])
+
+      await wrapper.setProps({ month: adjacent })
+      expect(boundary.element.disabled).toBe(false)
+      await boundary.trigger('click')
+      expect(wrapper.emitted('change')).toEqual([
+        ['month', adjacent],
+        ['month', month],
+      ])
+    }
+  )
+
+  it.each([
+    { month: '0000-02', count: 29, weekday: 'Tue', blanks: 1 },
+    { month: '0099-12', count: 31, weekday: 'Tue', blanks: 1 },
+    { month: '0100-02', count: 28, weekday: 'Mon', blanks: 0 },
+  ])(
+    'renders the accepted early year $month without a 1900 offset',
+    ({ month, count, weekday, blanks }) => {
+      const wrapper = mount(component, {
+        props: { ...props, month, events: [], selectedDay: 'all' },
+        global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+      })
+      wrappers.push(wrapper)
+      expect(wrapper.findAll('[data-day]')).toHaveLength(count)
+      const first = wrapper.get('[data-day="1"]')
+      expect(wrapper.findAll('.month-blank')).toHaveLength(edition === 'Archive' ? blanks : 0)
+      expect(first.get(edition === 'Archive' ? '.month-day-context' : 'small').text()).toContain(
+        weekday
+      )
+    }
+  )
+
   it('keeps leap-month days and month navigation independent of interface language', async () => {
     const i18n = createJournalTestI18n('ja')
     const wrapper = mount(component, {
