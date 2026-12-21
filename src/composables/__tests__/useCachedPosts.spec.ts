@@ -71,6 +71,26 @@ describe('useCachedPosts', () => {
       expect(postCache.setList).toHaveBeenCalled()
     })
 
+    it.each([false, true])(
+      'keeps successful network results when cache writing fails (cached: %s)',
+      async (hasCachedData) => {
+        const cachedData = [{ id: 'cached', title: 'Cached' }]
+        const freshData = [{ id: 'fresh', title: 'Fresh' }]
+        const mockFetch = vi.fn().mockResolvedValue({ data: freshData, total: 1 })
+        vi.mocked(postCache.getList).mockResolvedValue(
+          hasCachedData ? { data: cachedData, total: 1, fromCache: true } : undefined
+        )
+        vi.mocked(postCache.setList).mockRejectedValue(new Error('Cache write failed'))
+        const { load, data, total, state } = useCachedPostList(mockFetch)
+
+        await expect(load()).resolves.toMatchObject({ data: freshData, total: 1, fromCache: false })
+        expect(data.value).toEqual(freshData)
+        expect(total.value).toBe(1)
+        expect(state.value).toMatchObject({ loading: false, revalidating: false, error: null })
+        expect(state.value.source).toBe('network')
+      }
+    )
+
     it('should revalidate cached data in background when revalidate is true', async () => {
       const cachedData = [{ id: '1', title: 'Cached' }]
       const freshData = [

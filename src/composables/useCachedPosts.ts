@@ -163,7 +163,12 @@ async function loadWithCache<T, P>(
     }
     state.value.source = 'network'
 
-    await setCache(params, result.data, result.total, result.meta)
+    try {
+      await setCache(params, result.data, result.total, result.meta)
+    } catch {
+      // Persisting an optional cache must not replace a successful network result.
+      ensureCurrentRequest()
+    }
     ensureCurrentRequest()
 
     onUpdate?.()
