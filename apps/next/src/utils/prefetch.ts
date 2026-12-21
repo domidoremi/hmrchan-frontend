@@ -86,10 +86,11 @@ function isSavingData(): boolean {
 }
 
 function scheduleIdlePrefetchTask(
-  task: () => Promise<void> | void,
+  task: (signal: AbortSignal) => Promise<void> | void,
   timeout = DEFAULT_TIMEOUT_MS
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    const controller = new AbortController()
     let settled = false
     let cancelTask: (() => void) | null = null
 
@@ -103,13 +104,14 @@ function scheduleIdlePrefetchTask(
     }
 
     const idleCleanup = runWhenIdle(() => {
-      void Promise.resolve(task()).then(
+      void Promise.resolve(task(controller.signal)).then(
         () => settle(resolve),
         (error) => settle(() => reject(error))
       )
     }, timeout)
 
     cancelTask = () => {
+      controller.abort()
       idleCleanup()
       settle(resolve)
     }
@@ -312,7 +314,7 @@ function getRouteImportFn(routeName: string): (() => Promise<unknown>) | null {
 }
 
 async function prefetchData(
-  importFn: () => Promise<unknown>,
+  importFn: (signal: AbortSignal) => Promise<unknown>,
   options: { skipOnSlowNetwork?: boolean } = {}
 ): Promise<void> {
   if (typeof window === 'undefined') return
@@ -328,9 +330,9 @@ async function prefetchData(
   }
 
   try {
-    await scheduleIdlePrefetchTask(async () => {
+    await scheduleIdlePrefetchTask(async (signal) => {
       try {
-        await importFn()
+        await importFn(signal)
       } catch {
         // Data prefetch is best-effort and must not affect route availability.
       }
@@ -345,12 +347,15 @@ export async function prefetchExploreData(): Promise<void> {
     return
   }
 
-  await prefetchData(async () => {
+  await prefetchData(async (signal) => {
     const { postService } = await import('@/api/postService')
     const { getPublicPostList } = await import('@/utils/cache')
+    signal.throwIfAborted()
 
-    await getPublicPostList({ limit: 20, cursor: null }, (params, config) =>
-      postService.listPosts(params, { ...config, skipErrorToast: true })
+    await getPublicPostList(
+      { limit: 20, cursor: null },
+      (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
+      { signal }
     )
   }).catch((error) => {
     reportClientError('prefetch.explore_data_failed', error, undefined, { severity: 'warn' })
@@ -362,12 +367,15 @@ export async function prefetchAuthorsData(): Promise<void> {
     return
   }
 
-  await prefetchData(async () => {
+  await prefetchData(async (signal) => {
     const { authorService } = await import('@/api/authorService')
     const { getPublicAuthorList } = await import('@/utils/cache')
+    signal.throwIfAborted()
 
-    await getPublicAuthorList({ cursor: null, limit: 20 }, (params, config) =>
-      authorService.listAuthors(params, { ...config, skipErrorToast: true })
+    await getPublicAuthorList(
+      { cursor: null, limit: 20 },
+      (params, config) => authorService.listAuthors(params, { ...config, skipErrorToast: true }),
+      { signal }
     )
   }).catch((error) => {
     reportClientError('prefetch.authors_data_failed', error, undefined, { severity: 'warn' })

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPublicPostDetail } from '../cache/publicContentCache'
+import {
+  getPublicAuthorList,
+  getPublicPostDetail,
+  getPublicPostList,
+} from '../cache/publicContentCache'
 
 const mocks = vi.hoisted(() => ({
   reportClientError: vi.fn(),
@@ -13,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   getPostComments: vi.fn(),
   getPostEntity: vi.fn(),
   setPostEntity: vi.fn(),
+  getPostList: vi.fn(),
+  setPostList: vi.fn(),
+  getAuthorList: vi.fn(),
+  setAuthorList: vi.fn(),
+  getPublicSnapshot: vi.fn(),
+  setPublicSnapshot: vi.fn(),
   getPublicPostList: vi.fn(),
   getPublicAuthorList: vi.fn(),
   getPublicPostDetail: vi.fn(),
@@ -61,7 +71,21 @@ vi.mock('../cache/postCache', () => ({
   postCache: {
     getPostEntity: mocks.getPostEntity,
     setPostEntity: mocks.setPostEntity,
+    getList: mocks.getPostList,
+    setList: mocks.setPostList,
   },
+}))
+
+vi.mock('../cache/authorCache', () => ({
+  authorCache: {
+    getList: mocks.getAuthorList,
+    setList: mocks.setAuthorList,
+  },
+}))
+
+vi.mock('../cache/publicSnapshotCache', () => ({
+  getPublicSnapshot: mocks.getPublicSnapshot,
+  setPublicSnapshot: mocks.setPublicSnapshot,
 }))
 
 vi.mock('@/utils/cache', () => ({
@@ -137,10 +161,16 @@ describe('prefetch utilities', () => {
     mocks.getPostComments.mockReset()
     mocks.getPostEntity.mockReset()
     mocks.setPostEntity.mockReset()
+    mocks.getPostList.mockReset()
+    mocks.setPostList.mockReset()
+    mocks.getAuthorList.mockReset()
+    mocks.setAuthorList.mockReset()
+    mocks.getPublicSnapshot.mockReset()
+    mocks.setPublicSnapshot.mockReset()
     mocks.getPublicPostList.mockReset()
-    mocks.getPublicPostList.mockImplementation(async (params, fetcher) => fetcher(params))
+    mocks.getPublicPostList.mockImplementation(getPublicPostList)
     mocks.getPublicAuthorList.mockReset()
-    mocks.getPublicAuthorList.mockImplementation(async (params, fetcher) => fetcher(params))
+    mocks.getPublicAuthorList.mockImplementation(getPublicAuthorList)
     mocks.getPublicPostDetail.mockReset()
     mocks.getPublicPostDetail.mockImplementation(getPublicPostDetail)
     mocks.homeViewLoaded.mockClear()
@@ -251,6 +281,8 @@ describe('prefetch utilities', () => {
   })
 
   it('still prefetches lists when explicitly requested', async () => {
+    mocks.exploreData.mockResolvedValue({ items: [] })
+    mocks.authorsData.mockResolvedValue({ items: [] })
     const { prefetchExploreData, prefetchAuthorsData } = await loadPrefetchModule()
 
     await prefetchExploreData()
@@ -258,12 +290,106 @@ describe('prefetch utilities', () => {
 
     expect(mocks.exploreData).toHaveBeenCalledExactlyOnceWith(
       { limit: 20, cursor: null },
-      { skipErrorToast: true }
+      expect.objectContaining({ skipErrorToast: true })
     )
     expect(mocks.authorsData).toHaveBeenCalledExactlyOnceWith(
       { cursor: null, limit: 20 },
-      { skipErrorToast: true }
+      expect.objectContaining({ skipErrorToast: true })
     )
+  })
+
+  describe.each(['posts', 'authors'] as const)('%s list prefetch disposal', (kind) => {
+    const readList = kind === 'posts' ? mocks.getPostList : mocks.getAuthorList
+    const writeList = kind === 'posts' ? mocks.setPostList : mocks.setAuthorList
+    const requestList = kind === 'posts' ? mocks.exploreData : mocks.authorsData
+    const loadList = kind === 'posts' ? mocks.getPublicPostList : mocks.getPublicAuthorList
+    let completed: ReturnType<typeof Promise.withResolvers<void>>
+
+    beforeEach(() => {
+      completed = Promise.withResolvers<void>()
+      loadList.mockImplementation(async (params, fetcher, config) => {
+        try {
+          return kind === 'posts'
+            ? await getPublicPostList(params, fetcher, config)
+            : await getPublicAuthorList(params, fetcher, config)
+        } finally {
+          completed.resolve()
+        }
+      })
+    })
+
+    it('does not request a list after disposal during the cache read', async () => {
+      const started = Promise.withResolvers<void>()
+      const cached = Promise.withResolvers<undefined>()
+      readList.mockImplementationOnce(() => {
+        started.resolve()
+        return cached.promise
+      })
+      requestList.mockResolvedValue({ items: [] })
+      const prefetch = await loadPrefetchModule()
+      const pending =
+        kind === 'posts' ? prefetch.prefetchExploreData() : prefetch.prefetchAuthorsData()
+      await started.promise
+
+      prefetch.disposePrefetch()
+      await pending
+      cached.resolve(undefined)
+      await completed.promise
+      await vi.runAllTimersAsync()
+
+      expect.soft(requestList).not.toHaveBeenCalled()
+      expect.soft(writeList).not.toHaveBeenCalled()
+      expect.soft(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+    })
+
+    it('discards a list response received after disposal', async () => {
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ items: [] }>()
+      requestList.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      const prefetch = await loadPrefetchModule()
+      const pending =
+        kind === 'posts' ? prefetch.prefetchExploreData() : prefetch.prefetchAuthorsData()
+      await started.promise
+
+      prefetch.disposePrefetch()
+      await pending
+      response.resolve({ items: [] })
+      await completed.promise
+      await vi.runAllTimersAsync()
+
+      expect(requestList).toHaveBeenCalledTimes(1)
+      expect(requestList.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      expect.soft(writeList).not.toHaveBeenCalled()
+      expect.soft(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+    })
+
+    it('caches a new list prefetch after disposal', async () => {
+      requestList.mockResolvedValue({ items: [] })
+      const prefetch = await loadPrefetchModule()
+      prefetch.disposePrefetch()
+
+      await (kind === 'posts' ? prefetch.prefetchExploreData() : prefetch.prefetchAuthorsData())
+      await completed.promise
+      await vi.runAllTimersAsync()
+
+      expect(requestList).toHaveBeenCalledExactlyOnceWith(
+        { cursor: null, limit: 20 },
+        expect.objectContaining({ skipErrorToast: true })
+      )
+      expect(requestList.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+      expect(requestList.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      expect(writeList).toHaveBeenCalledExactlyOnceWith(
+        { cursor: null, limit: 20 },
+        [],
+        0,
+        undefined,
+        { next_cursor: null, has_more: false }
+      )
+      expect(mocks.setPublicSnapshot).toHaveBeenCalledTimes(kind === 'posts' ? 1 : 0)
+    })
   })
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
