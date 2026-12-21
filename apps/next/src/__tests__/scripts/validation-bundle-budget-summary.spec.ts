@@ -99,7 +99,7 @@ describe('quiet bundle-budget command summaries', () => {
       artifactDir: path.dirname(reportPath),
       stdio: 'pipe',
     })
-    expect(harness.runCommand.mock.calls[0]?.[1].env).not.toBe(env)
+    expect(harness.runCommand.mock.calls[0]?.[1]['env']).not.toBe(env)
     expect(env).toEqual({
       FIXTURE: 'bundle-summary',
       BUNDLE_BUDGET_REPORT_FILE: 'original-report.json',
@@ -125,7 +125,7 @@ describe('quiet bundle-budget command summaries', () => {
       command,
       expect.objectContaining({ env, stdio: quiet ? 'pipe' : 'inherit' })
     )
-    expect(harness.runCommand.mock.calls[0]?.[1].env).toBe(env)
+    expect(harness.runCommand.mock.calls[0]?.[1]['env']).toBe(env)
     expect(harness.randomUUID).not.toHaveBeenCalled()
     expect(harness.readFile).not.toHaveBeenCalled()
     expect(harness.buildSummary).not.toHaveBeenCalled()
@@ -217,7 +217,7 @@ describe('quiet bundle-budget command summaries', () => {
     await harness.runStageCommands(stage, [budgetCommand], {}, { quiet: true })
 
     const reports = harness.runCommand.mock.calls.map(
-      ([, options]) => (options.env as Record<string, string>).BUNDLE_BUDGET_REPORT_FILE
+      ([, options]) => (options['env'] as Record<string, string>)['BUNDLE_BUDGET_REPORT_FILE']
     )
     expect(reports).toEqual([
       path.join(path.dirname(reportPath), 'bundle-budget-first.json'),
