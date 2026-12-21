@@ -227,6 +227,17 @@ describe('useWritableDebouncedRef', () => {
     scope.stop()
   })
 
+  it('flushes the pending writable value when used as a DOM event callback', () => {
+    const { state, flush } = useWritableDebouncedRef('idle', 300)
+    const onChange: EventListener = flush
+
+    state.value = 'next'
+
+    expect(() => onChange(new Event('change'))).not.toThrow()
+    expect(state.value).toBe('next')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('commits only the last writable value in a burst', async () => {
     let controls!: ReturnType<typeof useWritableDebouncedRef<string>>
     const onChange = vi.fn()
