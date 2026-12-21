@@ -382,6 +382,204 @@ describe('useSessionManagement', () => {
     }
   )
 
+  it.each(mutationCases)(
+    'keeps $name locked through superseded refreshes until the latest list settles',
+    async (operation) => {
+      const first = Promise.withResolvers<{ items: Device[] }>()
+      const second = Promise.withResolvers<{ items: Device[] }>()
+      const latest = Promise.withResolvers<{ items: Device[] }>()
+      sessionMocks.getDevices
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+        .mockReturnValueOnce(latest.promise)
+      let finished = false
+      const pending = [
+        operation.run().then((result) => {
+          finished = true
+          return result
+        }),
+      ]
+      const confirmationsPerAttempt =
+        operation.request === sessionMocks.revokeDevice ||
+        operation.request === sessionMocks.revokeAllDevices
+          ? 1
+          : 0
+      const latestDevice = { ...currentDevice, device_name: 'Latest snapshot' }
+
+      try {
+        await flushPromises()
+        pending.push(session.fetchSessions(), session.fetchSessions())
+        expect(sessionMocks.getDevices.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+        expect(sessionMocks.getDevices.mock.calls[1]?.[0]?.signal?.aborted).toBe(true)
+        first.reject(new DOMException('Superseded device lookup', 'AbortError'))
+        await flushPromises()
+
+        expect(finished).toBe(false)
+        await operation.run()
+        expect(operation.request).toHaveBeenCalledOnce()
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsPerAttempt)
+
+        latest.resolve({ items: [latestDevice] })
+        await flushPromises()
+        expect(finished).toBe(true)
+        await Promise.all(pending)
+        expect(session.sessions.value).toEqual([latestDevice])
+        expect(session.isLoading.value).toBe(false)
+        expect(session.isRevoking.value).toBe(false)
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+
+        second.resolve({ items: [otherDevice] })
+        await flushPromises()
+        expect(session.sessions.value).toEqual([latestDevice])
+        await operation.run()
+        expect(operation.request).toHaveBeenCalledTimes(2)
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsPerAttempt * 2)
+        expect(sessionMocks.getDevices).toHaveBeenCalledTimes(4)
+      } finally {
+        first.resolve({ items: [currentDevice] })
+        second.resolve({ items: [currentDevice] })
+        latest.resolve({ items: [currentDevice] })
+        await Promise.all(pending)
+      }
+    }
+  )
+
+  it('releases independent writes after the latest replacement refresh fails', async () => {
+    const first = Promise.withResolvers<{ items: Device[] }>()
+    const second = Promise.withResolvers<{ items: Device[] }>()
+    const latest = Promise.withResolvers<{ items: Device[] }>()
+    session.sessions.value = [currentDevice, otherDevice]
+    sessionMocks.getDevices
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(latest.promise)
+    let renameResult: boolean | undefined
+    const pending = [
+      session.updateDeviceName(otherDevice.id, 'New name').then((result) => {
+        renameResult = result
+      }),
+      session.revokeAllOthers(),
+    ]
+
+    try {
+      await flushPromises()
+      pending.push(session.fetchSessions())
+      first.reject(new DOMException('Superseded device lookup', 'AbortError'))
+      second.reject(new DOMException('Superseded device lookup', 'AbortError'))
+      await flushPromises()
+
+      expect(renameResult).toBeUndefined()
+      expect(session.isRevoking.value).toBe(true)
+      expect(await session.updateDeviceName(otherDevice.id, 'Duplicate name')).toBe(false)
+      await session.revokeAllOthers()
+      expect(sessionMocks.updateDeviceName).toHaveBeenCalledOnce()
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+      expect(window.confirm).toHaveBeenCalledOnce()
+
+      latest.reject(new Error('Latest list unavailable'))
+      await flushPromises()
+      expect(renameResult).toBe(true)
+      expect(session.isRevoking.value).toBe(false)
+      await Promise.all(pending)
+      expect(session.sessions.value).toEqual([currentDevice, otherDevice])
+      expect(session.fetchFailed.value).toBe(true)
+      expect(session.isLoading.value).toBe(false)
+      expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith('devices.error.fetchFailed')
+
+      await session.updateDeviceName(otherDevice.id, 'Retry name')
+      await session.revokeAllOthers()
+      expect(sessionMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledTimes(2)
+    } finally {
+      first.resolve({ items: [currentDevice] })
+      second.resolve({ items: [currentDevice] })
+      latest.resolve({ items: [currentDevice] })
+      await Promise.all(pending)
+    }
+  })
+
+  it.each(['reset', 'dispose'] as const)(
+    'finishes an invalidated rename without waiting for aborted refreshes after %s',
+    async (invalidate) => {
+      const first = Promise.withResolvers<{ items: Device[] }>()
+      const replacement = Promise.withResolvers<{ items: Device[] }>()
+      const nextSession = Promise.withResolvers<{ items: Device[] }>()
+      sessionMocks.getDevices
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(replacement.promise)
+        .mockReturnValueOnce(nextSession.promise)
+      let result: boolean | undefined
+      const pending = [
+        session.updateDeviceName(otherDevice.id, 'New name').then((value) => {
+          result = value
+        }),
+      ]
+
+      try {
+        await flushPromises()
+        pending.push(session.fetchSessions())
+        if (invalidate === 'reset') {
+          session.resetSessionState()
+          pending.push(session.fetchSessions())
+        } else {
+          scope.stop()
+        }
+        await flushPromises()
+
+        expect(result).toBe(false)
+        expect(sessionMocks.getDevices.mock.calls[1]?.[0]?.signal?.aborted).toBe(true)
+        first.resolve({ items: [otherDevice] })
+        replacement.resolve({ items: [otherDevice] })
+        await flushPromises()
+        expect(session.sessions.value).toEqual([])
+        expect(session.isLoading.value).toBe(true)
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+
+        nextSession.resolve({ items: [currentDevice] })
+        await Promise.all(pending)
+        expect(session.sessions.value).toEqual(invalidate === 'reset' ? [currentDevice] : [])
+      } finally {
+        first.resolve({ items: [currentDevice] })
+        replacement.resolve({ items: [currentDevice] })
+        nextSession.resolve({ items: [currentDevice] })
+        await Promise.all(pending)
+      }
+    }
+  )
+
+  it('keeps revoke-all pending when its current-device lookup is replaced', async () => {
+    const currentLookup = Promise.withResolvers<Device>()
+    const replacement = Promise.withResolvers<{ items: Device[] }>()
+    sessionMocks.getDevices
+      .mockResolvedValueOnce({ items: [otherDevice] })
+      .mockReturnValueOnce(replacement.promise)
+    sessionMocks.getCurrentDevice.mockReturnValueOnce(currentLookup.promise)
+    const pending = [session.revokeAllOthers()]
+
+    try {
+      await flushPromises()
+      pending.push(session.fetchSessions())
+      expect(sessionMocks.getCurrentDevice.mock.calls[0]?.[0]?.signal?.aborted).toBe(true)
+      currentLookup.reject(new DOMException('Superseded current lookup', 'AbortError'))
+      await flushPromises()
+      expect(session.isRevoking.value).toBe(true)
+      await session.revokeAllOthers()
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+      expect(window.confirm).toHaveBeenCalledOnce()
+
+      replacement.resolve({ items: [currentDevice] })
+      await flushPromises()
+      expect(session.isRevoking.value).toBe(false)
+      await Promise.all(pending)
+      expect(session.sessions.value).toEqual([currentDevice])
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+    } finally {
+      currentLookup.resolve(currentDevice)
+      replacement.resolve({ items: [currentDevice] })
+      await Promise.all(pending)
+    }
+  })
+
   it('shares a device action lock between trust, untrust, and revoke requests', async () => {
     const write = Promise.withResolvers<void>()
     const refresh = Promise.withResolvers<{ items: Device[] }>()

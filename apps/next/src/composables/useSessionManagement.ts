@@ -55,6 +55,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
   const pendingNameUpdates = new Set<Device['id']>()
   const pendingDeviceActions = new Set<Device['id']>()
   let sessionsController: AbortController | null = null
+  let sessionsCompletion: PromiseWithResolvers<void> | null = null
   let sessionsRequestToken = 0
   let sessionGeneration = 0
   let disposed = false
@@ -74,6 +75,8 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
     sessionGeneration += 1
     sessionsRequestToken += 1
     abortFetchSessions()
+    sessionsCompletion?.resolve()
+    sessionsCompletion = null
     pendingNameUpdates.clear()
     pendingDeviceActions.clear()
     sessions.value = []
@@ -85,6 +88,15 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
   async function fetchSessions() {
     const generation = sessionGeneration
     if (!isCurrentSession(generation)) return
+    const completion = Promise.withResolvers<void>()
+    // Keep write locks until the latest same-session refresh settles.
+    sessionsCompletion?.resolve(completion.promise)
+    sessionsCompletion = completion
+    void readSessions(generation).then(completion.resolve, completion.reject)
+    return completion.promise
+  }
+
+  async function readSessions(generation: number) {
     abortFetchSessions()
     const controller = new AbortController()
     sessionsController = controller
@@ -256,6 +268,8 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
     onScopeDispose(() => {
       disposed = true
       abortFetchSessions()
+      sessionsCompletion?.resolve()
+      sessionsCompletion = null
     })
   }
 
