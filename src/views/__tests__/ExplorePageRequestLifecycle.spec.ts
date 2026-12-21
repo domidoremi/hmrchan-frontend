@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   classifierStarted: vi.fn(),
   contentStarted: vi.fn(),
   createResizeObserver: vi.fn(),
+  useRealThrottleRAF: false,
 }))
 
 let pageSize = ref(24)
@@ -58,10 +59,14 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
 }))
 vi.mock('@/utils/modernAPIs', () => ({ createResizeObserver: mocks.createResizeObserver }))
 vi.mock('@/utils/postNavigation', () => ({ storePostNavigationContext: vi.fn() }))
-vi.mock('@/utils/performance', () => ({
-  throttleRAF: (callback: (...args: unknown[]) => unknown) => callback,
-  prefersReducedMotion: () => true,
-}))
+vi.mock('@/utils/performance', async () => {
+  const actual = await vi.importActual<typeof import('@/utils/performance')>('@/utils/performance')
+  return {
+    throttleRAF: <T extends unknown[]>(callback: (...args: T) => void) =>
+      mocks.useRealThrottleRAF ? actual.throttleRAF(callback) : callback,
+    prefersReducedMotion: () => true,
+  }
+})
 vi.mock('@/components/business/post-card/postCardMediaQuality', () => ({
   resolveOriginalImageStream: mocks.resolveOriginalImageStream,
 }))
@@ -126,6 +131,7 @@ beforeEach(() => {
   mocks.layout = 'grid'
   mocks.query = ''
   mocks.sort = 'latest'
+  mocks.useRealThrottleRAF = false
   mocks.createResizeObserver.mockReturnValue(null)
   MockIntersectionObserver.instances = []
   vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
@@ -369,6 +375,112 @@ describe('explore popular masonry pagination', () => {
 })
 
 describe('explore masonry resizing', () => {
+  it('cancels a queued resize while deactivated and resumes frame scheduling on activation', async () => {
+    mocks.layout = 'wall'
+    mocks.useRealThrottleRAF = true
+    mocks.getPublicPostList.mockResolvedValue(
+      result(Array.from({ length: 11 }, (_, i) => `post-${i}`))
+    )
+    let containerWidth = 932
+    const originalClientWidth = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'clientWidth'
+    )?.get
+    const originalRect = Element.prototype.getBoundingClientRect
+    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
+      this: Element
+    ) {
+      return this.classList.contains('posts-masonry-js')
+        ? containerWidth
+        : (originalClientWidth?.call(this) ?? 0)
+    })
+    const rectSpy = vi
+      .spyOn(Element.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: Element) {
+        return this.classList.contains('posts-masonry-js')
+          ? new DOMRect(0, 0, containerWidth, 1000)
+          : originalRect.call(this)
+      })
+    let nextFrameId = 0
+    const frames = new Map<number, FrameRequestCallback>()
+    const requestFrame = vi.fn((callback: FrameRequestCallback) => {
+      const id = ++nextFrameId
+      frames.set(id, callback)
+      return id
+    })
+    const cancelFrame = vi.fn((id: number) => {
+      frames.delete(id)
+    })
+    const advanceFrame = async () => {
+      for (const [id, callback] of [...frames]) {
+        if (frames.delete(id)) callback(16)
+      }
+      await nextTick()
+    }
+    vi.stubGlobal('requestAnimationFrame', requestFrame)
+    vi.stubGlobal('cancelAnimationFrame', cancelFrame)
+    vi.stubGlobal('innerWidth', 1280)
+    const initialObserver = { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+    const resumedObserver = { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+    mocks.createResizeObserver
+      .mockReturnValueOnce(initialObserver)
+      .mockReturnValueOnce(resumedObserver)
+    let wrapper: VueWrapper | undefined
+
+    try {
+      const view = await renderKeptAlive()
+      wrapper = view.wrapper
+      await flushPromises()
+      const container = wrapper.get('.posts-masonry-js').element
+      const columns = () => container.querySelectorAll('.masonry-column').length
+      expect(container.querySelectorAll('article')).toHaveLength(4)
+      expect(columns()).toBe(3)
+      expect(initialObserver.observe).toHaveBeenCalledExactlyOnceWith(container)
+      const notifyResize = (observer: typeof initialObserver) => {
+        const onResize = mocks.createResizeObserver.mock.lastCall?.[0] as ResizeObserverCallback
+        onResize(
+          [
+            {
+              target: container,
+              contentRect: new DOMRect(0, 0, containerWidth, 1000),
+            } as ResizeObserverEntry,
+          ],
+          observer as unknown as ResizeObserver
+        )
+      }
+
+      vi.stubGlobal('innerWidth', 1600)
+      containerWidth = 1312
+      const previousFrameRequests = requestFrame.mock.calls.length
+      notifyResize(initialObserver)
+      const resizeFrameId = nextFrameId
+      expect(requestFrame).toHaveBeenCalledTimes(previousFrameRequests + 1)
+      expect(frames.has(resizeFrameId)).toBe(true)
+      expect(columns()).toBe(3)
+
+      await view.setActive(false)
+      expect(initialObserver.disconnect).toHaveBeenCalledOnce()
+      expect(cancelFrame).toHaveBeenCalledWith(resizeFrameId)
+      expect(frames.has(resizeFrameId)).toBe(false)
+      await advanceFrame()
+      expect(columns()).toBe(3)
+
+      await view.setActive(true)
+      expect(resumedObserver.observe).toHaveBeenCalledExactlyOnceWith(container)
+      expect(columns()).toBe(3)
+      notifyResize(resumedObserver)
+      expect(frames.has(nextFrameId)).toBe(true)
+      await advanceFrame()
+      expect(columns()).toBe(4)
+      expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+    } finally {
+      wrapper?.unmount()
+      widthSpy.mockRestore()
+      rectSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('appends to the current shortest column after crossing breakpoints and returning', async () => {
     mocks.layout = 'wall'
     let containerWidth = 932
