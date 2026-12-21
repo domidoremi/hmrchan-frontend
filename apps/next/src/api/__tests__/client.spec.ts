@@ -403,7 +403,6 @@ describe('apiClient', () => {
         signal: controller.signal,
         skipAuth: true,
         skipSecurity: true,
-        skipErrorToast: true,
       })
 
       await vi.waitFor(() => {
@@ -415,6 +414,7 @@ describe('apiClient', () => {
 
       await expect(requestPromise).rejects.toBeInstanceOf(Error)
       expect(capturedSignal?.aborted).toBe(true)
+      expect(mockToastError).not.toHaveBeenCalled()
     })
 
     describe.each(['json', 'text', 'blob'] as const)('%s response lifetime', (responseType) => {
@@ -448,7 +448,6 @@ describe('apiClient', () => {
               timeout: 1000,
               signal: controller.signal,
               skipSecurity: true,
-              skipErrorToast: true,
             })
             .catch((error: unknown) => error)
 
@@ -463,6 +462,9 @@ describe('apiClient', () => {
               message: 'error.timeout',
               status: 408,
             })
+            expect(mockToastError.mock.calls).toEqual(
+              action === 'timeout' ? [['error.timeout']] : []
+            )
           } finally {
             bodyController.error(new Error('Test finished'))
           }
@@ -502,7 +504,6 @@ describe('apiClient', () => {
               timeout: 1000,
               signal: controller.signal,
               skipSecurity: true,
-              skipErrorToast: true,
             })
             .catch((error: unknown) => error)
 
@@ -517,6 +518,9 @@ describe('apiClient', () => {
               message: 'error.timeout',
               status: 408,
             })
+            expect(mockToastError.mock.calls).toEqual(
+              action === 'timeout' ? [['error.timeout']] : []
+            )
             expect(mockFetch).toHaveBeenCalledOnce()
             expect(mockEnsureVerificationToken).not.toHaveBeenCalled()
           } finally {

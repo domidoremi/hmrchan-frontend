@@ -568,7 +568,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         severity: 'warn',
       }
     )
-    return handleTransportError(error, skipErrorToast)
+    return handleTransportError(error, skipErrorToast || requestInit.signal?.aborted)
   } finally {
     requestTimeout.dispose()
   }
