@@ -464,10 +464,9 @@ export function resolveScheduleTodayTransition(
   currentMonth: number,
   today = new Date()
 ): ScheduleMonthTransitionName {
-  if (today.getMonth() < currentMonth || today.getFullYear() < currentYear) {
-    return 'month-slide-right'
-  }
-  return 'month-slide-left'
+  const displayedMonth = currentYear * 12 + currentMonth
+  const todayMonth = today.getFullYear() * 12 + today.getMonth()
+  return todayMonth < displayedMonth ? 'month-slide-right' : 'month-slide-left'
 }
 
 export function formatEventDateLabel(
