@@ -72,6 +72,7 @@ export function useCoverPlayback(
     fullMotion.value = document.body.dataset['motion'] === 'full'
     blocked.value =
       document.body.classList.contains('journal-appearance-open') ||
+      document.body.classList.contains('journal-directory-open') ||
       document.body.classList.contains('app-dialog-open') ||
       Boolean(document.querySelector('dialog[open]'))
   }

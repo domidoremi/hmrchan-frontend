@@ -84,7 +84,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
-  document.body.classList.remove('app-dialog-open')
+  document.body.classList.remove('app-dialog-open', 'journal-directory-open')
   delete document.body.dataset['motion']
 })
 
@@ -213,6 +213,33 @@ describe('recommendation playback', () => {
     await vi.advanceTimersByTimeAsync(6500)
     expect(playback.selectedId.value).toBe('second')
   })
+
+  it.each(['before mount', 'during playback'] as const)(
+    'pauses for a mobile directory opened %s and resumes with a full interval',
+    async (when) => {
+      if (when === 'before mount') document.body.classList.add('journal-directory-open')
+      await render()
+      if (when === 'during playback') {
+        await vi.advanceTimersByTimeAsync(3000)
+        document.body.classList.add('journal-directory-open')
+        await Promise.resolve()
+        await nextTick()
+      }
+      await vi.advanceTimersByTimeAsync(13000)
+      expect(playback.selectedId.value).toBe('first')
+      expect(playback.playing.value).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+
+      document.body.classList.remove('journal-directory-open')
+      await Promise.resolve()
+      await nextTick()
+      expect(playback.playing.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(6499)
+      expect(playback.selectedId.value).toBe('first')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(playback.selectedId.value).toBe('second')
+    }
+  )
 
   it('uses the last visibility change in a batch when scheduling playback', async () => {
     await render()
