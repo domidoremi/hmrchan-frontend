@@ -14,6 +14,7 @@
       :disabled="disabled"
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
+      :aria-describedby="ariaDescribedby"
       @input="handleInput(i, $event)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
@@ -29,6 +30,7 @@ interface Props {
   length?: number
   disabled?: boolean
   error?: boolean
+  ariaDescribedby?: string | undefined
 }
 
 const props = withDefaults(defineProps<Props>(), {

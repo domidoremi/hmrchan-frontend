@@ -55,6 +55,51 @@ describe('EmailVerifyDialog', () => {
     vi.useRealTimers()
   })
 
+  it('announces verification errors and associates them with each digit until retrying', async () => {
+    const wrapper = mountDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+    const digits = wrapper.findAll('input')
+    expect(digits).toHaveLength(6)
+    for (const digit of digits) {
+      expect(digit.attributes('aria-describedby')).toBeUndefined()
+    }
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+    await digits[0]!.setValue('123456')
+    await flushPromises()
+
+    const error = wrapper.get('.verify-error')
+    const errorId = error.attributes('id')
+    expect(error.attributes('role')).toBe('alert')
+    expect(errorId).toBeTruthy()
+    expect(error.text()).toBe('emailCode.verifyFailed')
+    for (const digit of digits) {
+      expect(digit.attributes('aria-describedby')).toBe(errorId)
+      expect(digit.attributes('aria-invalid')).toBe('true')
+    }
+
+    const pending = Promise.withResolvers<{ success: boolean; message: string }>()
+    vi.mocked(authService.verifyEmailCode).mockReturnValueOnce(pending.promise)
+    await verifyButton(wrapper).trigger('click')
+
+    expect(wrapper.find('.verify-error').exists()).toBe(false)
+    const retriedDigits = wrapper.findAll('input')
+    expect(retriedDigits).toHaveLength(digits.length)
+    for (const [index, digit] of retriedDigits.entries()) {
+      expect(digit.element).toBe(digits[index]!.element)
+      expect(digit.attributes('aria-describedby')).toBeUndefined()
+      expect(digit.attributes('aria-invalid')).toBe('false')
+    }
+    expect(digits.map((digit) => digit.element.value).join('')).toBe('123456')
+    expect(authService.sendEmailCode).toHaveBeenCalledOnce()
+    expect(authService.verifyEmailCode).toHaveBeenCalledTimes(2)
+
+    pending.resolve({ success: true, message: 'verified' })
+    await flushPromises()
+    expect(wrapper.emitted('verified')).toEqual([['verified']])
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it.each(['', 'x'])('disables retry after replacing a digit with %j', async (replacement) => {
     const wrapper = await openCodeEntry()
     expect(authService.verifyEmailCode).toHaveBeenCalledTimes(1)

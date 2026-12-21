@@ -34,10 +34,13 @@
           v-model="currentCode"
           :disabled="isVerifying || isSending"
           :error="codeError"
+          :aria-describedby="errorMessage ? errorId : undefined"
           @complete="handleCodeComplete"
         />
 
-        <p v-if="errorMessage" class="verify-error">{{ errorMessage }}</p>
+        <p v-if="errorMessage" :id="errorId" class="verify-error" role="alert">
+          {{ errorMessage }}
+        </p>
 
         <Button
           full-width
@@ -69,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
 import { authService, ApiError, type SendEmailCodeRequest } from '@/api'
@@ -119,6 +122,7 @@ const isSending = ref(false)
 const isVerifying = ref(false)
 const codeError = ref(false)
 const errorMessage = ref('')
+const errorId = `email-verification-error-${useId()}`
 const currentCode = ref('')
 const resendCooldown = ref(0)
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
