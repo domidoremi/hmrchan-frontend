@@ -121,6 +121,8 @@ async function bindScrollTrigger(nextLenis: Lenis) {
     import('gsap/ScrollTrigger'),
   ])
 
+  if (lenis !== nextLenis) return
+
   gsap.registerPlugin(ScrollTrigger)
 
   const onScroll = () => ScrollTrigger.update()
@@ -150,14 +152,17 @@ export async function ensureSmoothScrollTriggerBridge(): Promise<void> {
 
   if (!scrollTriggerBridgePromise) {
     const activeLenis = lenis
-    scrollTriggerBridgePromise = bindScrollTrigger(activeLenis)
+    const bridgePromise = bindScrollTrigger(activeLenis)
       .catch((error) => {
-        startFallbackRafLoop(activeLenis)
+        if (lenis === activeLenis) startFallbackRafLoop(activeLenis)
         throw error
       })
       .finally(() => {
-        scrollTriggerBridgePromise = null
+        if (scrollTriggerBridgePromise === bridgePromise) {
+          scrollTriggerBridgePromise = null
+        }
       })
+    scrollTriggerBridgePromise = bridgePromise
   }
 
   await scrollTriggerBridgePromise
@@ -296,12 +301,12 @@ export function useSmoothScroll(
 ) {
   const sync = () => {
     const nextMode = resolveMode(enableAnimations.value, animationIntensity.value)
-    if (nextMode === activeMode) return
 
     if (nextMode === 'disabled') {
       destroyLenis()
       return
     }
+    if (nextMode === activeMode) return
 
     desiredMode = nextMode
 
