@@ -173,11 +173,11 @@ const headerActions = [
   { method: 'retryStream', label: 'profile.retryRealtime' },
 ] as const
 
-async function mountPreferencesPage(useRealSwitch = false) {
+async function mountPreferencesPage(useRealSwitch = false, attachTo?: HTMLElement) {
   const global = useRealSwitch
     ? { ...globalConfig, stubs: { ...globalConfig.stubs, Switch: false } }
     : globalConfig
-  const wrapper = mount(ProfileNotificationsPage, { global })
+  const wrapper = mount(ProfileNotificationsPage, { global, ...(attachTo ? { attachTo } : {}) })
   const preferencesButton = wrapper
     .findAll('button')
     .find((button) => button.text().includes('profile.notificationPreferences'))
@@ -372,7 +372,9 @@ describe('ProfileNotificationsPage', () => {
     await flushPromises()
 
     for (const control of controls) {
-      expect(control.element.disabled).toBe(true)
+      expect(control.element.disabled).toBe(false)
+      expect(control.attributes('aria-disabled')).toBe('true')
+      expect(control.attributes('aria-busy')).toBe('true')
       await control.trigger('click')
     }
     expect(testState.store.savePreferences).not.toHaveBeenCalled()
@@ -383,7 +385,8 @@ describe('ProfileNotificationsPage', () => {
 
     expect(wrapper.get('[role="alert"]').text()).toContain('notification.error.preferencesFailed')
     for (const control of controls) {
-      expect(control.element.disabled).toBe(true)
+      expect(control.element.disabled).toBe(false)
+      expect(control.attributes('aria-disabled')).toBe('true')
       await control.trigger('click')
     }
     expect(testState.store.savePreferences).not.toHaveBeenCalled()
@@ -406,18 +409,29 @@ describe('ProfileNotificationsPage', () => {
 
     expect(testState.store.fetchPreferences).toHaveBeenLastCalledWith(true)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    expect(controls.every((control) => control.element.disabled)).toBe(true)
+    expect(controls.every((control) => !control.element.disabled)).toBe(true)
+    expect(controls.every((control) => control.attributes('aria-disabled') === 'true')).toBe(true)
+    expect(controls.every((control) => control.attributes('aria-busy') === 'true')).toBe(true)
 
     refresh.resolve(true)
     await flushPromises()
 
-    expect(controls.map((control) => control.element.disabled)).toEqual([
-      false,
-      false,
-      true,
-      true,
-      false,
-      false,
+    expect(controls.every((control) => !control.element.disabled)).toBe(true)
+    expect(controls.map((control) => control.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+      'true',
+      'true',
+      undefined,
+      undefined,
+    ])
+    expect(controls.map((control) => control.attributes('aria-busy'))).toEqual([
+      undefined,
+      undefined,
+      'true',
+      'true',
+      undefined,
+      undefined,
     ])
     expect(controls.slice(0, 2).map((control) => control.attributes('aria-checked'))).toEqual([
       'false',
@@ -553,6 +567,207 @@ describe('ProfileNotificationsPage', () => {
       expect(testState.toastStore.success).not.toHaveBeenCalled()
     }
   )
+
+  describe('preference request focus', () => {
+    afterEach(() => {
+      document.body.replaceChildren()
+    })
+
+    function realPreferenceControl(wrapper: VueWrapper, channel: string, category = 'interaction') {
+      const label = 'profile.notificationCategories.' + category + ' ' + channel
+      return wrapper.get<HTMLButtonElement>('button[role="switch"][aria-label="' + label + '"]')
+    }
+
+    it.each(preferenceControls)(
+      'keeps the real $channel switch focused during its save, global refresh, and failure',
+      async ({ label, update }) => {
+        const patch = Promise.withResolvers<void>()
+        const refresh = Promise.withResolvers<boolean>()
+        testState.store.savePreferences.mockImplementation(
+          async (category: 'interaction' | 'security' | 'system') => {
+            const session = captureAuthSessionSnapshot()
+            notifications.savingPreferences[category] = true
+            await patch.promise
+            if (!isAuthSessionSnapshotCurrent(session)) return false
+            notifications.isPreferencesLoading = true
+            const ok = await refresh.promise
+            if (!isAuthSessionSnapshotCurrent(session)) return false
+            notifications.isPreferencesLoading = false
+            notifications.savingPreferences[category] = false
+            notifications.preferencesError = ok ? null : 'notification.error.preferencesFailed'
+            return ok
+          }
+        )
+        const wrapper = await mountPreferencesPage(true, document.body)
+        const source = realPreferenceControl(wrapper, label)
+        const checked = source.attributes('aria-checked')
+        source.element.focus()
+        await Promise.all([source.trigger('click'), source.trigger('click')])
+
+        expect
+          .soft(testState.store.savePreferences)
+          .toHaveBeenCalledExactlyOnceWith('interaction', update)
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect.soft(source.element.disabled).toBe(false)
+        expect.soft(source.attributes('aria-disabled')).toBe('true')
+        expect.soft(source.attributes('aria-busy')).toBe('true')
+        patch.resolve()
+        await flushPromises()
+        const controls = wrapper.findAll<HTMLButtonElement>('button[role="switch"]')
+        for (const control of controls) {
+          expect.soft(control.element.disabled).toBe(false)
+          expect.soft(control.attributes('aria-disabled')).toBe('true')
+          expect.soft(control.attributes('aria-busy')).toBe('true')
+          control.element.click()
+        }
+        await flushPromises()
+        expect.soft(testState.store.savePreferences).toHaveBeenCalledTimes(1)
+        expect.soft(document.activeElement === source.element).toBe(true)
+        refresh.resolve(false)
+        await flushPromises()
+
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect.soft(source.element.disabled).toBe(false)
+        expect.soft(source.attributes('aria-disabled')).toBe('true')
+        expect(source.attributes('aria-busy')).toBeUndefined()
+        expect(source.attributes('aria-checked')).toBe(checked)
+        source.element.click()
+        await flushPromises()
+        expect.soft(testState.store.savePreferences).toHaveBeenCalledTimes(1)
+        expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+          'notification.error.preferencesFailed'
+        )
+      }
+    )
+
+    it('allows different categories to save concurrently without enabling their busy switches', async () => {
+      const interaction = Promise.withResolvers<boolean>()
+      const security = Promise.withResolvers<boolean>()
+      const requests = { interaction, security }
+      testState.store.savePreferences.mockImplementation(
+        async (category: 'interaction' | 'security') => {
+          notifications.savingPreferences[category] = true
+          const ok = await requests[category].promise
+          notifications.savingPreferences[category] = false
+          return ok
+        }
+      )
+      const wrapper = await mountPreferencesPage(true, document.body)
+      const interactionSource = realPreferenceControl(wrapper, 'profile.notificationEmail')
+      const securitySource = realPreferenceControl(wrapper, 'profile.notificationInApp', 'security')
+      interactionSource.element.focus()
+      await interactionSource.trigger('click')
+      securitySource.element.focus()
+      await securitySource.trigger('click')
+
+      expect(testState.store.savePreferences).toHaveBeenNthCalledWith(1, 'interaction', {
+        email_enabled: true,
+      })
+      expect(testState.store.savePreferences).toHaveBeenNthCalledWith(2, 'security', {
+        inbox_enabled: false,
+      })
+      const controls = wrapper.findAll<HTMLButtonElement>('button[role="switch"]')
+      expect.soft(controls.every((control) => !control.element.disabled)).toBe(true)
+      expect
+        .soft(controls.map((control) => control.attributes('aria-disabled')))
+        .toEqual(['true', 'true', 'true', 'true', undefined, undefined])
+      expect
+        .soft(controls.map((control) => control.attributes('aria-busy')))
+        .toEqual(['true', 'true', 'true', 'true', undefined, undefined])
+      controls[0]!.element.click()
+      controls[3]!.element.click()
+      await flushPromises()
+      expect(testState.store.savePreferences).toHaveBeenCalledTimes(2)
+      expect.soft(document.activeElement === securitySource.element).toBe(true)
+      interaction.resolve(true)
+      await flushPromises()
+      expect(interactionSource.attributes('aria-disabled')).toBeUndefined()
+      expect.soft(securitySource.attributes('aria-disabled')).toBe('true')
+      expect.soft(securitySource.attributes('aria-busy')).toBe('true')
+      security.resolve(true)
+      await flushPromises()
+      expect(securitySource.attributes('aria-disabled')).toBeUndefined()
+      expect(securitySource.attributes('aria-busy')).toBeUndefined()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each(
+      preferenceControls.flatMap((control) =>
+        (['global loading', 'read error', 'category saving'] as const).map((reason) => ({
+          ...control,
+          reason,
+        }))
+      )
+    )('rejects a $channel activation before the $reason DOM update', async ({ label, reason }) => {
+      const wrapper = await mountPreferencesPage(true)
+      const source = realPreferenceControl(wrapper, label)
+      const checked = source.attributes('aria-checked')
+      if (reason === 'global loading') notifications.isPreferencesLoading = true
+      else if (reason === 'read error')
+        notifications.preferencesError = 'notification.error.preferencesFailed'
+      else notifications.savingPreferences.interaction = true
+      source.element.click()
+      await flushPromises()
+
+      expect(testState.store.savePreferences).not.toHaveBeenCalled()
+      expect.soft(source.element.disabled).toBe(false)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect.soft(source.attributes('aria-busy')).toBe(reason === 'read error' ? undefined : 'true')
+      expect(source.attributes('aria-checked')).toBe(checked)
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('keeps the refresh button focusable and does not restart a pending refresh', async () => {
+      const wrapper = await mountPreferencesPage(true, document.body)
+      const first = Promise.withResolvers<boolean>()
+      const second = Promise.withResolvers<boolean>()
+      testState.store.fetchPreferences.mockClear()
+      for (const pending of [first, second]) {
+        testState.store.fetchPreferences.mockImplementationOnce(async () => {
+          notifications.isPreferencesLoading = true
+          notifications.preferencesError = null
+          const ok = await pending.promise
+          notifications.isPreferencesLoading = false
+          notifications.preferencesError = ok ? null : 'notification.error.preferencesFailed'
+          return ok
+        })
+      }
+      const source = getPageAction(wrapper, 'common.refresh')
+      source.element.focus()
+      await Promise.all([source.trigger('click'), source.trigger('click')])
+
+      expect.soft(testState.store.fetchPreferences).toHaveBeenCalledExactlyOnceWith(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect.soft(source.element.disabled).toBe(false)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect(source.attributes('aria-busy')).toBe('true')
+      source.element.click()
+      await flushPromises()
+      expect.soft(testState.store.fetchPreferences).toHaveBeenCalledTimes(1)
+      first.resolve(false)
+      await flushPromises()
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect(source.element.disabled).toBe(false)
+      expect(source.attributes('aria-disabled')).toBeUndefined()
+      expect(source.attributes('aria-busy')).toBeUndefined()
+      expect(wrapper.get('[role="alert"]').text()).toContain('notification.error.preferencesFailed')
+      await source.trigger('click')
+      expect.soft(testState.store.fetchPreferences).toHaveBeenCalledTimes(2)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect(source.attributes('aria-busy')).toBe('true')
+      second.resolve(true)
+      await flushPromises()
+
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(source.element.disabled).toBe(false)
+      expect(source.attributes('aria-disabled')).toBeUndefined()
+      expect(source.attributes('aria-busy')).toBeUndefined()
+      expect(testState.store.savePreferences).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+  })
 
   it('ignores a mark-all success from an earlier account', async () => {
     const pending = Promise.withResolvers<boolean>()

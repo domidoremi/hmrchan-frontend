@@ -5,7 +5,8 @@
     role="switch"
     :aria-checked="model"
     :aria-label="label || ariaLabel"
-    :disabled="disabled"
+    :disabled="disabled && !focusableWhenDisabled"
+    :aria-disabled="disabled && focusableWhenDisabled ? true : undefined"
     :class="switchClass"
     v-bind="attrs"
     @click="toggle"
@@ -21,12 +22,14 @@ defineOptions({ inheritAttrs: false, name: 'UiSwitch' })
 
 interface Props {
   disabled?: boolean
+  focusableWhenDisabled?: boolean
   label?: string
   size?: 'sm' | 'default' | 'lg'
 }
 
 const props = withDefaults(defineProps<Props>(), {
   disabled: false,
+  focusableWhenDisabled: false,
   size: 'default',
 })
 

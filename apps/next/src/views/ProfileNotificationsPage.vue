@@ -172,10 +172,17 @@
             <Button
               variant="ghost"
               size="sm"
-              :loading="notifStore.isPreferencesLoading"
+              :aria-disabled="notifStore.isPreferencesLoading ? true : undefined"
+              :aria-busy="notifStore.isPreferencesLoading ? true : undefined"
               @click="refreshPreferences"
             >
-              <RefreshCw :size="14" />
+              <Loader2
+                v-if="notifStore.isPreferencesLoading"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
+              <RefreshCw v-else :size="14" aria-hidden="true" />
               {{ $t('common.refresh') }}
             </Button>
           </div>
@@ -211,11 +218,9 @@
                     :label="`${row.label} ${$t('profile.notificationInApp')}`"
                     :model-value="row.preference.inbox_enabled"
                     size="sm"
-                    :disabled="
-                      notifStore.isPreferencesLoading ||
-                      Boolean(notifStore.preferencesError) ||
-                      notifStore.savingPreferences[row.category]
-                    "
+                    focusable-when-disabled
+                    :disabled="isPreferenceDisabled(row.category)"
+                    :aria-busy="isPreferencePending(row.category) ? true : undefined"
                     @update:model-value="handleInboxPreferenceChange(row.category, $event)"
                   />
                 </label>
@@ -226,11 +231,9 @@
                     :label="`${row.label} ${$t('profile.notificationEmail')}`"
                     :model-value="row.preference.email_enabled"
                     size="sm"
-                    :disabled="
-                      notifStore.isPreferencesLoading ||
-                      Boolean(notifStore.preferencesError) ||
-                      notifStore.savingPreferences[row.category]
-                    "
+                    focusable-when-disabled
+                    :disabled="isPreferenceDisabled(row.category)"
+                    :aria-busy="isPreferencePending(row.category) ? true : undefined"
                     @update:model-value="handleEmailPreferenceChange(row.category, $event)"
                   />
                 </label>
@@ -457,7 +460,16 @@ watch([preferencesOpen, sessionEpoch], ([open]) => {
 })
 
 async function refreshPreferences() {
+  if (pageDisposed || notifStore.isPreferencesLoading) return
   await notifStore.fetchPreferences(true)
+}
+
+function isPreferencePending(category: InboxCategory): boolean {
+  return notifStore.isPreferencesLoading || notifStore.savingPreferences[category]
+}
+
+function isPreferenceDisabled(category: InboxCategory): boolean {
+  return isPreferencePending(category) || Boolean(notifStore.preferencesError)
 }
 
 function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
@@ -544,6 +556,7 @@ async function finishStreamRetry(session: AuthSessionSnapshot, target: EventTarg
 }
 
 async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
+  if (pageDisposed || isPreferenceDisabled(category)) return
   const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
   if (!isCurrentPageSession(session)) return
@@ -553,6 +566,7 @@ async function handleInboxPreferenceChange(category: InboxCategory, value: boole
 }
 
 async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
+  if (pageDisposed || isPreferenceDisabled(category)) return
   const session = captureAuthSessionSnapshot()
   const ok = await notifStore.savePreferences(category, { email_enabled: value })
   if (!isCurrentPageSession(session)) return
