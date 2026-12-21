@@ -1309,10 +1309,6 @@ function scrollDetailPanelIntoView() {
   })
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError'
-}
-
 async function loadCalendar() {
   if (initialDetailLoadPending.value) return
   const selectDefaultDay = createDefaultDaySelector(buildCalendarDay)
@@ -1346,7 +1342,7 @@ async function loadCalendar() {
     if (signal.aborted) return
     selectDefaultDay()
   } catch (err) {
-    if (signal.aborted || isAbortError(err)) return
+    if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
 
     if (err instanceof ApiError && err.status === 404) {
       events.value = []
