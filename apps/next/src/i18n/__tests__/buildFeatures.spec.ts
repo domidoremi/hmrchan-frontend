@@ -16,14 +16,15 @@ describe('i18n build features', () => {
     vi.unstubAllEnvs()
   })
 
-  it('preserves reactive string messages and global injection without the Legacy API', async () => {
+  it('preserves composition features without unused APIs or global components', async () => {
     vi.stubEnv('VITE_CLIENT_CONTRACT_VERSION', 'i18n-build-features-test')
     const config = await resolveConfig({ logLevel: 'silent' }, 'build', 'production')
     expect(config.define?.['__VUE_I18N_LEGACY_API__']).toBe(false)
+    expect(config.define?.['__VUE_I18N_FULL_INSTALL__']).toBe(false)
     expect(config.define?.['__INTLIFY_DROP_MESSAGE_COMPILER__']).not.toBe(true)
 
     vi.stubGlobal('__VUE_I18N_LEGACY_API__', config.define?.['__VUE_I18N_LEGACY_API__'])
-    vi.stubGlobal('__VUE_I18N_FULL_INSTALL__', true)
+    vi.stubGlobal('__VUE_I18N_FULL_INSTALL__', config.define?.['__VUE_I18N_FULL_INSTALL__'])
     vi.stubGlobal('__INTLIFY_DROP_MESSAGE_COMPILER__', false)
     vi.stubGlobal('__INTLIFY_PROD_DEVTOOLS__', false)
     // Exercise the same feature-flagged entry used by the browser bundle.
@@ -40,6 +41,10 @@ describe('i18n build features', () => {
       },
     })
     app.use(i18n)
+    for (const name of ['i18n-t', 'I18nT', 'i18n-n', 'I18nN', 'i18n-d', 'I18nD']) {
+      expect(app.component(name)).toBeUndefined()
+    }
+    expect(app.directive('t')).toBeUndefined()
     app.mount(target)
 
     expect(i18n.mode).toBe('composition')
@@ -49,6 +54,11 @@ describe('i18n build features', () => {
       expect(target.textContent).toBe(messages[locale].toast.queued.replace('{count}', '2'))
       expect(app.config.globalProperties.$t('nav.home')).toBe(messages[locale].nav.home)
       expect(i18n.global.n(1234.5)).toBe(new Intl.NumberFormat(locale).format(1234.5))
+      expect(app.config.globalProperties.$n(1234.5)).toBe(i18n.global.n(1234.5))
+      const date = new Date('2026-12-19T12:00:00Z')
+      expect(app.config.globalProperties.$d(date)).toBe(
+        new Intl.DateTimeFormat(locale).format(date)
+      )
     }
   }, 30_000)
 })
