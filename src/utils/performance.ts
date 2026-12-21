@@ -229,6 +229,7 @@ export function preconnect(url: string, signal?: AbortSignal): void {
 }
 
 const pendingDecodedImages = new Map<string, Promise<boolean>>()
+const IMAGE_WARM_TIMEOUT_MS = 10_000
 
 export function warmDecodedImage(url: string | null | undefined): Promise<boolean> {
   if (typeof window === 'undefined' || typeof Image === 'undefined' || !url) {
@@ -244,15 +245,25 @@ export function warmDecodedImage(url: string | null | undefined): Promise<boolea
     const image = new Image()
     image.decoding = 'async'
     let decodeStarted = false
+    let settled = false
 
     const settle = (success: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
       image.onload = null
       image.onerror = null
       resolve(success)
     }
 
+    // A stalled speculative load must not prevent later requests for the same URL.
+    const timer = setTimeout(() => {
+      settle(false)
+      image.removeAttribute('src')
+    }, IMAGE_WARM_TIMEOUT_MS)
+
     const decodeIfPossible = () => {
-      if (decodeStarted) return
+      if (settled || decodeStarted) return
       decodeStarted = true
 
       if (typeof image.decode !== 'function') {
