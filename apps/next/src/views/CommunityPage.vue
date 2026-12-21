@@ -611,15 +611,20 @@ async function fetchHotTopics() {
       }
     )
     if (controller.signal.aborted || requestToken !== hotTopicsRequestToken) return
-    hotTopics.value = res.items.slice(0, 6).map((topic) => ({
+    const topics = res.items.slice(0, 6).map((topic) => ({
       id: topic.post_id,
       title: topic.title || t('community.hotTopics'),
       commentsCount: topic.comment_count,
       platformLabel: topic.platform,
       route: topic.post_id ? `/post/${topic.post_id}` : '/community',
     }))
+    hotTopics.value = topics
     hotTopicsSource.value = 'live'
-    await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    try {
+      await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, topics)
+    } catch {
+      // Optional cache persistence must not replace successful live results.
+    }
   } catch (err) {
     if (
       controller.signal.aborted ||
@@ -731,11 +736,16 @@ async function searchDiscussions(
     searchSource.value = 'live'
     searchNextCursor.value = res.next_cursor ?? null
     searchHasMore.value = Boolean(res.has_more && res.next_cursor)
-    await setPublicSnapshot(
-      COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
-      { q, cursor: requestCursor, limit: 20 },
-      res
-    )
+    try {
+      await setPublicSnapshot(
+        COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
+        { q, cursor: requestCursor, limit: 20 },
+        res
+      )
+    } catch {
+      // Optional cache persistence must not turn a successful search into an error.
+    }
+    if (signal?.aborted || token !== searchRequestToken) return false
     return true
   } catch (err: unknown) {
     if (

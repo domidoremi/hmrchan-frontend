@@ -169,7 +169,7 @@ beforeEach(() => {
   vi.mocked(isServiceUnavailableError).mockReset().mockReturnValue(true)
   vi.mocked(useInfiniteScroll).mockClear()
   vi.mocked(getPublicSnapshot).mockReset().mockResolvedValue(undefined)
-  vi.mocked(setPublicSnapshot).mockClear()
+  vi.mocked(setPublicSnapshot).mockReset().mockResolvedValue(undefined)
   vi.mocked(getFallbackHotTopics)
     .mockReset()
     .mockReturnValue([discussion('hot-fallback')])
@@ -242,6 +242,141 @@ describe('CommunityPage shortcut scrolling', () => {
 })
 
 describe('CommunityPage snapshot request ownership', () => {
+  it('writes cloneable hot-topic cards without replacing live topics', async () => {
+    services.trending.mockResolvedValueOnce({
+      items: [{ post_id: 'live-hot', title: 'Live topic', comment_count: 3, platform: 'live' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    vi.mocked(setPublicSnapshot).mockImplementationOnce(async (_scope, _params, data) => {
+      structuredClone(data)
+    })
+
+    const { wrapper, state } = await mountCommunity()
+
+    expect(state.hotTopics.map((topic) => topic.id)).toEqual(['live-hot'])
+    expect(state.hotTopicsSource).toBe('live')
+    expect(state.hotTopicsError).toBeNull()
+    expect(state.isLoadingHot).toBe(false)
+    expect(wrapper.text()).toContain('Live topic')
+    expect(setPublicSnapshot).toHaveBeenCalledWith('community/hot-topics', { limit: 6 }, [
+      {
+        id: 'live-hot',
+        title: 'Live topic',
+        commentsCount: 3,
+        platformLabel: 'live',
+        route: '/post/live-hot',
+      },
+    ])
+    expect(getPublicSnapshot).not.toHaveBeenCalled()
+    expect(getFallbackHotTopics).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'keeps live hot topics when their snapshot write rejects (empty: %s)',
+    async (empty) => {
+      services.trending.mockResolvedValueOnce({
+        items: empty
+          ? []
+          : [{ post_id: 'live-hot', title: 'Live topic', comment_count: 3, platform: 'live' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      vi.mocked(setPublicSnapshot).mockRejectedValueOnce(new Error('Snapshot write failed'))
+
+      const { state } = await mountCommunity()
+
+      expect(state.hotTopics.map((topic) => topic.id)).toEqual(empty ? [] : ['live-hot'])
+      expect(state.hotTopicsSource).toBe('live')
+      expect(state.hotTopicsError).toBeNull()
+      expect(state.isLoadingHot).toBe(false)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(getFallbackHotTopics).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([false, true])(
+    'keeps initial live search results when their snapshot write rejects (empty: %s)',
+    async (empty) => {
+      const { wrapper, state } = await mountCommunity()
+      services.search.mockResolvedValueOnce({
+        items: empty ? [] : currentSearchPage.items,
+        next_cursor: empty ? null : 'current-cursor',
+        has_more: !empty,
+      })
+      vi.mocked(setPublicSnapshot).mockRejectedValueOnce(new Error('Snapshot write failed'))
+
+      await query(wrapper, 'topic')
+
+      expect(state.searchResults.map((item) => item.id)).toEqual(empty ? [] : ['current-live'])
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBe(empty ? null : 'current-cursor')
+      expect(state.searchHasMore).toBe(!empty)
+      expect(state.searchError).toBeNull()
+      expect(state.isSearching).toBe(false)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+
+  it('accepts a live search page when its snapshot write rejects', async () => {
+    const { wrapper, state } = await mountCommunity()
+    await query(wrapper, 'topic')
+    services.search.mockResolvedValueOnce({
+      items: [discussion('second-live')],
+      next_cursor: 'second-cursor',
+      has_more: true,
+    })
+    vi.mocked(setPublicSnapshot).mockRejectedValueOnce(new Error('Snapshot write failed'))
+    vi.mocked(isServiceUnavailableError).mockReturnValue(false)
+
+    const result = await vi.mocked(useInfiniteScroll).mock.lastCall?.[1]()
+    await flushPromises()
+
+    expect(result).toBe(true)
+    expect(state.searchResults.map((item) => item.id)).toEqual(['current-live', 'second-live'])
+    expect(state.searchSource).toBe('live')
+    expect(state.searchNextCursor).toBe('second-cursor')
+    expect(state.searchHasMore).toBe(true)
+    expect(state.searchError).toBeNull()
+    expect(state.isSearchingMore).toBe(false)
+    expect(wrapper.getComponent(LoadMoreSection).props('errorMessage')).toBeFalsy()
+    expect(getPublicSnapshot).not.toHaveBeenCalled()
+    expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+  })
+
+  it.each(['resolve', 'reject'])(
+    'returns false for a replaced search page after its snapshot write %ss',
+    async (outcome) => {
+      const { wrapper, state } = await mountCommunity()
+      await query(wrapper, 'first')
+      const write = Promise.withResolvers<void>()
+      vi.mocked(setPublicSnapshot).mockReturnValueOnce(write.promise)
+      const pendingPage = vi.mocked(useInfiniteScroll).mock.lastCall?.[1]()
+      await flushPromises()
+      expect(state.isSearchingMore).toBe(true)
+
+      services.search.mockResolvedValueOnce({
+        items: [discussion('second-search')],
+        next_cursor: 'second-search-cursor',
+        has_more: true,
+      })
+      await query(wrapper, 'second')
+      if (outcome === 'resolve') write.resolve()
+      else write.reject(new Error('Snapshot write failed'))
+
+      expect(await pendingPage).toBe(false)
+      expect(state.searchResults.map((item) => item.id)).toEqual(['second-search'])
+      expect(state.searchSource).toBe('live')
+      expect(state.searchNextCursor).toBe('second-search-cursor')
+      expect(state.searchHasMore).toBe(true)
+      expect(state.searchError).toBeNull()
+      expect(state.isSearchingMore).toBe(false)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(searchFallbackDiscussionsCursor).not.toHaveBeenCalled()
+    }
+  )
+
   it('keeps a newer composer jump when an older hot-topic request finishes', async () => {
     authSession.authenticated = true
     const { wrapper } = await mountCommunity()
