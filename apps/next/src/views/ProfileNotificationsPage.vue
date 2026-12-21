@@ -20,20 +20,24 @@
               v-if="showArchiveReadAction"
               variant="ghost"
               size="sm"
-              :loading="isArchivingRead"
+              :aria-disabled="isArchivingRead ? true : undefined"
+              :aria-busy="isArchivingRead ? true : undefined"
               @click="handleArchiveRead"
             >
-              <Archive :size="14" />
+              <Loader2 v-if="isArchivingRead" :size="14" class="animate-spin" aria-hidden="true" />
+              <Archive v-else :size="14" />
               {{ $t('profile.archiveRead') }}
             </Button>
             <Button
               v-if="showMarkAllReadAction"
               variant="ghost"
               size="sm"
-              :loading="isMarkingAllRead"
+              :aria-disabled="isMarkingAllRead ? true : undefined"
+              :aria-busy="isMarkingAllRead ? true : undefined"
               @click="handleMarkAllRead"
             >
-              <CheckCheck :size="14" />
+              <Loader2 v-if="isMarkingAllRead" :size="14" class="animate-spin" aria-hidden="true" />
+              <CheckCheck v-else :size="14" />
               {{ $t('profile.markAllRead') }}
             </Button>
           </div>
@@ -44,7 +48,14 @@
         <div class="notifications-overview__hero">
           <div class="notifications-overview__copy">
             <p class="notifications-overview__eyebrow">{{ $t('profile.unreadNotifications') }}</p>
-            <h2 class="notifications-overview__count">{{ unreadDisplayCount }}</h2>
+            <h2
+              ref="unreadOverview"
+              class="notifications-overview__count"
+              tabindex="-1"
+              :aria-label="$t('profile.unreadNotifications') + ': ' + unreadDisplayCount"
+            >
+              {{ unreadDisplayCount }}
+            </h2>
             <p class="notifications-overview__subtitle">
               {{ $t('profile.notificationCategories.interaction') }},
               {{ $t('profile.notificationCategories.security') }},
@@ -256,6 +267,7 @@ import {
   BellDot,
   CheckCheck,
   Inbox,
+  Loader2,
   MessageCircleMore,
   RefreshCw,
   Shield,
@@ -287,6 +299,7 @@ const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
 const pendingStreamRetry = shallowRef<AuthSessionSnapshot | null>(null)
 const streamStatus = useTemplateRef<HTMLSpanElement>('streamStatus')
+const unreadOverview = useTemplateRef<HTMLHeadingElement>('unreadOverview')
 let pageDisposed = false
 
 onScopeDispose(
@@ -300,7 +313,7 @@ onScopeDispose(
 )
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
-const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
+const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0 || isMarkingAllRead.value)
 const showArchiveReadAction = computed(() => notifStore.status !== 'archived')
 
 const streamLabelKey = computed(() => {
@@ -451,9 +464,10 @@ function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
   return !pageDisposed && isAuthSessionSnapshotCurrent(session)
 }
 
-async function handleMarkAllRead() {
+async function handleMarkAllRead(event: MouseEvent) {
   if (pageDisposed || isMarkingAllRead.value) return
   const session = captureAuthSessionSnapshot()
+  const button = event.currentTarget
   isMarkingAllRead.value = true
   try {
     const ok = await notifStore.markAllAsRead()
@@ -464,7 +478,21 @@ async function handleMarkAllRead() {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    if (isCurrentPageSession(session)) isMarkingAllRead.value = false
+    await finishMarkAllRead(session, button)
+  }
+}
+
+async function finishMarkAllRead(session: AuthSessionSnapshot, target: EventTarget | null) {
+  if (!isCurrentPageSession(session)) return
+  const button = target instanceof HTMLButtonElement ? target : null
+  const hadFocus = button !== null && button.ownerDocument.activeElement === button
+  isMarkingAllRead.value = false
+  if (!hadFocus || !button) return
+
+  await nextTick()
+  if (isMarkingAllRead.value || !isCurrentPageSession(session) || button.isConnected) return
+  if (button.ownerDocument.activeElement === button.ownerDocument.body) {
+    unreadOverview.value?.focus()
   }
 }
 

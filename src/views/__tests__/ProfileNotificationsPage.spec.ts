@@ -107,7 +107,7 @@ vi.mock('@/components/ui/Button.vue', () => ({
         type="button"
         :disabled="loading"
         :aria-busy="loading ? 'true' : undefined"
-        @click="$emit('click')"
+        @click="$emit('click', $event)"
       ><slot /></button>
     `,
   },
@@ -197,7 +197,9 @@ function getPreferenceSwitch(wrapper: VueWrapper, label: string) {
 }
 
 function getPageAction(wrapper: VueWrapper, label: string) {
-  const button = wrapper.findAll('button').find((item) => item.text().includes(label))
+  const button = wrapper
+    .findAll<HTMLButtonElement>('button')
+    .find((item) => item.text().includes(label))
   if (!button) throw new Error(`Notification page action was not rendered: ${label}`)
   return button
 }
@@ -612,13 +614,15 @@ describe('ProfileNotificationsPage', () => {
       const firstClick = button.trigger('click')
       const repeatedClick = button.trigger('click')
       await Promise.all([firstClick, repeatedClick])
-      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.element.disabled).toBe(false)
+      expect(button.attributes('aria-disabled')).toBe('true')
       expect(button.attributes('aria-busy')).toBe('true')
       expect(testState.store[method]).toHaveBeenCalledTimes(1)
 
       transitionAuthSessionScope('user-b')
       await flushPromises()
       expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-disabled')).toBeUndefined()
       expect(button.attributes('aria-busy')).toBeUndefined()
       await button.trigger('click')
       expect(testState.store[method]).toHaveBeenCalledTimes(2)
@@ -626,7 +630,8 @@ describe('ProfileNotificationsPage', () => {
 
       previous.resolve(false)
       await flushPromises()
-      expect(button.attributes('disabled')).toBeDefined()
+      expect(button.element.disabled).toBe(false)
+      expect(button.attributes('aria-disabled')).toBe('true')
       expect(button.attributes('aria-busy')).toBe('true')
       expect(testState.toastStore.success).not.toHaveBeenCalled()
       expect(testState.toastStore.error).not.toHaveBeenCalled()
@@ -634,6 +639,7 @@ describe('ProfileNotificationsPage', () => {
       current.resolve(true)
       await flushPromises()
       expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-disabled')).toBeUndefined()
       expect(button.attributes('aria-busy')).toBeUndefined()
       expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(success)
       expect(testState.toastStore.error).not.toHaveBeenCalled()
@@ -666,6 +672,210 @@ describe('ProfileNotificationsPage', () => {
       expect(testState.toastStore.error).toHaveBeenCalledTimes(2)
     }
   )
+
+  describe('bulk action focus', () => {
+    const overviewSelector = '.notifications-overview__count'
+
+    afterEach(() => {
+      document.body.replaceChildren()
+    })
+
+    function mountBulkPage() {
+      return mount(ProfileNotificationsPage, { attachTo: document.body, global: globalConfig })
+    }
+
+    function mockMarkAllRefresh() {
+      const acknowledgement = Promise.withResolvers<void>()
+      const refresh = Promise.withResolvers<boolean>()
+      testState.store.markAllAsRead.mockImplementationOnce(async () => {
+        const session = captureAuthSessionSnapshot()
+        await acknowledgement.promise
+        if (!isAuthSessionSnapshotCurrent(session)) return false
+        notifications.unreadCount = 0
+        notifications.unreadDisplayCount = '0'
+        const ok = await refresh.promise
+        return isAuthSessionSnapshotCurrent(session) && ok
+      })
+      return { acknowledgement, refresh }
+    }
+
+    it.each(bulkActions)(
+      'keeps $method focused through waiting and failure and allows retry without refocusing',
+      async ({ method, label }) => {
+        const first = Promise.withResolvers<boolean>()
+        const second = Promise.withResolvers<boolean>()
+        testState.store[method]
+          .mockReturnValueOnce(first.promise)
+          .mockReturnValueOnce(second.promise)
+        const wrapper = mountBulkPage()
+        const source = getPageAction(wrapper, label)
+        source.element.focus()
+        await Promise.all([source.trigger('click'), source.trigger('click')])
+
+        expect(testState.store[method]).toHaveBeenCalledTimes(1)
+        expect(source.element.isConnected).toBe(true)
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect.soft(source.element.disabled).toBe(false)
+        expect.soft(source.attributes('aria-disabled')).toBe('true')
+        expect(source.attributes('aria-busy')).toBe('true')
+        first.resolve(false)
+        await flushPromises()
+
+        expect(getPageAction(wrapper, label).element === source.element).toBe(true)
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect(source.element.disabled).toBe(false)
+        expect(source.attributes('aria-disabled')).toBeUndefined()
+        expect(source.attributes('aria-busy')).toBeUndefined()
+        expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+          'notification.error.fetchFailed'
+        )
+        await source.trigger('click')
+        expect(testState.store[method]).toHaveBeenCalledTimes(2)
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect.soft(source.element.disabled).toBe(false)
+        expect.soft(source.attributes('aria-disabled')).toBe('true')
+        expect(source.attributes('aria-busy')).toBe('true')
+        second.resolve(false)
+        await flushPromises()
+
+        expect.soft(document.activeElement === source.element).toBe(true)
+        expect(testState.toastStore.error).toHaveBeenCalledTimes(2)
+        expect(testState.toastStore.success).not.toHaveBeenCalled()
+      }
+    )
+
+    it('keeps mark-all mounted after acknowledgement and hands focus to the unread count after refresh', async () => {
+      const { acknowledgement, refresh } = mockMarkAllRefresh()
+      const wrapper = mountBulkPage()
+      const source = getPageAction(wrapper, 'profile.markAllRead')
+      source.element.focus()
+      await source.trigger('click')
+      acknowledgement.resolve()
+      await flushPromises()
+
+      expect(wrapper.get(overviewSelector).text()).toBe('0')
+      expect.soft(source.element.isConnected).toBe(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect.soft(source.element.disabled).toBe(false)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect(source.attributes('aria-busy')).toBe('true')
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      refresh.resolve(true)
+      await flushPromises()
+
+      const overview = wrapper.get<HTMLElement>(overviewSelector)
+      expect(source.element.isConnected).toBe(false)
+      expect.soft(overview.attributes('tabindex')).toBe('-1')
+      expect.soft(overview.attributes('aria-label')).toContain('profile.unreadNotifications')
+      expect.soft(overview.attributes('aria-label')).toContain('0')
+      expect(document.activeElement === overview.element).toBe(true)
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.allMarkedRead')
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('does not move focus when an unfocused mark-all finishes after its acknowledgement', async () => {
+      const { acknowledgement, refresh } = mockMarkAllRefresh()
+      const wrapper = mountBulkPage()
+      const source = getPageAction(wrapper, 'profile.markAllRead')
+      await source.trigger('click')
+      acknowledgement.resolve()
+      await flushPromises()
+      refresh.resolve(true)
+      await flushPromises()
+
+      expect(source.element.isConnected).toBe(false)
+      expect(document.activeElement).toBe(document.body)
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.allMarkedRead')
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('keeps focus on mark-all when new unread notifications arrive before refresh finishes', async () => {
+      const { acknowledgement, refresh } = mockMarkAllRefresh()
+      const wrapper = mountBulkPage()
+      const source = getPageAction(wrapper, 'profile.markAllRead')
+      source.element.focus()
+      await source.trigger('click')
+      acknowledgement.resolve()
+      await flushPromises()
+      notifications.unreadCount = 1
+      notifications.unreadDisplayCount = '1'
+      refresh.resolve(true)
+      await flushPromises()
+
+      expect
+        .soft(getPageAction(wrapper, 'profile.markAllRead').element === source.element)
+        .toBe(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect(source.element.disabled).toBe(false)
+      expect(source.attributes('aria-disabled')).toBeUndefined()
+      expect(source.attributes('aria-busy')).toBeUndefined()
+      const overview = wrapper.get(overviewSelector)
+      expect(overview.text()).toBe('1')
+      expect.soft(overview.attributes('aria-label')).toContain('profile.unreadNotifications')
+      expect.soft(overview.attributes('aria-label')).toContain('1')
+      expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.allMarkedRead')
+    })
+
+    it.each([false, true])(
+      'preserves focus moved away before mark-all refresh finishes (blurred %s)',
+      async (blurred) => {
+        const { acknowledgement, refresh } = mockMarkAllRefresh()
+        const wrapper = mountBulkPage()
+        const source = getPageAction(wrapper, 'profile.markAllRead')
+        source.element.focus()
+        await source.trigger('click')
+        const target = document.createElement('button')
+        document.body.append(target)
+        target.focus()
+        if (blurred) target.blur()
+        acknowledgement.resolve()
+        await flushPromises()
+        refresh.resolve(true)
+        await flushPromises()
+
+        expect(source.element.isConnected).toBe(false)
+        expect(document.activeElement).toBe(blurred ? document.body : target)
+        expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith(
+          'profile.allMarkedRead'
+        )
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each([
+      { change: 'account switch', result: true },
+      { change: 'same account return', result: false },
+      { change: 'unmount', result: true },
+    ] as const)(
+      'does not move focus or notify after mark-all and $change',
+      async ({ change, result }) => {
+        const { acknowledgement, refresh } = mockMarkAllRefresh()
+        const wrapper = mountBulkPage()
+        const source = getPageAction(wrapper, 'profile.markAllRead')
+        source.element.focus()
+        await source.trigger('click')
+        acknowledgement.resolve()
+        await flushPromises()
+        if (change === 'unmount') wrapper.unmount()
+        else {
+          transitionAuthSessionScope('user-b')
+          if (change === 'same account return') transitionAuthSessionScope('user-a')
+          notifications.unreadCount = 2
+          notifications.unreadDisplayCount = '2'
+          await flushPromises()
+        }
+        const target = document.createElement('button')
+        document.body.append(target)
+        target.focus()
+        refresh.resolve(result)
+        await flushPromises()
+
+        expect(document.activeElement).toBe(target)
+        expect(testState.toastStore.success).not.toHaveBeenCalled()
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+  })
 
   describe('realtime retry focus', () => {
     const retrySelector = '.notifications-live-pill__retry'
