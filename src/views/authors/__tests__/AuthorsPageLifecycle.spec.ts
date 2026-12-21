@@ -178,6 +178,57 @@ describe('Author directory request lifecycle', () => {
     )
   })
 
+  it.each(['list', 'snapshot'] as const)(
+    'keeps a successful empty response when the %s cache write fails',
+    async (failedCache) => {
+      mocks.listAuthors.mockResolvedValueOnce(page([]))
+      if (failedCache === 'list') {
+        mocks.setList.mockRejectedValueOnce(new Error('Cache write failed'))
+      } else {
+        mocks.setPublicSnapshot.mockRejectedValueOnce(new Error('Snapshot write failed'))
+      }
+      const { wrapper, readSource } = render()
+
+      await flushPromises()
+
+      expect(readSource()).toBe('live')
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+    }
+  )
+
+  it('keeps paginated live results and continues after a snapshot write fails', async () => {
+    const first = author('first')
+    const second = author('second')
+    const third = author('third')
+    mocks.listAuthors
+      .mockResolvedValueOnce(page([first], 'A'))
+      .mockResolvedValueOnce(page([second], 'B'))
+      .mockResolvedValueOnce(page([third]))
+    mocks.setPublicSnapshot
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Snapshot write failed'))
+      .mockResolvedValueOnce(undefined)
+    const { wrapper } = render()
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+    expect(wrapper.get('.load-more-btn').text()).not.toBe('common.retry')
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: 'B', limit: 24 },
+      expect.anything()
+    )
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'third'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it.each(['Next page failed', 'Service Unavailable'])(
     'retries the same cursor after an empty first page and a failed append (%s)',
     async (message) => {

@@ -219,13 +219,22 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     dataSource.value = 'live'
     if (!validCursor) return false
     if (firstPage) {
-      await authorCache.setList(params, pageItems, pageItems.length, undefined, {
-        next_cursor: res.next_cursor ?? null,
-        has_more: Boolean(res.has_more),
-      })
+      try {
+        await authorCache.setList(params, pageItems, pageItems.length, undefined, {
+          next_cursor: res.next_cursor ?? null,
+          has_more: Boolean(res.has_more),
+        })
+      } catch {
+        // Optional cache persistence must not turn a successful service response into an error.
+      }
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
     }
-    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, { ...res, items: pageItems })
+    try {
+      await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, { ...res, items: pageItems })
+    } catch {
+      // Optional cache persistence must not turn a successful service response into an error.
+    }
+    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
     return true
   } catch (err) {
