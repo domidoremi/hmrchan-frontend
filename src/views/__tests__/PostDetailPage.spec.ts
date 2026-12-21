@@ -287,6 +287,16 @@ const basePost = {
 
 const nextPostId = '01900000-0000-7000-8000-000000000042'
 
+function dispatchTextModalPointer(
+  element: Element,
+  type: 'pointerdown' | 'pointerup' | 'pointercancel',
+  pointerId = 1
+) {
+  const event = new MouseEvent(type, { bubbles: true, button: 0 })
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
+  element.dispatchEvent(event)
+}
+
 function enablePostNavigation(ids = [basePost.id, nextPostId]) {
   mocks.settingsRef.value.enableSwipeNavigation = true
   const context = { ids, index: 0, source: 'search', timestamp: Date.now() }
@@ -1911,6 +1921,64 @@ describe('PostDetailPage', () => {
     await flushPromises()
     expect(document.activeElement).toBe(trigger.element)
   })
+
+  it.each([
+    { start: '.post-text-body', end: '.post-text-overlay', closes: false },
+    { start: '.post-text-panel', end: '.post-text-overlay', closes: false },
+    { start: '.post-text-overlay', end: '.post-text-body', closes: false },
+    { start: '.post-text-overlay', end: '.post-text-overlay', closes: true },
+  ])(
+    'dismisses full text only for a backdrop-to-backdrop gesture ($start → $end)',
+    async ({ start, end, closes }) => {
+      vi.useFakeTimers()
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: { ...basePost, description: 'Full post '.repeat(60) },
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await wrapper.get('.post-description-more').trigger('click')
+      const overlay = wrapper.get('.post-text-overlay')
+
+      dispatchTextModalPointer(wrapper.get(start).element, 'pointerdown')
+      dispatchTextModalPointer(wrapper.get(end).element, 'pointerup')
+      overlay.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(wrapper.find('.post-text-overlay').exists()).toBe(!closes)
+    }
+  )
+
+  it.each(['cancellation', 'different pointer'])(
+    'ignores an interrupted full-text backdrop gesture after %s and accepts the next click',
+    async (interruption) => {
+      vi.useFakeTimers()
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: { ...basePost, description: 'Full post '.repeat(60) },
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await wrapper.get('.post-description-more').trigger('click')
+      const overlay = wrapper.get('.post-text-overlay').element
+
+      dispatchTextModalPointer(overlay, 'pointerdown')
+      if (interruption === 'cancellation') dispatchTextModalPointer(overlay, 'pointercancel')
+      else dispatchTextModalPointer(overlay, 'pointerup', 2)
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.find('.post-text-overlay').exists()).toBe(true)
+
+      dispatchTextModalPointer(overlay, 'pointerdown')
+      dispatchTextModalPointer(overlay, 'pointerup')
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.find('.post-text-overlay').exists()).toBe(false)
+    }
+  )
 
   it('keeps a manually selected slide when the resume timer expires in a hidden tab', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')

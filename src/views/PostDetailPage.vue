@@ -323,7 +323,10 @@
           role="dialog"
           aria-modal="true"
           :aria-label="t('post.content')"
-          @click.self="closeTextModal"
+          @pointerdown.capture="beginTextModalBackdropGesture"
+          @pointerup.capture="validateTextModalBackdropRelease"
+          @pointercancel.capture="cancelTextModalBackdropGesture"
+          @click="closeTextModalOnBackdrop"
         >
           <div ref="textModalPanelRef" class="post-text-panel" tabindex="-1">
             <header class="post-text-header">
@@ -595,6 +598,10 @@ const {
   shouldShowReadFullText,
   openTextModal,
   closeTextModal,
+  beginTextModalBackdropGesture,
+  validateTextModalBackdropRelease,
+  cancelTextModalBackdropGesture,
+  closeTextModalOnBackdrop,
   releaseTextModalBindings,
   resumeTextModalBindings,
 } = usePostDetailTextModal({
