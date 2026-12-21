@@ -25,59 +25,32 @@ interface IntlConfig {
   numberFormat: Intl.NumberFormatOptions
 }
 
+function createIntlConfig(bcp47: string): IntlConfig {
+  const english = bcp47 === 'en-US'
+  const dateShort: Intl.DateTimeFormatOptions = {
+    year: 'numeric',
+    month: english ? 'short' : '2-digit',
+    day: english ? 'numeric' : '2-digit',
+  }
+
+  return {
+    bcp47,
+    dateFormat: {
+      ...dateShort,
+      hour: english ? 'numeric' : '2-digit',
+      minute: '2-digit',
+      hour12: english,
+    },
+    dateShort,
+    numberFormat: { useGrouping: true },
+  }
+}
+
 const intlConfigs: Record<SupportedLocale, IntlConfig> = {
-  'zh-CN': {
-    bcp47: 'zh-CN',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
-  'zh-TW': {
-    bcp47: 'zh-TW',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
-  en: {
-    bcp47: 'en-US',
-    dateFormat: {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true,
-    },
-    dateShort: { year: 'numeric', month: 'short', day: 'numeric' },
-    numberFormat: { useGrouping: true },
-  },
-  ja: {
-    bcp47: 'ja-JP',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
+  'zh-CN': createIntlConfig('zh-CN'),
+  'zh-TW': createIntlConfig('zh-TW'),
+  en: createIntlConfig('en-US'),
+  ja: createIntlConfig('ja-JP'),
 }
 
 function applyLocaleCSSVariables(locale: string, config: LocaleConfig): void {
