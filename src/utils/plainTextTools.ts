@@ -4,7 +4,10 @@ function ensureTrailingSpace(text: string): string {
   return text.endsWith(' ') || text.length === 0 ? text : `${text} `
 }
 
-export function createPlainTextSnippet(action: PlainTextToolAction): {
+export function createPlainTextSnippet(
+  action: PlainTextToolAction,
+  selectedText = ''
+): {
   text: string
   selectOffset?: [number, number]
 } {
@@ -15,10 +18,15 @@ export function createPlainTextSnippet(action: PlainTextToolAction): {
       return { text: '@', selectOffset: [1, 1] }
     case 'link':
       return { text: 'https://', selectOffset: [8, 8] }
-    case 'quote':
-      return { text: '> ', selectOffset: [2, 2] }
+    case 'quote': {
+      const quotedText = selectedText.replace(/\n/g, '\n> ')
+      return { text: '> ' + quotedText, selectOffset: [2, 2 + quotedText.length] }
+    }
     case 'code':
-      return { text: '```text\n\n```', selectOffset: [8, 8] }
+      return {
+        text: '```text\n' + selectedText + '\n```',
+        selectOffset: [8, 8 + selectedText.length],
+      }
     default:
       return { text: '' }
   }
@@ -39,7 +47,7 @@ export function applyPlainTextSnippet(
   const prefix = source.slice(0, start)
   const suffix = source.slice(end)
   const safePrefix = ensureTrailingSpace(prefix)
-  const { text, selectOffset } = createPlainTextSnippet(action)
+  const { text, selectOffset } = createPlainTextSnippet(action, source.slice(start, end))
   const nextValue = `${safePrefix}${text}${suffix}`
   const insertStart = safePrefix.length
   const [offsetStart, offsetEnd] = selectOffset ?? [text.length, text.length]

@@ -184,6 +184,28 @@ describe('discussion publishing with a saved draft', () => {
     }
   )
 
+  it.each([
+    { action: 'quote', expected: 'before > 选中🐸文字 after' },
+    { action: 'code', expected: 'before ```text\n选中🐸文字\n``` after' },
+  ])(
+    'preserves the selected draft text and selection after $action',
+    async ({ action, expected }) => {
+      const wrapper = makeWrapper()
+      const body = wrapper.get<HTMLTextAreaElement>('textarea')
+      const selected = '选中🐸文字'
+      await body.setValue('before ' + selected + ' after')
+      body.element.setSelectionRange(7, 7 + selected.length)
+
+      wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', action)
+      await wrapper.vm.$nextTick()
+
+      expect(body.element.value).toBe(expected)
+      expect(body.element.value.slice(body.element.selectionStart, body.element.selectionEnd)).toBe(
+        selected
+      )
+    }
+  )
+
   it('blocks a toolbar insertion beyond the full composer limit until the text is shortened', async () => {
     const wrapper = makeWrapper()
     await wrapper.get('input').setValue('Original title')
