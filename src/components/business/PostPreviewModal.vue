@@ -315,7 +315,7 @@ function releaseScrollLock() {
 
 function onHandlePointerDown(e: PointerEvent) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (!props.isOpen) return
+  if (!props.isOpen || activePointerId !== null) return
 
   activePointerId = e.pointerId
   dragStartY = e.clientY
@@ -367,8 +367,8 @@ function onHandlePointerUp(e: PointerEvent) {
   finishHandleDrag(shouldClose)
 }
 
-function onHandlePointerCancel() {
-  if (!isSheetDragging.value) return
+function onHandlePointerCancel(e: PointerEvent) {
+  if (!isSheetDragging.value || e.pointerId !== activePointerId) return
   finishHandleDrag(false)
 }
 
