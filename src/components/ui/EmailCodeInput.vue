@@ -183,6 +183,33 @@ function clearResetTimer() {
   resetTimer = null
 }
 
+let focusBeforeDisable: HTMLInputElement | null = null
+
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) {
+      // Remember focus before the browser blurs the newly disabled input.
+      focusBeforeDisable = inputRefs.find((input) => input === document.activeElement) ?? null
+      return
+    }
+
+    const previousInput = focusBeforeDisable
+    focusBeforeDisable = null
+    if (!previousInput) return
+
+    nextTick(() => {
+      if (
+        !props.disabled &&
+        previousInput.isConnected &&
+        document.activeElement === document.body
+      ) {
+        previousInput.focus()
+      }
+    })
+  }
+)
+
 watch(
   () => modelValue.value,
   (code) => {
