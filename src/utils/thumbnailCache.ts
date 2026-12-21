@@ -42,7 +42,7 @@ class ThumbnailCache {
   set(mediaId: string, url: string, size: 'small' | 'medium' | 'large' = 'medium'): void {
     const key = this.buildKey(mediaId, size)
 
-    if (this.cache.size >= this.maxSize) {
+    if (!this.cache.has(key) && this.cache.size >= this.maxSize) {
       const oldestKey = this.cache.keys().next().value
       if (oldestKey !== undefined) this.cache.delete(oldestKey)
     }

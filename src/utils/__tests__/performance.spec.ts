@@ -133,28 +133,52 @@ describe('performance helpers', () => {
 
   it('throttles callbacks to the next animation frame and clears pending work on cancel', () => {
     const callback = vi.fn()
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb: FrameRequestCallback) => {
-        cb(16)
-        return 11
-      })
-    const cancelAnimationFrameSpy = vi
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {})
-
     const throttled = throttleRAF(callback)
     throttled('alpha')
     throttled('beta')
 
-    expect(callback).toHaveBeenCalledTimes(1)
-    expect(callback).toHaveBeenCalledWith('alpha')
+    expect(callback).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledExactlyOnceWith('beta')
 
     throttled('gamma')
     throttled.cancel?.()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(1)
 
-    expect(cancelAnimationFrameSpy).toHaveBeenCalledWith(11)
-    expect(requestAnimationFrameSpy).toHaveBeenCalled()
+    throttled('delta')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('delta')
+  })
+
+  it('schedules work requested by a callback for the following animation frame', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const throttled = throttleRAF(callback)
+    callback.mockImplementationOnce(() => throttled('next'))
+
+    throttled('first')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('next')
+  })
+
+  it('allows later frames after a callback throws', () => {
+    const callback = vi.fn<(value: string) => void>().mockImplementationOnce(() => {
+      throw new Error('Failed frame')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    expect(() => vi.advanceTimersToNextFrame()).toThrow('Failed frame')
+
+    throttled('second')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('second')
   })
 
   it('caches layout reads and invalidates entries', () => {

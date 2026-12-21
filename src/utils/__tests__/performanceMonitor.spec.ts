@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../clientReporter', () => ({ reportClientPerformance: vi.fn() }))
+const reportClientPerformance = vi.hoisted(() => vi.fn())
+vi.mock('../clientReporter', () => ({ reportClientPerformance }))
 
 let observers: MockPerformanceObserver[]
 class MockPerformanceObserver {
@@ -26,6 +27,7 @@ function observer(type: string) {
 }
 beforeEach(() => {
   vi.resetModules()
+  reportClientPerformance.mockClear()
   observers = []
   vi.stubGlobal('PerformanceObserver', MockPerformanceObserver)
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -33,6 +35,7 @@ beforeEach(() => {
 afterEach(async () => {
   const monitor = await import('../performanceMonitor')
   monitor.disposePerformanceMonitoring()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -69,5 +72,126 @@ describe('performance paint measurements', () => {
     observer('first-input').deliver([{ startTime: 10 }])
     monitor.disposePerformanceMonitoring()
     expect(observer('paint').disconnect).toHaveBeenCalledOnce()
+  })
+})
+
+describe('performance load measurement lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+    vi.stubGlobal('performance', {
+      getEntriesByType: vi.fn(() => [
+        { fetchStart: 100, requestStart: 120, responseStart: 150, loadEventEnd: 900 },
+      ]),
+    })
+  })
+
+  it('measures after loading when monitoring starts before load', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    vi.runAllTimers()
+    expect(monitor.getMetrics().tti).toBeUndefined()
+
+    window.dispatchEvent(new Event('load'))
+    expect(monitor.getMetrics().tti).toBeUndefined()
+    vi.runAllTimers()
+
+    expect(monitor.getMetrics().tti).toBe(800)
+  })
+
+  it('measures when monitoring is enabled after the page has loaded', async () => {
+    vi.spyOn(document, 'readyState', 'get').mockReturnValue('complete')
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    vi.runAllTimers()
+
+    expect(monitor.getMetrics().tti).toBe(800)
+  })
+
+  it('removes a pending load listener when monitoring is disabled', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    monitor.disposePerformanceMonitoring()
+    window.dispatchEvent(new Event('load'))
+    vi.runAllTimers()
+
+    expect(monitor.getMetrics().tti).toBeUndefined()
+  })
+
+  it('cancels a queued load measurement when monitoring is disabled', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    window.dispatchEvent(new Event('load'))
+    vi.mocked(performance.getEntriesByType).mockClear()
+    monitor.disposePerformanceMonitoring()
+    vi.runAllTimers()
+
+    expect(performance.getEntriesByType).not.toHaveBeenCalled()
+    expect(monitor.getMetrics().tti).toBeUndefined()
+  })
+
+  it('does not carry a queued measurement into a new monitoring session', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    window.dispatchEvent(new Event('load'))
+    monitor.disposePerformanceMonitoring()
+    monitor.initPerformanceMonitoring()
+    vi.runAllTimers()
+    expect(monitor.getMetrics().tti).toBeUndefined()
+
+    window.dispatchEvent(new Event('load'))
+    vi.runAllTimers()
+    expect(monitor.getMetrics().tti).toBe(800)
+  })
+})
+
+describe('performance monitoring disposal', () => {
+  beforeEach(() => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  })
+
+  const hidePage = () => document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+
+  it('does not add duplicate observers or reporting listeners when initialized twice', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    const observerCount = observers.length
+    expect(observerCount).toBeGreaterThan(0)
+
+    monitor.initPerformanceMonitoring()
+    hidePage()
+
+    expect(observers).toHaveLength(observerCount)
+    expect(reportClientPerformance).toHaveBeenCalledOnce()
+  })
+
+  it('disconnects every observer and stops reporting after disposal', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    hidePage()
+    reportClientPerformance.mockClear()
+
+    monitor.disposePerformanceMonitoring()
+    monitor.disposePerformanceMonitoring()
+    hidePage()
+
+    for (const entry of observers) expect(entry.disconnect).toHaveBeenCalledOnce()
+    expect(reportClientPerformance).not.toHaveBeenCalled()
+  })
+
+  it('restarts reporting once without reusing disposed observers', async () => {
+    const monitor = await import('../performanceMonitor')
+    monitor.initPerformanceMonitoring()
+    const previousObservers = [...observers]
+    monitor.disposePerformanceMonitoring()
+
+    monitor.initPerformanceMonitoring()
+    hidePage()
+
+    expect(observers).toHaveLength(previousObservers.length * 2)
+    for (const entry of previousObservers) expect(entry.disconnect).toHaveBeenCalledOnce()
+    for (const entry of observers.slice(previousObservers.length))
+      expect(entry.disconnect).not.toHaveBeenCalled()
+    expect(reportClientPerformance).toHaveBeenCalledOnce()
   })
 })
