@@ -212,29 +212,20 @@
               </div>
 
               <div class="notification-preference-row__controls">
-                <label class="notification-preference-toggle">
-                  <span>{{ $t('profile.notificationInApp') }}</span>
+                <label
+                  v-for="channel in preferenceChannels"
+                  :key="channel.key"
+                  class="notification-preference-toggle"
+                >
+                  <span>{{ $t(channel.labelKey) }}</span>
                   <Switch
-                    :label="`${row.label} ${$t('profile.notificationInApp')}`"
-                    :model-value="row.preference.inbox_enabled"
+                    :label="`${row.label} ${$t(channel.labelKey)}`"
+                    :model-value="row.preference[channel.key]"
                     size="sm"
                     focusable-when-disabled
                     :disabled="isPreferenceDisabled(row.category)"
                     :aria-busy="isPreferencePending(row.category) ? true : undefined"
-                    @update:model-value="handleInboxPreferenceChange(row.category, $event)"
-                  />
-                </label>
-
-                <label class="notification-preference-toggle">
-                  <span>{{ $t('profile.notificationEmail') }}</span>
-                  <Switch
-                    :label="`${row.label} ${$t('profile.notificationEmail')}`"
-                    :model-value="row.preference.email_enabled"
-                    size="sm"
-                    focusable-when-disabled
-                    :disabled="isPreferenceDisabled(row.category)"
-                    :aria-busy="isPreferencePending(row.category) ? true : undefined"
-                    @update:model-value="handleEmailPreferenceChange(row.category, $event)"
+                    @update:model-value="handlePreferenceChange(row.category, channel.key, $event)"
                   />
                 </label>
               </div>
@@ -430,6 +421,12 @@ const preferenceRows = computed(() =>
   }))
 )
 
+const preferenceChannels = [
+  { key: 'inbox_enabled', labelKey: 'profile.notificationInApp' },
+  { key: 'email_enabled', labelKey: 'profile.notificationEmail' },
+] as const
+type PreferenceChannel = (typeof preferenceChannels)[number]['key']
+
 onMounted(() => {
   void notifStore.initialize()
 })
@@ -555,20 +552,14 @@ async function finishStreamRetry(session: AuthSessionSnapshot, target: EventTarg
   }
 }
 
-async function handleInboxPreferenceChange(category: InboxCategory, value: boolean) {
+async function handlePreferenceChange(
+  category: InboxCategory,
+  channel: PreferenceChannel,
+  value: boolean
+) {
   if (pageDisposed || isPreferenceDisabled(category)) return
   const session = captureAuthSessionSnapshot()
-  const ok = await notifStore.savePreferences(category, { inbox_enabled: value })
-  if (!isCurrentPageSession(session)) return
-  if (!ok) {
-    toastStore.error(t('notification.error.preferencesFailed'))
-  }
-}
-
-async function handleEmailPreferenceChange(category: InboxCategory, value: boolean) {
-  if (pageDisposed || isPreferenceDisabled(category)) return
-  const session = captureAuthSessionSnapshot()
-  const ok = await notifStore.savePreferences(category, { email_enabled: value })
+  const ok = await notifStore.savePreferences(category, { [channel]: value })
   if (!isCurrentPageSession(session)) return
   if (!ok) {
     toastStore.error(t('notification.error.preferencesFailed'))
