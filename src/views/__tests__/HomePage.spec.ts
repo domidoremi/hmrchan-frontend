@@ -143,6 +143,14 @@ vi.mock('@/fallbacks/homepageBootstrapFallback', () => ({
   buildHomepageBootstrapFallback: mocks.buildHomepageBootstrapFallback,
 }))
 
+vi.mock('gsap', () => ({
+  default: { registerPlugin: vi.fn() },
+}))
+
+vi.mock('gsap/ScrollTrigger', () => ({
+  ScrollTrigger: { create: vi.fn(() => ({ kill: vi.fn() })) },
+}))
+
 vi.mock('@/components/home/HomepagePreviewController.vue', async () => {
   const { defineComponent } = await import('vue')
 
@@ -1129,6 +1137,66 @@ describe('HomePage', () => {
     expect(mocks.createVisibilityObserver).not.toHaveBeenCalled()
     expect(addListener).not.toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true })
   })
+
+  it.each(['active', 'deactivate', 'unmount'] as const)(
+    'only applies queued scene paint work while the page remains active: %s',
+    async (lifecycle) => {
+      setViewport(1280, 900)
+      vi.stubGlobal('IntersectionObserver', vi.fn())
+      const originalRootStyle = document.documentElement.getAttribute('style')
+      const visible = ref(true)
+      const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+      const addListener = vi.spyOn(window, 'addEventListener')
+      const dispatchEvent = vi.spyOn(window, 'dispatchEvent')
+      try {
+        await flushPromises()
+        const deferredEnhancement = mocks.scheduleTask.mock.calls.find(
+          ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+        )
+        expect(deferredEnhancement).toBeTruthy()
+        await (deferredEnhancement![0] as () => void)()
+        await flushPromises()
+        window.dispatchEvent(new Event('wheel'))
+        const sceneEnhancement = mocks.scheduleTask.mock.calls.find(
+          ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+        )
+        expect(sceneEnhancement).toBeTruthy()
+        await (sceneEnhancement![0] as () => Promise<void>)()
+        await settleHomeMotion(16)
+
+        if (lifecycle === 'deactivate') {
+          visible.value = false
+          await flushPromises()
+        } else if (lifecycle === 'unmount') {
+          wrapper.unmount()
+        }
+        addListener.mockClear()
+        dispatchEvent.mockClear()
+        const setRootStyle = vi.spyOn(document.documentElement.style, 'setProperty')
+        await settleHomeMotion(32)
+
+        const listenerCalls = addListener.mock.calls.filter(([type]) =>
+          ['scroll', 'resize'].includes(type)
+        )
+        const scrollEvents = dispatchEvent.mock.calls.filter(([event]) => event.type === 'scroll')
+        const isActive = lifecycle === 'active'
+        expect
+          .soft(listenerCalls.map(([type]) => type))
+          .toEqual(isActive ? ['scroll', 'resize'] : [])
+        expect.soft(scrollEvents).toHaveLength(Number(isActive))
+        expect
+          .soft(setRootStyle.mock.calls.some(([property]) => property === '--home-footer-opacity'))
+          .toBe(isActive)
+      } finally {
+        wrapper.unmount()
+        for (const [type, listener, options] of addListener.mock.calls) {
+          window.removeEventListener(type, listener, options)
+        }
+        if (originalRootStyle === null) document.documentElement.removeAttribute('style')
+        else document.documentElement.setAttribute('style', originalRootStyle)
+      }
+    }
+  )
 
   it('restores primed tablet bubbles when the cached page is reactivated', async () => {
     setViewport(820, 1180)

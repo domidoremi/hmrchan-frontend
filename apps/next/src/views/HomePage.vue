@@ -2519,7 +2519,6 @@ function scheduleHomeEnhancements(delay = 1800) {
   scheduleTask(
     async () => {
       if (!shouldScheduleHomeEnhancements({ hasWindow: true, scenesEnabled })) return
-      bindSceneInteractions()
       bindSceneProgressTracking()
 
       const scheduleDecision = resolveHomeEnhancementScheduleDecision({
@@ -2563,7 +2562,6 @@ function setHomeSceneLifecycleEnabled(
   setHomeFooterBlend(enabled && shouldUseHomeSectionBlendEffects())
 
   if (!enabled) {
-    unbindSceneInteractions()
     unbindSceneProgressTracking()
     unbindViewportSceneBlendTracking()
     disconnectSceneLayoutObserver()
@@ -2573,10 +2571,6 @@ function setHomeSceneLifecycleEnabled(
   }
 
   scheduleHomeEnhancements(enhancementDelay)
-}
-
-function clearSceneScrollTween() {
-  return
 }
 
 function clearBubbleBurstReplayFrame() {
@@ -2774,9 +2768,9 @@ function bindViewportSceneBlendTracking() {
 }
 
 function unbindViewportSceneBlendTracking() {
+  clearViewportSceneFrame()
   if (typeof window === 'undefined' || !viewportSceneTrackingBound) return
   viewportSceneTrackingBound = false
-  clearViewportSceneFrame()
   window.removeEventListener('scroll', scheduleViewportSceneBlendUpdate)
   window.removeEventListener('resize', scheduleViewportSceneBlendUpdate)
 }
@@ -2807,16 +2801,11 @@ function restartBubbleBurst() {
 function runAfterNextPaint(callback: () => void) {
   if (typeof window === 'undefined') return
   window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(callback)
+    window.requestAnimationFrame(() => {
+      if (!scenesEnabled) return
+      callback()
+    })
   })
-}
-
-function bindSceneInteractions() {
-  clearSceneScrollTween()
-}
-
-function unbindSceneInteractions() {
-  clearSceneScrollTween()
 }
 
 function cancelScheduledSceneSetup() {
@@ -2828,7 +2817,6 @@ function cancelScheduledSceneSetup() {
 
 function cleanupSceneTriggers(options: { preserveBubbleReveal?: boolean } = {}) {
   cancelScheduledSceneSetup()
-  clearSceneScrollTween()
   if (!options.preserveBubbleReveal) {
     resetBubbleRevealState()
   }
