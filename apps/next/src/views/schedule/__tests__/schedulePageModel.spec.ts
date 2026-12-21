@@ -11,6 +11,7 @@ import {
   canShareScheduleDetail,
   filterScheduleEvents,
   formatCalendarDateKey,
+  formatScheduleCalendarDateLabel,
   formatEventDateTimeLabel,
   getScheduleCategoryColor,
   getTodayScheduleEvents,
@@ -69,6 +70,15 @@ const events: ScheduleCalendarItem[] = [
 ]
 
 describe('schedulePageModel', () => {
+  it.each([
+    ['en', 'May 3'],
+    ['ja', '5月3日'],
+    ['zh-CN', '5月3日'],
+    ['zh-TW', '5月3日'],
+  ])('formats calendar dates for %s', (locale, expected) => {
+    expect(formatScheduleCalendarDateLabel(new Date(2026, 4, 3), locale)).toBe(expected)
+  })
+
   it('resolves category colors and weekday labels', () => {
     expect(getScheduleCategoryColor('live')).toBe('#ef4444')
     expect(getScheduleCategoryColor('unknown')).toBe('#22c55e')

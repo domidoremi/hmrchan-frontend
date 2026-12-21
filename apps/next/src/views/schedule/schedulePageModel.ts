@@ -469,14 +469,18 @@ export function resolveScheduleTodayTransition(
   return todayMonth < displayedMonth ? 'month-slide-right' : 'month-slide-left'
 }
 
+export function formatScheduleCalendarDateLabel(date: Date, locale: string): string {
+  return date.toLocaleDateString(locale, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
 export function formatEventDateLabel(
   event: Pick<ScheduleCalendarItem, 'start' | 'allDay'>,
   locale: string
 ): string {
-  return parseScheduleEventStart(event).toLocaleDateString(locale, {
-    month: 'short',
-    day: 'numeric',
-  })
+  return formatScheduleCalendarDateLabel(parseScheduleEventStart(event), locale)
 }
 
 export function formatEventDateTimeLabel({

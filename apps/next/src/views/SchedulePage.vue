@@ -761,6 +761,7 @@ import {
   buildScheduleDetailSharePayload,
   canShareScheduleDetail,
   filterScheduleEvents,
+  formatScheduleCalendarDateLabel,
   formatEventDateLabel,
   formatEventDateTimeLabel,
   getScheduleCategoryColor,
@@ -923,13 +924,16 @@ const weekDays = computed(() => {
 const plannerPeriodLabel = computed(() => {
   if (plannerView.value === 'month') return monthLabel.value
   if (plannerView.value === 'day')
-    return selectedDayLabel.value || formatCalendarDateLabel(plannerAnchorDate.value)
+    return (
+      selectedDayLabel.value ||
+      formatScheduleCalendarDateLabel(plannerAnchorDate.value, locale.value)
+    )
 
   const first = weekDays.value[0]
   const last = weekDays.value[weekDays.value.length - 1]
   if (!first || !last) return monthLabel.value
 
-  return `${formatCalendarDateLabel(first.fullDate)} - ${formatCalendarDateLabel(last.fullDate)}`
+  return `${formatScheduleCalendarDateLabel(first.fullDate, locale.value)} - ${formatScheduleCalendarDateLabel(last.fullDate, locale.value)}`
 })
 const dateJumpValue = computed(() => {
   return resolveScheduleDateJumpValue({
@@ -1138,13 +1142,6 @@ function handleDateJumpChange(event: Event) {
 function formatWeekdayLabel(date: Date): string {
   return date.toLocaleDateString(locale.value === 'zh-CN' ? 'zh-CN' : locale.value, {
     weekday: 'short',
-  })
-}
-
-function formatCalendarDateLabel(date: Date): string {
-  return date.toLocaleDateString(locale.value, {
-    month: 'short',
-    day: 'numeric',
   })
 }
 
