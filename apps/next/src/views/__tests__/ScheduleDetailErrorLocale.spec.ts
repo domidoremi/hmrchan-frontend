@@ -15,7 +15,7 @@ import SchedulePage from '@/views/SchedulePage.vue'
 const mocks = vi.hoisted(() => ({
   route: {
     name: 'schedule-detail',
-    params: { id: 'locale-regression-schedule' },
+    params: { id: 'locale-regression-schedule' } as { id?: string },
     query: { month: '2026-07', date: '2026-07-19', view: 'month' },
     path: '/schedule/locale-regression-schedule',
     fullPath: '/schedule/locale-regression-schedule?month=2026-07&date=2026-07-19&view=month',
@@ -78,6 +78,15 @@ const recoveredEvent: ScheduleResponse = {
   is_published: true,
   created_at: '2026-06-01T00:00:00Z',
 }
+const recoveredCalendar: ScheduleCalendarItem[] = [
+  {
+    id: recoveredEvent.id,
+    title: recoveredEvent.title,
+    start: recoveredEvent.start_date,
+    allDay: recoveredEvent.is_all_day,
+    category: recoveredEvent.category,
+  },
+]
 const failureCases = [
   { kind: 'ordinary Error', failure: new Error('Synthetic schedule read failure'), raw: null },
   { kind: 'raw ApiError with whitespace', failure: new ApiError(rawMessage, 400), raw: rawMessage },
@@ -113,16 +122,20 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountPage(event: ScheduleResponse = recoveredEvent) {
+function mountPage(
+  event: ScheduleResponse = recoveredEvent,
+  routeName: 'schedule-detail' | 'schedule' = 'schedule-detail'
+) {
   const date = new Date(event.start_date)
   const month = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')
   const day = month + '-' + String(date.getDate()).padStart(2, '0')
+  const path = routeName === 'schedule-detail' ? '/schedule/' + event.id : '/schedule'
   mocks.route = reactive({
-    name: 'schedule-detail',
-    params: { id: event.id },
+    name: routeName,
+    params: routeName === 'schedule-detail' ? { id: event.id } : {},
     query: { month, date: day, view: 'month' },
-    path: '/schedule/' + event.id,
-    fullPath: '/schedule/' + event.id + '?month=' + month + '&date=' + day + '&view=month',
+    path,
+    fullPath: path + '?month=' + month + '&date=' + day + '&view=month',
   })
   const i18n = createI18n({
     legacy: false,
@@ -170,6 +183,101 @@ function expectNoSideEffects() {
   expect(mocks.router.replace).not.toHaveBeenCalled()
   expect(mocks.router.back).not.toHaveBeenCalled()
 }
+
+function expectCalendarRequestCounts(calendarCount: number, cacheWrites = 0) {
+  expect(mocks.service.calendar).toHaveBeenCalledTimes(calendarCount)
+  const params = mocks.service.calendar.mock.calls[0]?.[0]
+  for (const call of mocks.service.calendar.mock.calls) {
+    expect(call).toEqual([params, { signal: expect.any(AbortSignal) }])
+  }
+  expect(mocks.service.getById).not.toHaveBeenCalled()
+  expect(mocks.cacheRead).not.toHaveBeenCalled()
+  expect(mocks.cacheWrite).toHaveBeenCalledTimes(cacheWrites)
+  expect(mocks.markVisited).toHaveBeenCalledOnce()
+  expectNoSideEffects()
+}
+
+describe('Schedule calendar persistent error language', () => {
+  it('does not replace an empty ApiError message with a generic explanation', async () => {
+    mocks.service.calendar.mockRejectedValueOnce(new ApiError('', 400))
+    const { wrapper, i18n } = mountPage(recoveredEvent, 'schedule')
+    await flushPromises()
+
+    for (const locale of languageChanges) {
+      i18n.global.locale.value = locale
+      await nextTick()
+
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expectCalendarRequestCounts(1)
+    }
+  })
+
+  it.each(failureCases)(
+    'retains $kind across language changes and recovers only on explicit retry',
+    async ({ failure, raw }) => {
+      mocks.service.calendar.mockRejectedValueOnce(failure)
+      const { wrapper, i18n } = mountPage(recoveredEvent, 'schedule')
+      await flushPromises()
+
+      const indicator = wrapper.get('.state-indicator--error')
+      const description = indicator.get('.state-indicator__description')
+      const retry = indicator.get<HTMLButtonElement>('.state-indicator__actions button')
+      expect(description.element.textContent).toBe(raw ?? ja.common.error)
+      expectCalendarRequestCounts(1)
+      const firstSignal = mocks.service.calendar.mock.calls[0]?.[1]?.signal
+      expect(firstSignal?.aborted).toBe(false)
+      retry.element.focus()
+      expect(document.activeElement).toBe(retry.element)
+
+      for (const locale of languageChanges) {
+        i18n.global.locale.value = locale
+        await nextTick()
+
+        expect(wrapper.get('.state-indicator--error').element).toBe(indicator.element)
+        expect(indicator.get('.state-indicator__description').element).toBe(description.element)
+        expect(indicator.get('.state-indicator__actions button').element).toBe(retry.element)
+        expect(indicator.get('.state-indicator__title').text()).toBe(
+          translations[locale].common.error
+        )
+        expect(retry.text()).toBe(translations[locale].common.retry)
+        expect(retry.element.disabled).toBe(false)
+        expect(document.activeElement).toBe(retry.element)
+        expect(wrapper.find('.calendar-cell--skeleton').exists()).toBe(false)
+        expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
+        expect(firstSignal?.aborted).toBe(false)
+        expectCalendarRequestCounts(1)
+        expect.soft(description.element.textContent).toBe(raw ?? translations[locale].common.error)
+      }
+
+      const pendingRetry = Promise.withResolvers<ScheduleCalendarItem[]>()
+      mocks.service.calendar.mockReturnValueOnce(pendingRetry.promise)
+      await retry.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.findAll('.calendar-cell--skeleton')).toHaveLength(42)
+      expect(wrapper.find('.event-title').exists()).toBe(false)
+      expect(firstSignal?.aborted).toBe(true)
+      expectCalendarRequestCounts(2)
+      const retrySignal = mocks.service.calendar.mock.calls[1]?.[1]?.signal
+      expect(retrySignal).not.toBe(firstSignal)
+      expect(retrySignal?.aborted).toBe(false)
+
+      pendingRetry.resolve(recoveredCalendar)
+      await flushPromises()
+
+      expect(wrapper.find('.calendar-cell--skeleton').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.get('.event-title').text()).toBe(recoveredEvent.title)
+      expectCalendarRequestCounts(2, 1)
+      expect(mocks.cacheWrite).toHaveBeenCalledExactlyOnceWith(
+        calendarSnapshotScope,
+        mocks.service.calendar.mock.calls[1]?.[0],
+        recoveredCalendar
+      )
+    }
+  )
+})
 
 describe('Schedule route detail persistent error language', () => {
   it.each(failureCases)(

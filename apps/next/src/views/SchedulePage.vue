@@ -712,7 +712,16 @@
 <script setup lang="ts">
 defineOptions({ name: 'SchedulePage' })
 
-import { ref, computed, nextTick, onMounted, watch, onWatcherCleanup, useTemplateRef } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  nextTick,
+  onMounted,
+  watch,
+  onWatcherCleanup,
+  useTemplateRef,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -806,7 +815,12 @@ const toastStore = useToastStore()
 
 const events = ref<ScheduleCalendarItem[]>([])
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const calendarErrorSource = shallowRef<ApiError | 'fallback' | null>(null)
+const error = computed(() => {
+  const failure = calendarErrorSource.value
+  if (failure instanceof ApiError) return failure.message
+  return failure ? t('common.error') : null
+})
 const eventsSource = ref<PublicPageDataSource | null>(null)
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
 const {
@@ -1316,7 +1330,7 @@ async function loadCalendar() {
   onWatcherCleanup(() => controller.abort())
   const { signal } = controller
   isLoading.value = true
-  error.value = null
+  calendarErrorSource.value = null
   if (!routeScheduleId.value) eventsSource.value = null
   const start = new Date(currentYear.value, currentMonth.value - 1, 1).toISOString()
   const end = new Date(currentYear.value, currentMonth.value + 2, 0).toISOString()
@@ -1364,7 +1378,7 @@ async function loadCalendar() {
       selectDefaultDay()
     } else {
       events.value = []
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+      calendarErrorSource.value = err instanceof ApiError ? err : 'fallback'
     }
   } finally {
     if (!signal.aborted) isLoading.value = false
