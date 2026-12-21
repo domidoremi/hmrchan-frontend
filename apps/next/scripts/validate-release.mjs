@@ -488,16 +488,14 @@ async function runProductionPreflightStage(stageRecord, baseUrl) {
     SECONDARY_EMAIL_MODE: process.env.SECONDARY_EMAIL_MODE?.trim() || 'user-assisted',
   }
   const command = ['bun', 'run', 'test:prod:regression', '--preflight']
-  await runCommand(command, {
-    env,
-    artifactDir: buildCommandArtifactDir(stageRecord, command, 0),
-    stdio: stageRecord.quiet ? 'pipe' : 'inherit',
+  const commandResults = await runStageCommands(stageRecord, [command], env, {
+    quiet: stageRecord.quiet,
   })
 
   return finalizeStage(stageRecord, {
     status: 'passed',
     reason: 'Production preflight passed.',
-    commands: [command.join(' ')],
+    commands: commandResults,
   })
 }
 
@@ -510,16 +508,14 @@ async function runProductionRegressionStage(stageRecord, baseUrl) {
     SECONDARY_EMAIL_MODE: process.env.SECONDARY_EMAIL_MODE?.trim() || 'user-assisted',
   }
   const command = ['node', 'scripts/prod-regression-runner.mjs']
-  await runCommand(command, {
-    env,
-    artifactDir: buildCommandArtifactDir(stageRecord, command, 0),
-    stdio: stageRecord.quiet ? 'pipe' : 'inherit',
+  const commandResults = await runStageCommands(stageRecord, [command], env, {
+    quiet: stageRecord.quiet,
   })
 
   return finalizeStage(stageRecord, {
     status: 'passed',
     reason: 'Production deep regression passed.',
-    commands: [command.join(' ')],
+    commands: commandResults,
   })
 }
 
