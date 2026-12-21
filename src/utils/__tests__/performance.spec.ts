@@ -251,7 +251,54 @@ describe('warmDecodedImage', () => {
 
   afterEach(() => {
     globalThis.Image = originalImage
+    vi.useRealTimers()
   })
+
+  it.each(['load', 'decode'] as const)(
+    'releases a stalled %s after ten seconds and allows a fresh request',
+    async (phase) => {
+      vi.useFakeTimers()
+      const pendingDecode = Promise.withResolvers<void>()
+      const images: MockImage[] = []
+      class MockImage {
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        decoding = ''
+        complete = false
+        src = ''
+        decode = vi.fn(() => pendingDecode.promise)
+        removeAttribute = vi.fn()
+        constructor() {
+          images.push(this)
+        }
+      }
+      globalThis.Image = MockImage as unknown as typeof Image
+      const first = warmDecodedImage('/img/stalled-' + phase + '.webp')
+      const settled = vi.fn()
+      void first.then(settled)
+      if (phase === 'decode') images[0]?.onload?.()
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(settled).not.toHaveBeenCalled()
+      expect(warmDecodedImage('/img/stalled-' + phase + '.webp')).toBe(first)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false)
+      expect(images[0]?.onload).toBeNull()
+      expect(images[0]?.onerror).toBeNull()
+      expect(images[0]?.removeAttribute).toHaveBeenCalledExactlyOnceWith('src')
+      expect(vi.getTimerCount()).toBe(0)
+
+      const retry = warmDecodedImage('/img/stalled-' + phase + '.webp')
+      expect(retry).not.toBe(first)
+      expect(images).toHaveLength(2)
+      pendingDecode.resolve()
+      await Promise.resolve()
+      expect(warmDecodedImage('/img/stalled-' + phase + '.webp')).toBe(retry)
+      images[1]?.onload?.()
+      await expect(retry).resolves.toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 
   it('decodes a loaded image when decode is supported', async () => {
     const decode = vi.fn(() => Promise.resolve())
