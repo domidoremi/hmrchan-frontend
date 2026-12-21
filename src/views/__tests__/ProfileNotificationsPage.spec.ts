@@ -1,7 +1,11 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { captureAuthSessionSnapshot, transitionAuthSessionScope } from '@/services/authSessionScope'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  transitionAuthSessionScope,
+} from '@/services/authSessionScope'
 
 const testState = vi.hoisted(() => ({
   store: {
@@ -662,6 +666,192 @@ describe('ProfileNotificationsPage', () => {
       expect(testState.toastStore.error).toHaveBeenCalledTimes(2)
     }
   )
+
+  describe('realtime retry focus', () => {
+    const retrySelector = '.notifications-live-pill__retry'
+    const statusSelector = '.notifications-live-pill > span'
+
+    afterEach(() => {
+      document.body.replaceChildren()
+    })
+
+    function mockPendingRetry() {
+      const pending = Promise.withResolvers<boolean>()
+      testState.store.retryStream.mockImplementationOnce(async () => {
+        const session = captureAuthSessionSnapshot()
+        notifications.streamState = 'connecting'
+        notifications.streamError = null
+        const ok = await pending.promise
+        if (!isAuthSessionSnapshotCurrent(session)) return false
+        notifications.streamState = ok ? 'live' : 'degraded'
+        notifications.streamError = ok ? null : 'notification.error.streamDegraded'
+        return ok
+      })
+      return pending
+    }
+
+    function mountRetryPage() {
+      notifications.streamState = 'degraded'
+      notifications.streamError = 'notification.error.streamDegraded'
+      return mount(ProfileNotificationsPage, { attachTo: document.body, global: globalConfig })
+    }
+
+    it('keeps the same focused retry control while waiting and after failure without duplicate requests', async () => {
+      const first = mockPendingRetry()
+      const second = mockPendingRetry()
+      const wrapper = mountRetryPage()
+      const source = wrapper.get<HTMLButtonElement>(retrySelector)
+      source.element.focus()
+      await Promise.all([source.trigger('click'), source.trigger('click')])
+
+      expect.soft(testState.store.retryStream).toHaveBeenCalledTimes(1)
+      expect.soft(source.element.isConnected).toBe(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect.soft(source.element.disabled).toBe(false)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect.soft(source.attributes('aria-busy')).toBe('true')
+
+      first.resolve(false)
+      await flushPromises()
+      const retry = wrapper.get<HTMLButtonElement>(retrySelector)
+      expect.soft(retry.element === source.element).toBe(true)
+      expect.soft(document.activeElement === retry.element).toBe(true)
+      expect(retry.attributes('aria-disabled')).toBeUndefined()
+      expect(retry.attributes('aria-busy')).toBeUndefined()
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        'notification.error.streamDegraded'
+      )
+
+      await retry.trigger('click')
+      expect.soft(testState.store.retryStream).toHaveBeenCalledTimes(2)
+      expect.soft(document.activeElement === retry.element).toBe(true)
+      expect.soft(retry.attributes('aria-busy')).toBe('true')
+      second.resolve(false)
+      await flushPromises()
+      expect.soft(document.activeElement === retry.element).toBe(true)
+      expect(testState.toastStore.error).toHaveBeenCalledTimes(2)
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+    })
+
+    it('hands focus to the stable realtime status when a focused retry succeeds', async () => {
+      const pending = mockPendingRetry()
+      const wrapper = mountRetryPage()
+      const source = wrapper.get<HTMLButtonElement>(retrySelector)
+      source.element.focus()
+      await source.trigger('click')
+      pending.resolve(true)
+      await flushPromises()
+
+      const status = wrapper.get<HTMLElement>(statusSelector)
+      expect(wrapper.find(retrySelector).exists()).toBe(false)
+      expect(status.text()).toBe('profile.notificationRealtimeLive')
+      expect.soft(status.attributes('tabindex')).toBe('-1')
+      expect(document.activeElement === status.element).toBe(true)
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('does not move focus after an unfocused successful retry', async () => {
+      const pending = mockPendingRetry()
+      const wrapper = mountRetryPage()
+      await wrapper.get(retrySelector).trigger('click')
+      pending.resolve(true)
+      await flushPromises()
+
+      expect(wrapper.find(retrySelector).exists()).toBe(false)
+      expect(document.activeElement).toBe(document.body)
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it.each([false, true])(
+      'preserves focus moved away during a successful retry (blurred %s)',
+      async (blurred) => {
+        const pending = mockPendingRetry()
+        const wrapper = mountRetryPage()
+        const source = wrapper.get<HTMLButtonElement>(retrySelector)
+        source.element.focus()
+        await source.trigger('click')
+        const target = document.createElement('button')
+        document.body.append(target)
+        target.focus()
+        if (blurred) target.blur()
+        pending.resolve(true)
+        await flushPromises()
+
+        expect(wrapper.find(retrySelector).exists()).toBe(false)
+        expect(document.activeElement).toBe(blurred ? document.body : target)
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each([
+      { change: 'account switch', result: true },
+      { change: 'same account return', result: false },
+      { change: 'unmount', result: true },
+    ] as const)('does not move focus or notify after $change', async ({ change, result }) => {
+      const pending = mockPendingRetry()
+      const wrapper = mountRetryPage()
+      const source = wrapper.get<HTMLButtonElement>(retrySelector)
+      source.element.focus()
+      await source.trigger('click')
+      if (change === 'unmount') wrapper.unmount()
+      else {
+        transitionAuthSessionScope('user-b')
+        if (change === 'same account return') transitionAuthSessionScope('user-a')
+        notifications.streamState = 'live'
+        notifications.streamError = null
+        await flushPromises()
+      }
+      const target = document.createElement('button')
+      document.body.append(target)
+      target.focus()
+      pending.resolve(result)
+      await flushPromises()
+
+      expect(document.activeElement).toBe(target)
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    })
+
+    it('keeps a new session retry busy when an earlier retry finishes', async () => {
+      const previous = mockPendingRetry()
+      const current = mockPendingRetry()
+      const wrapper = mountRetryPage()
+      const previousSource = wrapper.get<HTMLButtonElement>(retrySelector)
+      previousSource.element.focus()
+      await previousSource.trigger('click')
+      transitionAuthSessionScope('user-b')
+      notifications.streamState = 'degraded'
+      notifications.streamError = 'notification.error.streamDegraded'
+      await flushPromises()
+      const source = wrapper.get<HTMLButtonElement>(retrySelector)
+      source.element.focus()
+      await source.trigger('click')
+      expect(testState.store.retryStream).toHaveBeenCalledTimes(2)
+
+      previous.resolve(false)
+      await flushPromises()
+      expect.soft(source.element.isConnected).toBe(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect.soft(source.attributes('aria-disabled')).toBe('true')
+      expect.soft(source.attributes('aria-busy')).toBe('true')
+      source.element.click()
+      await flushPromises()
+      expect.soft(testState.store.retryStream).toHaveBeenCalledTimes(2)
+      expect(testState.toastStore.success).not.toHaveBeenCalled()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+
+      current.resolve(false)
+      await flushPromises()
+      expect.soft(wrapper.get(retrySelector).element === source.element).toBe(true)
+      expect.soft(document.activeElement === source.element).toBe(true)
+      expect(source.attributes('aria-disabled')).toBeUndefined()
+      expect(source.attributes('aria-busy')).toBeUndefined()
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        'notification.error.streamDegraded'
+      )
+    })
+  })
 
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'

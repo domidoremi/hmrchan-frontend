@@ -54,11 +54,13 @@
 
           <div class="notifications-live-pill" :class="streamStateClass">
             <component :is="streamIcon" :size="14" class="notifications-live-pill__icon" />
-            <span>{{ $t(streamLabelKey) }}</span>
+            <span ref="streamStatus" tabindex="-1">{{ $t(streamLabelKey) }}</span>
             <button
-              v-if="notifStore.streamState === 'degraded'"
+              v-if="notifStore.streamState === 'degraded' || pendingStreamRetry"
               type="button"
               class="notifications-live-pill__retry"
+              :aria-disabled="pendingStreamRetry ? true : undefined"
+              :aria-busy="pendingStreamRetry ? true : undefined"
               @click="handleRetryStream"
             >
               {{ $t('profile.retryRealtime') }}
@@ -237,7 +239,17 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileNotificationsPage' })
 
-import { computed, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Archive,
@@ -273,6 +285,8 @@ const preferencesOpen = ref(false)
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
+const pendingStreamRetry = shallowRef<AuthSessionSnapshot | null>(null)
+const streamStatus = useTemplateRef<HTMLSpanElement>('streamStatus')
 let pageDisposed = false
 
 onScopeDispose(
@@ -281,6 +295,7 @@ onScopeDispose(
     if (!session.principalId) preferencesOpen.value = false
     isMarkingAllRead.value = false
     isArchivingRead.value = false
+    pendingStreamRetry.value = null
   })
 )
 
@@ -470,13 +485,33 @@ async function handleArchiveRead() {
   }
 }
 
-async function handleRetryStream() {
-  if (pageDisposed) return
+async function handleRetryStream(event: MouseEvent) {
+  if (pageDisposed || pendingStreamRetry.value) return
   const session = captureAuthSessionSnapshot()
-  const ok = await notifStore.retryStream()
-  if (!isCurrentPageSession(session)) return
-  if (!ok) {
-    toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
+  const button = event.currentTarget
+  pendingStreamRetry.value = session
+  try {
+    const ok = await notifStore.retryStream()
+    if (!isCurrentPageSession(session)) return
+    if (!ok) {
+      toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
+    }
+  } finally {
+    await finishStreamRetry(session, button)
+  }
+}
+
+async function finishStreamRetry(session: AuthSessionSnapshot, target: EventTarget | null) {
+  if (pendingStreamRetry.value !== session) return
+  const button = target instanceof HTMLButtonElement ? target : null
+  const hadFocus = button !== null && button.ownerDocument.activeElement === button
+  pendingStreamRetry.value = null
+  if (!hadFocus || !button) return
+
+  await nextTick()
+  if (pendingStreamRetry.value || !isCurrentPageSession(session) || button.isConnected) return
+  if (button.ownerDocument.activeElement === button.ownerDocument.body) {
+    streamStatus.value?.focus()
   }
 }
 
