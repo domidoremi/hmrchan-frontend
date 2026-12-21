@@ -450,6 +450,15 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
+function setInsertedContent(value: string): boolean {
+  if (value.length > CONTENT_MAX) {
+    toastStore.error(t('community.contentTooLong', { max: CONTENT_MAX }))
+    return false
+  }
+  content.value = value
+  return true
+}
+
 function handleToolbarAction(action: PlainTextToolAction | 'media') {
   if (action === 'media') return
   const textarea = textareaRef.value?.el
@@ -459,7 +468,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionStart,
     textarea?.selectionEnd
   )
-  content.value = result.value
+  if (!setInsertedContent(result.value)) return
   nextTick(() => {
     textareaRef.value?.el?.focus()
     textareaRef.value?.el?.setSelectionRange(result.caretStart, result.caretEnd)
@@ -467,16 +476,16 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
-  cancelMentionSearch()
-  if (!selectedPosts.value.some((p) => p.id === post.id)) {
-    selectedPosts.value.push(post)
-  }
-
   const textarea = textareaRef.value?.el
   if (textarea && mentionStart.value >= 0) {
     const before = content.value.slice(0, mentionStart.value)
     const after = content.value.slice(textarea.selectionStart)
-    content.value = before + `@${post.title} ` + after
+    if (!setInsertedContent(before + `@${post.title} ` + after)) return
+  }
+
+  cancelMentionSearch()
+  if (!selectedPosts.value.some((p) => p.id === post.id)) {
+    selectedPosts.value.push(post)
   }
 
   selectedIndex.value = 0

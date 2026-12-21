@@ -435,6 +435,111 @@ describe.each(['original', 'fallback'] as const)(
   }
 )
 
+describe('discussion draft content limits', () => {
+  it('rejects a toolbar insertion at the limit without losing the saved draft tail', async () => {
+    const original = `${'x'.repeat(9998)}YZ`
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+    await textarea.setValue(original)
+    textarea.element.setSelectionRange(0, 0)
+
+    wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', 'emoji')
+    await nextTick()
+
+    expect(textarea.element.value).toHaveLength(10000)
+    expect(textarea.element.value).toBe(original)
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith('community.contentTooLong')
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.content
+    ).toBe(original)
+
+    wrapper.unmount()
+    const restored = makeWrapper()
+    expect(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe(original)
+  })
+
+  it('allows an equal-length toolbar replacement at the limit and restores the caret', async () => {
+    const original = `ab${'x'.repeat(9996)}YZ`
+    const expected = `✨ ${original.slice(2)}`
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+    await textarea.setValue(original)
+    textarea.element.setSelectionRange(0, 2)
+
+    wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', 'emoji')
+    await nextTick()
+
+    expect(textarea.element.value).toHaveLength(10000)
+    expect(textarea.element.value).toBe(expected)
+    expect(textarea.element.value.endsWith('YZ')).toBe(true)
+    expect([textarea.element.selectionStart, textarea.element.selectionEnd]).toEqual([2, 2])
+    expect(mocks.error).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.content
+    ).toBe(expected)
+  })
+
+  it('rejects an oversized mention without adding its reference or losing the saved draft tail', async () => {
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    const original = `@alpha${'x'.repeat(9992)}YZ`
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+    textarea.element.value = original
+    textarea.element.setSelectionRange(6, 6)
+    await textarea.trigger('input')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    await wrapper.get('.mention-item').trigger('click')
+
+    expect({
+      contentLength: textarea.element.value.length,
+      selectedPostCount: wrapper.findAll('.selected-post-tag').length,
+    }).toEqual({ contentLength: 10000, selectedPostCount: 0 })
+    expect(textarea.element.value).toBe(original)
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith('community.contentTooLong')
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({ content: original, selectedPosts: [] })
+
+    wrapper.unmount()
+    const restored = makeWrapper()
+    expect(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe(original)
+    expect(restored.find('.selected-post-tag').exists()).toBe(false)
+  })
+
+  it('allows an equal-length mention replacement at the limit', async () => {
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: 'beta-post', title: 'beta' }] })
+    const original = `@alpha${'x'.repeat(9992)}YZ`
+    const expected = `@beta ${original.slice(6)}`
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+    textarea.element.value = original
+    textarea.element.setSelectionRange(6, 6)
+    await textarea.trigger('input')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    await wrapper.get('.mention-item').trigger('click')
+
+    expect(textarea.element.value).toHaveLength(10000)
+    expect(textarea.element.value).toBe(expected)
+    expect(textarea.element.value.endsWith('YZ')).toBe(true)
+    expect(wrapper.get('.selected-post-tag').text()).toContain('@beta')
+    expect(mocks.error).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({
+      content: expected,
+      selectedPosts: [{ id: 'beta-post', title: 'beta' }],
+    })
+  })
+})
+
 describe('discussion tag keyboard input', () => {
   describe.each([
     { label: 'IME composition', isComposing: true, keyCode: 0 },
