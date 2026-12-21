@@ -88,6 +88,42 @@ describe('postCache', () => {
     }
   )
 
+  it.each(['entity read', 'summary merge'] as const)(
+    'does not extend entity freshness after promotion into memory during %s',
+    async (operation) => {
+      const createdAt = Date.UTC(2026, 11, 21)
+      const detail = {
+        id: 'near-expiry',
+        title: 'Old detail',
+        media_files: [{ id: 'old-media', file_path: '/old-video.mp4' }],
+      }
+      const summary = { id: detail.id, title: 'Current summary' }
+      vi.setSystemTime(createdAt)
+      await postCache.setPostEntity(detail.id, detail)
+      memoryCache.clear()
+      vi.setSystemTime(createdAt + CACHE_TTL.POST_ENTITY - 1)
+
+      expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+      expect(memoryCache.get(`post_entity:${detail.id}`)).toBeDefined()
+      vi.setSystemTime(createdAt + CACHE_TTL.POST_ENTITY)
+
+      if (operation === 'summary merge') await postCache.setPostEntities([summary])
+
+      const expected = operation === 'summary merge' ? summary : undefined
+      expect(await postCache.getPostEntity(detail.id)).toEqual(expected)
+      expect(memoryCache.get<{ data: unknown }>(`post_entity:${detail.id}`)?.data).toEqual(expected)
+      expect(
+        (storage.records.get(`posts/entity:${detail.id}`) as { data: unknown } | undefined)?.data
+      ).toEqual(expected)
+      expect(await postCache.getPostEntity(detail.id)).toEqual(expected)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(detail.id)).toEqual(expected)
+
+      await postCache.setPostEntity(detail.id, summary)
+      expect(await postCache.getPostEntity(detail.id)).toEqual(summary)
+    }
+  )
+
   it('preserves detail written after a summary read hits memory', async () => {
     const summary = { id: 'post-1', title: 'Summary title' }
     const detail = { ...summary, media_files: [{ id: 'media-1', file_path: '/video.mp4' }] }

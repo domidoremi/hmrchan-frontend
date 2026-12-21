@@ -67,22 +67,17 @@ export const postCache = {
 
     try {
       const memCached = memoryCache.get<CachedPostEntity>(memKey)
-      if (memCached) {
-        cacheStats.recordHit('POST_ENTITY')
-        cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-        return memCached.data
-      }
-
-      const stored = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
-      const idbCached =
-        memoryCache.get<CachedPostEntity>(memKey) ?? (read.isActive() ? stored : undefined)
-      if (idbCached) {
-        if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
-          memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
+      const stored = memCached ?? (await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`))
+      const currentMemCached = memoryCache.get<CachedPostEntity>(memKey)
+      const cached = currentMemCached ?? (read.isActive() ? stored : undefined)
+      if (cached) {
+        if (Date.now() - cached.cached_at < CACHE_TTL.POST_ENTITY) {
+          if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY)
           cacheStats.recordHit('POST_ENTITY')
           cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-          return idbCached.data
+          return cached.data
         }
+        memoryCache.delete(memKey)
         await idbDelete(STORES.POSTS, `entity:${uuid}`)
       }
 
