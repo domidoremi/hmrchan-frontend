@@ -6,11 +6,13 @@ import {
   getPublicPostDetail,
   getPublicPostList,
   isPublicCacheableUrl,
+  loadPublicSnapshotWithFallback,
   shouldBypassPublicCache,
 } from '../publicContentCache'
 import { postCache } from '../postCache'
 import { authorCache } from '../authorCache'
 import { getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
+import { cacheStats } from '../cacheStats'
 
 vi.mock('../postCache', () => ({
   postCache: {
@@ -55,6 +57,77 @@ async function expectCancelled(pending: Promise<unknown>, reason?: Error) {
 describe('publicContentCache', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+  })
+
+  describe('snapshot fallback', () => {
+    const scope = 'public-summary'
+    const params = { limit: 4 }
+    const freshData = { items: ['fresh'] }
+    const cachedData = { items: ['cached'] }
+
+    it.each([
+      { state: 'with a previous snapshot', cached: cachedData },
+      { state: 'without a previous snapshot', cached: undefined },
+    ])('keeps successful network data $state when persistence fails', async ({ cached }) => {
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cached)
+      vi.mocked(setPublicSnapshot).mockRejectedValueOnce(
+        new DOMException('Data could not be cloned', 'DataCloneError')
+      )
+      const fetcher = vi.fn().mockResolvedValue(freshData)
+
+      await expect(loadPublicSnapshotWithFallback(scope, params, fetcher)).resolves.toMatchObject({
+        data: freshData,
+        source: 'network',
+        stale: false,
+      })
+
+      expect(fetcher).toHaveBeenCalledOnce()
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(scope, params, freshData)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordLayerHit).toHaveBeenCalledExactlyOnceWith(
+        'PUBLIC_SNAPSHOT',
+        'network'
+      )
+      expect(cacheStats.recordFallback).not.toHaveBeenCalled()
+    })
+
+    it('still uses the stored snapshot and requested TTL when fetching fails', async () => {
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cachedData)
+      const fetcher = vi.fn().mockRejectedValue(new Error('offline'))
+
+      await expect(
+        loadPublicSnapshotWithFallback(scope, params, fetcher, 1234)
+      ).resolves.toMatchObject({ data: cachedData, source: 'snapshot', stale: true })
+
+      expect(getPublicSnapshot).toHaveBeenCalledExactlyOnceWith(scope, params, 1234)
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordFallback).toHaveBeenCalledExactlyOnceWith('PUBLIC_SNAPSHOT')
+      expect(cacheStats.recordLayerHit).toHaveBeenCalledExactlyOnceWith(
+        'PUBLIC_SNAPSHOT',
+        'snapshot'
+      )
+    })
+
+    it('still rejects the fetch error when no snapshot is available', async () => {
+      const error = new Error('offline')
+      const fetcher = vi.fn().mockRejectedValue(error)
+
+      await expect(loadPublicSnapshotWithFallback(scope, params, fetcher)).rejects.toBe(error)
+
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordLayerHit).not.toHaveBeenCalled()
+    })
+
+    it('still rejects a fetch AbortError instead of returning an existing snapshot', async () => {
+      const error = new DOMException('Request cancelled', 'AbortError')
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(cachedData)
+      const fetcher = vi.fn().mockRejectedValue(error)
+
+      await expect(loadPublicSnapshotWithFallback(scope, params, fetcher)).rejects.toBe(error)
+
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordFallback).not.toHaveBeenCalled()
+    })
   })
 
   it('uses network-first for public post lists and writes list plus last-good snapshot', async () => {

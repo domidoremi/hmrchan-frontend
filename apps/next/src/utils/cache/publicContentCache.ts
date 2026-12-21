@@ -376,7 +376,11 @@ export async function loadPublicSnapshotWithFallback<T>(
   try {
     const data = await fetcher()
     if (isCacheablePublicData(data)) {
-      await setPublicSnapshot(scope, params, data)
+      try {
+        await setPublicSnapshot(scope, params, data)
+      } catch {
+        // Snapshot persistence must not discard a successful network response.
+      }
     }
     cacheStats.recordLayerHit('PUBLIC_SNAPSHOT', 'network')
     return { data, source: 'network', stale: false, key }
