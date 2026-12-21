@@ -250,8 +250,12 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
 
     pendingNameUpdates.add(sessionId)
     try {
-      await deviceService.updateDeviceName(sessionId, deviceName.trim())
+      const response = await deviceService.updateDeviceName(sessionId, deviceName.trim())
       if (!isCurrentSession(generation)) return false
+      if (!response.success) {
+        toastStore.error(t('devices.error.updateNameFailed'))
+        return false
+      }
       toastStore.success(t('devices.success.nameUpdated'))
       await fetchSessions()
       return isCurrentSession(generation)

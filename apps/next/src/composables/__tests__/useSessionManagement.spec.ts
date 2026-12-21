@@ -296,6 +296,39 @@ describe('useSessionManagement', () => {
     expect(session.isRevoking.value).toBe(false)
   })
 
+  it('reports an unsuccessful rename response and allows a retry', async () => {
+    sessionMocks.updateDeviceName.mockResolvedValueOnce({ success: false })
+
+    expect(await session.updateDeviceName(otherDevice.id, 'Renamed browser')).toBe(false)
+    expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith('devices.error.updateNameFailed')
+    expect(sessionMocks.success).not.toHaveBeenCalled()
+    expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+
+    expect(await session.updateDeviceName(otherDevice.id, 'Retry name')).toBe(true)
+    expect(sessionMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(sessionMocks.error).toHaveBeenCalledOnce()
+    expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith('devices.success.nameUpdated')
+    expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+  })
+
+  it.each(['reset', 'dispose'])(
+    'ignores an unsuccessful rename response after %s',
+    async (invalidation) => {
+      const write = Promise.withResolvers<{ success: boolean }>()
+      sessionMocks.updateDeviceName.mockReturnValueOnce(write.promise)
+      const pending = session.updateDeviceName(otherDevice.id, 'Renamed browser')
+
+      if (invalidation === 'reset') session.resetSessionState()
+      else scope.stop()
+      write.resolve({ success: false })
+
+      expect(await pending).toBe(false)
+      expect(sessionMocks.error).not.toHaveBeenCalled()
+      expect(sessionMocks.success).not.toHaveBeenCalled()
+      expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(mutationCases)(
     'ignores a completed $name after the session is reset',
     async (operation) => {
