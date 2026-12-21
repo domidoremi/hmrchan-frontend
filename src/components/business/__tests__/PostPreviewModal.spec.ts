@@ -117,11 +117,12 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
 async function dispatchHandlePointer(
   handle: Element,
   type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
-  clientY = 100
+  clientY = 100,
+  pointerId = 1
 ) {
   const event = new MouseEvent(type, { bubbles: true, clientY })
   Object.defineProperties(event, {
-    pointerId: { value: 1 },
+    pointerId: { value: pointerId },
     pointerType: { value: 'touch' },
   })
   handle.dispatchEvent(event)
@@ -336,6 +337,37 @@ describe('PostPreviewModal', () => {
       back.mockRestore()
     }
   })
+
+  it.each(['pointerdown', 'pointercancel'] as const)(
+    'keeps the current drag when another pointer sends %s',
+    async (type) => {
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+      const wrapper = createWrapper(createInitialPost())
+
+      try {
+        const handle = wrapper.get('.post-preview-handle').element
+        const sheet = wrapper.get('.post-preview-sheet')
+        await dispatchHandlePointer(handle, 'pointerdown')
+        await dispatchHandlePointer(handle, 'pointermove', 120)
+        await dispatchHandlePointer(handle, type, 300, 2)
+        expect(sheet.classes()).toContain('is-dragging')
+        expect(sheet.attributes('style')).toContain('--sheet-drag-y: 20px')
+
+        await dispatchHandlePointer(handle, 'pointermove', 450, 2)
+        await dispatchHandlePointer(handle, 'pointerup', 450, 2)
+        expect(sheet.attributes('style')).toContain('--sheet-drag-y: 20px')
+        expect(back).not.toHaveBeenCalled()
+
+        await dispatchHandlePointer(handle, 'pointermove', 400)
+        expect(sheet.attributes('style')).toContain('--sheet-drag-y: 300px')
+        await dispatchHandlePointer(handle, 'pointerup', 400)
+        expect(back).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        back.mockRestore()
+      }
+    }
+  )
 
   it.each(['pointer click', 'no click', 'pointer cancel'] as const)(
     'allows keyboard activation of the handle after a short drag with %s',
