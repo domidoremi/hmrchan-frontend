@@ -250,6 +250,97 @@ describe('post cache entity isolation', () => {
     expect(await postCache.getPostEntity('p')).toBeUndefined()
   })
 
+  it.each(['detail', 'summary'] as const)(
+    'does not restore a %s read started while disk deletion is pending',
+    async (scope) => {
+      await postCache.setPostEntity('p', detail)
+      await postCache.setList(params, [summary], 1)
+      const diskDelete = Promise.withResolvers<void>()
+      vi.mocked(idbDelete).mockImplementation(async (store, key) => {
+        await diskDelete.promise
+        records.delete(`${store}:${key}`)
+      })
+
+      const deleting = postCache.deletePostEntity('p')
+      let duringDeletion: unknown
+      let listDuringDeletion: unknown
+      try {
+        duringDeletion = await postCache.getPostEntity('p', scope)
+        listDuringDeletion = await postCache.getList(params)
+      } finally {
+        diskDelete.resolve()
+        await deleting
+      }
+
+      expect(duringDeletion).toBeUndefined()
+      expect(listDuringDeletion).toBeUndefined()
+      expect(await postCache.getPostEntity('p', scope)).toBeUndefined()
+    }
+  )
+
+  it('keeps other posts readable and allows new entries after deletion completes', async () => {
+    const other = { id: 'other', title: 'Another post' }
+    await postCache.setPostEntity('p', detail)
+    await postCache.setPostEntity('other', other)
+    const diskDelete = Promise.withResolvers<void>()
+    vi.mocked(idbDelete).mockImplementation(async (store, key) => {
+      await diskDelete.promise
+      records.delete(`${store}:${key}`)
+    })
+
+    const deleting = postCache.deletePostEntity('p')
+    try {
+      expect(await postCache.getPostEntity('other')).toEqual(other)
+      expect(await postCache.getPostEntity('p')).toBeUndefined()
+    } finally {
+      diskDelete.resolve()
+      await deleting
+    }
+
+    const fresh = { ...detail, title: 'Fresh detail' }
+    await postCache.setPostEntity('p', fresh)
+    expect(await postCache.getPostEntity('p')).toEqual(fresh)
+  })
+
+  it.each([0, 1] as const)(
+    'keeps reads paused until both overlapping deletions finish (first completion: %i)',
+    async (firstCompletion) => {
+      await postCache.setPostEntity('p', detail)
+      const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const
+      let calls = 0
+      vi.mocked(idbDelete).mockImplementation(async (store, key) => {
+        const gate = gates[calls++ < 2 ? 0 : 1]
+        await gate.promise
+        records.delete(`${store}:${key}`)
+      })
+
+      const deletions = [postCache.deletePostEntity('p'), postCache.deletePostEntity('p')] as const
+      try {
+        gates[firstCompletion].resolve()
+        await deletions[firstCompletion]
+        vi.mocked(idbGet).mockClear()
+        expect(await postCache.getPostEntity('p')).toBeUndefined()
+        expect(idbGet).not.toHaveBeenCalled()
+      } finally {
+        gates.forEach((gate) => gate.resolve())
+        await Promise.all(deletions)
+      }
+
+      await postCache.setPostEntity('p', detail)
+      expect(await postCache.getPostEntity('p')).toEqual(detail)
+    }
+  )
+
+  it('allows reads again after disk deletion rejects', async () => {
+    await postCache.setPostEntity('p', detail)
+    const error = new Error('Disk deletion failed')
+    vi.mocked(idbDelete).mockRejectedValueOnce(error)
+
+    await expect(postCache.deletePostEntity('p')).rejects.toBe(error)
+
+    expect(await postCache.getPostEntity('p')).toEqual(detail)
+  })
+
   it('drops an in-memory summary if the post is invalidated while its detail read is pending', async () => {
     await postCache.setList(params, [summary], 1)
     const disk = Promise.withResolvers<unknown>()
