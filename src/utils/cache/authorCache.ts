@@ -34,17 +34,17 @@ export const authorCache = {
   async getAuthor(id: string): Promise<CachedAuthor | undefined> {
     const startTime = performance.now()
     const memKey = `author:${id}`
-    let cached = memoryCache.get<CachedAuthor>(memKey)
-    if (!cached) {
-      const idbCached = await idbGet<CachedAuthor>(STORES.META, memKey)
-      cached = memoryCache.get<CachedAuthor>(memKey)
-      if (!cached && idbCached) {
-        if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_DETAIL) {
-          cached = idbCached
-          memoryCache.set(memKey, cached, CACHE_TTL.MEMORY_EXTENDED)
-        } else {
-          await idbDelete(STORES.META, memKey)
-        }
+    const memCached = memoryCache.get<CachedAuthor>(memKey)
+    const stored = memCached ?? (await idbGet<CachedAuthor>(STORES.META, memKey))
+    const currentMemCached = memoryCache.get<CachedAuthor>(memKey)
+    let cached = currentMemCached ?? stored
+    if (cached) {
+      if (Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_DETAIL) {
+        if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY_EXTENDED)
+      } else {
+        memoryCache.delete(memKey)
+        await idbDelete(STORES.META, memKey)
+        cached = undefined
       }
     }
 
@@ -79,22 +79,17 @@ export const authorCache = {
     const cacheKey = generateCacheKey('author_list', params)
 
     const memCached = memoryCache.get<CachedAuthorList>(cacheKey)
-    if (memCached) {
-      cacheStats.recordHit('AUTHOR_LIST')
-      cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-      return memCached
-    }
-
-    const stored = await idbGet<CachedAuthorList>(STORES.META, cacheKey)
+    const stored = memCached ?? (await idbGet<CachedAuthorList>(STORES.META, cacheKey))
     const currentMemCached = memoryCache.get<CachedAuthorList>(cacheKey)
     const cached = currentMemCached ?? stored
     if (cached) {
-      if (currentMemCached || Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_LIST) {
+      if (Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_LIST) {
         if (!currentMemCached) memoryCache.set(cacheKey, cached, CACHE_TTL.MEMORY_EXTENDED)
         cacheStats.recordHit('AUTHOR_LIST')
         cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
         return cached
       }
+      memoryCache.delete(cacheKey)
       await idbDelete(STORES.META, cacheKey)
     }
 

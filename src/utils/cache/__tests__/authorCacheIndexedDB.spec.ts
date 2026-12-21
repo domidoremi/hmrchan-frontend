@@ -9,7 +9,7 @@ vi.mock('../idbConnection', () => ({ openCacheDatabase: mocks.openDatabase }))
 const databaseName = 'author-cache-test'
 const now = Date.UTC(2026, 11, 18)
 
-describe('author cache cleanup with IndexedDB persistence', () => {
+describe('author cache with IndexedDB persistence', () => {
   let factory: IDBFactory
   let database: IDBDatabase
   let authors: typeof import('../authorCache').authorCache
@@ -53,6 +53,39 @@ describe('author cache cleanup with IndexedDB persistence', () => {
       request.onerror = () => reject(request.error)
     })
   })
+
+  it.each([
+    { kind: 'detail', ttl: CACHE_TTL.AUTHOR_DETAIL },
+    { kind: 'list', ttl: CACHE_TTL.AUTHOR_LIST },
+  ] as const)(
+    'does not extend the $kind TTL after promotion into memory',
+    async ({ kind, ttl }) => {
+      const params = { cursor: null, limit: 20 }
+      const data = { display_name: 'Nearly expired author' }
+      const read = () =>
+        kind === 'detail' ? authors.getAuthor('near-expiry') : authors.getList(params)
+
+      vi.mocked(Date.now).mockReturnValue(now - ttl + 1)
+      if (kind === 'detail') await authors.setAuthor('near-expiry', data)
+      else await authors.setList(params, [data], 1)
+      memory.clear()
+      vi.mocked(Date.now).mockReturnValue(now)
+
+      expect(await read()).toBeDefined()
+      vi.mocked(Date.now).mockReturnValue(now + 1)
+
+      expect(await read()).toBeUndefined()
+      const key = kind === 'detail' ? 'author:near-expiry' : generateCacheKey('author_list', params)
+      expect(memory.get(key)).toBeUndefined()
+      expect(await idb.idbGet(STORES.META, key)).toBeUndefined()
+      expect(await read()).toBeUndefined()
+
+      if (kind === 'detail') await authors.setAuthor('near-expiry', data)
+      else await authors.setList(params, [], 0)
+
+      expect(await read()).toMatchObject(kind === 'detail' ? { data } : { data: [], total: 0 })
+    }
+  )
 
   it('expires author details and lists by their own TTL without deleting shared metadata', async () => {
     const snapshot = { items: [{ title: 'Saved public event' }] }
