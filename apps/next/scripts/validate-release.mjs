@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { execFileSync } from 'node:child_process'
@@ -36,6 +37,7 @@ import {
 } from './lib/validate-release.js'
 import { sanitizeValidationArtifact } from './lib/validation-artifact-sanitizer.js'
 import { CommandRunError, runCommand } from './lib/command-runner.js'
+import { buildVitestFailureSummary } from './lib/vitest-failure-summary.js'
 import { resolveChangedGitFiles } from './lib/release-git.js'
 
 const STATIC_GATE_COMMAND_TIMEOUT_MS = Number(
@@ -220,16 +222,42 @@ function buildCommandArtifactDir(stageRecord, command, index) {
   )
 }
 
+function buildUnitTestCommand(command, artifactDir, quiet) {
+  if (!quiet || command.length !== 3 || command.join(' ') !== 'bun run test:unit') {
+    return { command, reportPath: null }
+  }
+
+  const reportPath = path.join(artifactDir, `vitest-${randomUUID()}.json`)
+  return {
+    command: [
+      ...command,
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile.json=${reportPath}`,
+    ],
+    reportPath,
+  }
+}
+
+async function readUnitTestFailureSummary(reportPath) {
+  try {
+    return buildVitestFailureSummary(JSON.parse(await readFile(reportPath, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
 async function runStageCommands(stageRecord, commands, env, options = {}) {
   const results = []
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index]
     const artifactDir = buildCommandArtifactDir(stageRecord, command, index)
+    const unitTestCommand = buildUnitTestCommand(command, artifactDir, options.quiet)
     if (options.quiet) {
       console.log(`  → ${command.join(' ')} (artifacts: ${artifactDir})`)
     }
     try {
-      const result = await runCommand(command, {
+      const result = await runCommand(unitTestCommand.command, {
         env,
         timeoutMs: options.timeoutMs,
         artifactDir,
@@ -249,6 +277,15 @@ async function runStageCommands(stageRecord, commands, env, options = {}) {
         timedOut: error instanceof CommandRunError ? error.timedOut : false,
         exitCode: error instanceof CommandRunError ? error.exitCode : null,
         signal: error instanceof CommandRunError ? error.signal : null,
+      }
+      if (
+        unitTestCommand.reportPath &&
+        result.status === 'failed' &&
+        result.exitCode != null &&
+        !result.timedOut
+      ) {
+        const summary = await readUnitTestFailureSummary(unitTestCommand.reportPath)
+        if (summary) result.testFailureSummary = summary
       }
       results.push(result)
       const stageError = new Error(result.reason)

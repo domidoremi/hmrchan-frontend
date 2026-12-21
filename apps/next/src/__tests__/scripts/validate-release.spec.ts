@@ -73,6 +73,53 @@ describe('validate release helpers', () => {
     expect(annotation).not.toMatch(/[\r\n]/)
   })
 
+  it('includes the projected unit-test file summary without diagnostic text', () => {
+    const stage = {
+      id: 'stage-1-local-static' as const,
+      reason: 'Synthetic diagnostic detail',
+      commands: [
+        {
+          command: 'bun run test:unit',
+          status: 'failed',
+          exitCode: 1,
+          reason: 'Synthetic assertion detail',
+          testFailureSummary: {
+            failedFileCount: 1,
+            totalFileCount: 12,
+            failedFiles: ['src/__tests__/example.spec.ts'],
+          },
+        },
+      ],
+    }
+
+    const annotation = buildValidationFailureAnnotation(stage)
+
+    expect(annotation).toContain('Failed command: bun run test:unit. Exit code: 1.')
+    expect(annotation).toContain('Failed test files (1/12): src/__tests__/example.spec.ts.')
+    expect(annotation).not.toContain('Synthetic')
+  })
+
+  it('indicates when the safe unit-test file list was capped', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        {
+          command: 'bun run test:unit',
+          status: 'failed',
+          testFailureSummary: {
+            failedFileCount: 12,
+            totalFileCount: 20,
+            failedFiles: ['src/__tests__/example.spec.ts'],
+          },
+        },
+      ],
+    })
+
+    expect(annotation).toContain(
+      'Failed test files (12/20): src/__tests__/example.spec.ts; 11 more.'
+    )
+  })
+
   it('runs maintainability, text style, and frontend pattern checks in release static gates', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const packageJson = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))

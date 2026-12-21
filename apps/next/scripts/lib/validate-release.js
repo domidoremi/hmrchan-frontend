@@ -157,6 +157,13 @@ export function buildValidationFailureAnnotation(stage) {
     if (failedCommand.timedOut) {
       details.push('Command timed out.')
     }
+    const summary = failedCommand.testFailureSummary
+    if (summary) {
+      const omittedCount = summary.failedFileCount - summary.failedFiles.length
+      details.push(
+        `Failed test files (${summary.failedFileCount}/${summary.totalFileCount}): ${summary.failedFiles.join(', ')}${omittedCount > 0 ? `; ${omittedCount} more` : ''}.`
+      )
+    }
   }
   details.push('See validation artifacts for details.')
 

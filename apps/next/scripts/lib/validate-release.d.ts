@@ -1,3 +1,5 @@
+import type { VitestFailureSummary } from './vitest-failure-summary.js'
+
 export const VALIDATION_MODES: readonly [
   'hook',
   'prepush',
@@ -107,6 +109,7 @@ export function buildValidationFailureAnnotation(stage: {
     status: string
     exitCode?: number | null
     timedOut?: boolean
+    testFailureSummary?: VitestFailureSummary
   }[]
 }): string
 export function classifyValidationChanges(

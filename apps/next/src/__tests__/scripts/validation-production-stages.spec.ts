@@ -3,6 +3,7 @@ import path from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { CommandRunError } from '../../../scripts/lib/command-runner.js'
+import { buildVitestFailureSummary } from '../../../scripts/lib/vitest-failure-summary.js'
 
 type StageRunnerName = 'runProductionPreflightStage' | 'runProductionRegressionStage'
 
@@ -44,7 +45,17 @@ function loadStageRunners(env: NodeJS.ProcessEnv = {}) {
       ),
       '({ runProductionPreflightStage, runProductionRegressionStage })',
     ].join('\n'),
-    { path, process: { env }, runCommand, CommandRunError, Error, console: { log: vi.fn() } },
+    {
+      path,
+      process: { env },
+      runCommand,
+      CommandRunError,
+      buildVitestFailureSummary,
+      randomUUID: vi.fn(),
+      readFile: vi.fn(),
+      Error,
+      console: { log: vi.fn() },
+    },
     { timeout: 1000 }
   ) as Record<StageRunnerName, (stage: StageFixture, baseUrl: string) => Promise<StageResult>>
   return { runners, runCommand }
