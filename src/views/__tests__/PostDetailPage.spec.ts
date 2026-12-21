@@ -448,6 +448,7 @@ const PostCommentListHarness = defineComponent({
 
 describe('PostDetailPage', () => {
   beforeEach(() => {
+    document.body.dataset['motion'] = 'full'
     i18nLocale.value = 'en'
     i18nMessages = {}
     auth.isAuthenticated.value = true
@@ -505,6 +506,7 @@ describe('PostDetailPage', () => {
   })
 
   afterEach(() => {
+    delete document.body.dataset['motion']
     transitionAuthSessionScope(null)
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -1821,6 +1823,33 @@ describe('PostDetailPage', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('keeps reduced-motion galleries manual even after the interaction pause expires', async () => {
+    document.body.dataset['motion'] = 'reduced'
+    const wrapper = await mountAutoPlayGallery()
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.media-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+  })
+
+  it('stops on reduced motion and waits a full interval after motion is restored', async () => {
+    const wrapper = await mountAutoPlayGallery()
+    await vi.advanceTimersByTimeAsync(4000)
+    document.body.dataset['motion'] = 'reduced'
+    document.dispatchEvent(new Event('journalmotionchange'))
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+
+    document.body.dataset['motion'] = 'full'
+    document.dispatchEvent(new Event('journalmotionchange'))
+    await vi.advanceTimersByTimeAsync(4499)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+  })
 
   it('keeps the gallery paused until the lightbox closes and a full slide interval passes', async () => {
     const wrapper = await mountAutoPlayGallery()
