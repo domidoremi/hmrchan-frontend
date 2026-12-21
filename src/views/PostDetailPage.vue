@@ -627,10 +627,12 @@ const textOnlyPostText = computed(() => resolvePostDetailText(post.value))
 
 const isImageSequence = computed(() => mediaState.value.isImageSequence)
 const documentVisibility = useDocumentVisibility()
+const motionAllowsAutoPlay = ref(false)
 const canAutoPlay = computed(
   () =>
     hasMultipleMedia.value &&
     isImageSequence.value &&
+    motionAllowsAutoPlay.value &&
     documentVisibility.value === 'visible' &&
     !isLightboxOpen.value &&
     !isTextModalOpen.value &&
@@ -766,6 +768,10 @@ function retryImage(event: MouseEvent) {
     expandImageRef.value?.focus({ preventScroll: true })
   }
   mediaLoadState.value = 'retrying'
+}
+
+function syncAutoPlayMotion() {
+  motionAllowsAutoPlay.value = document.body.dataset['motion'] === 'full'
 }
 
 function syncAutoPlay() {
@@ -1283,6 +1289,8 @@ async function fetchPost() {
 
 onMounted(() => {
   isPageActive = true
+  syncAutoPlayMotion()
+  document.addEventListener('journalmotionchange', syncAutoPlayMotion)
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
@@ -1431,6 +1439,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   isPageActive = false
+  document.removeEventListener('journalmotionchange', syncAutoPlayMotion)
   cancelPostRequest()
   cancelPostDetailIdleWork()
   detachStageListeners()
