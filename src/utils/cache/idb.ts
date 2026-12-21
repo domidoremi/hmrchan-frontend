@@ -402,9 +402,12 @@ export async function idbClear(store: StoreName): Promise<void> {
 export async function idbDeleteExpired(
   store: StoreName,
   indexName: string,
-  maxAge: number
+  maxAge: number,
+  keyPrefix?: string
 ): Promise<number> {
   const expireTime = Date.now() - maxAge
+  const matchesKey = (key: IDBValidKey) =>
+    keyPrefix === undefined || (typeof key === 'string' && key.startsWith(keyPrefix))
 
   return withStoreRecovery<number>(
     store,
@@ -427,8 +430,10 @@ export async function idbDeleteExpired(
           request.onsuccess = (event) => {
             const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
             if (cursor) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
+              if (matchesKey(cursor.primaryKey)) {
+                objectStore.delete(cursor.primaryKey)
+                deleted++
+              }
               cursor.continue()
             }
           }
@@ -444,7 +449,11 @@ export async function idbDeleteExpired(
           if (cursor) {
             const value = cursor.value as Record<string, unknown>
             const timestamp = value[indexName]
-            if (typeof timestamp === 'number' && timestamp <= expireTime) {
+            if (
+              typeof timestamp === 'number' &&
+              timestamp <= expireTime &&
+              matchesKey(cursor.primaryKey)
+            ) {
               objectStore.delete(cursor.primaryKey)
               deleted++
             }

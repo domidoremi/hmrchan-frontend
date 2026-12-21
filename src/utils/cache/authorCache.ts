@@ -131,7 +131,11 @@ export const authorCache = {
   },
 
   async cleanup(): Promise<number> {
-    return idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_DETAIL)
+    const [authors, lists] = await Promise.all([
+      idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_DETAIL, 'author:'),
+      idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_LIST, 'author_list:'),
+    ])
+    return authors + lists
   },
 
   clearAll(): void {
