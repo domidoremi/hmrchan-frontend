@@ -296,6 +296,57 @@ describe('useSessionManagement', () => {
     expect(session.isRevoking.value).toBe(false)
   })
 
+  describe.each([
+    { action: 'trust', isTrusted: false },
+    { action: 'untrust', isTrusted: true },
+  ])('$action response handling', ({ isTrusted }) => {
+    it('reports an unsuccessful trust toggle response and allows a retry', async () => {
+      const request = isTrusted ? sessionMocks.untrustDevice : sessionMocks.trustDevice
+      const device = { ...currentDevice, is_trusted: isTrusted }
+      session.sessions.value = [device, otherDevice]
+      request.mockResolvedValueOnce({ success: false })
+
+      await session.toggleTrust(device)
+
+      expect(request).toHaveBeenCalledOnce()
+      expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith('devices.error.trustFailed')
+      expect(sessionMocks.success).not.toHaveBeenCalled()
+      expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+      expect(session.sessions.value).toEqual([
+        { ...currentDevice, is_trusted: isTrusted },
+        otherDevice,
+      ])
+
+      await session.toggleTrust(device)
+
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.error).toHaveBeenCalledOnce()
+      expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith(
+        isTrusted ? 'devices.success.untrusted' : 'devices.success.trusted'
+      )
+      expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+    })
+
+    it.each(['reset', 'dispose'])(
+      'ignores an unsuccessful trust toggle response after %s',
+      async (invalidation) => {
+        const request = isTrusted ? sessionMocks.untrustDevice : sessionMocks.trustDevice
+        const write = Promise.withResolvers<{ success: boolean }>()
+        request.mockReturnValueOnce(write.promise)
+        const pending = session.toggleTrust({ ...currentDevice, is_trusted: isTrusted })
+
+        if (invalidation === 'reset') session.resetSessionState()
+        else scope.stop()
+        write.resolve({ success: false })
+        await pending
+
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+        expect(sessionMocks.success).not.toHaveBeenCalled()
+        expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+      }
+    )
+  })
+
   it('reports an unsuccessful rename response and allows a retry', async () => {
     sessionMocks.updateDeviceName.mockResolvedValueOnce({ success: false })
 

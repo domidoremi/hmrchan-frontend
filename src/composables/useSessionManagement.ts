@@ -222,12 +222,14 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
         return
       }
 
-      if (session.is_trusted) {
-        await deviceService.untrustDevice(session.id)
-      } else {
-        await deviceService.trustDevice(session.id)
-      }
+      const response = session.is_trusted
+        ? await deviceService.untrustDevice(session.id)
+        : await deviceService.trustDevice(session.id)
       if (!isCurrentSession(generation)) return
+      if (!response.success) {
+        toastStore.error(t('devices.error.trustFailed'))
+        return
+      }
       toastStore.success(
         session.is_trusted ? t('devices.success.untrusted') : t('devices.success.trusted')
       )
