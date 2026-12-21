@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   records: new Map<string, ViewRecord>(),
   get: vi.fn(),
   getAll: vi.fn(),
-  set: vi.fn(),
+  beforeWrite: vi.fn<() => Promise<void>>(),
   getAllKeys: vi.fn(),
   deleteMany: vi.fn(),
   recordBrowsing: vi.fn<typeof import('@/api/historyService').historyService.recordBrowsing>(),
@@ -28,13 +28,13 @@ vi.mock('@/utils/cache/idb', () => ({
     key: string,
     mutate: (value: ViewRecord | undefined) => ViewRecord | null | undefined
   ) => {
+    await mocks.beforeWrite()
     const update = mutate(mocks.records.get(key))
     if (update === undefined) return false
     if (update === null) return mocks.records.delete(key)
     mocks.records.set(key, update)
     return true
   },
-  idbSet: mocks.set,
   idbGetAllKeys: mocks.getAllKeys,
   idbDeleteMany: mocks.deleteMany,
 }))
@@ -43,10 +43,8 @@ describe('post browsing history tracking', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mocks.records.clear()
+    mocks.beforeWrite.mockResolvedValue(undefined)
     mocks.get.mockImplementation(async (_store: string, key: string) => mocks.records.get(key))
-    mocks.set.mockImplementation(async (_store: string, record: ViewRecord) => {
-      mocks.records.set(record.key, record)
-    })
     mocks.getAllKeys.mockImplementation(async () => [...mocks.records.keys()])
     mocks.deleteMany.mockImplementation(async (_store: string, keys: string[]) => {
       for (const key of keys) mocks.records.delete(key)
@@ -270,6 +268,29 @@ describe('post browsing history tracking', () => {
     await revisit
     expect(mocks.records.size).toBe(1)
   })
+
+  it.each(['history clear', 'account change'])(
+    'does not persist a delayed cache write after %s',
+    async (invalidation) => {
+      transitionAuthSessionScope('account-a')
+      const write = Promise.withResolvers<void>()
+      mocks.beforeWrite.mockReturnValueOnce(write.promise)
+      const pending = trackPostView('post-1', true)
+      try {
+        await vi.waitFor(() => expect(mocks.beforeWrite).toHaveBeenCalledOnce())
+        if (invalidation === 'history clear') await clearViewRecords('account-a')
+        else transitionAuthSessionScope('account-b')
+      } finally {
+        write.resolve()
+        await pending
+      }
+
+      expect(mocks.records.size).toBe(0)
+      await trackPostView('post-1', true)
+      expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+      expect(mocks.records.size).toBe(1)
+    }
+  )
 
   it('does not record a previous account visit after a delayed cache read', async () => {
     transitionAuthSessionScope('account-a')

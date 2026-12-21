@@ -4,7 +4,6 @@ import {
   idbGetAll,
   idbGetAllKeys,
   idbMutate,
-  idbSet,
   STORES,
 } from '@/utils/cache/idb'
 import { historyService } from '@/api'
@@ -61,13 +60,17 @@ async function hasViewed(key: string): Promise<boolean> {
   return elapsed >= 0 && elapsed <= VIEW_RECORD_TTL
 }
 
-async function markAsViewed(key: string, postId: string): Promise<void> {
+async function markAsViewed(
+  key: string,
+  postId: string,
+  operation: AuthSessionOperation
+): Promise<void> {
   const record: ViewRecord = {
     key,
     postId,
     viewedAt: Date.now(),
   }
-  await idbSet(STORES.META, record)
+  await idbMutate<ViewRecord>(STORES.META, key, () => (operation.isCurrent() ? record : undefined))
 }
 
 export async function trackPostView(postId: string, isAuthenticated: boolean): Promise<void> {
@@ -89,7 +92,7 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
     if ((await hasViewed(key)) || !operation.isCurrent()) return
 
     await historyService.recordBrowsing('post', postId, undefined, { signal: operation.signal })
-    if (operation.isCurrent()) await markAsViewed(key, postId)
+    if (operation.isCurrent()) await markAsViewed(key, postId, operation)
   } catch {
     // Leave the visit unmarked so the next visit can retry.
   } finally {
