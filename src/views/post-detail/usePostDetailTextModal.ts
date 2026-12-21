@@ -17,17 +17,40 @@ export function usePostDetailTextModal({
   const isTextModalOpen = ref(false)
   let textModalReturnFocus: HTMLElement | null = null
   let bindingsActive = false
+  let backdropPointerId: number | null = null
   const shouldShowReadFullText = computed(() =>
     computeShouldShowReadFullText(detailDescription.value)
   )
 
   function closeTextModal() {
+    cancelTextModalBackdropGesture()
     isTextModalOpen.value = false
   }
 
   function openTextModal() {
     if (!detailDescription.value) return
     isTextModalOpen.value = true
+  }
+
+  function beginTextModalBackdropGesture(event: PointerEvent) {
+    backdropPointerId =
+      event.button === 0 && event.target === event.currentTarget ? event.pointerId : null
+  }
+
+  function validateTextModalBackdropRelease(event: PointerEvent) {
+    if (event.pointerId !== backdropPointerId || event.target !== event.currentTarget)
+      cancelTextModalBackdropGesture()
+  }
+
+  function cancelTextModalBackdropGesture() {
+    backdropPointerId = null
+  }
+
+  function closeTextModalOnBackdrop(event: MouseEvent) {
+    // A drag from the text can also produce a click targeting the overlay.
+    const startedOnBackdrop = backdropPointerId !== null
+    cancelTextModalBackdropGesture()
+    if (startedOnBackdrop && event.target === event.currentTarget) closeTextModal()
   }
 
   function onTextModalKeydown(event: KeyboardEvent) {
@@ -51,7 +74,7 @@ export function usePostDetailTextModal({
   }
 
   function releaseTextModalBindings() {
-    isTextModalOpen.value = false
+    closeTextModal()
     textModalReturnFocus = null
     removeTextModalBindings()
   }
@@ -80,6 +103,10 @@ export function usePostDetailTextModal({
     shouldShowReadFullText,
     openTextModal,
     closeTextModal,
+    beginTextModalBackdropGesture,
+    validateTextModalBackdropRelease,
+    cancelTextModalBackdropGesture,
+    closeTextModalOnBackdrop,
     releaseTextModalBindings,
     resumeTextModalBindings,
   }
