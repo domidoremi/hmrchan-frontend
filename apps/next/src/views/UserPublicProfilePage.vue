@@ -176,6 +176,7 @@ const actionType = ref<'follow' | 'block' | null>(null)
 let requestToken = 0
 let scopeVersion = 0
 let disposed = false
+let profileController: AbortController | null = null
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
   sessionEpoch.value = session.epoch
@@ -205,6 +206,8 @@ const relationState = computed<UserRelation>(() => {
 })
 
 async function loadProfile() {
+  profileController?.abort()
+  profileController = null
   const currentRequestToken = ++requestToken
   const targetId = userId.value
   if (disposed || !targetId || !currentUserId.value) return
@@ -216,11 +219,19 @@ async function loadProfile() {
 
   isLoading.value = true
   profileError.value = null
+  const controller = new AbortController()
+  profileController = controller
 
   try {
     const [profileResponse, relationResponse] = await Promise.all([
-      userRelationsService.getUserProfile(targetId, { skipErrorToast: true }),
-      userRelationsService.getRelation(targetId, { skipErrorToast: true }),
+      userRelationsService.getUserProfile(targetId, {
+        skipErrorToast: true,
+        signal: controller.signal,
+      }),
+      userRelationsService.getRelation(targetId, {
+        skipErrorToast: true,
+        signal: controller.signal,
+      }),
     ])
 
     if (!isCurrent() || currentRequestToken !== requestToken) return
@@ -228,9 +239,11 @@ async function loadProfile() {
     profile.value = profileResponse
     relation.value = relationResponse
   } catch (err) {
+    controller.abort()
     if (!isCurrent() || currentRequestToken !== requestToken) return
     profileError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
+    if (profileController === controller) profileController = null
     if (isCurrent() && currentRequestToken === requestToken) {
       isLoading.value = false
     }
@@ -315,6 +328,8 @@ watch(
 onBeforeUnmount(() => {
   disposed = true
   requestToken += 1
+  profileController?.abort()
+  profileController = null
   unsubscribeSession()
 })
 </script>

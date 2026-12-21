@@ -224,9 +224,11 @@ describe('Public user profile persistent error language', () => {
 
       expect(mocks.service.getUserProfile).toHaveBeenCalledExactlyOnceWith('user-2', {
         skipErrorToast: true,
+        signal: expect.any(AbortSignal),
       })
       expect(mocks.service.getRelation).toHaveBeenCalledExactlyOnceWith('user-2', {
         skipErrorToast: true,
+        signal: expect.any(AbortSignal),
       })
       const error = wrapper.get('.state-indicator--error')
       const description = error.get('.state-indicator__description')
@@ -285,8 +287,12 @@ describe('Public user profile persistent error language', () => {
       expect(actions.every((action) => !action.element.disabled)).toBe(true)
       expect(mocks.service.getUserProfile).toHaveBeenLastCalledWith('user-2', {
         skipErrorToast: true,
+        signal: expect.any(AbortSignal),
       })
-      expect(mocks.service.getRelation).toHaveBeenLastCalledWith('user-2', { skipErrorToast: true })
+      expect(mocks.service.getRelation).toHaveBeenLastCalledWith('user-2', {
+        skipErrorToast: true,
+        signal: expect.any(AbortSignal),
+      })
       expectReadCounts(2)
       expectNoSideEffects()
     }
