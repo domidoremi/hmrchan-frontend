@@ -157,6 +157,9 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   function flush() {
     if (hasUnsavedChanges) save()
   }
+  function flushWhenHidden() {
+    if (document.visibilityState === 'hidden') flush()
+  }
   function switchOwner(next: string | undefined) {
     flush()
     owner = next
@@ -224,7 +227,10 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       switchOwner(nextOwner)
     })
   })
-  onMounted(() => window.addEventListener('pagehide', flush))
+  onMounted(() => {
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flushWhenHidden)
+  })
   onDeactivated(flush)
   onBeforeUnmount(() => {
     isUnmounted = true
@@ -233,6 +239,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     unregister()
     unsubscribeSessionScope()
     window.removeEventListener('pagehide', flush)
+    document.removeEventListener('visibilitychange', flushWhenHidden)
   })
   return {
     status,
