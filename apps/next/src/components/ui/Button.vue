@@ -132,6 +132,7 @@ const showRightIcon = computed(() => !!props.icon && props.iconPosition === 'rig
 // CSS-based ripple effect (no GSAP)
 function createRipple(event: MouseEvent) {
   if (!shouldUseRipple.value || !rippleContainer.value || !buttonRef.value) return
+  if (document.body.dataset['motion'] === 'reduced') return
 
   const button = buttonRef.value
   const rect = button.getBoundingClientRect()

@@ -5,6 +5,31 @@ import Button from '../Button.vue'
 import buttonSource from '../Button.vue?raw'
 
 describe('Button', () => {
+  it('skips ripples while motion is reduced and resumes them when full motion returns', async () => {
+    const originalMotion = document.body.dataset['motion']
+    document.body.dataset['motion'] = 'reduced'
+    const wrapper = mount(Button, { slots: { default: 'Save' } })
+    try {
+      for (let click = 0; click < 3; click++) await wrapper.trigger('click')
+      expect(wrapper.findAll('.btn-ripple')).toHaveLength(0)
+      expect(wrapper.emitted('click')).toHaveLength(3)
+
+      document.body.dataset['motion'] = 'full'
+      await wrapper.trigger('click')
+      expect(wrapper.findAll('.btn-ripple')).toHaveLength(1)
+      await wrapper.get('.btn-ripple').trigger('animationend')
+
+      document.body.dataset['motion'] = 'reduced'
+      await wrapper.trigger('click')
+      expect(wrapper.findAll('.btn-ripple')).toHaveLength(0)
+      expect(wrapper.emitted('click')).toHaveLength(5)
+    } finally {
+      wrapper.unmount()
+      if (originalMotion === undefined) delete document.body.dataset['motion']
+      else document.body.dataset['motion'] = originalMotion
+    }
+  })
+
   it('removes an interrupted ripple without affecting the next click', async () => {
     const wrapper = mount(Button, { slots: { default: 'Save' } })
     try {
