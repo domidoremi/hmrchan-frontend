@@ -296,6 +296,76 @@ describe('useSessionManagement', () => {
     expect(session.isRevoking.value).toBe(false)
   })
 
+  describe('revoke-all response handling', () => {
+    it('reports an unsuccessful revoke-all response and allows a retry', async () => {
+      session.sessions.value = [currentDevice, otherDevice]
+      sessionMocks.revokeAllDevices
+        .mockResolvedValueOnce({ success: false, revoked_count: 0 })
+        .mockResolvedValueOnce({ success: true, revoked_count: 1 })
+
+      const pending = session.revokeAllOthers()
+      expect(session.isRevoking.value).toBe(true)
+      await pending
+
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+      expect(sessionMocks.error).toHaveBeenCalledExactlyOnceWith('devices.error.revokeAllFailed')
+      expect(sessionMocks.success).not.toHaveBeenCalled()
+      expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+      expect(session.sessions.value).toEqual([currentDevice, otherDevice])
+      expect(session.isRevoking.value).toBe(false)
+
+      const retry = session.revokeAllOthers()
+      expect(session.isRevoking.value).toBe(true)
+      await retry
+
+      expect(sessionMocks.revokeAllDevices).toHaveBeenCalledTimes(2)
+      expect(sessionMocks.error).toHaveBeenCalledOnce()
+      expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith('devices.success.revokedAll')
+      expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+      expect(session.sessions.value).toEqual([currentDevice])
+      expect(session.isRevoking.value).toBe(false)
+    })
+
+    it.each([0, 2])(
+      'refreshes when the revoke-all success flag is omitted with revoked_count %s',
+      async (revokedCount) => {
+        session.sessions.value = [currentDevice, otherDevice]
+        sessionMocks.revokeAllDevices.mockResolvedValueOnce({ revoked_count: revokedCount })
+
+        await session.revokeAllOthers()
+
+        expect(sessionMocks.revokeAllDevices).toHaveBeenCalledOnce()
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+        expect(sessionMocks.success).toHaveBeenCalledExactlyOnceWith('devices.success.revokedAll')
+        expect(sessionMocks.getDevices).toHaveBeenCalledOnce()
+        expect(session.sessions.value).toEqual([currentDevice])
+        expect(session.isRevoking.value).toBe(false)
+      }
+    )
+
+    it.each(['reset', 'dispose'])(
+      'ignores an unsuccessful revoke-all response after %s',
+      async (invalidation) => {
+        const write = Promise.withResolvers<{ success: boolean }>()
+        session.sessions.value = [currentDevice, otherDevice]
+        sessionMocks.revokeAllDevices.mockReturnValueOnce(write.promise)
+        const pending = session.revokeAllOthers()
+
+        if (invalidation === 'reset') session.resetSessionState()
+        else scope.stop()
+        write.resolve({ success: false })
+        await pending
+
+        expect(sessionMocks.error).not.toHaveBeenCalled()
+        expect(sessionMocks.success).not.toHaveBeenCalled()
+        expect(sessionMocks.getDevices).not.toHaveBeenCalled()
+        expect(session.sessions.value).toEqual(
+          invalidation === 'reset' ? [] : [currentDevice, otherDevice]
+        )
+      }
+    )
+  })
+
   describe.each([
     { action: 'trust', isTrusted: false },
     { action: 'untrust', isTrusted: true },

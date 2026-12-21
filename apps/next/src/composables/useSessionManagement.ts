@@ -200,8 +200,12 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
 
     isRevoking.value = true
     try {
-      await deviceService.revokeAllDevices()
+      const response = await deviceService.revokeAllDevices()
       if (!isCurrentSession(generation)) return
+      if (response.success === false) {
+        toastStore.error(t('devices.error.revokeAllFailed'))
+        return
+      }
       toastStore.success(t('devices.success.revokedAll'))
       await fetchSessions()
     } catch (error) {
