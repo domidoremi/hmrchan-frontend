@@ -809,6 +809,7 @@ const error = ref<string | null>(null)
 const eventsSource = ref<PublicPageDataSource | null>(null)
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
 const {
+  currentTime,
   currentYear,
   currentMonth,
   activeCategory,
@@ -884,6 +885,7 @@ const calendarDays = computed<CalendarDay[]>(() => {
     year: currentYear.value,
     month: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 })
 
@@ -905,6 +907,7 @@ function buildCalendarDay(date: Date): CalendarDay {
     date,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 }
 
@@ -913,6 +916,7 @@ const weekDays = computed(() => {
     anchor: plannerAnchorDate.value,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 })
 
@@ -937,11 +941,11 @@ const dateJumpValue = computed(() => {
 })
 
 const upcomingEvents = computed(() => {
-  return getUpcomingScheduleEvents(filteredEvents.value)
+  return getUpcomingScheduleEvents(filteredEvents.value, currentTime.value)
 })
 
 const todayEvents = computed(() => {
-  return getTodayScheduleEvents(filteredEvents.value)
+  return getTodayScheduleEvents(filteredEvents.value, currentTime.value)
 })
 
 const agendaSummaryLabel = computed(() => {

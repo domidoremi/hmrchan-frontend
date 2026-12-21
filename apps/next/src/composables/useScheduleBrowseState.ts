@@ -1,5 +1,6 @@
 import { computed, nextTick, ref, watch, type ComputedRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import {
   resolveSchedulePlannerStepTarget,
   type CalendarDay,
@@ -14,6 +15,7 @@ import {
 export function useScheduleBrowseState() {
   const route = useRoute()
   const router = useRouter()
+  const currentTime = useNow({ scheduler: (update) => useIntervalFn(update, 60_000) })
   const initial = readScheduleState(route.query)
   const currentYear = ref(initial.year)
   const currentMonth = ref(initial.month)
@@ -21,13 +23,15 @@ export function useScheduleBrowseState() {
   const selectedDay = ref<CalendarDay | null>(null)
   const plannerView = ref(initial.view)
   const isCurrentMonth = computed(() => {
-    const now = new Date()
+    const now = currentTime.value
     return currentYear.value === now.getFullYear() && currentMonth.value === now.getMonth()
   })
   const plannerAnchorDate = computed(
     () =>
       selectedDay.value?.fullDate ??
-      (isCurrentMonth.value ? new Date() : new Date(currentYear.value, currentMonth.value, 1))
+      (isCurrentMonth.value
+        ? currentTime.value
+        : new Date(currentYear.value, currentMonth.value, 1))
   )
   let selectionRevision = 0
   watch(
@@ -138,6 +142,7 @@ export function useScheduleBrowseState() {
   }
 
   return {
+    currentTime,
     currentYear,
     currentMonth,
     activeCategory,

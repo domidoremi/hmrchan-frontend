@@ -363,6 +363,140 @@ describe('SchedulePage', () => {
     }
   })
 
+  describe('live clock updates', () => {
+    it('refreshes the today marker, today agenda, and upcoming list after midnight', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      vi.setSystemTime(new Date(2026, 6, 14, 23, 59, 30))
+      scheduleApi.calendar.mockResolvedValue([
+        {
+          id: 'before-midnight',
+          title: 'Before midnight',
+          start: new Date(2026, 6, 14, 23, 59, 45).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+        {
+          id: 'after-midnight',
+          title: 'After midnight',
+          start: new Date(2026, 6, 15, 0, 10).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+      ])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          '/schedule?view=month&month=2026-07&date=2026-07-14&category=live'
+        )
+        const { wrapper, router } = mounted
+        const originalAddress = router.currentRoute.value.fullPath
+        const todayTitle = () =>
+          wrapper.get('.agenda-spotlight--primary .agenda-spotlight__value').text()
+        const upcomingTitles = () =>
+          wrapper.findAll('.agenda-events-list .event-title').map((title) => title.text())
+        expect(wrapper.get('.calendar-cell--today .day-number').text()).toBe('14')
+        expect(todayTitle()).toBe('Before midnight')
+        expect(upcomingTitles()).toEqual(['Before midnight', 'After midnight'])
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await flushPromises()
+
+        expect.soft(wrapper.get('.calendar-cell--today .day-number').text()).toBe('15')
+        expect.soft(todayTitle()).toBe('After midnight')
+        expect.soft(upcomingTitles()).toEqual(['After midnight'])
+        expect.soft(wrapper.get('.calendar-cell--selected .day-number').text()).toBe('14')
+        expect.soft(router.currentRoute.value.fullPath).toBe(originalAddress)
+      } finally {
+        mounted?.wrapper.unmount()
+        const remainingIntervals = vi.getTimerCount()
+        vi.useRealTimers()
+        expect(remainingIntervals).toBe(0)
+      }
+    })
+
+    it('updates the today action across a year boundary without changing the chosen date or address', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 30))
+      scheduleApi.calendar.mockResolvedValue([])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule(
+          '/schedule?view=month&month=2026-12&date=2026-12-25&category=live',
+          true
+        )
+        const { wrapper, router } = mounted
+        const originalAddress = router.currentRoute.value.fullPath
+        expect(wrapper.find('.today-btn').exists()).toBe(false)
+        expect(wrapper.get('.month-nav-title').text()).toBe('December 2026')
+        expect(wrapper.get('.calendar-cell--selected .day-number').text()).toBe('25')
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await flushPromises()
+
+        expect.soft(wrapper.find('.today-btn').exists()).toBe(true)
+        expect.soft(wrapper.get('.month-nav-title').text()).toBe('December 2026')
+        expect.soft(wrapper.get('.calendar-cell--selected .day-number').text()).toBe('25')
+        expect.soft(router.currentRoute.value.fullPath).toBe(originalAddress)
+        expect.soft(router.currentRoute.value.query).toEqual({
+          view: 'month',
+          month: '2026-12',
+          date: '2026-12-25',
+          category: 'live',
+        })
+      } finally {
+        mounted?.wrapper.unmount()
+        const remainingIntervals = vi.getTimerCount()
+        vi.useRealTimers()
+        expect(remainingIntervals).toBe(0)
+      }
+    })
+
+    it('removes a started event from upcoming on the next minute without user input', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      vi.setSystemTime(new Date(2026, 6, 14, 12))
+      scheduleApi.calendar.mockResolvedValue([
+        {
+          id: 'starting-soon',
+          title: 'Starting soon',
+          start: new Date(2026, 6, 14, 12, 0, 30).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+        {
+          id: 'later-event',
+          title: 'Later event',
+          start: new Date(2026, 6, 14, 12, 2).toISOString(),
+          allDay: false,
+          category: 'live',
+        },
+      ])
+      let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+
+      try {
+        mounted = await mountSchedule('/schedule?view=month&month=2026-07&date=2026-07-14')
+        const { wrapper, router } = mounted
+        const originalAddress = router.currentRoute.value.fullPath
+        const upcomingTitles = () =>
+          wrapper.findAll('.agenda-events-list .event-title').map((title) => title.text())
+        expect(upcomingTitles()).toEqual(['Starting soon', 'Later event'])
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        await flushPromises()
+
+        expect.soft(upcomingTitles()).toEqual(['Later event'])
+        expect.soft(wrapper.get('.calendar-cell--selected .day-number').text()).toBe('14')
+        expect.soft(router.currentRoute.value.fullPath).toBe(originalAddress)
+      } finally {
+        mounted?.wrapper.unmount()
+        const remainingIntervals = vi.getTimerCount()
+        vi.useRealTimers()
+        expect(remainingIntervals).toBe(0)
+      }
+    })
+  })
+
   it.each(['direct detail', 'calendar click', 'direct detail with stale metadata'] as const)(
     'shows the correct date for a Japan all-day event opened by %s',
     async (entry) => {
