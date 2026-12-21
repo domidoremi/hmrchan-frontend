@@ -91,6 +91,43 @@ describe('discussion drafts', () => {
     expect(second.fields.category.value).toBe('sharing')
     expect(second.fields.selectedPosts.value[0]?.id).toBe('post-1')
   })
+  it('saves the final edit when the page becomes hidden before the debounce', () => {
+    const state = setup()
+    state.fields.content.value = 'Final edit before switching apps'
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    expect(state.draft.status.value).toBe('saved')
+    expect(setup().fields.content.value).toBe('Final edit before switching apps')
+  })
+  it('keeps the debounce when the page becomes visible', () => {
+    const state = setup()
+    state.fields.content.value = 'Still editing'
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    expect(state.draft.status.value).toBe('pending')
+    expect(setup().fields.content.value).toBe('')
+    vi.advanceTimersByTime(350)
+    expect(setup().fields.content.value).toBe('Still editing')
+  })
+  it('does not retry a failed save on visibility changes after unmounting', () => {
+    const state = setup()
+    state.fields.content.value = 'Unsaved before unmount'
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    mounted.pop()?.unmount()
+    expect(state.draft.status.value).toBe('failed')
+    write.mockClear()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    expect(write).not.toHaveBeenCalled()
+  })
   it('keeps drafts isolated when the account changes', async () => {
     transitionAuthSessionScope('alice')
     const state = setup()
