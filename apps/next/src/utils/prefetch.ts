@@ -381,23 +381,25 @@ export async function prefetchPostDetail(
     canStart = () => true,
   }: { includeComments?: boolean; canStart?: () => boolean } = {}
 ): Promise<void> {
-  if (!postId || !canStart()) {
+  const generation = prefetchGeneration
+  const isCurrent = () => generation === prefetchGeneration && canStart()
+  if (!postId || !isCurrent()) {
     return
   }
 
   await prefetchData(async () => {
-    if (!canStart()) return
+    if (!isCurrent()) return
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
       import('@/api/commentService'),
       import('@/utils/cache'),
     ])
-    if (!canStart()) return
+    if (!isCurrent()) return
 
     const postPromise = getPublicPostDetail(
       postId,
       (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
-      { isCurrent: canStart }
+      { isCurrent }
     )
 
     if (includeComments) {

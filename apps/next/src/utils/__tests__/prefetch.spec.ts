@@ -518,11 +518,86 @@ describe('prefetch utilities', () => {
     }
   )
 
-  it('caches a detail response while the prefetch session is current', async () => {
-    const { prefetchPostDetail } = await loadPrefetchModule()
+  it('does not request a post after disposal during the local detail read', async () => {
+    const started = Promise.withResolvers<void>()
+    const cached = Promise.withResolvers<undefined>()
+    const completed = Promise.withResolvers<void>()
+    mocks.getPostEntity.mockImplementationOnce(() => {
+      started.resolve()
+      return cached.promise
+    })
+    mocks.getPost.mockResolvedValue({ id: 'post-disposed-read' })
+    mocks.getPublicPostDetail.mockImplementationOnce(
+      async (...args: Parameters<typeof getPublicPostDetail>) => {
+        try {
+          return await getPublicPostDetail(...args)
+        } finally {
+          completed.resolve()
+        }
+      }
+    )
+    const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+    const pending = prefetchPostDetail('post-disposed-read')
+    await started.promise
+
+    disposePrefetch()
+    await pending
+    cached.resolve(undefined)
+    await completed.promise
+    await vi.runAllTimersAsync()
+
+    expect(mocks.getPost).not.toHaveBeenCalled()
+    expect(mocks.getPostComments).not.toHaveBeenCalled()
+    expect(mocks.setPostEntity).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'discards detail responses after disposal even with a current callback (cache hit: %s)',
+    async (cacheHit) => {
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      const checked = Promise.withResolvers<void>()
+      let responseReleased = false
+      mocks.getPostEntity.mockResolvedValue(cacheHit ? { id: 'post-disposed-response' } : undefined)
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      mocks.getPublicPostDetail.mockImplementationOnce(
+        (...[postId, fetcher, config]: Parameters<typeof getPublicPostDetail>) =>
+          getPublicPostDetail(postId, fetcher, {
+            ...config,
+            isCurrent: () => {
+              const current = config?.isCurrent?.() ?? true
+              if (responseReleased) checked.resolve()
+              return current
+            },
+          })
+      )
+      const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+      const pending = prefetchPostDetail('post-disposed-response', { canStart: () => true })
+      await started.promise
+
+      disposePrefetch()
+      await pending
+      responseReleased = true
+      response.resolve({ id: 'post-disposed-response' })
+      await checked.promise
+      await vi.runAllTimersAsync()
+
+      expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('post-disposed-response', {
+        skipErrorToast: true,
+      })
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it('caches a detail response from a new prefetch after disposal', async () => {
+    const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
     const post = { id: 'post-current' }
     mocks.getPost.mockResolvedValueOnce(post)
 
+    disposePrefetch()
     await prefetchPostDetail(post.id, { canStart: () => true })
 
     expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(post.id, { skipErrorToast: true })
