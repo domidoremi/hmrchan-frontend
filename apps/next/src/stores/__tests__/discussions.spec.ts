@@ -10,11 +10,12 @@ const mocks = vi.hoisted(() => ({
   getComments: vi.fn(),
   getSummary: vi.fn(),
   snapshot: vi.fn(),
+  writeSnapshot: vi.fn(),
 }))
 vi.mock('@/api/discussionService', () => ({ discussionService: mocks }))
 vi.mock('@/utils/cache', () => ({
   getPublicSnapshot: mocks.snapshot,
-  setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+  setPublicSnapshot: mocks.writeSnapshot,
 }))
 
 const discussion = (id: string): Discussion => ({
@@ -56,6 +57,16 @@ function holdSnapshot<T>() {
   return { ...pending, started: started.promise }
 }
 
+function holdSnapshotWrite() {
+  const pending = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  mocks.writeSnapshot.mockImplementationOnce(() => {
+    started.resolve()
+    return pending.promise
+  })
+  return { ...pending, started: started.promise }
+}
+
 describe('public discussions', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -64,6 +75,7 @@ describe('public discussions', () => {
     mocks.get.mockReset()
     mocks.getComments.mockReset()
     mocks.snapshot.mockReset()
+    mocks.writeSnapshot.mockReset().mockResolvedValue(undefined)
   })
 
   it('counts the completed public cursor feed without requesting private account totals', async () => {
@@ -140,6 +152,173 @@ describe('public discussions', () => {
     expect(store.total).toBe(0)
     expect(mocks.getSummary).not.toHaveBeenCalled()
   })
+
+  it('keeps successful live feed pagination when snapshot writes fail', async () => {
+    mocks.list
+      .mockResolvedValueOnce(page([discussion('one')], 'page-two'))
+      .mockResolvedValueOnce(page([discussion('one'), discussion('two')]))
+    mocks.writeSnapshot.mockRejectedValue(
+      new DOMException('Data could not be cloned', 'DataCloneError')
+    )
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchDiscussions(true)).resolves.toBe(true)
+    expect(store.items.map((item) => item.id)).toEqual(['one'])
+    expect(store.nextCursor).toBe('page-two')
+    expect(store.total).toBeNull()
+    expect(store.hasMore).toBe(true)
+    expect(store.error).toBeNull()
+    expect(store.source).toBe('live')
+
+    await expect(store.loadMore()).resolves.toBe(true)
+    expect(mocks.list.mock.lastCall?.[0]).toEqual({ limit: 20, cursor: 'page-two' })
+    expect(store.items.map((item) => item.id)).toEqual(['one', 'two'])
+    expect(store.total).toBe(2)
+    expect(store.nextCursor).toBeNull()
+    expect(store.hasMore).toBe(false)
+    expect(store.isLoading).toBe(false)
+    expect(store.error).toBeNull()
+    expect(store.source).toBe('live')
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('keeps a successful live detail when its snapshot write fails', async () => {
+    const liveDiscussion = discussion('one')
+    mocks.get.mockResolvedValue(liveDiscussion)
+    mocks.writeSnapshot.mockRejectedValue(
+      new DOMException('Data could not be cloned', 'DataCloneError')
+    )
+    const store = useDiscussionsStore()
+    store.error = 'community.error.fetchFailed'
+
+    await expect(store.fetchDiscussion('one')).resolves.toEqual(liveDiscussion)
+    expect(store.currentDiscussion).toEqual(liveDiscussion)
+    expect(store.error).toBeNull()
+    expect(store.source).toBe('live')
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('keeps successful live comment pagination when snapshot writes fail', async () => {
+    mocks.getComments
+      .mockResolvedValueOnce(page([comment('first', 'one')], 'page-two'))
+      .mockResolvedValueOnce(page([comment('first', 'one'), comment('second', 'one')]))
+    mocks.writeSnapshot.mockRejectedValue(
+      new DOMException('Data could not be cloned', 'DataCloneError')
+    )
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchComments('one', true)).resolves.toBe(true)
+    expect(store.currentComments.map((item) => item.id)).toEqual(['first'])
+    expect(store.commentsTotal).toBe(1)
+    expect(store.hasMoreComments).toBe(true)
+    expect(store.source).toBe('live')
+
+    await expect(store.loadMoreComments('one')).resolves.toBe(true)
+    expect(mocks.getComments.mock.lastCall?.slice(0, 2)).toEqual([
+      'one',
+      { limit: 20, cursor: 'page-two' },
+    ])
+    expect(store.currentComments.map((item) => item.id)).toEqual(['first', 'second'])
+    expect(store.commentsTotal).toBe(2)
+    expect(store.hasMoreComments).toBe(false)
+    expect(store.commentsLoading).toBe(false)
+    expect(store.error).toBeNull()
+    expect(store.source).toBe('live')
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+  })
+
+  it.each(['resolved', 'rejected'])(
+    'cancels a superseded live feed after its snapshot write is %s',
+    async (writeResult) => {
+      mocks.list
+        .mockResolvedValueOnce(page([discussion('older')], 'older-cursor'))
+        .mockResolvedValueOnce(page([discussion('current')], 'current-cursor'))
+      const snapshot = holdSnapshotWrite()
+      const store = useDiscussionsStore()
+      const pending = store.fetchDiscussions(true)
+      await snapshot.started
+
+      await expect(store.fetchDiscussions(true)).resolves.toBe(true)
+      if (writeResult === 'resolved') snapshot.resolve()
+      else snapshot.reject(new Error('snapshot write failed'))
+
+      await expect(pending).resolves.toBe(false)
+      expect(store.items.map((item) => item.id)).toEqual(['current'])
+      expect(store.nextCursor).toBe('current-cursor')
+      expect(store.total).toBeNull()
+      expect(store.hasMore).toBe(true)
+      expect(store.isLoading).toBe(false)
+      expect(store.error).toBeNull()
+      expect(store.source).toBe('live')
+    }
+  )
+
+  it.each(['resolved', 'rejected'])(
+    'cancels a superseded live detail after its snapshot write is %s',
+    async (writeResult) => {
+      mocks.get
+        .mockResolvedValueOnce(discussion('older'))
+        .mockResolvedValueOnce(discussion('current'))
+      const snapshot = holdSnapshotWrite()
+      const olderController = new AbortController()
+      const currentController = new AbortController()
+      const store = useDiscussionsStore()
+      const pending = store.fetchDiscussion('older', { signal: olderController.signal })
+      await snapshot.started
+
+      await store.fetchDiscussion('current', { signal: currentController.signal })
+      expect(olderController.signal.aborted).toBe(false)
+      if (writeResult === 'resolved') snapshot.resolve()
+      else snapshot.reject(new Error('snapshot write failed'))
+
+      await expect(pending).resolves.toBeNull()
+      expect(store.currentDiscussion?.id).toBe('current')
+      expect(store.error).toBeNull()
+      expect(store.source).toBe('live')
+    }
+  )
+
+  it('cancels an externally aborted detail after its snapshot write completes', async () => {
+    mocks.get.mockResolvedValue(discussion('one'))
+    const snapshot = holdSnapshotWrite()
+    const controller = new AbortController()
+    const store = useDiscussionsStore()
+    const pending = store.fetchDiscussion('one', { signal: controller.signal })
+    await snapshot.started
+
+    controller.abort()
+    snapshot.resolve()
+
+    await expect(pending).resolves.toBeNull()
+    expect(store.currentDiscussion?.id).toBe('one')
+    expect(store.error).toBeNull()
+    expect(store.source).toBe('live')
+  })
+
+  it.each(['resolved', 'rejected'])(
+    'cancels superseded live comments after their snapshot write is %s',
+    async (writeResult) => {
+      mocks.getComments
+        .mockResolvedValueOnce(page([comment('older-comment', 'older')], 'older-cursor'))
+        .mockResolvedValueOnce(page([comment('current-comment', 'current')]))
+      const snapshot = holdSnapshotWrite()
+      const store = useDiscussionsStore()
+      const pending = store.fetchComments('older', true)
+      await snapshot.started
+
+      await expect(store.fetchComments('current', true)).resolves.toBe(true)
+      if (writeResult === 'resolved') snapshot.resolve()
+      else snapshot.reject(new Error('snapshot write failed'))
+
+      await expect(pending).resolves.toBe(false)
+      expect(store.currentComments.map((item) => item.id)).toEqual(['current-comment'])
+      expect(store.commentsTotal).toBe(1)
+      expect(store.hasMoreComments).toBe(false)
+      expect(store.commentsLoading).toBe(false)
+      expect(store.error).toBeNull()
+      expect(store.source).toBe('live')
+    }
+  )
 
   it.each(['cached', 'missing'])(
     'keeps a refreshed feed when an older append snapshot finishes (%s)',

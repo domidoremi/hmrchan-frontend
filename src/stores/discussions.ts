@@ -111,7 +111,12 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       hasMoreState.value = Boolean(res.has_more && res.next_cursor)
       total.value = hasMoreState.value ? null : items.value.length
       source.value = 'live'
-      await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, res)
+      try {
+        await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, res)
+      } catch {
+        // Snapshot persistence is best effort; keep the successful live response.
+      }
+      if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
       return true
     } catch (err) {
       if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
@@ -184,7 +189,12 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       currentDiscussion.value = discussion
       error.value = null
       source.value = 'live'
-      await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id }, discussion)
+      try {
+        await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id }, discussion)
+      } catch {
+        // Snapshot persistence is best effort; keep the successful live response.
+      }
+      if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
       return currentDiscussion.value
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return null
@@ -259,11 +269,16 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       commentsNextCursor.value = res.next_cursor ?? null
       hasMoreCommentsState.value = Boolean(res.has_more && res.next_cursor)
       source.value = 'live'
-      await setPublicSnapshot(
-        DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
-        { id: discussionId, cursor: params.cursor, limit: params.limit },
-        res
-      )
+      try {
+        await setPublicSnapshot(
+          DISCUSSION_COMMENTS_SNAPSHOT_SCOPE,
+          { id: discussionId, cursor: params.cursor, limit: params.limit },
+          res
+        )
+      } catch {
+        // Snapshot persistence is best effort; keep the successful live response.
+      }
+      if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
       return true
     } catch (err) {
       if (controller.signal.aborted || requestToken !== fetchCommentsToken) return false
