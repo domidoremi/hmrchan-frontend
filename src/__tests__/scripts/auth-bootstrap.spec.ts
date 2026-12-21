@@ -29,11 +29,11 @@ afterEach(() => {
 function listFiles(root: string): string[] {
   const files: string[] = []
 
-  for (const entry of readdirSync(root)) {
-    const path = join(root, entry)
-    const stat = statSync(path)
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name)
+    const stat = entry.isSymbolicLink() ? statSync(path) : entry
     if (stat.isDirectory()) {
-      if (entry === 'node_modules' || entry === 'dist') continue
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue
       files.push(...listFiles(path))
       continue
     }
