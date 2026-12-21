@@ -812,7 +812,11 @@ export const homeService = {
     try {
       const result = await this.getHome(config)
       throwIfAborted()
-      await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, result.payload)
+      try {
+        await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, result.payload)
+      } catch {
+        // Snapshot persistence must not discard a successful aggregate response.
+      }
       throwIfAborted()
       return {
         ...result,
@@ -863,7 +867,11 @@ export const homeService = {
         schedules: scheduleHighlightsResult.value.payload,
         community: communityHighlightsResult.value.payload,
       })
-      await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, payload)
+      try {
+        await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, payload)
+      } catch {
+        // Snapshot persistence must not discard successful support responses.
+      }
       throwIfAborted()
 
       return {
