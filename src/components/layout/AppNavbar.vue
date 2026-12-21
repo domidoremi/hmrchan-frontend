@@ -398,23 +398,40 @@ const desktopSearchInputRef = useTemplateRef<HTMLInputElement>('desktopSearchInp
 
 const desktopSearchInputId = 'navbar-desktop-search'
 
-const { isTopMost: isSettingsTrapTopMost } = useFocusTrap(settingsDropdownRef, showSettings, {
-  autoFocus: true,
-  restoreFocus: false,
-  onEscape: () => closeSettings({ restoreFocus: true }),
-})
+const { isTopMost: isSettingsTrapTopMost, focusFirst: focusSettingsDropdown } = useFocusTrap(
+  settingsDropdownRef,
+  showSettings,
+  {
+    autoFocus: false,
+    restoreFocus: false,
+    onEscape: () => closeSettings({ restoreFocus: true }),
+  }
+)
 
-const { isTopMost: isUserTrapTopMost } = useFocusTrap(userDropdownRef, showUserMenu, {
-  autoFocus: true,
-  restoreFocus: false,
-  initialFocus: '.user-menu-card',
-  onEscape: () => closeUserMenu({ restoreFocus: true }),
-})
+const { isTopMost: isUserTrapTopMost, focusFirst: focusUserDropdown } = useFocusTrap(
+  userDropdownRef,
+  showUserMenu,
+  {
+    autoFocus: false,
+    restoreFocus: false,
+    initialFocus: '.user-menu-card',
+    onEscape: () => closeUserMenu({ restoreFocus: true }),
+  }
+)
 
 const settingsDropdownStyle = ref<Record<string, string>>({})
 const userDropdownStyle = ref<Record<string, string>>({})
 const isSettingsDropdownPositioned = ref(false)
 const isUserDropdownPositioned = ref(false)
+
+watch(
+  [isSettingsDropdownPositioned, isUserDropdownPositioned],
+  ([settingsPositioned, userPositioned]) => {
+    if (settingsPositioned && showSettings.value) focusSettingsDropdown()
+    if (userPositioned && showUserMenu.value) focusUserDropdown()
+  },
+  { flush: 'post' }
+)
 
 const isMobile = ref(false)
 const isNavbarHidden = ref(false)
