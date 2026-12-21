@@ -2160,6 +2160,58 @@ describe('PostDetailPage', () => {
     expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['pixel', { deltaX: 48, deltaMode: 0 }, 3],
+    ['line', { deltaX: 3, deltaMode: 1 }, 3],
+    ['shift line', { deltaY: 3, deltaMode: 1, shiftKey: true }, 3],
+    ['page', { deltaX: 0.25, deltaMode: 2 }, 1],
+    ['shift page', { deltaY: 0.25, deltaMode: 2, shiftKey: true }, 1],
+  ] as const)('normalizes %s wheel gestures before post confirmation', async (_, init, count) => {
+    vi.stubGlobal('innerWidth', 640)
+    vi.stubGlobal('innerHeight', 320)
+    enablePostNavigation()
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    vi.spyOn(performance, 'now').mockReturnValue(100)
+    const stage = wrapper.get('.post-stage').element
+    const gesture = () => {
+      for (let index = 0; index < count; index++) {
+        const wheel = new WheelEvent('wheel', { ...init, cancelable: true })
+        stage.dispatchEvent(wheel)
+        expect(wheel.defaultPrevented).toBe(index === count - 1)
+      }
+    }
+
+    gesture()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.post-nav-hint').attributes('data-direction')).toBe('left')
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    gesture()
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+  })
+
+  it.each([
+    ['vertical line', { deltaX: 3, deltaY: 12, deltaMode: 1 }],
+    ['vertical page', { deltaY: 1, deltaMode: 2 }],
+    ['control line', { deltaX: 12, deltaMode: 1, ctrlKey: true }],
+    ['meta page', { deltaX: 1, deltaMode: 2, metaKey: true }],
+  ] as const)('preserves native %s wheel gestures', async (_, init) => {
+    enablePostNavigation()
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    for (let index = 0; index < 2; index++) {
+      const wheel = new WheelEvent('wheel', { ...init, cancelable: true })
+      stage.dispatchEvent(wheel)
+      expect(wheel.defaultPrevented).toBe(false)
+    }
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+  })
+
   it('requires consecutive gestures at the same edge of the gallery', async () => {
     enablePostNavigation()
     mocks.loadCachedPostMock.mockResolvedValue({

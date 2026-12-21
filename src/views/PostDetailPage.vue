@@ -1033,9 +1033,15 @@ function handleWheel(event: WheelEvent) {
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
+  const deltaUnit =
+    event.deltaMode === WheelEvent.DOM_DELTA_LINE
+      ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? window.innerWidth
+        : 1
   const wheelIntent = resolvePostDetailWheelIntent({
-    deltaX: event.deltaX,
-    deltaY: event.deltaY,
+    deltaX: event.deltaX * deltaUnit,
+    deltaY: event.deltaY * deltaUnit,
     shiftKey: event.shiftKey,
     now: performance.now(),
     state: { accumulator: wheelAccumulator.value, lastEventTime: lastWheelTime.value },
