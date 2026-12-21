@@ -104,4 +104,35 @@ describe('media URL recognition with configured API bases', () => {
       expect(isMediaThumbnailUrl(source)).toBe(isThumbnail)
     }
   })
+
+  it.each([
+    ['?source=', '/api/v1'],
+    ['#', '/api/v1'],
+    ['?source=', '/backend/v2'],
+    ['#', '/backend/v2'],
+  ])('ignores embedded media URLs after %s for API base %s', (marker, apiBase) => {
+    vi.stubEnv('VITE_API_ENDPOINT', '/backend/v2')
+    const mediaId = '2d43c52e-83d6-46a1-a125-707f54119a2f'
+    const source = `https://images.example/cover.png${marker}${apiBase}/media/${mediaId}/thumbnail`
+
+    expect(extractMediaIdFromUrl(source)).toBeNull()
+    expect(normalizeToThumbnailUrl(source)).toBe(source)
+    expect(getThumbnailSrcset(source)).toBeNull()
+    expect(isMediaThumbnailUrl(source)).toBe(false)
+  })
+
+  it.each(['?source=', '#'])(
+    'uses the pathname media ID when %s references the configured API base',
+    (marker) => {
+      vi.stubEnv('VITE_API_ENDPOINT', '/backend/v2')
+      const mediaId = '2d43c52e-83d6-46a1-a125-707f54119a2f'
+      const referencedMediaId = '123e4567-e89b-12d3-a456-426614174010'
+      const source = `/api/v1/media/${mediaId}/thumbnail${marker}/backend/v2/media/${referencedMediaId}/stream`
+
+      expect(extractMediaIdFromUrl(source)).toBe(mediaId)
+      expect(normalizeToThumbnailUrl(source, 'small')).toBe(getMediaThumbnailUrl(mediaId, 'small'))
+      expect(getThumbnailSrcset(source)).toBe(getMediaThumbnailSrcset(mediaId))
+      expect(isMediaThumbnailUrl(source)).toBe(true)
+    }
+  )
 })

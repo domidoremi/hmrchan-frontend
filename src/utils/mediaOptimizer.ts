@@ -104,11 +104,12 @@ export function getMediaThumbnailSrcset(mediaId?: string | null): string | null 
 }
 
 function getMediaResourcePath(url: string): string | null {
+  const resourceUrl = url.split(/[?#]/, 1)[0] ?? ''
   const basePath = getMediaApiBaseUrl().replace(/^https?:\/\/[^/]+/i, '')
-  const normalized = url.toLowerCase()
+  const normalized = resourceUrl.toLowerCase()
   for (const prefix of [`${basePath}/media/`, '/api/v1/media/']) {
     const start = normalized.indexOf(prefix.toLowerCase())
-    if (start >= 0) return url.slice(start + prefix.length)
+    if (start >= 0) return resourceUrl.slice(start + prefix.length)
   }
   return null
 }
