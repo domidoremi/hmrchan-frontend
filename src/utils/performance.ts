@@ -63,8 +63,8 @@ export function debounce<T extends (...args: Parameters<T>) => void>(
       clearTimeout(timeoutId)
     }
     timeoutId = setTimeout(() => {
-      fn(...args)
       timeoutId = null
+      fn(...args)
     }, delay)
   }
 

@@ -131,6 +131,37 @@ describe('performance helpers', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps work scheduled by a debounced callback cancellable', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const debounced = debounce(callback, 100)
+    callback.mockImplementationOnce(() => debounced('second'))
+
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    debounced.cancel?.()
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledTimes(1)
+  })
+
+  it('delays work scheduled by a debounced callback until the next timeout', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const debounced = debounce(callback, 100)
+    callback.mockImplementationOnce(() => debounced('second'))
+
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    vi.advanceTimersByTime(99)
+    expect(callback).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1)
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('second')
+  })
+
   it('throttles callbacks to the next animation frame and clears pending work on cancel', () => {
     const callback = vi.fn()
     const throttled = throttleRAF(callback)
