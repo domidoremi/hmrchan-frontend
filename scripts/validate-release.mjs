@@ -38,6 +38,7 @@ import {
 import { sanitizeValidationArtifact } from './lib/validation-artifact-sanitizer.js'
 import { CommandRunError, runCommand } from './lib/command-runner.js'
 import { buildVitestFailureSummary } from './lib/vitest-failure-summary.js'
+import { buildBundleBudgetFailureSummary } from './lib/bundle-budget.js'
 
 const STATIC_GATE_COMMAND_TIMEOUT_MS = Number(
   process.env.VALIDATION_STATIC_COMMAND_TIMEOUT_MS ?? 10 * 60 * 1000
@@ -259,18 +260,36 @@ async function readUnitTestFailureSummary(reportPath) {
   }
 }
 
+function buildBundleBudgetReportPath(command, artifactDir, quiet) {
+  if (!quiet || command.length !== 3 || command.join(' ') !== 'bun run check:bundle-budget') {
+    return null
+  }
+  return path.join(artifactDir, `bundle-budget-${randomUUID()}.json`)
+}
+
+async function readBundleBudgetFailureSummary(reportPath) {
+  try {
+    return buildBundleBudgetFailureSummary(JSON.parse(await readFile(reportPath, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
 async function runStageCommands(stageRecord, commands, env, options = {}) {
   const results = []
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index]
     const artifactDir = buildCommandArtifactDir(stageRecord, command, index)
     const unitTestCommand = buildUnitTestCommand(command, artifactDir, options.quiet)
+    const bundleBudgetReportPath = buildBundleBudgetReportPath(command, artifactDir, options.quiet)
     if (options.quiet) {
       console.log(`  → ${command.join(' ')} (artifacts: ${artifactDir})`)
     }
     try {
       const result = await runCommand(unitTestCommand.command, {
-        env,
+        env: bundleBudgetReportPath
+          ? { ...env, BUNDLE_BUDGET_REPORT_FILE: bundleBudgetReportPath }
+          : env,
         timeoutMs: options.timeoutMs,
         artifactDir,
         stdio: options.quiet ? 'pipe' : 'inherit',
@@ -298,6 +317,16 @@ async function runStageCommands(stageRecord, commands, env, options = {}) {
       ) {
         const summary = await readUnitTestFailureSummary(unitTestCommand.reportPath)
         if (summary) result.testFailureSummary = summary
+      }
+      if (
+        bundleBudgetReportPath &&
+        result.status === 'failed' &&
+        result.exitCode != null &&
+        !result.timedOut &&
+        !result.signal
+      ) {
+        const summary = await readBundleBudgetFailureSummary(bundleBudgetReportPath)
+        if (summary) result.bundleBudgetFailureSummary = summary
       }
       results.push(result)
       const stageError = new Error(result.reason)

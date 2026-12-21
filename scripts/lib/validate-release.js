@@ -164,6 +164,14 @@ export function buildValidationFailureAnnotation(stage) {
         `Failed test files (${summary.failedFileCount}/${summary.totalFileCount}): ${summary.failedFiles.join(', ')}${omittedCount > 0 ? `; ${omittedCount} more` : ''}.`
       )
     }
+    const budgetSummary = failedCommand.bundleBudgetFailureSummary
+    if (budgetSummary) {
+      const metrics = budgetSummary.violations.map(({ metric, actual, limit, overBy }) => {
+        const unit = metric.endsWith('Bytes') ? ' B' : ''
+        return `${metric} actual=${actual}${unit}, limit=${limit}${unit}, overBy=${overBy}${unit}`
+      })
+      details.push(`Bundle budget: ${metrics.join('; ')}.`)
+    }
   }
   details.push('See validation artifacts for details.')
 

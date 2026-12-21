@@ -120,6 +120,31 @@ describe('validate release helpers', () => {
     )
   })
 
+  it('includes exact bundle budget values in the parent failure annotation', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        {
+          command: 'bun run check:bundle-budget',
+          status: 'failed',
+          exitCode: 1,
+          bundleBudgetFailureSummary: {
+            violations: [
+              { metric: 'totalJsBytes', actual: 1955001, limit: 1955000, overBy: 1 },
+              { metric: 'homeInitialAssetCount', actual: 9, limit: 8, overBy: 1 },
+            ],
+          },
+        },
+      ],
+    })
+
+    expect(annotation).toContain('Failed command: bun run check:bundle-budget. Exit code: 1.')
+    expect(annotation).toContain(
+      'Bundle budget: totalJsBytes actual=1955001 B, limit=1955000 B, overBy=1 B; homeInitialAssetCount actual=9, limit=8, overBy=1.'
+    )
+    expect(annotation).not.toContain('MiB')
+  })
+
   it('runs maintainability, text style, and frontend pattern checks in release static gates', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const packageJson = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))

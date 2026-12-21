@@ -1,4 +1,5 @@
 import type { VitestFailureSummary } from './vitest-failure-summary.js'
+import type { BundleBudgetFailureSummary } from './bundle-budget.js'
 
 export const VALIDATION_MODES: readonly [
   'hook',
@@ -110,6 +111,7 @@ export function buildValidationFailureAnnotation(stage: {
     exitCode?: number | null
     timedOut?: boolean
     testFailureSummary?: VitestFailureSummary
+    bundleBudgetFailureSummary?: BundleBudgetFailureSummary
   }[]
 }): string
 export function classifyValidationChanges(

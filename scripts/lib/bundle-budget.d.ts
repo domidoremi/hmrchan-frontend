@@ -43,6 +43,12 @@ interface BundleBudgetResult {
   violations: BundleBudgetViolation[]
 }
 
+export interface BundleBudgetFailureSummary {
+  violations: Pick<BundleBudgetViolation, 'metric' | 'actual' | 'limit' | 'overBy'>[]
+}
+
+export function buildBundleBudgetFailureSummary(report: unknown): BundleBudgetFailureSummary | null
+
 export function countHomeInitialAssets(indexHtml?: string | null): HomeInitialAssets
 export function collectBundleBudgetMetrics(options?: {
   distDir?: string | undefined
