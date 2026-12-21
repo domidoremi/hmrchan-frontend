@@ -100,6 +100,15 @@ export function resolveValidationArtifactDir(options: {
   timestamp: string
 }): string
 export function buildValidationStageArtifactDir(rootArtifactDir: string, stageId: string): string
+export function buildValidationFailureAnnotation(stage: {
+  id: ValidationStageId
+  commands?: readonly {
+    command: string
+    status: string
+    exitCode?: number | null
+    timedOut?: boolean
+  }[]
+}): string
 export function classifyValidationChanges(
   changedFiles?: readonly string[] | null
 ): ValidationChanges

@@ -146,6 +146,24 @@ export function buildValidationStageArtifactDir(rootArtifactDir, stageId) {
   return path.join(rootArtifactDir, 'stages', stageId)
 }
 
+export function buildValidationFailureAnnotation(stage) {
+  const details = [`Validation failed in ${stage.id}.`]
+  const failedCommand = stage.commands?.find((command) => command.status !== 'passed')
+  if (failedCommand) {
+    details.push(`Failed command: ${failedCommand.command}.`)
+    if (failedCommand.exitCode != null) {
+      details.push(`Exit code: ${failedCommand.exitCode}.`)
+    }
+    if (failedCommand.timedOut) {
+      details.push('Command timed out.')
+    }
+  }
+  details.push('See validation artifacts for details.')
+
+  const message = details.join(' ').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+  return `::error title=Release validation failed::${message}`
+}
+
 export function classifyValidationChanges(changedFiles) {
   const normalizedFiles = [
     ...new Set((changedFiles ?? []).map(normalizeFilePath).filter(Boolean)),

@@ -8,6 +8,7 @@ import {
   formatFatalAuthBootstrapProbe,
 } from '../../../scripts/lib/auth-bootstrap.js'
 import {
+  buildValidationFailureAnnotation,
   buildValidationMarkdownSummary,
   buildValidationSummary,
   classifyValidationChanges,
@@ -22,6 +23,56 @@ import {
 } from '../../../scripts/lib/validation-artifact-sanitizer.js'
 
 describe('validate release helpers', () => {
+  it('annotates the failed validation command without including earlier successful commands', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        { command: 'bun run format:check', status: 'passed' },
+        { command: 'bun run test:unit', status: 'failed', exitCode: 1 },
+      ],
+    })
+
+    expect(annotation).toBe(
+      '::error title=Release validation failed::Validation failed in stage-1-local-static. Failed command: bun run test:unit. Exit code: 1. See validation artifacts for details.'
+    )
+  })
+
+  it('identifies a command timeout without inventing an exit code', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-hook-static',
+      commands: [
+        { command: 'bun run type-check', status: 'timed-out', exitCode: null, timedOut: true },
+      ],
+    })
+
+    expect(annotation).toContain('Failed command: bun run type-check.')
+    expect(annotation).toContain('Command timed out.')
+    expect(annotation).not.toContain('Exit code:')
+  })
+
+  it('reports a failed stage without exposing its diagnostic details', () => {
+    const stage = {
+      id: 'stage-0-contract-self-check' as const,
+      reason: 'Detailed diagnostic output',
+      target: 'https://example.test/private-target',
+      artifactDir: '/tmp/private-validation-artifacts',
+    }
+
+    expect(buildValidationFailureAnnotation(stage)).toBe(
+      '::error title=Release validation failed::Validation failed in stage-0-contract-self-check. See validation artifacts for details.'
+    )
+  })
+
+  it('escapes percent signs and line breaks in annotation messages', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [{ command: 'check 10%\r\nnext line', status: 'error' }],
+    })
+
+    expect(annotation).toContain('Failed command: check 10%25%0D%0Anext line.')
+    expect(annotation).not.toMatch(/[\r\n]/)
+  })
+
   it('runs maintainability, text style, and frontend pattern checks in release static gates', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const packageJson = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))

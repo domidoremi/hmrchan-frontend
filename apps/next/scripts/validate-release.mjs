@@ -25,6 +25,7 @@ import {
   validateReleaseRouteContract,
 } from './lib/release-route-contract.js'
 import {
+  buildValidationFailureAnnotation,
   buildValidationMarkdownSummary,
   buildValidationStageArtifactDir,
   buildValidationSummary,
@@ -714,6 +715,9 @@ async function main() {
       console.log(`  ${stageRecords[index].status}: ${stageRecords[index].reason ?? 'completed'}`)
 
       if (stageRecords[index].status === 'failed') {
+        if (process.env.GITHUB_ACTIONS === 'true') {
+          console.error(buildValidationFailureAnnotation(stageRecords[index]))
+        }
         break
       }
     }
