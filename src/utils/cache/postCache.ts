@@ -25,6 +25,7 @@ let postEntityPruneTimer: ReturnType<typeof setTimeout> | null = null
 let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
 let listInvalidationVersion = 0
 let pendingListClears = 0
+const pendingEntityDeletes = new Map<string, number>()
 
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
@@ -55,6 +56,7 @@ export const postCache = {
     uuid: string,
     scope: PostEntityScope = 'detail'
   ): Promise<unknown | undefined> {
+    if (pendingEntityDeletes.has(uuid)) return undefined
     const startTime = performance.now()
     const prefixes =
       scope === 'detail' ? (['entity', 'summary'] as const) : (['summary', 'entity'] as const)
@@ -156,13 +158,20 @@ export const postCache = {
   },
 
   async deletePostEntity(uuid: string): Promise<void> {
+    pendingEntityDeletes.set(uuid, (pendingEntityDeletes.get(uuid) ?? 0) + 1)
     memoryCache.delete(`post_entity:${uuid}`)
     memoryCache.delete(`post_summary:${uuid}`)
-    await Promise.all([
-      idbDelete(STORES.POSTS, `entity:${uuid}`),
-      idbDelete(STORES.POSTS, `summary:${uuid}`),
-    ])
-    cacheStats.recordDelete('POST_ENTITY')
+    try {
+      await Promise.all([
+        idbDelete(STORES.POSTS, `entity:${uuid}`),
+        idbDelete(STORES.POSTS, `summary:${uuid}`),
+      ])
+      cacheStats.recordDelete('POST_ENTITY')
+    } finally {
+      const remaining = (pendingEntityDeletes.get(uuid) ?? 0) - 1
+      if (remaining > 0) pendingEntityDeletes.set(uuid, remaining)
+      else pendingEntityDeletes.delete(uuid)
+    }
   },
 
   async getList(
