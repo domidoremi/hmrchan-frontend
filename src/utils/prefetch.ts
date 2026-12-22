@@ -395,7 +395,7 @@ export async function prefetchPostDetail(
     return
   }
 
-  await prefetchData(async () => {
+  await prefetchData(async (signal) => {
     if (!isCurrent()) return
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
@@ -407,11 +407,14 @@ export async function prefetchPostDetail(
     const postPromise = getPublicPostDetail(
       postId,
       (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
-      { isCurrent }
+      { signal, isCurrent }
     )
 
     if (includeComments) {
-      await Promise.all([postPromise, commentService.getPostComments(postId, { limit: 20 })])
+      await Promise.all([
+        postPromise,
+        commentService.getPostComments(postId, { limit: 20 }, { signal }),
+      ])
     } else {
       await postPromise
     }

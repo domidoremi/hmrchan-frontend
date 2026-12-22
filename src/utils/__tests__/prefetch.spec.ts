@@ -587,7 +587,11 @@ describe('prefetch utilities', () => {
 
     expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', { skipErrorToast: true })
     expect(mocks.setPostEntity).not.toHaveBeenCalled()
-    expect(mocks.getPostComments).toHaveBeenCalledWith('post-fresh', { limit: 20 })
+    expect(mocks.getPostComments).toHaveBeenCalledWith(
+      'post-fresh',
+      { limit: 20 },
+      { signal: expect.any(AbortSignal) }
+    )
   })
 
   it('does not read the detail cache when its session changes while waiting for idle', async () => {
@@ -682,38 +686,73 @@ describe('prefetch utilities', () => {
     async (cacheHit) => {
       const started = Promise.withResolvers<void>()
       const response = Promise.withResolvers<{ id: string }>()
-      const checked = Promise.withResolvers<void>()
-      let responseReleased = false
       mocks.getPostEntity.mockResolvedValue(cacheHit ? { id: 'post-disposed-response' } : undefined)
       mocks.getPost.mockImplementationOnce(() => {
         started.resolve()
         return response.promise
       })
-      mocks.getPublicPostDetail.mockImplementationOnce(
-        (...[postId, fetcher, config]: Parameters<typeof getPublicPostDetail>) =>
-          getPublicPostDetail(postId, fetcher, {
-            ...config,
-            isCurrent: () => {
-              const current = config?.isCurrent?.() ?? true
-              if (responseReleased) checked.resolve()
-              return current
-            },
-          })
-      )
       const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
       const pending = prefetchPostDetail('post-disposed-response', { canStart: () => true })
       await started.promise
 
       disposePrefetch()
       await pending
-      responseReleased = true
       response.resolve({ id: 'post-disposed-response' })
-      await checked.promise
+      await flushMicrotasks()
       await vi.runAllTimersAsync()
 
       expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('post-disposed-response', {
         skipErrorToast: true,
+        signal: expect.any(AbortSignal),
       })
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([false, true])(
+    'aborts pending detail requests on disposal (include comments: %s)',
+    async (includeComments) => {
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      const commentsStarted = Promise.withResolvers<void>()
+      const commentsResponse = Promise.withResolvers<{ items: [] }>()
+      const completed = Promise.withResolvers<void>()
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      mocks.getPostComments.mockImplementationOnce(() => {
+        commentsStarted.resolve()
+        return commentsResponse.promise
+      })
+      mocks.getPublicPostDetail.mockImplementationOnce(
+        async (...args: Parameters<typeof getPublicPostDetail>) => {
+          try {
+            return await getPublicPostDetail(...args)
+          } finally {
+            completed.resolve()
+          }
+        }
+      )
+      const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+      const pending = prefetchPostDetail('post-disposed-requests', { includeComments })
+      await started.promise
+      if (includeComments) await commentsStarted.promise
+
+      disposePrefetch()
+      await pending
+      response.resolve({ id: 'post-disposed-requests' })
+      commentsResponse.resolve({ items: [] })
+      await completed.promise
+      await flushMicrotasks()
+
+      const detailSignal: AbortSignal | undefined = mocks.getPost.mock.calls[0]?.[1]?.signal
+      expect(detailSignal).toBeInstanceOf(AbortSignal)
+      expect(detailSignal?.aborted).toBe(true)
+      const commentsSignal: AbortSignal | undefined =
+        mocks.getPostComments.mock.calls[0]?.[2]?.signal
+      expect(mocks.getPostComments).toHaveBeenCalledTimes(includeComments ? 1 : 0)
+      expect(commentsSignal).toBe(includeComments ? detailSignal : undefined)
       expect(mocks.setPostEntity).not.toHaveBeenCalled()
     }
   )
@@ -726,7 +765,11 @@ describe('prefetch utilities', () => {
     disposePrefetch()
     await prefetchPostDetail(post.id, { canStart: () => true })
 
-    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(post.id, { skipErrorToast: true })
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(post.id, {
+      skipErrorToast: true,
+      signal: expect.any(AbortSignal),
+    })
+    expect(mocks.getPost.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
     expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith(post.id, post)
   })
 })
