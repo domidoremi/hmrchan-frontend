@@ -269,6 +269,22 @@ async function renderRoutedBrowse(edition: Edition, path: string) {
   return { router, wrapper }
 }
 
+function expectFreshEnter(target: Element) {
+  const enter = (repeat: boolean) =>
+    new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+  expect(target.dispatchEvent(enter(true))).toBe(false)
+  expect(target.dispatchEvent(enter(false))).toBe(true)
+}
+
+async function expectFreshArchiveOpen(wrapper: VueWrapper) {
+  const row = wrapper.get('.archive-result-row:focus')
+  const collection = wrapper.getComponent({ name: 'NextCollection' })
+  await row.trigger('keydown', { key: 'Enter', repeat: true })
+  expect(collection.emitted('open')).toBeUndefined()
+  await row.trigger('keydown', { key: 'Enter', repeat: false })
+  expect(collection.emitted('open')).toHaveLength(1)
+}
+
 function expectCount(
   wrapper: VueWrapper,
   edition: Edition,
@@ -419,6 +435,7 @@ describe('JournalPage → archive Home search pagination', () => {
         addsResult ? '[data-open="second"]' : '.browse-pagination-status'
       )
     ).toBe(true)
+    if (addsResult) expectFreshEnter(wrapper.get('[data-open="second"]').element)
   })
 
   it('retries the first search page without restarting the other home sections', async () => {
@@ -1038,6 +1055,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.get('.community-pagination-status').text()).toBe('')
     const focusAfterNextPage = document.activeElement
     const firstNewDiscussion = wrapper.get('button[data-community-row="second"]').element
+    expectFreshEnter(firstNewDiscussion)
 
     await button.trigger('click')
     await flushPromises()
@@ -1069,6 +1087,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.get('.load-more button').element).toBe(button.element)
     expect(wrapper.get('.community-pagination-status').text()).toBe('')
     expect(document.activeElement).toBe(button.element)
+    expectFreshEnter(button.element)
   })
 
   it('keeps focus through a duplicate-only continuation and focuses completion on a duplicate-only final page', async () => {
@@ -1457,12 +1476,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     it('requires a new Enter press to open the selected result', async () => {
       const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
       await finish()
-      const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
-      const collection = wrapper.getComponent({ name: 'NextCollection' })
-      await row.trigger('keydown', { key: 'Enter', repeat: true })
-      expect(collection.emitted('open')).toBeUndefined()
-      await row.trigger('keydown', { key: 'Enter', repeat: false })
-      expect(collection.emitted('open')).toHaveLength(1)
+      expect(wrapper.get('.archive-result-row:focus').attributes('aria-pressed')).toBe('true')
+      await expectFreshArchiveOpen(wrapper)
     })
 
     it.each([
@@ -1487,14 +1502,11 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   })
 
   it('requires a fresh Enter press to activate the newly focused favorite', async () => {
-    const { finish } = await startRemoval(3, 0)
+    const { wrapper, finish } = await startRemoval(3, 0)
     await finish()
-    const target = document.activeElement
-    if (!target) throw new Error('Missing focused favorite')
-    const enter = (repeat: boolean) =>
-      new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
-    expect(target.dispatchEvent(enter(true))).toBe(false)
-    expect(target.dispatchEvent(enter(false))).toBe(true)
+    const target = wrapper.get('.post-save').element
+    expect(document.activeElement).toBe(target)
+    expectFreshEnter(target)
   })
 
   it('preserves a focus change while a favorite is being removed', async () => {
@@ -2211,6 +2223,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
           ? wrapper.get(`${rows}[data-post="${firstNew}"] button[data-open="${firstNew}"]`).element
           : waitingFocus
       expect(document.activeElement).toBe(expectedFocus)
+      if (!moveFocus) expectFreshEnter(expectedFocus)
     }
   )
 
@@ -2250,6 +2263,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     const expectedFocus = addsResult ? wrapper.get(resultSelector) : status
     expect(status.text()).toBe(i18n.global.t('common.noMoreItems'))
     expect(document.activeElement).toBe(expectedFocus.element)
+    if (addsResult && edition === 'archive') await expectFreshArchiveOpen(wrapper)
   })
 
   it.each(routes)(
