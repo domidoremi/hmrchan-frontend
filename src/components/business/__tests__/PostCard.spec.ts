@@ -581,6 +581,49 @@ describe('PostCard', () => {
     expect(image?.src).toContain(`/api/v1/media/${mediaId}/stream`)
   })
 
+  it.each([
+    ['small', 'image'],
+    ['medium', 'image'],
+    ['small', 'video'],
+    ['medium', 'video'],
+  ] as const)(
+    'keeps a failed original-mode %s %s fallback separate from untried thumbnail sizes',
+    async (thumbnailSize, mediaType) => {
+      const mediaId = '223e4567-e89b-12d3-a456-426614174001'
+      const post = createPost({
+        thumbnail_url: `/api/v1/media/${mediaId}/thumbnail`,
+        media_type: mediaType,
+        media_count: 1,
+      })
+      const props = reactive({ thumbnailSize, preferOriginalImage: true })
+      const { host } = mountPostCard(post, props)
+      const image = host.querySelector<HTMLImageElement>('.post-image')
+      expect(image).not.toBeNull()
+      const initialResource = mediaType === 'image' ? 'stream' : 'thumbnail?size=large'
+      expect(image?.src).toContain(`/api/v1/media/${mediaId}/${initialResource}`)
+
+      if (mediaType === 'image') {
+        image?.dispatchEvent(new Event('error'))
+        await nextTick()
+      }
+      expect(image?.src).toContain('/thumbnail?size=large')
+
+      image?.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('.post-image')).toBeNull()
+
+      props.preferOriginalImage = false
+      await nextTick()
+      expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
+        `/api/v1/media/${mediaId}/thumbnail?size=${thumbnailSize}`
+      )
+
+      const failedLarge = mountPostCard(post, { thumbnailSize: 'large' })
+      expect(failedLarge.host.querySelector('.post-image')).toBeNull()
+      expect(failedLarge.host.querySelector('.post-image-placeholder--media')).not.toBeNull()
+    }
+  )
+
   it.each([{ media_type: 'video' }, { duration: 30 }, { post_type: 'short' }])(
     'keeps the loaded thumbnail and cancels a pending upgrade when video metadata arrives %j',
     async (metadata) => {

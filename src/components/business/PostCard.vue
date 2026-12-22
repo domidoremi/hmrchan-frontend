@@ -594,7 +594,7 @@ function onImageError() {
   }
 
   const mediaId = props.post.thumbnail_url ? extractMediaIdFromUrl(props.post.thumbnail_url) : null
-  const size = effectiveThumbnailSize.value || 'medium'
+  const size = props.preferOriginalImage ? 'large' : effectiveThumbnailSize.value || 'medium'
 
   if (mediaId) {
     thumbnailCache.markFailure(mediaId, size)
