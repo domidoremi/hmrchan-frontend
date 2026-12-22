@@ -208,7 +208,7 @@ async function loadBrowseMore() {
     route.query === query &&
     (!isFavorites || auth.user?.id === account) &&
     (homeMonth === undefined || month.value === homeMonth) &&
-    browseState.value === 'ready'
+    (page.value === 'home' ? resourceStates.value.posts : browseState.value) === 'ready'
   )
 }
 async function loadCommunityMore() {

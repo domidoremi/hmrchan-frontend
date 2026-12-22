@@ -54,8 +54,7 @@ export function useJournalData(page: Ref<string>) {
   const requestLoading = ref(false),
     error = ref(''),
     feedCursor = ref<string | null>(null)
-  let controller: AbortController | null = null,
-    generation = 0
+  let controller: AbortController | undefined
   const feedCursors = new Set<string>()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
@@ -82,13 +81,17 @@ export function useJournalData(page: Ref<string>) {
     feedCursor.value = next
   }
   async function load(more = false) {
-    if (more && (loading.value || !hasMore.value)) return
-    controller?.abort()
-    const current = new AbortController()
-    controller = current
-    const request = ++generation
-    const valid = () => request === generation && !current.signal.aborted
-    const config = { signal: current.signal, skipErrorToast: true }
+    const feedBusy =
+      page.value === 'home' ? resourceStates.value.posts === 'loading' : loading.value
+    if (more && (feedBusy || !hasMore.value)) return
+    // A home continuation can overlap the original calendar and discussion requests.
+    if (!more || !loading.value || !controller) {
+      controller?.abort()
+      controller = new AbortController()
+    }
+    const { signal } = controller
+    const valid = () => !signal.aborted
+    const config = { signal, skipErrorToast: true }
     async function track(resource: JournalResource, task: () => Promise<void>) {
       resourceStates.value[resource] = 'loading'
       try {
@@ -245,7 +248,7 @@ export function useJournalData(page: Ref<string>) {
     } catch {
       if (valid()) error.value = '暂时无法加载，请重试'
     } finally {
-      if (request === generation) requestLoading.value = false
+      if (valid()) requestLoading.value = Object.values(resourceStates.value).includes('loading')
     }
   }
   watch(
@@ -265,10 +268,7 @@ export function useJournalData(page: Ref<string>) {
     if (page.value === 'favorites' && !fixture.value)
       posts.value = auth.isAuthenticated ? items : []
   })
-  onScopeDispose(() => {
-    generation++
-    controller?.abort()
-  })
+  onScopeDispose(() => controller?.abort())
   return {
     posts,
     events,
