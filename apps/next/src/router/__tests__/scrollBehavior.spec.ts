@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { START_LOCATION } from 'vue-router'
 
-import { createScrollBehavior, shouldPreserveScrollForNavigation } from '../index'
+import router, { createScrollBehavior, shouldPreserveScrollForNavigation } from '../index'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const route = (path: string, hash = '') =>
-  ({ fullPath: path + hash, path, hash, meta: {} }) as never
+const route = (path: string, hash = '') => ({
+  ...START_LOCATION,
+  fullPath: path + hash,
+  path,
+  hash,
+  meta: router.resolve(path).meta,
+})
 
 describe('router scroll preservation', () => {
   it.each([
@@ -50,6 +56,42 @@ describe('router scroll preservation', () => {
     }
   })
 
+  it('waits for the edit form only on the navigation that requested the missing anchor', () => {
+    const scroll = createScrollBehavior()
+    const edit = route('/profile/settings', '#basic-info')
+    const section = document.createElement('section')
+    section.scrollIntoView = vi.fn()
+
+    expect(scroll(edit, route('/profile'), null)).toBe(false)
+    expect(router.resolve(edit.fullPath).meta.onAnchorMounted).toBeUndefined()
+    edit.meta.onAnchorMounted?.(section)
+    expect(section.scrollIntoView).not.toHaveBeenCalled()
+    section.id = 'basic-info'
+    edit.meta.onAnchorMounted?.(section)
+    expect(section.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      behavior: 'smooth',
+      block: 'start',
+    })
+    expect(edit.meta.onAnchorMounted).toBeUndefined()
+
+    document.body.append(section)
+    try {
+      expect(scroll(edit, route('/profile/settings'), null)).toMatchObject({ el: '#basic-info' })
+      expect(edit.meta.onAnchorMounted).toBeUndefined()
+    } finally {
+      section.remove()
+    }
+  })
+
+  it('does not scroll to the top when leaving the edit anchor on the same settings page', () => {
+    const scroll = createScrollBehavior()
+    const edit = route('/profile/settings', '#basic-info')
+    const settings = route('/profile/settings')
+    expect(scroll(settings, edit, null)).toBe(false)
+    expect(scroll(settings, route('/profile'), null)).toMatchObject({ top: 0 })
+    expect(scroll(route('/about'), route('/about', '#team'), null)).toMatchObject({ top: 0 })
+  })
+
   it('cancels a pending restoration when a newer navigation needs a different position', async () => {
     const frames = new Map<number, FrameRequestCallback>()
     let nextFrameId = 0
@@ -75,26 +117,34 @@ describe('router scroll preservation', () => {
     expect(nextPosition).toEqual({ top: 0, behavior: 'smooth' })
   })
 
-  it('restores a saved position when the page becomes tall enough', async () => {
-    const frames = new Map<number, FrameRequestCallback>()
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      frames.set(1, callback)
-      return 1
-    })
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
-    vi.stubGlobal('document', { documentElement: { dataset: {}, scrollHeight: 1600 } })
-    vi.stubGlobal('window', { innerHeight: 600 })
+  it.each([
+    ['/feed', ''],
+    ['/profile/settings', '#basic-info'],
+  ] as const)(
+    'restores the saved position on %s%s when the page becomes tall enough',
+    async (path, hash) => {
+      const frames = new Map<number, FrameRequestCallback>()
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frames.set(1, callback)
+        return 1
+      })
+      vi.stubGlobal('cancelAnimationFrame', vi.fn())
+      vi.stubGlobal('document', { documentElement: { dataset: {}, scrollHeight: 1600 } })
+      vi.stubGlobal('window', { innerHeight: 600 })
 
-    const restoration = createScrollBehavior()(route('/feed'), route('/article'), {
-      left: 12,
-      top: 900,
-    })
-    const frame = frames.get(1)
-    if (!frame) throw new Error('Expected one animation frame for the saved position')
-    frame(0)
+      const target = route(path, hash)
+      const restoration = createScrollBehavior()(target, route('/article'), {
+        left: 12,
+        top: 900,
+      })
+      expect(target.meta.onAnchorMounted).toBeUndefined()
+      const frame = frames.get(1)
+      if (!frame) throw new Error('Expected one animation frame for the saved position')
+      frame(0)
 
-    await expect(restoration).resolves.toEqual({ left: 12, top: 900, behavior: 'auto' })
-  })
+      await expect(restoration).resolves.toEqual({ left: 12, top: 900, behavior: 'auto' })
+    }
+  )
 
   it('preserves a feed position when its address filters change', () => {
     expect(

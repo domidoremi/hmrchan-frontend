@@ -80,7 +80,14 @@ const toastStoreState = reactive({
   error: vi.fn(),
 })
 
+const settingsRoute = reactive({
+  hash: '',
+  query: { returnTo: '/profile?from=edit' },
+  meta: { onAnchorMounted: vi.fn() },
+})
+
 vi.mock('vue-router', () => ({
+  useRoute: () => settingsRoute,
   useRouter: () => ({
     push: profileMocks.push,
     replace: profileMocks.replace,
@@ -472,6 +479,8 @@ const baseDataSummary = {
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
     locale.value = 'en'
+    settingsRoute.hash = ''
+    settingsRoute.meta.onAnchorMounted.mockReset()
     ControlledFileReader.instances = []
     vi.stubGlobal('FileReader', ControlledFileReader)
     profileMocks.push.mockReset()
@@ -572,6 +581,46 @@ describe('ProfileSettingsPage', () => {
     document.body.innerHTML = ''
   })
 
+  it('offers the basic info anchor to the current navigation after the profile loads', async () => {
+    const pending = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.getProfile.mockReturnValueOnce(pending.promise)
+    settingsRoute.hash = '#basic-info'
+    const wrapper = createWrapper()
+    await flushPromises()
+    expect(settingsRoute.meta.onAnchorMounted).not.toHaveBeenCalled()
+
+    pending.resolve(baseProfile)
+    await flushPromises()
+    expect(settingsRoute.meta.onAnchorMounted).toHaveBeenCalledExactlyOnceWith(
+      wrapper.get('#basic-info').element
+    )
+    wrapper.unmount()
+  })
+
+  it('clears only the hidden edit anchor without adding history and reopens it on navigation', async () => {
+    settingsRoute.hash = '#basic-info'
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-account').trigger('click')
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+
+    await wrapper.get('#settings-tab-account').trigger('keydown', { key: 'End' })
+    expect(wrapper.get('#settings-panel-privacy').isVisible()).toBe(true)
+    expect(profileMocks.replace).toHaveBeenCalledExactlyOnceWith({
+      hash: '',
+      query: settingsRoute.query,
+    })
+    expect(profileMocks.push).not.toHaveBeenCalled()
+
+    settingsRoute.hash = ''
+    await flushPromises()
+    expect(wrapper.get('#settings-panel-privacy').isVisible()).toBe(true)
+    settingsRoute.hash = '#basic-info'
+    await flushPromises()
+    expect(wrapper.get('#basic-info').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('loads profile dashboard, refreshes data, and switches embedded settings groups', async () => {
     const wrapper = createWrapper()
     await flushPromises()
@@ -598,6 +647,7 @@ describe('ProfileSettingsPage', () => {
 
     const panels = wrapper.findAll('[data-testid="settings-panel"]')
     expect(panels.at(-1)?.attributes('data-categories')).toBe('privacy')
+    expect(profileMocks.replace).not.toHaveBeenCalled()
 
     await wrapper.find('header button').trigger('click')
     await flushPromises()

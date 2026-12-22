@@ -46,6 +46,10 @@ declare module 'vue-router' {
     viewKey?: string
     /** Preserve scroll position when navigating within the same stable view */
     preserveScrollOnIntraViewNav?: boolean
+    /** Fragment rendered only after the page has fetched its data. */
+    deferredAnchor?: string
+    /** One-shot scroll request on this navigation's merged meta, never the route record. */
+    onAnchorMounted?: (element: HTMLElement) => void
     /** Allow page content to render directly under the navbar without shell padding/background */
     extendContentUnderNavbar?: boolean
   }
@@ -63,6 +67,10 @@ function shouldPreserveIntraViewNavigation(
   from: RouteLocationNormalized
 ): boolean {
   if (to.fullPath === from.fullPath) {
+    return true
+  }
+
+  if (to.path === from.path && !to.hash && from.hash && from.hash === to.meta.deferredAnchor) {
     return true
   }
 
@@ -258,6 +266,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSettingsPage.vue')),
         meta: {
           title: 'nav.profileSettings',
+          deferredAnchor: '#basic-info',
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -604,6 +613,18 @@ export function createScrollBehavior(): RouterScrollBehavior {
       return false
     }
     if (to.hash) {
+      if (
+        to.hash === to.meta.deferredAnchor &&
+        typeof document !== 'undefined' &&
+        !document.getElementById(to.hash.slice(1))
+      ) {
+        to.meta.onAnchorMounted = (element) => {
+          if (element.id !== to.hash.slice(1)) return
+          delete to.meta.onAnchorMounted
+          element.scrollIntoView({ behavior: smoothBehavior, block: 'start' })
+        }
+        return false
+      }
       const focused = typeof document === 'undefined' ? null : document.activeElement
       if (
         to.path === from.path &&

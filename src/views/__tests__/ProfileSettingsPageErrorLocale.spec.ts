@@ -56,7 +56,10 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
   useToastStore: () => ({ error: mocks.toastError, success: mocks.toastSuccess }),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.routerPush }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ hash: '', meta: {} }),
+  useRouter: () => ({ push: mocks.routerPush }),
+}))
 vi.mock('@/composables/useUserAvatar', () => ({ refreshAvatarCache: vi.fn() }))
 vi.mock('@/api/verificationBridge', () => ({ isVerificationCancelledError: () => false }))
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({

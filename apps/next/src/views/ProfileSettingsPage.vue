@@ -93,7 +93,7 @@
               :aria-selected="activeSettingsGroup === group.id"
               :tabindex="activeSettingsGroup === group.id ? 0 : -1"
               role="tab"
-              @click="activeSettingsGroup = group.id"
+              @click="selectSettingsGroup(group.id)"
             >
               <div class="settings-group-switcher__icon">
                 <AnimatedIcon :name="group.iconName" :fallback-icon="group.icon" size="sm" />
@@ -171,7 +171,11 @@
                   </section>
 
                   <!-- Basic Info Section -->
-                  <section id="basic-info" class="settings-section glass-surface--editorial">
+                  <section
+                    id="basic-info"
+                    ref="basicInfo"
+                    class="settings-section glass-surface--editorial"
+                  >
                     <div class="settings-section-head">
                       <div class="settings-section-icon">
                         <AnimatedIcon name="explore" :fallback-icon="FileText" size="sm" />
@@ -555,6 +559,7 @@ import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
+import { useProfileSettingsNavigation } from '@/views/profile-settings/useProfileSettingsNavigation'
 import { useProfileSettingsSession } from '@/views/profile-settings/useProfileSettingsSession'
 import {
   buildDataSummaryItems,
@@ -572,7 +577,7 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
-const activeSettingsGroup = ref<'account' | 'appearance' | 'privacy'>('account')
+const { activeSettingsGroup, selectSettingsGroup } = useProfileSettingsNavigation()
 
 const profile = ref<UserProfile | null>(null)
 // ... refs ...
