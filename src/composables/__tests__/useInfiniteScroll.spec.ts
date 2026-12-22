@@ -10,6 +10,8 @@ class MockIntersectionObserver {
   observe = vi.fn<(target: Element) => void>()
   unobserve = vi.fn<(target: Element) => void>()
   disconnect = vi.fn<() => void>()
+  queuedEntries: IntersectionObserverEntry[] = []
+  takeRecords = vi.fn(() => this.queuedEntries.splice(0))
 
   constructor(callback: IntersectionObserverCallback) {
     this.callback = callback
@@ -21,6 +23,11 @@ class MockIntersectionObserver {
   }
 
   triggerBatch(entries: Partial<IntersectionObserverEntry>[]) {
+    this.queueBatch(entries)
+    this.deliverQueuedEntries()
+  }
+
+  queueBatch(entries: Partial<IntersectionObserverEntry>[]) {
     const payload = entries.map(
       (entry) =>
         ({
@@ -30,7 +37,14 @@ class MockIntersectionObserver {
         }) as IntersectionObserverEntry
     )
 
-    this.callback(payload, this as unknown as IntersectionObserver)
+    this.queuedEntries.push(...payload)
+  }
+
+  deliverQueuedEntries() {
+    const entries = this.queuedEntries.splice(0)
+    if (entries.length > 0) {
+      this.callback(entries, this as unknown as IntersectionObserver)
+    }
   }
 }
 
@@ -475,6 +489,75 @@ describe('useInfiniteScroll', () => {
     expect(observer.disconnect).not.toHaveBeenCalled()
 
     wrapper.unmount()
+  })
+
+  it('enabled 恢复后不应消费暂停前排队的可见通知', async () => {
+    const loadMore = vi.fn(() => false)
+    const enabled = ref(true)
+    const wrapper = mountHost(loadMore, enabled)
+
+    try {
+      await nextTick()
+      const observer = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      observer.queueBatch([{ target: sentinel, isIntersecting: true }])
+
+      enabled.value = false
+      await nextTick()
+      enabled.value = true
+      await nextTick()
+
+      observer.deliverQueuedEntries()
+      await Promise.resolve()
+      expect(loadMore).not.toHaveBeenCalled()
+      expect(MockIntersectionObserver.instances).toHaveLength(1)
+
+      observer.trigger({ target: sentinel, isIntersecting: false })
+      await Promise.resolve()
+      expect(loadMore).not.toHaveBeenCalled()
+
+      observer.trigger({ target: sentinel, isIntersecting: true })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('成功加载重新观察后不应消费旧观察周期排队的可见通知', async () => {
+    const pending = Promise.withResolvers<void | boolean>()
+    const loadMore = vi.fn(() => (loadMore.mock.calls.length === 1 ? pending.promise : false))
+    const wrapper = mountHost(loadMore, true)
+
+    try {
+      await nextTick()
+      const observer = MockIntersectionObserver.instances[0]!
+      const sentinel = wrapper.get('[data-testid="sentinel"]').element
+      observer.trigger({ target: sentinel, isIntersecting: true })
+      observer.queueBatch([
+        { target: sentinel, isIntersecting: false },
+        { target: sentinel, isIntersecting: true },
+      ])
+
+      pending.resolve(true)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(observer.observe).toHaveBeenCalledTimes(2)
+
+      observer.deliverQueuedEntries()
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledOnce()
+
+      observer.trigger({ target: sentinel, isIntersecting: false })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledOnce()
+
+      observer.trigger({ target: sentinel, isIntersecting: true })
+      await Promise.resolve()
+      expect(loadMore).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('KeepAlive 页面激活后应重新观察原 sentinel 并恢复自动续页', async () => {

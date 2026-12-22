@@ -95,6 +95,8 @@ export function useInfiniteScroll(
       observer.unobserve(sentinel)
     }
 
+    // A new observation cycle must not inherit queued entries from the previous one.
+    observer.takeRecords()
     observationVersion += 1
     observer.observe(sentinel)
     observerState.observedElement = sentinel
