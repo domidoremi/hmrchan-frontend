@@ -80,7 +80,12 @@ export function decodeDiscussionDraft(
   }
 }
 
-export function useDiscussionDraft(userId: () => string | undefined, fields: Fields) {
+export function useDiscussionDraft(
+  userId: () => string | undefined,
+  fields: Fields,
+  syncComposingDraft?: () => boolean,
+  invalidateComposingDraft?: () => void
+) {
   const status = ref<'idle' | 'pending' | 'saved' | 'failed'>('idle')
   const undoDraft = ref<DiscussionDraft | null>(null)
   let owner: string | undefined
@@ -134,6 +139,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
         status.value = 'idle'
         return
       }
+      syncComposingDraft?.()
       if (!dirty) return
       const raw = hasDraft.value
         ? JSON.stringify({
@@ -158,6 +164,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       owner = next
       persistedRaw = undefined
       publishedCleanup = undefined
+      invalidateComposingDraft?.()
       dirty = false
       undoDraft.value = null
       apply(emptyDraft())
@@ -191,6 +198,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     { deep: true, flush: 'sync' }
   )
   function clear() {
+    invalidateComposingDraft?.()
     publishedCleanup = undefined
     undoDraft.value = hasDraft.value
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
@@ -201,6 +209,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
+    invalidateComposingDraft?.()
     publishedCleanup = undefined
     apply(undoDraft.value)
     undoDraft.value = null
@@ -208,6 +217,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     save()
   }
   function discard() {
+    invalidateComposingDraft?.()
     publishedCleanup = undefined
     apply(emptyDraft())
     undoDraft.value = null
@@ -215,6 +225,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     save()
   }
   function discardPublished() {
+    invalidateComposingDraft?.()
     apply(emptyDraft())
     undoDraft.value = null
     dirty = false

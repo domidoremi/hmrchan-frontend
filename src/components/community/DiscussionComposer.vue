@@ -260,6 +260,7 @@ import {
   computed,
   watch,
   onMounted,
+  onBeforeUnmount,
   onUnmounted,
   onDeactivated,
   useTemplateRef,
@@ -282,6 +283,10 @@ import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
 import { createTextComposition } from '@/utils/textComposition'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -310,14 +315,6 @@ const title = ref('')
 const category = ref<'general' | 'question' | 'sharing' | 'feedback'>('general')
 
 const authStore = useAuthStore()
-const draft = useDiscussionDraft(() => authStore.user?.id, {
-  title,
-  content,
-  tagInput,
-  tags,
-  selectedPosts,
-  category,
-})
 
 const showMentions = ref(false)
 const searchResults = ref<PostReference[]>([])
@@ -339,25 +336,57 @@ const contentErrorId = `${composerId}-content-error`
 const titleTooLong = computed(() => title.value.length > TITLE_MAX)
 const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
 
+let compositionGeneration = 0
 function journalInput(field: Ref<string>) {
   const composing = ref(false)
+  let session: ReturnType<typeof captureAuthSessionSnapshot> | undefined
+  let owner: string | undefined
+  let generation: number | undefined
   const { handle } = createTextComposition(
     () => {
       composing.value = true
+      session = captureAuthSessionSnapshot()
+      owner = authStore.user?.id
+      generation = compositionGeneration
     },
     (value, resumed) => {
       if (!resumed) return
       field.value = value
       composing.value = false
+      session = undefined
+      owner = undefined
+      generation = undefined
     }
   )
   return {
     composing,
     events: { compositionstart: handle, input: handle, compositionend: handle, change: handle },
+    isCurrent: () =>
+      generation === compositionGeneration &&
+      owner === authStore.user?.id &&
+      session !== undefined &&
+      isAuthSessionSnapshotCurrent(session),
   }
 }
 const titleInput = journalInput(title)
 const bodyInput = journalInput(content)
+onDeactivated(preserveComposingDraft)
+onBeforeUnmount(preserveComposingDraft)
+const draft = useDiscussionDraft(
+  () => authStore.user?.id,
+  {
+    title,
+    content,
+    tagInput,
+    tags,
+    selectedPosts,
+    category,
+  },
+  preserveComposingDraft,
+  () => {
+    compositionGeneration += 1
+  }
+)
 const canSubmit = computed(
   () =>
     !titleInput.composing.value &&
@@ -596,10 +625,18 @@ function removeTag(tag: string) {
   tags.value = tags.value.filter((t) => t !== tag)
 }
 
-function preserveComposingDraft() {
+function preserveComposingDraft(): boolean {
   // Publishing can replace the dialog before the current composition ends.
-  if (titleInput.composing.value && journalTitle.value) title.value = journalTitle.value.value
-  if (bodyInput.composing.value && journalBody.value) content.value = journalBody.value.value
+  let preserved = false
+  if (titleInput.composing.value && titleInput.isCurrent() && journalTitle.value) {
+    title.value = journalTitle.value.value
+    preserved = true
+  }
+  if (bodyInput.composing.value && bodyInput.isCurrent() && journalBody.value) {
+    content.value = journalBody.value.value
+    preserved = true
+  }
+  return preserved
 }
 
 async function handleSubmit() {

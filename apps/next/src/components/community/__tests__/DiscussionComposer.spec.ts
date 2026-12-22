@@ -165,6 +165,169 @@ describe('discussion publishing with a saved draft', () => {
     }
   )
 
+  it.each([
+    { field: 'input', exit: 'unmount' },
+    { field: 'textarea', exit: 'unmount' },
+    { field: 'input', exit: 'deactivate' },
+    { field: 'textarea', exit: 'deactivate' },
+  ] as const)(
+    'preserves unfinished journal $field composition on $exit',
+    async ({ field, exit }) => {
+      const active = ref(true)
+      const host = mount(
+        defineComponent({
+          setup: () => () =>
+            h(KeepAlive, null, {
+              default: () => (active.value ? h(DiscussionComposer, { journal: true }) : null),
+            }),
+        }),
+        { global: globalOptions }
+      )
+      wrappers.push(host)
+      const composer = host.getComponent(DiscussionComposer)
+      const title = 'Original title'
+      const content = 'A complete discussion body.'
+      await composer.get('input').setValue(title)
+      await composer.get('textarea').setValue(content)
+      vi.advanceTimersByTime(350)
+      const editor = composer.get<HTMLInputElement | HTMLTextAreaElement>(field).element
+      const visibleDraft = `${editor.value}haru`
+      editor.dispatchEvent(new Event('compositionstart'))
+      editor.value = visibleDraft
+      editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      await nextTick()
+
+      if (exit === 'unmount') host.unmount()
+      else {
+        active.value = false
+        await nextTick()
+      }
+      const expected = {
+        title: field === 'input' ? visibleDraft : title,
+        content: field === 'textarea' ? visibleDraft : content,
+      }
+      expect(
+        decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+      ).toMatchObject(expected)
+      if (exit === 'deactivate') host.unmount()
+      const restored = makeWrapper(true)
+      expect(restored.get<HTMLInputElement>('input').element.value).toBe(expected.title)
+      expect(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe(expected.content)
+      expect(mocks.create).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not restore an unfinished composition after clearing the draft before closing', async () => {
+    const composer = makeWrapper(true)
+    await composer.get('input').setValue('Saved title')
+    await composer.get('textarea').setValue('A saved discussion body.')
+    vi.advanceTimersByTime(350)
+
+    const editor = composer.get<HTMLInputElement>('input').element
+    editor.dispatchEvent(new Event('compositionstart'))
+    editor.value = 'Saved title with unfinished text'
+    editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+
+    composer.get('[data-draft-clear]').element.dispatchEvent(new Event('click'))
+    composer.unmount()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    expect(makeWrapper(true).get<HTMLInputElement>('input').element.value).toBe('')
+  })
+
+  it('does not save the previous account composition into the next account draft', async () => {
+    const bobDraft = {
+      title: 'Bob saved title',
+      content: 'Bob saved discussion body.',
+      tagInput: '',
+      tags: [],
+      selectedPosts: [],
+      category: 'general',
+      version: 1,
+      savedAt: Date.now(),
+    }
+    const bobRaw = JSON.stringify(bobDraft)
+    localStorage.setItem('momichan:discussion-draft:v1:bob', bobRaw)
+    const composer = makeWrapper(true)
+    await composer.get('input').setValue('Alice saved title')
+    await composer.get('textarea').setValue('Alice saved discussion body.')
+    vi.advanceTimersByTime(350)
+    const aliceRaw = localStorage.getItem('momichan:discussion-draft:v1:alice')
+
+    const editor = composer.get<HTMLInputElement>('input').element
+    editor.dispatchEvent(new Event('compositionstart'))
+    editor.value = 'Alice unfinished title'
+    editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    transitionAuthSessionScope('bob')
+    auth.user = { id: 'bob' }
+    composer.unmount()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(aliceRaw)
+    expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBe(bobRaw)
+    const restored = makeWrapper(true)
+    expect(restored.get<HTMLInputElement>('input').element.value).toBe('Bob saved title')
+  })
+
+  it('does not recreate a published draft from a composition after success', async () => {
+    const request = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(request.promise)
+    const created = vi.fn()
+    const publisher = makeWrapper(true, created)
+    created.mockImplementation(() => publisher.unmount())
+    await publisher.get('input').setValue('Published title')
+    await publisher.get('textarea').setValue('Published discussion body.')
+    vi.advanceTimersByTime(350)
+    await publisher.get('form').trigger('submit')
+    await flushPromises()
+
+    publisher.get('input').element.dispatchEvent(new Event('compositionstart'))
+    request.resolve({ id: 'discussion-1' })
+    await flushPromises()
+
+    expect(created).toHaveBeenCalledExactlyOnceWith({ id: 'discussion-1' })
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    expect(makeWrapper(true).get<HTMLInputElement>('input').element.value).toBe('')
+  })
+
+  it('saves the latest unfinished text on each KeepAlive deactivation', async () => {
+    const active = ref(true)
+    const host = mount(
+      defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () => (active.value ? h(DiscussionComposer, { journal: true }) : null),
+          }),
+      }),
+      { global: globalOptions }
+    )
+    wrappers.push(host)
+    const composer = host.getComponent(DiscussionComposer)
+    await composer.get('input').setValue('Original title')
+    await composer.get('textarea').setValue('A complete discussion body.')
+    vi.advanceTimersByTime(350)
+
+    const editor = composer.get<HTMLInputElement>('input').element
+    const firstVisibleDraft = 'Original title初'
+    editor.dispatchEvent(new Event('compositionstart'))
+    editor.value = firstVisibleDraft
+    editor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    active.value = false
+    await nextTick()
+
+    active.value = true
+    await nextTick()
+    const resumedEditor = composer.get<HTMLInputElement>('input').element
+    const latestVisibleDraft = `${firstVisibleDraft}春`
+    resumedEditor.value = latestVisibleDraft
+    resumedEditor.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    active.value = false
+    await nextTick()
+
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({ title: latestVisibleDraft, content: 'A complete discussion body.' })
+  })
+
   it('retains edits made while an earlier version is publishing', async () => {
     let resolve!: (value: unknown) => void
     mocks.create.mockImplementation(
