@@ -49,6 +49,7 @@
       :retry="retryBrowse"
       :load-more="loadBrowseMore"
       :data-testid="page === 'favorites' ? 'profile-favorites-tab' : undefined"
+      @keydown.enter="guardFavoriteRepeat"
       @change="change"
       @reset="resetFilters"
       @save="save"
@@ -352,6 +353,7 @@ const savedPosts = computed(
     )
 )
 const pendingSaves = new Set<string>()
+const removedFavorites = new WeakMap<Element, { gallery: HTMLElement; index: number }>()
 const saveCards = new Map<Element, string>()
 const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
@@ -384,6 +386,39 @@ function resetFilters() {
   })
 }
 const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
+function guardFavoriteRepeat(event: KeyboardEvent) {
+  // Holding Enter must not activate the next card or empty-state action after a removal.
+  if (
+    event.repeat &&
+    page.value === 'favorites' &&
+    event.target instanceof HTMLButtonElement &&
+    event.target.matches('.post-save, .load-more button, .browse-state-action')
+  )
+    event.preventDefault()
+}
+function favoriteRemovalFocus(button: Element | null) {
+  if (page.value !== 'favorites' || !button?.matches('.post-save:focus')) return
+  const filters = route.query
+  const view = layout.value
+  return () => {
+    const removed = removedFavorites.get(button)
+    if (
+      !removed?.gallery.isConnected ||
+      button.isConnected ||
+      page.value !== 'favorites' ||
+      route.query !== filters ||
+      layout.value !== view ||
+      button.ownerDocument.activeElement !== button.ownerDocument.body
+    )
+      return
+    const { gallery, index } = removed
+    const neighbor = gallery.children[index] ?? gallery.lastElementChild
+    const target =
+      neighbor?.querySelector<HTMLButtonElement>('.post-save') ??
+      root.value?.querySelector<HTMLButtonElement>('.load-more button, .browse-state-action')
+    target?.focus()
+  }
+}
 async function save(post: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
@@ -396,6 +431,7 @@ async function save(post: JournalPost, event: MouseEvent) {
         ? event.target.closest('button')
         : null
   const requested = button?.getAttribute('aria-pressed') !== 'true'
+  const restoreFocus = requested ? undefined : favoriteRemovalFocus(button)
   const currentSession = await requireAccount()
   if (!currentSession?.() || pendingSaves.has(post.id)) return
   pendingSaves.add(post.id)
@@ -450,6 +486,10 @@ async function save(post: JournalPost, event: MouseEvent) {
       },
       { type: 'success' }
     )
+    if (restoreFocus) {
+      await nextTick()
+      if (currentSession()) restoreFocus()
+    }
   } finally {
     if (currentSession()) pendingSaves.delete(post.id)
   }
@@ -515,7 +555,14 @@ provide(favoriteCardKey, {
     saveObserver?.unobserve(card)
     saveObserver?.observe(card)
   },
-  beforeUnmount(card) {
+  beforeUnmount(card, { value }) {
+    // The store can remove a card before the save request resolves. Only follow its focused button.
+    const gallery = card.parentElement
+    if (gallery && pendingSaves.has(value)) {
+      const button = card.querySelector('.post-save:focus')
+      if (button)
+        removedFavorites.set(button, { gallery, index: Array.from(gallery.children).indexOf(card) })
+    }
     saveCards.delete(card)
     saveObserver?.unobserve(card)
   },
