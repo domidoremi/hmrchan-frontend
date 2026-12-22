@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import type Lenis from 'lenis'
 
 let active: Lenis | undefined
@@ -9,7 +9,7 @@ export function scrollHomeTo(top: number, smooth = false) {
 }
 
 export function useHomeScroll() {
-  const lifetime = new AbortController()
+  let lifetime: AbortController | undefined
   let request = 0
   let instance: Lenis | undefined
   let observer: MutationObserver | undefined
@@ -60,8 +60,10 @@ export function useHomeScroll() {
       // Native document scroll remains available if the optional smoothing chunk fails.
     }
   }
-  onMounted(() => {
+  function activate() {
+    if (mounted) return
     mounted = true
+    lifetime = new AbortController()
     const options = { passive: true, signal: lifetime.signal }
     document.addEventListener('journalmotionchange', sync, options)
     document.addEventListener('visibilitychange', lock, options)
@@ -76,12 +78,19 @@ export function useHomeScroll() {
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] })
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     void sync()
-  })
-  onBeforeUnmount(() => {
+  }
+  function deactivate() {
+    if (!mounted) return
     mounted = false
     request++
-    lifetime.abort()
+    lifetime?.abort()
+    lifetime = undefined
     observer?.disconnect()
+    observer = undefined
     destroy()
-  })
+  }
+  onMounted(activate)
+  onActivated(activate)
+  onDeactivated(deactivate)
+  onBeforeUnmount(deactivate)
 }
