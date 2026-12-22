@@ -58,7 +58,6 @@ function observeFID(): void {
       }
 
       observer.disconnect()
-      fcpObserver = null
       fidObserver = null
     })
 

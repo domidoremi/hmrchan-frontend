@@ -226,6 +226,34 @@ describe('performance monitoring FCP selection', () => {
     expect(monitoring.getMetrics().fcp).toBe(3200)
     expect(observer.disconnect).toHaveBeenCalledTimes(1)
   })
+
+  it('disconnects a pending paint observer on disposal after the first input', async () => {
+    const monitoring = await startMonitoring()
+    const paintObserver = getFcpObserver()
+    const inputObserver = TestPerformanceObserver.instances.find(
+      (instance) => instance.options?.type === 'first-input'
+    )
+    if (!inputObserver) throw new Error('FID observer was not registered')
+    const firstInput: PerformanceEntry & { processingStart: number } = {
+      name: 'mousedown',
+      entryType: 'first-input',
+      startTime: 900,
+      processingStart: 940,
+      duration: 0,
+      toJSON: () => ({}),
+    }
+
+    paintObserver.deliver([paintEntry('first-paint', 800)])
+    inputObserver.deliver([firstInput])
+    expect(monitoring.getMetrics().fid).toBe(40)
+    expect(inputObserver.disconnect).toHaveBeenCalledTimes(1)
+    expect(paintObserver.disconnect).not.toHaveBeenCalled()
+
+    monitoring.disposePerformanceMonitoring()
+    expect(paintObserver.disconnect).toHaveBeenCalledTimes(1)
+    paintObserver.deliver([paintEntry('first-contentful-paint', 3200)])
+    expect(monitoring.getMetrics().fcp).toBeUndefined()
+  })
 })
 
 describe('performance monitoring TTI lifecycle', () => {
