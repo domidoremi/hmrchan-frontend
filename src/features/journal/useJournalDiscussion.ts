@@ -46,6 +46,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       ? 'loading'
       : 'preview'
     let finished = false
+    let hasClosedDraft = false
     const rows = (items = comments) =>
       items
         .map(
@@ -58,15 +59,22 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       target?.insertAdjacentHTML('beforeend', rows(comments.slice(start)))
       return target?.children.item(start)
     }
+    function replyMarkup() {
+      const label = esc(t('journal.community.replyLabel'))
+      if (state === 'closed') {
+        const draft = hasClosedDraft
+          ? `<div class="comment-form"><input name="comment" aria-label="${label}" aria-describedby="discussion-closed" readonly></div>`
+          : ''
+        return `<p id="discussion-closed" class="dialog-copy discussion-closed" role="status">${esc(t('journal.community.closed'))}</p>${draft}`
+      }
+      return `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${label}" maxlength="500" required><button type="submit" class="button button-dark button-small" ${state === 'ready' ? '' : 'disabled'} ${state === 'loading' ? 'aria-busy="true"' : ''}>${esc(t(state === 'loading' ? 'common.loading' : 'comment.reply'))}</button></form>`
+    }
     const render = () => {
       const failure =
         state === 'failed'
           ? `<p class="dialog-copy" role="status" data-discussion-error>${esc(t('journal.toast.discussionFailed'))}</p><button class="text-button" data-discussion-retry>${esc(t('common.retry'))}</button>`
           : ''
-      const reply =
-        state === 'closed'
-          ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>`
-          : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small" ${state === 'ready' ? '' : 'disabled'} ${state === 'loading' ? 'aria-busy="true"' : ''}>${esc(t(state === 'loading' ? 'common.loading' : 'comment.reply'))}</button></form>`
+      const reply = replyMarkup()
       ui.openDialog(
         `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status ${finished ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${failure}${reply}`,
         'discussion-dialog',
@@ -74,7 +82,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       )
       let pending = false
       let replyPending = false
-      const input = document.querySelector<HTMLInputElement>('#comment-form input')
+      const input = document.querySelector<HTMLInputElement>('#app-dialog .comment-form input')
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
       const status = document.querySelector<HTMLElement>('[data-comment-status]')
@@ -195,8 +203,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     function refresh() {
       const field = document.querySelector<HTMLInputElement>('#comment-form input')
       const focused = field === document.activeElement
+      // Back navigation restores the value from the dialog snapshot by field index.
+      if (state === 'closed') hasClosedDraft = Boolean(field?.value.trim())
       render()
-      const restored = document.querySelector<HTMLInputElement>('#comment-form input')
+      const restored = document.querySelector<HTMLInputElement>('#app-dialog .comment-form input')
       if (field && restored) {
         restored.value = field.value
         restored.dispatchEvent(new Event('input', { bubbles: true }))
@@ -241,9 +251,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (status) status.textContent = t('common.noMoreItems')
     const closed = root.querySelector('.discussion-closed')
     if (closed) closed.textContent = t('journal.community.closed')
-    const input = root.querySelector<HTMLInputElement>('#comment-form input')
+    const input = root.querySelector<HTMLInputElement>('.comment-form input')
     if (input) {
-      input.placeholder = t('comment.placeholder')
+      if (!input.readOnly) input.placeholder = t('comment.placeholder')
       input.setAttribute('aria-label', t('journal.community.replyLabel'))
     }
     const submit = root.querySelector('#comment-form button[type="submit"]')
