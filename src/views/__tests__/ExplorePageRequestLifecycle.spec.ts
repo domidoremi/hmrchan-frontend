@@ -481,93 +481,112 @@ describe('explore masonry resizing', () => {
     }
   })
 
-  it('appends to the current shortest column after crossing breakpoints and returning', async () => {
-    mocks.layout = 'wall'
-    let containerWidth = 932
-    const originalClientWidth = Object.getOwnPropertyDescriptor(
-      Element.prototype,
-      'clientWidth'
-    )?.get
-    const originalRect = Element.prototype.getBoundingClientRect
-    const widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
-      this: Element
-    ) {
-      return this.classList.contains('posts-masonry-js')
-        ? containerWidth
-        : (originalClientWidth?.call(this) ?? 0)
-    })
-    const rectSpy = vi
-      .spyOn(Element.prototype, 'getBoundingClientRect')
-      .mockImplementation(function (this: Element) {
-        return this.classList.contains('posts-masonry-js')
-          ? new DOMRect(0, 0, containerWidth, 1000)
-          : originalRect.call(this)
+  it.each([
+    {
+      resize: 'crossing breakpoints and returning',
+      initialWidth: 932,
+      changes: [
+        { viewport: 1600, width: 1312, columns: [['A'], ['B'], ['C'], ['D']] },
+        { viewport: 1400, width: 1262, columns: [['A'], ['B', 'D'], ['C']] },
+      ],
+      appendedColumns: [['A'], ['B', 'D', 'E'], ['C']],
+    },
+    {
+      resize: 'changing width within the same breakpoint',
+      initialWidth: 1262,
+      changes: [{ viewport: 1280, width: 962, columns: [['A'], ['B', 'D'], ['C']] }],
+      appendedColumns: [['A', 'E'], ['B', 'D'], ['C']],
+    },
+  ])(
+    'appends to the current shortest column after $resize',
+    async ({ initialWidth, changes, appendedColumns }) => {
+      mocks.layout = 'wall'
+      let containerWidth = initialWidth
+      const originalClientWidth = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        'clientWidth'
+      )?.get
+      const originalRect = Element.prototype.getBoundingClientRect
+      const widthSpy = vi
+        .spyOn(Element.prototype, 'clientWidth', 'get')
+        .mockImplementation(function (this: Element) {
+          return this.classList.contains('posts-masonry-js')
+            ? containerWidth
+            : (originalClientWidth?.call(this) ?? 0)
+        })
+      const rectSpy = vi
+        .spyOn(Element.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: Element) {
+          return this.classList.contains('posts-masonry-js')
+            ? new DOMRect(0, 0, containerWidth, 1000)
+            : originalRect.call(this)
+        })
+      const observer = { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+      mocks.createResizeObserver.mockReturnValue(observer)
+      vi.stubGlobal('innerWidth', 1280)
+      const masonryPost = (id: string, height: number) => ({
+        ...post(id),
+        thumbnail_width: 100,
+        thumbnail_height: height,
       })
-    const observer = { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
-    mocks.createResizeObserver.mockReturnValue(observer)
-    vi.stubGlobal('innerWidth', 1280)
-    const masonryPost = (id: string, height: number) => ({
-      ...post(id),
-      thumbnail_width: 100,
-      thumbnail_height: height,
-    })
-    const firstPage = [
-      ...Array.from({ length: 7 }, (_, index) => post(`editorial-${index}`)),
-      masonryPost('A', 120),
-      masonryPost('B', 40),
-      masonryPost('C', 200),
-      masonryPost('D', 40),
-    ]
-    mocks.getPublicPostList
-      .mockResolvedValueOnce({ ...result([], 'next-cursor'), data: firstPage })
-      .mockResolvedValueOnce(result(['E']))
-    let wrapper: VueWrapper | undefined
+      const firstPage = [
+        ...Array.from({ length: 7 }, (_, index) => post(`editorial-${index}`)),
+        masonryPost('A', 120),
+        masonryPost('B', 40),
+        masonryPost('C', 200),
+        masonryPost('D', 40),
+      ]
+      mocks.getPublicPostList
+        .mockResolvedValueOnce({ ...result([], 'next-cursor'), data: firstPage })
+        .mockResolvedValueOnce(result(['E']))
+      let wrapper: VueWrapper | undefined
 
-    try {
-      const view = (await renderKeptAlive()).wrapper
-      wrapper = view
-      await flushPromises()
-      const columns = () =>
-        view
-          .findAll('.masonry-column')
-          .map((column) => column.findAll('article').map((card) => card.text()))
-      expect(columns()).toEqual([['A'], ['B', 'D'], ['C']])
-      const container = view.get('.posts-masonry-js').element
-      expect(observer.observe).toHaveBeenCalledExactlyOnceWith(container)
-      const onResize = mocks.createResizeObserver.mock.calls[0]![0] as ResizeObserverCallback
-      const resize = async (viewportWidth: number, width: number) => {
-        vi.stubGlobal('innerWidth', viewportWidth)
-        containerWidth = width
-        onResize(
-          [
-            {
-              target: container,
-              contentRect: new DOMRect(0, 0, width, 1000),
-            } as ResizeObserverEntry,
-          ],
-          observer as unknown as ResizeObserver
-        )
+      try {
+        const view = (await renderKeptAlive()).wrapper
+        wrapper = view
         await flushPromises()
+        const columns = () =>
+          view
+            .findAll('.masonry-column')
+            .map((column) => column.findAll('article').map((card) => card.text()))
+        expect(columns()).toEqual([['A'], ['B', 'D'], ['C']])
+        const container = view.get('.posts-masonry-js').element
+        expect(observer.observe).toHaveBeenCalledExactlyOnceWith(container)
+        const onResize = mocks.createResizeObserver.mock.calls[0]![0] as ResizeObserverCallback
+        const resize = async (viewportWidth: number, width: number) => {
+          vi.stubGlobal('innerWidth', viewportWidth)
+          containerWidth = width
+          onResize(
+            [
+              {
+                target: container,
+                contentRect: new DOMRect(0, 0, width, 1000),
+              } as ResizeObserverEntry,
+            ],
+            observer as unknown as ResizeObserver
+          )
+          await flushPromises()
+        }
+
+        for (const change of changes) {
+          await resize(change.viewport, change.width)
+          expect(columns()).toEqual(change.columns)
+        }
+        expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+
+        await view.get('.load-more-btn').trigger('click')
+        await flushPromises()
+
+        expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+        expect(columns()).toEqual(appendedColumns)
+      } finally {
+        wrapper?.unmount()
+        widthSpy.mockRestore()
+        rectSpy.mockRestore()
+        vi.unstubAllGlobals()
       }
-
-      await resize(1600, 1312)
-      expect(columns()).toEqual([['A'], ['B'], ['C'], ['D']])
-      await resize(1400, 1262)
-      expect(columns()).toEqual([['A'], ['B', 'D'], ['C']])
-      expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
-
-      await view.get('.load-more-btn').trigger('click')
-      await flushPromises()
-
-      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
-      expect(columns()).toEqual([['A'], ['B', 'D', 'E'], ['C']])
-    } finally {
-      wrapper?.unmount()
-      widthSpy.mockRestore()
-      rectSpy.mockRestore()
-      vi.unstubAllGlobals()
     }
-  })
+  )
 })
 
 describe('explore KeepAlive requests', () => {

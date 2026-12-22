@@ -123,6 +123,12 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
     distributePosts(allPosts, colWidth, false)
   }
 
+  function recalculateColumnHeights(colWidth: number) {
+    columnHeights.value = columns.value.map((column) =>
+      column.reduce((height, post) => height + estimateCardHeight(post, colWidth), 0)
+    )
+  }
+
   function getColumnWidth(containerWidth: number): number {
     const gap = 16
     const totalGap = gap * (columnCount.value - 1)
@@ -139,6 +145,7 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
     distributePost,
     distributePostsRoundRobin,
     redistribute,
+    recalculateColumnHeights,
     getColumnWidth,
     initColumns,
   }

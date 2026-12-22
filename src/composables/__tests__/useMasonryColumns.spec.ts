@@ -107,6 +107,52 @@ describe('useMasonryColumns', () => {
     })
   })
 
+  describe('recalculateColumnHeights', () => {
+    it('updates the shortest column for the new width without moving existing posts', () => {
+      const { columns, columnHeights, distributePosts, recalculateColumnHeights } =
+        useMasonryColumns()
+      const posts = [
+        createMockPost(1, 100, 120),
+        createMockPost(2, 100, 40),
+        createMockPost(3, 100, 200),
+        createMockPost(4, 100, 40),
+      ]
+      distributePosts(posts, 410)
+      const originalColumns = columns.value
+      const originalRows = [...columns.value]
+      expect(columnHeights.value).toEqual([644, 632, 972])
+
+      recalculateColumnHeights(310)
+
+      expect(columnHeights.value).toEqual([524, 552, 772])
+      expect(columns.value).toBe(originalColumns)
+      for (const [index, column] of columns.value.entries()) {
+        expect(column).toBe(originalRows[index])
+      }
+      expect(columns.value.map((column) => column.map((post) => post.id))).toEqual([
+        ['post-1'],
+        ['post-2', 'post-4'],
+        ['post-3'],
+      ])
+
+      distributePosts([createMockPost(5)], 310, true)
+      expect(columns.value.map((column) => column.map((post) => post.id))).toEqual([
+        ['post-1', 'post-5'],
+        ['post-2', 'post-4'],
+        ['post-3'],
+      ])
+    })
+
+    it('keeps empty columns at zero', () => {
+      const { columns, columnHeights, recalculateColumnHeights } = useMasonryColumns()
+
+      recalculateColumnHeights(310)
+
+      expect(columnHeights.value).toEqual([0, 0, 0])
+      expect(columns.value).toEqual([[], [], []])
+    })
+  })
+
   describe('distributePostsRoundRobin', () => {
     it('should distribute posts evenly using round robin', () => {
       const { columns, initColumns, distributePostsRoundRobin } = useMasonryColumns({

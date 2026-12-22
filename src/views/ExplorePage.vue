@@ -353,6 +353,7 @@ const {
   distributePosts,
   distributePostsRoundRobin,
   redistribute,
+  recalculateColumnHeights,
   getColumnWidth,
   initColumns,
 } = useMasonryColumns({
@@ -788,9 +789,11 @@ const handleContainerResize = throttleRAF((width: number) => {
     const colWidth = getColumnWidth(width)
     initColumns()
     redistribute(masonryVisiblePosts.value, colWidth)
-    updateCachedColumnHeights()
     lastVisiblePosts = masonryVisiblePosts.value
+  } else {
+    recalculateColumnHeights(getColumnWidth(width))
   }
+  updateCachedColumnHeights()
 })
 
 function detachResizeObserver() {
