@@ -88,6 +88,19 @@ describe('useMasonryColumns', () => {
     })
   })
 
+  it.each([0, 12])('balances untitled posts at a column width of %i', (width) => {
+    const { columns, columnHeights, distributePosts } = useMasonryColumns({ initialColumnCount: 2 })
+    const posts = Array.from({ length: 4 }, (_, index) => ({
+      ...createMockPost(index + 1),
+      title: '',
+    }))
+
+    distributePosts(posts, width)
+
+    expect(columns.value.map((column) => column.length)).toEqual([2, 2])
+    expect(columnHeights.value.every((height) => Number.isFinite(height) && height > 0)).toBe(true)
+  })
+
   describe('redistribute', () => {
     it('should redistribute all posts to new column layout', () => {
       const { columns, columnCount, distributePosts, redistribute } = useMasonryColumns({

@@ -44,7 +44,9 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
 
     const titleLength = post.title?.length || 0
 
-    const charsPerLine = Math.floor(colWidth / 20)
+    // A hidden or not-yet-laid-out container can report zero width. Keep the
+    // estimate finite so one transient resize cannot poison all column heights.
+    const charsPerLine = Math.max(1, Math.floor(colWidth / 20))
     const titleLines = Math.max(1, Math.ceil(titleLength / charsPerLine))
     const titleHeight = Math.min(titleLines * 24, 72)
 
