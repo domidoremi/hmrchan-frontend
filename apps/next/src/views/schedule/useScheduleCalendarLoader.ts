@@ -58,6 +58,7 @@ export function useScheduleCalendarLoader({
       if (signal.aborted) return
       events.value = result
       eventsSource.value = 'live'
+      isLoading.value = false
       try {
         await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
       } catch {

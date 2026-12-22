@@ -46,7 +46,7 @@
               <strong>{{ monthLabel }}</strong>
               {{ $t('schedule.goToday') }}
             </PageMetaChip>
-            <PageMetaChip>
+            <PageMetaChip v-if="calendarReady">
               <strong>{{ upcomingEvents.length }}</strong>
               {{ $t('schedule.upcoming') }}
             </PageMetaChip>
@@ -147,7 +147,12 @@
               <div class="page-section-copy">
                 <p class="page-section-kicker">{{ monthLabel }}</p>
                 <h2 class="page-section-title">{{ $t('schedule.upcoming') }}</h2>
-                <p class="page-section-subtitle">{{ agendaSummaryLabel }}</p>
+                <p v-if="isLoading" class="page-section-subtitle" role="status">
+                  {{ $t('common.loading') }}
+                </p>
+                <p v-else-if="calendarReady" class="page-section-subtitle">
+                  {{ agendaSummaryLabel }}
+                </p>
               </div>
 
               <div class="agenda-shell__actions">
@@ -175,7 +180,7 @@
               </div>
             </div>
 
-            <div class="agenda-strip">
+            <div v-if="calendarReady" class="agenda-strip">
               <article class="agenda-spotlight agenda-spotlight--primary">
                 <span class="agenda-spotlight__label">{{ $t('schedule.today') }}</span>
                 <strong class="agenda-spotlight__value">{{ todayAgendaTitle }}</strong>
@@ -196,12 +201,12 @@
             </div>
 
             <StateIndicator
-              v-if="upcomingEvents.length === 0 && !isLoading"
+              v-if="calendarReady && upcomingEvents.length === 0"
               variant="empty"
               :description="$t('schedule.noUpcoming')"
             />
 
-            <div v-else class="events-list agenda-events-list">
+            <div v-else-if="calendarReady" class="events-list agenda-events-list">
               <article
                 v-for="evt in upcomingEvents"
                 :key="evt.id"
@@ -272,7 +277,7 @@
                   {{ formatWeekdayLabel(day.fullDate) }}
                 </span>
                 <strong class="planner-week-day__date">{{ day.date }}</strong>
-                <span class="planner-week-day__count">
+                <span v-if="calendarReady" class="planner-week-day__count">
                   {{ day.events.length }} {{ $t('schedule.eventsCount') }}
                 </span>
                 <span v-if="day.events[0]" class="planner-week-day__event">
@@ -288,7 +293,7 @@
               <strong class="planner-day-focus__title">{{
                 selectedDayLabel || plannerPeriodLabel
               }}</strong>
-              <p class="planner-day-focus__summary">
+              <p v-if="calendarReady" class="planner-day-focus__summary">
                 {{
                   selectedDayEvents.length > 0
                     ? `${selectedDayEvents.length} ${$t('schedule.eventsCount')}`
@@ -297,7 +302,7 @@
               </p>
             </div>
 
-            <div class="planner-insights">
+            <div v-show="calendarReady" class="planner-insights">
               <article class="planner-insight">
                 <span class="planner-insight__label">{{ $t('schedule.insights.focus') }}</span>
                 <strong class="planner-insight__value">
@@ -394,12 +399,17 @@
             </div>
 
             <Transition name="slide-fade">
-              <section v-if="selectedDay" class="day-events schedule-panel content-auto-lg">
+              <section
+                v-if="selectedDay"
+                class="day-events schedule-panel content-auto-lg"
+                :aria-busy="isLoading"
+              >
                 <div class="page-section-head page-section-head--stage day-events-header">
                   <div class="page-section-copy">
                     <p class="page-section-kicker">{{ $t('schedule.title') }}</p>
                     <h2 class="page-section-title">{{ selectedDayLabel }}</h2>
-                    <p class="page-section-subtitle">
+                    <p v-if="isLoading" class="page-section-subtitle">{{ $t('common.loading') }}</p>
+                    <p v-else-if="calendarReady" class="page-section-subtitle">
                       {{
                         selectedDayEvents.length > 0
                           ? $t('schedule.upcoming')
@@ -424,12 +434,12 @@
                 </div>
 
                 <StateIndicator
-                  v-if="selectedDayEvents.length === 0"
+                  v-if="calendarReady && selectedDayEvents.length === 0"
                   variant="empty"
                   :description="$t('schedule.noEvents')"
                 />
 
-                <div v-else class="events-list">
+                <div v-else-if="calendarReady" class="events-list">
                   <article
                     v-for="evt in selectedDayEvents"
                     :key="evt.id"
@@ -812,6 +822,7 @@ const error = computed(() => {
 })
 const eventsSource = ref<PublicPageDataSource | null>(null)
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
+const calendarReady = computed(() => !isLoading.value && !calendarErrorSource.value)
 const {
   currentTime,
   currentYear,
@@ -876,6 +887,7 @@ const monthLabel = computed(() => {
 const monthKey = computed(() => `${currentYear.value}-${currentMonth.value}`)
 
 const filteredEvents = computed(() => {
+  if (!calendarReady.value) return []
   return filterScheduleEvents(events.value, activeCategory.value)
 })
 
@@ -964,6 +976,7 @@ const agendaSummaryLabel = computed(() => {
 })
 
 const plannerSummaryLabel = computed(() => {
+  if (!calendarReady.value) return plannerPeriodLabel.value
   return resolveSchedulePlannerSummaryLabel({
     view: plannerView.value,
     monthLabel: monthLabel.value,

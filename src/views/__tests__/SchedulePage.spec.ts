@@ -309,6 +309,100 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.agenda-events-list').exists()).toBe(true)
   })
 
+  it('waits for the selected day before showing an event or an empty calendar', async () => {
+    const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+    const write = Promise.withResolvers<void>()
+    scheduleApi.calendar.mockReturnValueOnce(pending.promise)
+    vi.mocked(setPublicSnapshot).mockReturnValueOnce(write.promise)
+    const { wrapper } = await mountSchedule('/schedule?month=2027-02&date=2027-02-14&view=day')
+
+    try {
+      expect(wrapper.text()).not.toContain('schedule.noEvents')
+      expect(wrapper.text()).not.toContain('schedule.noUpcoming')
+      expect(wrapper.find('[variant="empty"]').exists()).toBe(false)
+      expect(wrapper.get('.agenda-shell [role="status"]').text()).toBe('common.loading')
+      expect(wrapper.get('.day-events').attributes('aria-busy')).toBe('true')
+      expect(wrapper.get('.day-events-header .page-section-title').text()).toBe(
+        'Sunday, February 14'
+      )
+      expect(wrapper.find('.day-events .close-btn').exists()).toBe(true)
+
+      pending.resolve([
+        { id: 'show', title: 'Live show', start: '2027-02-14', allDay: true, category: 'live' },
+      ])
+      await flushPromises()
+      expect(setPublicSnapshot).toHaveBeenCalledOnce()
+      expect(wrapper.find('.day-events [variant="empty"]').exists()).toBe(false)
+      expect(wrapper.get('.day-events').attributes('aria-busy')).toBe('false')
+      expect(wrapper.get('.day-events .event-title').text()).toBe('Live show')
+      expect(wrapper.get('.planner-day-focus__summary').text()).toBe('1 schedule.eventsCount')
+    } finally {
+      write.resolve()
+      pending.resolve([])
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps week dates usable without stale event labels while changing months', async () => {
+    const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar
+      .mockResolvedValueOnce([
+        { id: 'old', title: 'Old event', start: '2026-08-01', allDay: true, category: 'live' },
+      ])
+      .mockReturnValueOnce(pending.promise)
+    const { wrapper, router } = await mountSchedule(
+      '/schedule?month=2026-07&date=2026-07-31&view=week'
+    )
+
+    try {
+      expect(wrapper.get('.planner-week-day__event').text()).toBe('Old event')
+      await router.replace('/schedule?month=2026-08&date=2026-08-01&view=week')
+      await flushPromises()
+      expect(wrapper.findAll('.planner-week-day')).toHaveLength(7)
+      expect(wrapper.find('.planner-week-day__count, .planner-week-day__event').exists()).toBe(
+        false
+      )
+      expect(wrapper.find('.day-events .event-card').exists()).toBe(false)
+      pending.resolve([])
+      await flushPromises()
+      expect(wrapper.get('.planner-week-day__count').text()).toBe('0 schedule.eventsCount')
+    } finally {
+      pending.resolve([])
+      wrapper.unmount()
+    }
+  })
+
+  it('does not report an empty day on calendar failure or during retry', async () => {
+    const retry = Promise.withResolvers<ScheduleCalendarItem[]>()
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('calendar access denied', 400))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper } = await mountSchedule('/schedule?month=2027-02&date=2027-02-14&view=day')
+
+    try {
+      expect(wrapper.find('[variant="empty"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('schedule.noEvents')
+      await wrapper.get('[variant="error"] button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[variant="empty"], [variant="error"]').exists()).toBe(false)
+      expect(wrapper.get('.day-events').attributes('aria-busy')).toBe('true')
+
+      retry.resolve([])
+      await flushPromises()
+      expect(wrapper.get('.day-events').attributes('aria-busy')).toBe('false')
+      expect(wrapper.get('.planner-day-focus__summary').text()).toBe('schedule.noEvents')
+      expect(wrapper.get('.day-events [variant="empty"]').attributes('description')).toBe(
+        'schedule.noEvents'
+      )
+      expect(wrapper.get('.agenda-shell [variant="empty"]').attributes('description')).toBe(
+        'schedule.noUpcoming'
+      )
+    } finally {
+      retry.resolve([])
+      wrapper.unmount()
+    }
+  })
+
   it('retries a failed calendar request without registering watcher cleanup from the action handler', async () => {
     scheduleApi.calendar.mockRejectedValueOnce(new ApiError('calendar access denied', 400))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
