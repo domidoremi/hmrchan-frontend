@@ -2,7 +2,11 @@
   <div class="journal-shell" :class="isNext ? 'edition-archive' : 'edition-editorial'">
     <div class="edition-workspace">
       <NextAtmosphere v-if="isNext" />
-      <header class="edition-header" :class="isNext ? 'idol-header' : 'liquid-surface'">
+      <header
+        ref="desktopHeader"
+        class="edition-header"
+        :class="isNext ? 'idol-header' : 'liquid-surface'"
+      >
         <RouterLink v-if="!isNext" class="edition-logo" to="/" tabindex="0" aria-label="MomiChan">
           <img :src="'/journal/mascot.webp'" alt="" width="40" height="40" />
           <span class="edition-brand-name">MomiChan</span>
