@@ -135,4 +135,17 @@ describe('media URL recognition with configured API bases', () => {
       expect(isMediaThumbnailUrl(source)).toBe(true)
     }
   )
+
+  it.each(['streaming', 'thumbnail-preview.webp', 'stream/preview.webp', 'thumbnail/preview.webp'])(
+    'preserves image paths that only start with a media endpoint name: %s',
+    (resource) => {
+      const mediaId = '2d43c52e-83d6-46a1-a125-707f54119a2f'
+      const source = `/api/v1/media/${mediaId}/${resource}`
+
+      expect(extractMediaIdFromUrl(source)).toBeNull()
+      expect(normalizeToThumbnailUrl(source)).toBe(source)
+      expect(getThumbnailSrcset(source)).toBeNull()
+      expect(isMediaThumbnailUrl(source)).toBe(false)
+    }
+  )
 })

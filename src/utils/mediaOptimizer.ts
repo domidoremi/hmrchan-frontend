@@ -117,7 +117,7 @@ function getMediaResourcePath(url: string): string | null {
 export function extractMediaIdFromUrl(url?: string | null): string | null {
   if (!url) return null
 
-  const match = getMediaResourcePath(url)?.match(/^([0-9a-f-]+)\/(?:stream|thumbnail)/i)
+  const match = getMediaResourcePath(url)?.match(/^([0-9a-f-]+)\/(?:stream|thumbnail)$/i)
   return match?.[1] ?? null
 }
 
