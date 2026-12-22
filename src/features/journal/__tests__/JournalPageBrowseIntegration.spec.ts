@@ -269,6 +269,28 @@ async function renderRoutedBrowse(edition: Edition, path: string) {
   return { router, wrapper }
 }
 
+async function holdSearch(edition: Edition, path: string) {
+  const { router, wrapper } = await renderRoutedBrowse(edition, path)
+  const input = wrapper.get<HTMLInputElement>('form input[type="search"]')
+  const form = wrapper.get('form:has(input[type="search"])')
+  const navigation = Promise.withResolvers<boolean>()
+  const entered = Promise.withResolvers<void>()
+  const stop = router.beforeEach((to) => {
+    if (to.query['q'] !== 'first') return
+    stop()
+    entered.resolve()
+    return navigation.promise
+  })
+  await input.setValue('  first  ')
+  await form.trigger('submit')
+  await entered.promise
+  async function finish(allowed = true) {
+    navigation.resolve(allowed)
+    await flushPromises()
+  }
+  return { wrapper, router, input, form, finish }
+}
+
 function expectFreshEnter(target: Element) {
   const enter = (repeat: boolean) =>
     new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
@@ -346,6 +368,61 @@ beforeEach(() => {
 
 describe('JournalPage → archive Home search pagination', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it('keeps the live search timer when a delayed search lands during typing', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.setValue('  second  ')
+    await vi.advanceTimersByTimeAsync(200)
+    await finish()
+    expect(input.element.value).toBe('  second  ')
+    await vi.advanceTimersByTimeAsync(99)
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(router.currentRoute.value.query['q']).toBe('second')
+    expect(input.element.value).toBe('second')
+  })
+
+  it('supersedes a pending search when live input returns to the current URL', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.setValue('')
+    await vi.advanceTimersByTimeAsync(300)
+    await finish()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+    expect(input.element.value).toBe('')
+  })
+
+  it('keeps an unfinished IME candidate when a pending search lands', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.trigger('compositionstart')
+    input.element.value = 'spring hua'
+    await input.trigger('input', { isComposing: true })
+    await finish()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    expect(input.element.value).toBe('spring hua')
+
+    input.element.value = 'spring 花'
+    await input.trigger('compositionend')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(router.currentRoute.value.query['q']).toBe('spring 花')
+  })
+
+  it.each(['external', 'first'])(
+    'cancels live search edits when an external search for %s wins navigation',
+    async (q) => {
+      const { router, input, finish } = await holdSearch('archive', '/')
+      vi.useFakeTimers()
+      await input.setValue('second')
+      await router.push({ path: '/', query: { view: 'list', q } })
+      await finish()
+      await vi.advanceTimersByTimeAsync(350)
+      expect(router.currentRoute.value.query['q']).toBe(q)
+      expect(input.element.value).toBe(q)
+    }
+  )
 
   const cursor = 'home-search-next+/='
   function searchPage(ids: string[], next: string | null = null) {
@@ -1629,6 +1706,41 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     await input.setValue('   ')
     await form.trigger('submit')
     expect(mocks.route.query).toEqual({ view: 'list' })
+  })
+
+  it.each(routes)('retains edits made during a delayed search on %s', async (path) => {
+    const { router, input, form, finish } = await holdSearch(edition, path)
+    await input.setValue('  second draft  ')
+    await finish()
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    expect(input.element.value).toBe('  second draft  ')
+
+    await form.trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.query['q']).toBe('second draft')
+    expect(input.element.value).toBe('second draft')
+  })
+
+  it('retains edits when a filter carries a pending search into a new navigation', async () => {
+    const { wrapper, router, input, finish } = await holdSearch(edition, '/explore')
+    await input.setValue('second draft')
+    await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+    await flushPromises()
+    await finish()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list', q: 'first', sort: 'popular' })
+    expect(input.element.value).toBe('second draft')
+  })
+
+  it('accepts the same external search after an aborted search', async () => {
+    const path = '/explore'
+    const { router, input, finish } = await holdSearch(edition, path)
+    await input.setValue('second draft')
+    await finish(false)
+    expect(router.currentRoute.value.query['q']).toBeUndefined()
+    expect(input.element.value).toBe('second draft')
+
+    await router.push({ path, query: { q: 'first' } })
+    expect(input.element.value).toBe('first')
   })
 
   it.each(routes)(
