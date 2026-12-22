@@ -1575,6 +1575,44 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('leaves modified, composing and already handled calendar arrows alone', async () => {
+    scheduleApi.calendar.mockResolvedValue([])
+    const { wrapper } = await mountSchedule('/schedule?month=2026-07&date=2026-07-14&view=month')
+    document.body.appendChild(wrapper.element)
+
+    try {
+      const cell = wrapper.get<HTMLButtonElement>('.calendar-cell--selected').element
+      cell.focus()
+      const arrow = { key: 'ArrowLeft', bubbles: true, cancelable: true }
+      for (const modifier of [
+        { altKey: true },
+        { metaKey: true },
+        { ctrlKey: true },
+        { shiftKey: true },
+        { isComposing: true },
+        { keyCode: 229 },
+      ]) {
+        const event = new KeyboardEvent('keydown', { ...arrow, ...modifier })
+        cell.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+        expect(document.activeElement).toBe(cell)
+      }
+
+      const handled = new KeyboardEvent('keydown', arrow)
+      handled.preventDefault()
+      cell.dispatchEvent(handled)
+      expect(document.activeElement).toBe(cell)
+
+      const plain = new KeyboardEvent('keydown', arrow)
+      cell.dispatchEvent(plain)
+      expect(plain.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(cell.previousElementSibling)
+    } finally {
+      wrapper.unmount()
+      wrapper.element.remove()
+    }
+  })
+
   it.each([
     ['1970-01-01', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 0, 7],
     ['2100-12-31', 'ArrowRight', 'ArrowUp', 'ArrowDown', -1, -8],

@@ -1038,16 +1038,19 @@ function getDayAriaLabel(day: CalendarDay): string {
 }
 
 function handleCalendarKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+
   const grid = calendarRef.value
-  if (!grid) return
+  const focused = document.activeElement
+  if (!grid || !(focused instanceof HTMLButtonElement)) return
 
   const cells = Array.from(
     grid.querySelectorAll<HTMLButtonElement>(
       '.calendar-cell:not(.calendar-cell--skeleton):not(:disabled)'
     )
   )
-  const focused = document.activeElement as HTMLElement
-  const idx = cells.indexOf(focused as HTMLButtonElement)
+  const idx = cells.indexOf(focused)
   if (idx === -1) return
 
   const next = resolveScheduleCalendarNavigationIndex(e.key, idx, cells.length)
