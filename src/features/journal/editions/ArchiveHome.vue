@@ -40,8 +40,7 @@
               type="search"
               :placeholder="t('journal.search.inputLabel')"
               :aria-label="t('journal.search.inputLabel')"
-              @input="scheduleSearch"
-              @compositionend="scheduleSearch"
+              v-on="searchEvents"
             />
             <button type="submit" class="icon-button" :aria-label="t('common.search')">
               <JournalIcon name="arrow" />
@@ -139,12 +138,13 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { matchedRouteKey, onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
@@ -190,25 +190,15 @@ const featuredPosts = computed(() => {
   const photos = props.allPosts.filter((post) => post.image)
   return (photos.length ? photos : props.allPosts).slice(0, 4)
 })
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>()
+const { search, searchInput, searchEvents, commitSearch, cancelSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value),
+  'live'
+)
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.sort],
   searchInput
 )
-let timer: ReturnType<typeof setTimeout> | undefined
-function cancelSearch() {
-  clearTimeout(timer)
-}
-function commitSearch() {
-  cancelSearch()
-  if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
-}
-function scheduleSearch(event: Event) {
-  cancelSearch()
-  if (event instanceof InputEvent && event.isComposing) return
-  timer = setTimeout(commitSearch, 300)
-}
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
   if (key === 'platform') emit('platform', value)
@@ -223,8 +213,6 @@ function resetFilters(event?: MouseEvent) {
 watch(
   () => props.query,
   async (value, previous) => {
-    cancelSearch()
-    search.value = value
     if (Boolean(value.trim()) === Boolean(previous.trim())) return
     await nextTick()
     if (document.activeElement === searchInput.value)
@@ -233,7 +221,6 @@ watch(
 )
 // A lazy destination can take longer to load than the search debounce.
 if (inject(matchedRouteKey, null)) onBeforeRouteLeave(cancelSearch)
-onBeforeUnmount(cancelSearch)
 const monthName = computed(() =>
   new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
     new Date(props.month + '-01T04:00:00Z')

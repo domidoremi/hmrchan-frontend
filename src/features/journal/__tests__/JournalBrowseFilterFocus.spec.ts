@@ -100,7 +100,46 @@ describe.each([
   ['editorial', EditorialBrowse, '.browse-filter-row > .text-button', '#explore-input'],
   ['archive', ArchiveBrowse, '.archive-querybar > .text-button', '#explore-input'],
   ['next home', ArchiveHome, '.next-filter-selects > .text-button', '.next-searchbar input'],
-] as const)('%s filter reset focus', (_edition, component, resetSelector, inputSelector) => {
+] as const)('%s browse filters', (_edition, component, resetSelector, inputSelector) => {
+  it('does not submit an unfinished IME candidate on Enter', async () => {
+    vi.useFakeTimers()
+    const { wrapper, change } = mountBrowse(component)
+    const input = wrapper.get<HTMLInputElement>(inputSelector)
+    const form = wrapper.get('form:has(input[type="search"])')
+    await input.setValue('spring ')
+    await input.trigger('compositionstart')
+    input.element.value = 'spring hua'
+    await input.trigger('input', { isComposing: true })
+    // Chromium can dispatch change and submit before compositionend.
+    await input.trigger('change')
+    await form.trigger('submit')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(change).not.toHaveBeenCalled()
+
+    input.element.value = 'spring 花'
+    await input.trigger('input', { isComposing: true })
+    await input.trigger('compositionend')
+    const live = component === ArchiveHome
+    await vi.advanceTimersByTimeAsync(live ? 299 : 350)
+    expect(change).not.toHaveBeenCalled()
+    if (live) await vi.advanceTimersByTimeAsync(1)
+    else await form.trigger('submit')
+    expect(change).toHaveBeenCalledExactlyOnceWith('q', 'spring 花')
+  })
+
+  it('accepts a new search if focus left the IME without a compositionend event', async () => {
+    const { wrapper, change } = mountBrowse(component)
+    const input = wrapper.get<HTMLInputElement>(inputSelector)
+    input.element.focus()
+    await input.trigger('compositionstart')
+    await input.trigger('change')
+    input.element.blur()
+    input.element.focus()
+    await input.setValue('  new query  ')
+    await wrapper.get('form:has(input[type="search"])').trigger('submit')
+    expect(change).toHaveBeenCalledExactlyOnceWith('q', 'new query')
+  })
+
   it('returns focus to search when resetting an empty result removes the focused action', async () => {
     const { wrapper, data, reset } = mountBrowse(component)
     data.query = 'unmatched'
@@ -238,7 +277,22 @@ describe('archive removable filter focus', () => {
   })
 })
 
-describe('home search after resetting filters', () => {
+describe('home search debounce', () => {
+  it('pauses the previous draft as soon as IME composition starts', async () => {
+    vi.useFakeTimers()
+    const { wrapper, change } = mountBrowse(ArchiveHome)
+    const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+    await input.setValue('previous draft')
+    await vi.advanceTimersByTimeAsync(290)
+    await input.trigger('compositionstart')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(change).not.toHaveBeenCalled()
+
+    await input.trigger('compositionend')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(change).toHaveBeenCalledExactlyOnceWith('q', 'previous draft')
+  })
+
   it('cancels the queued search while preserving the draft for an explicit submission', async () => {
     vi.useFakeTimers()
     const { wrapper, data, reset, change } = mountBrowse(ArchiveHome)
