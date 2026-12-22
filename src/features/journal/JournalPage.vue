@@ -49,7 +49,7 @@
       :retry="retryBrowse"
       :load-more="loadBrowseMore"
       :data-testid="page === 'favorites' ? 'profile-favorites-tab' : undefined"
-      @keydown.enter="guardFavoriteRepeat"
+      @keydown.enter.capture="guardFavoriteRepeat"
       @change="change"
       @reset="resetFilters"
       @save="save"
@@ -353,7 +353,8 @@ const savedPosts = computed(
     )
 )
 const pendingSaves = new Set<string>()
-const removedFavorites = new WeakMap<Element, { gallery: HTMLElement; index: number }>()
+const favoriteButton = '.post-save, .preview-actions button[aria-pressed]'
+const removedFavorites = new WeakMap<Element, { container: HTMLElement; index?: number }>()
 const saveCards = new Map<Element, string>()
 const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
@@ -387,34 +388,44 @@ function resetFilters() {
 }
 const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
 function guardFavoriteRepeat(event: KeyboardEvent) {
-  // Holding Enter must not activate the next card or empty-state action after a removal.
+  // Intercept repeats before the list's keyboard navigation can open the newly focused result.
   if (
     event.repeat &&
     page.value === 'favorites' &&
     event.target instanceof HTMLButtonElement &&
-    event.target.matches('.post-save, .load-more button, .browse-state-action')
-  )
+    event.target.matches(
+      `${favoriteButton}, .archive-result-row, .load-more button, .browse-state-action`
+    )
+  ) {
     event.preventDefault()
+    event.stopPropagation()
+  }
 }
 function favoriteRemovalFocus(button: Element | null) {
-  if (page.value !== 'favorites' || !button?.matches('.post-save:focus')) return
+  if (page.value !== 'favorites' || !button?.matches(':focus')) return
   const filters = route.query
   const view = layout.value
   return () => {
     const removed = removedFavorites.get(button)
+    // A leaving preview can still own focus until its exit transition ends.
+    const { activeElement, body } = button.ownerDocument
     if (
-      !removed?.gallery.isConnected ||
-      button.isConnected ||
+      !removed?.container.isConnected ||
       page.value !== 'favorites' ||
       route.query !== filters ||
       layout.value !== view ||
-      button.ownerDocument.activeElement !== button.ownerDocument.body
+      activeElement !== (button.isConnected ? button : body)
     )
       return
-    const { gallery, index } = removed
-    const neighbor = gallery.children[index] ?? gallery.lastElementChild
+    const { container, index } = removed
+    const neighbor =
+      index === undefined
+        ? container.querySelector<HTMLButtonElement>('.archive-result-row[aria-pressed="true"]')
+        : (
+            container.children[index] ?? container.lastElementChild
+          )?.querySelector<HTMLButtonElement>('.post-save')
     const target =
-      neighbor?.querySelector<HTMLButtonElement>('.post-save') ??
+      neighbor ??
       root.value?.querySelector<HTMLButtonElement>('.load-more button, .browse-state-action')
     target?.focus()
   }
@@ -557,11 +568,18 @@ provide(favoriteCardKey, {
   },
   beforeUnmount(card, { value }) {
     // The store can remove a card before the save request resolves. Only follow its focused button.
-    const gallery = card.parentElement
-    if (gallery && pendingSaves.has(value)) {
-      const button = card.querySelector('.post-save:focus')
-      if (button)
-        removedFavorites.set(button, { gallery, index: Array.from(gallery.children).indexOf(card) })
+    const parent = card.parentElement
+    if (parent && pendingSaves.has(value)) {
+      const button = card.querySelector(favoriteButton)
+      if (button?.matches(':focus')) {
+        const list = card.closest<HTMLElement>('.next-index-browser')
+        removedFavorites.set(
+          button,
+          list
+            ? { container: list }
+            : { container: parent, index: Array.from(parent.children).indexOf(card) }
+        )
+      }
     }
     saveCards.delete(card)
     saveObserver?.unobserve(card)

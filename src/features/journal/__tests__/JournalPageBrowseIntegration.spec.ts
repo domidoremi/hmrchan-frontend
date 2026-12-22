@@ -1375,7 +1375,11 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   })
 
-  async function startRemoval(count: number, index: number, hasMore = false) {
+  async function startRemoval(
+    count: number,
+    index: number,
+    { hasMore = false, view = 'grid' }: { hasMore?: boolean; view?: 'grid' | 'list' } = {}
+  ) {
     const ids = Array.from(
       { length: count },
       (_, i) => '019ab001-0000-7000-8000-00000000000' + (i + 1)
@@ -1384,14 +1388,21 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     mocks.auth.isAuthenticated = true
     mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
     mocks.favorites.items = ids.map((post_id) => ({ post_id }))
-    mocks.route.query = { view: 'grid' }
+    mocks.route.query = { view }
     const data = controlledData()
     data.posts.value = ids.map(post)
     data.hasMore.value = hasMore
     finishRequest(data, 'ready')
     const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    if (view === 'list') {
+      await wrapper.get(`.archive-result-row[data-select-post="${ids[index]}"]`).trigger('click')
+      await flushPromises()
+    }
     const buttons = wrapper.findAll<HTMLButtonElement>('.post-save').map((item) => item.element)
-    const source = buttons[index]
+    const source =
+      view === 'list'
+        ? wrapper.get<HTMLButtonElement>('.preview-actions [aria-pressed="true"]').element
+        : buttons[index]
     if (!source) throw new Error('Expected a saved card at index ' + index)
     const removal = deferred()
     mocks.favorites.removeFavoriteByPostId.mockImplementationOnce(async (id: string) => {
@@ -1428,11 +1439,52 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   ] as const)(
     'focuses the remaining action after the last card is removed (more: %s)',
     async (more, selector) => {
-      const { wrapper, finish } = await startRemoval(1, 0, more)
+      const { wrapper, finish } = await startRemoval(1, 0, { hasMore: more })
       await finish()
       expect(document.activeElement).toBe(wrapper.get(selector).element)
     }
   )
+
+  describe.runIf(edition === 'archive')('favorite list preview', () => {
+    it('returns focus to the selected result after removing a preview', async () => {
+      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      await finish()
+      const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
+      expect(document.activeElement).toBe(row.element)
+      expect(row.attributes('data-post')).toBe(wrapper.get('.preview-face').attributes('data-post'))
+    })
+
+    it('requires a new Enter press to open the selected result', async () => {
+      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      await finish()
+      const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
+      const collection = wrapper.getComponent({ name: 'NextCollection' })
+      await row.trigger('keydown', { key: 'Enter', repeat: true })
+      expect(collection.emitted('open')).toBeUndefined()
+      await row.trigger('keydown', { key: 'Enter', repeat: false })
+      expect(collection.emitted('open')).toHaveLength(1)
+    })
+
+    it.each([
+      [true, '.load-more button'],
+      [false, '.browse-state-action'],
+    ] as const)(
+      'focuses the remaining action when the last preview disappears (more: %s)',
+      async (hasMore, selector) => {
+        const { wrapper, finish } = await startRemoval(1, 0, { view: 'list', hasMore })
+        await finish()
+        expect(document.activeElement).toBe(wrapper.get(selector).element)
+      }
+    )
+
+    it('preserves a change of focus while removing a preview', async () => {
+      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      const input = wrapper.get<HTMLInputElement>('#explore-input').element
+      input.focus()
+      await finish()
+      expect(document.activeElement).toBe(input)
+    })
+  })
 
   it('requires a fresh Enter press to activate the newly focused favorite', async () => {
     const { finish } = await startRemoval(3, 0)
