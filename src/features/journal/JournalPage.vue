@@ -5,6 +5,7 @@
     :data-journal-page="page"
     :data-testid="page === 'favorites' ? 'profile-section-shell' : undefined"
     :data-profile-section="page === 'favorites' ? 'favorites' : undefined"
+    @keydown.enter.capture="guardResultRepeat"
     @click="handleClick"
   >
     <JournalHome
@@ -49,7 +50,6 @@
       :retry="retryBrowse"
       :load-more="loadBrowseMore"
       :data-testid="page === 'favorites' ? 'profile-favorites-tab' : undefined"
-      @keydown.enter.capture="guardFavoriteRepeat"
       @change="change"
       @reset="resetFilters"
       @save="save"
@@ -387,15 +387,15 @@ function resetFilters() {
   })
 }
 const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
-function guardFavoriteRepeat(event: KeyboardEvent) {
-  // Intercept repeats before the list's keyboard navigation can open the newly focused result.
+function guardResultRepeat(event: KeyboardEvent) {
+  // Pagination and favorite removal can move focus while Enter is still held.
+  const { target } = event
+  if (!event.repeat || !(target instanceof HTMLButtonElement)) return
   if (
-    event.repeat &&
-    page.value === 'favorites' &&
-    event.target instanceof HTMLButtonElement &&
-    event.target.matches(
-      `${favoriteButton}, .archive-result-row, .load-more button, .browse-state-action`
-    )
+    target.matches(
+      '.load-more button, [data-community-row], [data-select-post], .editorial-grid [data-open]'
+    ) ||
+    (page.value === 'favorites' && target.matches(`${favoriteButton}, .browse-state-action`))
   ) {
     event.preventDefault()
     event.stopPropagation()
