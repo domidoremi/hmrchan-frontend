@@ -28,6 +28,28 @@ describe('router scroll preservation', () => {
     }
   )
 
+  it('keeps the selected tab in view only when its own panel hash changes on the same page', () => {
+    const tab = document.createElement('button')
+    tab.setAttribute('role', 'tab')
+    tab.setAttribute('aria-selected', 'true')
+    tab.setAttribute('aria-controls', 'devices')
+    document.body.append(tab)
+    try {
+      tab.focus()
+      const scroll = createScrollBehavior()
+      const page = '/profile/security'
+      const target = route(page, '#devices')
+      expect(scroll(target, route(page), null)).toBe(false)
+      expect(scroll(target, route(page, '#mfa'), null)).toBe(false)
+      expect(scroll(target, route('/profile'), null)).toMatchObject({ el: '#devices' })
+      expect(scroll(route(page, '#activity'), target, null)).toMatchObject({ el: '#activity' })
+      tab.blur()
+      expect(scroll(target, route(page), null)).toMatchObject({ el: '#devices' })
+    } finally {
+      tab.remove()
+    }
+  })
+
   it('cancels a pending restoration when a newer navigation needs a different position', async () => {
     const frames = new Map<number, FrameRequestCallback>()
     let nextFrameId = 0

@@ -19,6 +19,6 @@ export function handleTabListKeydown(event: KeyboardEvent): void {
         ? tabs.length - 1
         : (index + delta + tabs.length) % tabs.length
   event.preventDefault()
-  tabs[next]?.focus({ preventScroll: true })
+  tabs[next]?.focus()
   tabs[next]?.click()
 }

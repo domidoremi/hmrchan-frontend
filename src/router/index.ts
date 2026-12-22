@@ -604,6 +604,14 @@ export function createScrollBehavior(): RouterScrollBehavior {
       return false
     }
     if (to.hash) {
+      const focused = typeof document === 'undefined' ? null : document.activeElement
+      if (
+        to.path === from.path &&
+        focused?.matches('[role="tab"][aria-selected="true"]') &&
+        focused.getAttribute('aria-controls') === to.hash.slice(1)
+      ) {
+        return false
+      }
       return { el: to.hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
