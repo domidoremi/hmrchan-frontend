@@ -126,7 +126,7 @@
         </article>
         <div v-if="!error && !visible.length" class="empty-state">
           <JournalIcon name="calendar" />
-          <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
+          <h3 tabindex="-1">{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
       </section>
     </div>

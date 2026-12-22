@@ -66,8 +66,11 @@
       :loading="loading"
       :error="error"
       @change="change"
-      ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
-    ></JournalSchedule>
+    >
+      <template #state>
+        <JournalState :loading="false" :error="error" @retry="retrySection" />
+      </template>
+    </JournalSchedule>
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
@@ -78,8 +81,9 @@
       :load-more="loadCommunityMore"
       @category="change('category', $event)"
       @compose="compose"
-      ><template #state
-        ><JournalState v-if="!hasMore" :loading="loading" :error="error" @retry="load()" />
+    >
+      <template #state>
+        <JournalState v-if="!hasMore" :loading="loading" :error="error" @retry="retrySection" />
       </template>
     </JournalCommunity>
   </div>
@@ -96,6 +100,7 @@ import {
   watch,
   nextTick,
   onMounted,
+  onBeforeUpdate,
   onBeforeUnmount,
   defineAsyncComponent,
 } from 'vue'
@@ -197,6 +202,44 @@ async function retryBrowse() {
   const more = posts.value.length > 0 && hasMore.value
   if (!more && page.value === 'home') await retryHome('posts')
   else await load(more)
+}
+let retryFocus: Element | undefined
+onBeforeUpdate(() => {
+  // A blur before Vue removes the focused node means the user already left it.
+  if (retryFocus?.isConnected && !retryFocus.matches(':focus')) retryFocus = undefined
+})
+async function retrySection() {
+  if (loading.value || !error.value) return
+  const trigger = root.value?.querySelector('.journal-state button:focus')
+  const request = load()
+  if (!trigger) return request
+
+  const states = resourceStates.value
+  const path = route.fullPath
+  function transfer(from: Element, selector: string) {
+    if (retryFocus !== from) return
+    retryFocus = undefined
+    if (resourceStates.value !== states || route.fullPath !== path || !root.value?.isConnected)
+      return
+    // Removing the trigger or loading message returns focus to the document body.
+    const { activeElement, body } = from.ownerDocument
+    if (activeElement !== from && (from.isConnected || activeElement !== body)) return
+    const target = root.value.querySelector<HTMLElement>(selector)
+    target?.focus()
+    return target
+  }
+
+  retryFocus = trigger
+  await nextTick()
+  const progress = transfer(trigger, '.journal-state p, .empty-state h3')
+  if (progress) retryFocus = progress
+  await request
+  await nextTick()
+  if (progress)
+    transfer(
+      progress,
+      '.journal-state button, [data-event], [data-community-row], .empty-state h3, .load-more button'
+    )
 }
 async function loadBrowseMore() {
   const path = route.path

@@ -250,10 +250,9 @@ async function renderPage(
   wrappers.push(wrapper)
   const section =
     path === '/' ? 'home' : ['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'
-  await vi.waitFor(() => {
-    expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
-  })
+  await vi.dynamicImportSettled()
   await flushPromises()
+  expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
   return { wrapper, i18n }
 }
 
@@ -769,10 +768,13 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     expect(total.text()).toBe('—')
     expect(label()).toBe(date)
 
-    await wrapper.get('.journal-state button').trigger('click')
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
     expect(list.mock.calls.map(([params]) => params?.month)).toEqual(['2026-11', '2026-11'])
     expect(wrapper.find('.journal-state').exists()).toBe(false)
     expect(wrapper.get('.empty-state').text()).toBe(i18n.global.t('common.loading'))
+    expect(document.activeElement).toBe(wrapper.get('.empty-state h3').element)
     expect(total.text()).toBe('—')
     expect(label()).toBe(date)
 
@@ -791,11 +793,38 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     expect(wrapper.findAll('.empty-state').map((state) => state.get('h3').text())).toEqual(
       count ? [] : [i18n.global.t('journal.states.noEvents')]
     )
+    expect(document.activeElement).toBe(
+      wrapper.get(count ? '[data-event]' : '.empty-state h3').element
+    )
+  })
+
+  it('restores the retry button after another schedule error unless the user moves focus', async () => {
+    mocks.route.query = { month: '2026-11', day: '14' }
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    vi.spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Still offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.journal-state button').element)
+
+    await wrapper.get('.journal-state button').trigger('click')
+    const day = wrapper.get<HTMLButtonElement>('[data-day="14"]')
+    day.element.focus()
+    retry.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(wrapper.find('.journal-state button').exists()).toBe(true)
+    expect(document.activeElement).toBe(day.element)
   })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
   const rows = edition === 'archive' ? '.forum-thread' : '.editorial-discussion'
+  const total = edition === 'archive' ? '.forum-threads .meta-count' : 'h1 em'
   const cursor = 'discussion-next+/='
 
   function discussionPage(
@@ -908,6 +937,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const button = wrapper.get<HTMLButtonElement>('.load-more button')
     button.element.focus()
     await button.trigger('click')
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.attributes('aria-disabled')).toBe('true')
     expect(document.activeElement).toBe(button.element)
@@ -919,6 +949,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor })
     const status = wrapper.get('.community-pagination-status')
     expect(status.text()).toBe(i18n.global.t('common.loadingFailed'))
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
     expect(wrapper.find('.journal-state button').exists()).toBe(false)
     expect(wrapper.get(rows).element).toBe(firstRow)
     expect(wrapper.get('.load-more button').element).toBe(button.element)
@@ -1081,20 +1112,76 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   })
 
   it('retries an initial discussion failure without a cursor', async () => {
+    const retry = Promise.withResolvers<DiscussionListResponse>()
     const list = vi
       .spyOn(discussionService, 'list')
       .mockRejectedValueOnce(new Error('Initial discussions unavailable'))
-      .mockResolvedValueOnce(discussionPage('first'))
+      .mockReturnValueOnce(retry.promise)
     const { wrapper } = await renderPage(edition, '/community', null)
     expect(wrapper.findAll(rows)).toHaveLength(0)
     expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(wrapper.get(total).text()).toBe('—')
 
-    await wrapper.get('.journal-state button').trigger('click')
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('.journal-state p').element)
+    expect(wrapper.get(total).text()).toBe('—')
+    retry.resolve(discussionPage('first', cursor))
     await flushPromises()
     expect(list.mock.calls.map(([params]) => params)).toEqual([{ limit: 20 }, { limit: 20 }])
     expect(wrapper.get(rows).text()).toContain('Discussion first')
     expect(wrapper.find('.journal-state').exists()).toBe(false)
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row]').element)
   })
+
+  it.each([false, true])(
+    'focuses the next useful control after an empty discussion retry (more: %s)',
+    async (more) => {
+      mocks.route.query = { category: '反馈' }
+      vi.spyOn(discussionService, 'list')
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockRejectedValueOnce(new Error('Still offline'))
+        .mockResolvedValueOnce(discussionPage('hidden', more ? cursor : null))
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.journal-state button').element)
+      expect(wrapper.get(total).text()).toBe('—')
+
+      await wrapper.get('.journal-state button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '0' : '00')
+      expect(document.activeElement).toBe(
+        wrapper.get(more ? '.load-more button' : '.empty-state h3').element
+      )
+    }
+  )
+
+  it.each(['category', 'blur'])(
+    'respects a focus change during a discussion retry: %s',
+    async (change) => {
+      const retry = Promise.withResolvers<DiscussionListResponse>()
+      vi.spyOn(discussionService, 'list')
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockReturnValueOnce(retry.promise)
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+      button.element.focus()
+      await button.trigger('click')
+      const category = wrapper.get<HTMLButtonElement>(
+        '.forum-categories button, .community-index-bar .chip'
+      )
+      if (change === 'category') category.element.focus()
+      else wrapper.get<HTMLElement>('.journal-state p').element.blur()
+      retry.resolve(discussionPage('first'))
+      await flushPromises()
+      expect(document.activeElement).toBe(change === 'category' ? category.element : document.body)
+    }
+  )
 
   it('aborts a discussion continuation on exit and starts a new page without the old cursor', async () => {
     const oldPage = Promise.withResolvers<DiscussionListResponse>()

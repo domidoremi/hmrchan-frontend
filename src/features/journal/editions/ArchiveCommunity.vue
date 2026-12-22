@@ -32,7 +32,9 @@
                 : journalCategoryLabel(category, t)
             }}
           </h2>
-          <span class="meta-count">{{ discussions.length }}</span>
+          <span class="meta-count">{{
+            !hasMore && (loading || error) ? '—' : discussions.length
+          }}</span>
         </div>
         <div v-for="item in discussions" :key="item.id" class="idol-thread">
           <button
@@ -68,7 +70,7 @@
         <slot name="state" />
         <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
           <JournalIcon name="messages" />
-          <h3>{{ t('journal.states.noDiscussions') }}</h3>
+          <h3 tabindex="-1">{{ t('journal.states.noDiscussions') }}</h3>
         </div>
         <JournalCommunityPagination
           :has-more="hasMore"
