@@ -89,6 +89,38 @@ describe('post navigation hints', () => {
     expect(getPostNavigationSummary('next-350')).toBeNull()
   })
 
+  it.each([
+    { count: 2, currentIndex: 0, start: 0, end: 2, outsideId: 'post-2' },
+    { count: 400, currentIndex: 250, start: 150, end: 350, outsideId: 'post-149' },
+    { count: 400, currentIndex: 399, start: 200, end: 400, outsideId: 'post-199' },
+  ])(
+    'keeps summaries aligned after filtering missing IDs ($count posts, index $currentIndex)',
+    ({ count, currentIndex, start, end, outsideId }) => {
+      const validPosts = Array.from({ length: count }, (_, index) => ({
+        id: `post-${index}`,
+        title: `Post ${index}`,
+      }))
+      const mixedPosts = [
+        { title: 'Missing ID' },
+        ...validPosts.slice(0, 1),
+        { id: '', title: 'Empty ID' },
+        ...validPosts.slice(1),
+      ]
+      storePostNavigationContext(mixedPosts, `post-${currentIndex}`, 'search')
+
+      const expectedPosts = validPosts.slice(start, end)
+      expect(getPostNavigationContext()).toMatchObject({
+        ids: expectedPosts.map((post) => post.id),
+        index: currentIndex - start,
+        source: 'search',
+      })
+      for (const post of expectedPosts) {
+        expect(getPostNavigationSummary(post.id)).toMatchObject(post)
+      }
+      expect(getPostNavigationSummary(outsideId)).toBeNull()
+    }
+  )
+
   it('refreshes an existing summary before evicting the oldest entries', () => {
     const initialList = Array.from({ length: 200 }, (_, index) => ({
       id: `post-${index}`,

@@ -24,8 +24,11 @@ function extractPostId(item: PostIdSource): string | null {
   return typeof id === 'string' ? id : null
 }
 
-function normalizeIds(items: PostIdSource[]): string[] {
-  return items.map((item) => extractPostId(item)).filter((id): id is string => Boolean(id))
+function normalizeNavigationItems(items: PostIdSource[]) {
+  return items.flatMap((item) => {
+    const id = extractPostId(item)
+    return id ? [{ id, item }] : []
+  })
 }
 
 function normalizeNullableString(value: unknown): string | null | undefined {
@@ -180,7 +183,8 @@ export function storePostNavigationContext(
   source?: string
 ): void {
   try {
-    const ids = normalizeIds(items)
+    const navigationItems = normalizeNavigationItems(items)
+    const ids = navigationItems.map(({ id }) => id)
     if (ids.length === 0) return
 
     const currentIndex = ids.indexOf(currentId)
@@ -197,7 +201,7 @@ export function storePostNavigationContext(
     }
 
     const trimmedIds = ids.slice(start, end)
-    const trimmedItems = items.slice(start, end)
+    const trimmedItems = navigationItems.slice(start, end).map(({ item }) => item)
     const timestamp = Date.now()
 
     const context: PostNavigationContext = {
