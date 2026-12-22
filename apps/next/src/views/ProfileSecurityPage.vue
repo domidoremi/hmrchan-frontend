@@ -390,7 +390,7 @@ async function selectPanel(panelId: SecurityPanelId) {
   }
 
   if (shouldReplaceSecurityPanelHash({ currentHash: route.hash, panelId })) {
-    await router.replace({ hash: getSecurityPanelHash(panelId) })
+    await router.replace({ query: route.query, hash: getSecurityPanelHash(panelId) })
   }
 }
 

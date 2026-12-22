@@ -441,6 +441,29 @@ describe('ProfileSecurityPage', () => {
     expect(count.text()).toBe('0')
   })
 
+  it('keeps the original return address when switching panels by click and keyboard', async () => {
+    const returnTo = '/search?q=music#results'
+    const router = await createTestRouter(
+      '/profile/security?returnTo=' + encodeURIComponent(returnTo)
+    )
+    const wrapper = mount(ProfileSecurityPage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    const devices = wrapper.get('#security-workspace-tab-devices')
+    await devices.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.hash).toBe('#devices')
+    expect(router.currentRoute.value.query['returnTo']).toBe(returnTo)
+
+    await devices.trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(router.currentRoute.value.hash).toBe('#activity')
+    expect(router.currentRoute.value.query['returnTo']).toBe(returnTo)
+    expect(wrapper.get('#activity').isVisible()).toBe(true)
+  })
+
   it('opens the devices workspace and keeps revoke-all wired', async () => {
     const router = await createTestRouter('/profile/security#devices')
     const wrapper = mount(ProfileSecurityPage, {
