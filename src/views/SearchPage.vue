@@ -97,7 +97,7 @@
             </template>
 
             <LoadMoreSection
-              v-if="results.length > 0 || hasMore"
+              v-if="(results.length > 0 || hasMore) && !isLoading"
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"

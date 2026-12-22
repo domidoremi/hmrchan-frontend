@@ -383,6 +383,73 @@ it.each(['editorial', 'travel'])(
   }
 )
 
+it.each([true, false])(
+  'waits for a resized post search before showing pagination (has more: %s)',
+  async (hasMore) => {
+    get.mockReset()
+    const replacement = Promise.withResolvers<unknown>()
+    const emptyPage = { items: [], has_more: false, next_cursor: null }
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== '/search/posts') return emptyPage
+      if (searchParams.get('cursor') === 'resized-next') {
+        return { ...emptyPage, items: [{ id: 'last', title: 'Last post' }] }
+      }
+      if (searchParams.get('limit') === '20') return replacement.promise
+      return {
+        items: [{ id: 'original', title: 'Original post' }],
+        has_more: true,
+        next_cursor: 'original-next',
+      }
+    })
+    setSearchViewport(1024)
+    const { wrapper } = await mountCachedSearch('/search?q=editorial')
+    try {
+      await flushPromises()
+      const originalCard = wrapper.get('.posts-masonry__item').element
+      expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+
+      setSearchViewport(600)
+      await flushPromises()
+      expect(
+        searchRequests()
+          .filter((request) => request.pathname === '/search/posts')
+          .map(({ searchParams }) => [searchParams.get('limit'), searchParams.get('cursor')])
+      ).toEqual([
+        ['30', null],
+        ['20', null],
+      ])
+      expect(wrapper.get('.posts-masonry__item').element).toBe(originalCard)
+      expect(wrapper.find('.end-indicator').exists()).toBe(false)
+      expect(wrapper.find('.load-more-section').exists()).toBe(false)
+
+      replacement.resolve({
+        items: [{ id: 'resized', title: 'Resized post' }],
+        has_more: hasMore,
+        next_cursor: hasMore ? 'resized-next' : null,
+      })
+      await flushPromises()
+      expect(wrapper.get('.posts-masonry__item').text()).toBe('Resized post')
+      expect(wrapper.find('.end-indicator').exists()).toBe(!hasMore)
+      expect(wrapper.find('.load-more-btn').exists()).toBe(hasMore)
+      if (hasMore) {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      expect(searchRequests().at(-1)?.searchParams.get('cursor')).toBe(
+        hasMore ? 'resized-next' : null
+      )
+      expect(wrapper.findAll('.posts-masonry__item').map((item) => item.text())).toEqual(
+        hasMore ? ['Resized post', 'Last post'] : ['Resized post']
+      )
+      expect(wrapper.find('.end-indicator').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
 it('reloads cached discovery only when its request limit changes', async () => {
   get.mockReset()
   get.mockResolvedValue({ items: [], has_more: false, next_cursor: null })
