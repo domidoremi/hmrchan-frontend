@@ -11,6 +11,7 @@ const posts = [
   { id: 'post-1', platform: 'twitter', title: 'First post' },
   { id: 'post-2', platform: 'twitter', title: 'Second post' },
 ]
+const summaryStorageKey = 'post-navigation-summaries-v2'
 
 describe('post navigation hints', () => {
   afterEach(() => {
@@ -49,6 +50,43 @@ describe('post navigation hints', () => {
     clearPostNavigationContext()
     expect(getPostNavigationContext()).toBeNull()
     expect(getPostNavigationSummary('post-2')).toBeNull()
+  })
+
+  it('replaces malformed cached summaries and keeps merging later lists', () => {
+    sessionStorage.setItem(summaryStorageKey, '{')
+
+    storePostNavigationContext(posts, 'post-2', 'search')
+
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-1', 'post-2'],
+      index: 1,
+      source: 'search',
+    })
+    expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
+    expect(getPostNavigationSummary('post-2')).toMatchObject(posts[1])
+
+    storePostNavigationContext([{ id: 'post-3', title: 'Third post' }], 'post-3', 'author')
+
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-3'],
+      index: 0,
+      source: 'author',
+    })
+    expect(getPostNavigationSummary('post-1')?.title).toBe('First post')
+    expect(getPostNavigationSummary('post-3')?.title).toBe('Third post')
+  })
+
+  it('discards a malformed summary cache without clearing the navigation context', () => {
+    storePostNavigationContext(posts, 'post-2', 'search')
+    sessionStorage.setItem(summaryStorageKey, '{')
+
+    expect(getPostNavigationSummary('post-1')).toBeNull()
+    expect(sessionStorage.getItem(summaryStorageKey)).toBeNull()
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-1', 'post-2'],
+      index: 1,
+      source: 'search',
+    })
   })
 
   it('keeps a fresh list when replacing expired summaries', () => {

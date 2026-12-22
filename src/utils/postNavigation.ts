@@ -133,9 +133,15 @@ function readStoredPostNavigationSummaries(): {
   const raw = optionalSessionStorage.getItem(SUMMARY_STORAGE_KEY)
   if (!raw) return null
 
-  const parsed = JSON.parse(raw) as {
+  let parsed: {
     timestamp?: number
     items?: Record<string, PostListItem>
+  }
+  try {
+    parsed = JSON.parse(raw) as typeof parsed
+  } catch {
+    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+    return null
   }
   const timestamp = parsed.timestamp ?? Date.now()
   if (Date.now() - timestamp > EXPIRY_MS) {
