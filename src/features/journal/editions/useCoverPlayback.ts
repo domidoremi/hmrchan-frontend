@@ -15,6 +15,18 @@ import { createWheelRegion } from './wheelRegion'
 import { chapterKey } from './chapterContext'
 import type { JournalPost } from '../models'
 
+export function isPlainCoverKey(event: KeyboardEvent) {
+  return !(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+}
+
 export function useCoverPlayback(
   posts: Readonly<Ref<JournalPost[]>>,
   { wheel = true, interval = 6500 } = {}
